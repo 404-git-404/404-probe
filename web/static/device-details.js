@@ -211,7 +211,8 @@
   const C=root.NetworkQualityCore||(typeof require==='function'?require('./network-quality-core.js'):null);
   function create({document:doc=root.document,state=root.AgentState,agents,coordinator,fetcher=(...args)=>root.fetch(...args),
     unauthorized=()=>root.location.assign('/login'),Plot=root.uPlot,Resize=root.ResizeObserver,
-    management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{}}={}) {
+    management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
+    acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
     let query={hours:1},data=null,error='',metric='traffic',plot=null,resize=null,tap=null,plots=[],selected=0,savedCustom=['',''];
@@ -242,7 +243,11 @@
     function active(key,id=current){return !dead&&dialog.open&&!doc.hidden&&tab===key&&current===id&&agents.has(id);}
     function destroyPlot(){resize?.disconnect();resize=null;for(const p of plots)p.destroy();plots=[];plot=null;chart.replaceChildren();output.textContent='';}
     function release(){serial++;loading=false;coordinator.release(owner);destroyPlot();}
-    function leave(){if(tab==='resources'){pending=loading;release();}}
+    const baselineCache=new Map(),inventoryOpenState=new Set();
+    let pendingScrollTo='';
+    body.addEventListener('wheel',()=>{pendingScrollTo='';},{passive:true});
+    body.addEventListener('pointerdown',()=>{pendingScrollTo='';});
+    function leave(){if(tab==='resources'){pending=loading;release();}pendingScrollTo='';}
     let titleIdentity = null, securityIdentity = null, systemIdentity = null;
     function updateTitle(){const agent=agents.get(current),s=agent?.state||{};machine.replaceChildren();const mark=identity(agent);if(mark)machine.append(mark);
       const group=el('div','details-identity'),line=el('div','details-title-line'),name=el('strong','',agent?.name||s.hostname||'未命名设备');
@@ -260,8 +265,12 @@
     function renderManagement(){const pane=panes.management,focused=pane.contains(doc.activeElement)?doc.activeElement?.dataset?.focusKey:null;
       const node=management(agents.get(current));if(node){node.hidden=false;if(node.parentNode!==pane)pane.replaceChildren(node);if(focused)pane.querySelector(`[data-focus-key="${focused}"]`)?.focus({preventScroll:true});}}
     const shortTime=(v,seconds=false)=>{if(!v)return '未知';const d=new Date(v),p=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+(seconds?':'+p(d.getSeconds()):'');};
-    function renderSystem(){const agent=agents.get(current),signature=JSON.stringify([current,agent?.online,agent?.system_checks,agent?.system_attention,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
-      if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate));}
+    function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.system_checks,agent?.system_attention,agent?.security_baseline,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
+      if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;
+      panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{
+        acknowledgeSecurityBaseline,baselineFeedback:feedback,readSecurityBaseline,baselineCache,inventoryOpenState,
+      }));
+      if(pendingScrollTo){const target=pendingScrollTo;root.requestAnimationFrame?.(()=>{if(dialog.open&&tab==='system')panes.system.querySelector(target)?.scrollIntoView({block:'start'});});}}
     function renderSecurity(){const agent=agents.get(current),security=agent?.security,pane=panes.security,signature=JSON.stringify([current,security,agent?.online,agent?.system_checks?.fail2ban]);if(signature===securityIdentity)return;securityIdentity=signature;pane.replaceChildren();if(root.SystemChecks)pane.append(root.SystemChecks.fail2banPane(doc,agent));
       const date=shortTime,batch=security?.current,box=el('section','details-security-conclusion'),copy=el('div','security-conclusion-copy');box.append(copy);pane.append(box);
       const reasons={setup_required:'需要配置',sandbox_unavailable:'当前环境无法运行安全观察',collector_start_failed:'本地安全采集服务启动失败',platform_unsupported:'此平台暂不支持安全观察',no_sing_box_logs:'未发现 sing-box 日志'};
@@ -278,20 +287,23 @@
       pane.append(table);if(sources.length>8){let expanded=false;const toggle=button(`显示全部已记录来源（${sources.length} 个）`,()=>{expanded=!expanded;rows.forEach((n,i)=>{n.hidden=!expanded&&i>=8;});toggle.textContent=expanded?'收起来源':`显示全部已记录来源（${sources.length} 个）`;toggle.setAttribute('aria-expanded',String(expanded));});toggle.setAttribute('aria-expanded','false');pane.append(toggle);}
       if(!sources.length)pane.append(el('p','',valid&&batch.status==='complete'?'本窗口未观察到匹配事件':'没有可展示的完整来源数据'));
     }
-    function activate(key){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}tab=key;
+    function activate(key,scrollTo=''){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}pendingScrollTo=scrollTo;tab=key;
       for(const [name,pane]of Object.entries(panes)){pane.hidden=name!==tab;tabs[name].setAttribute('aria-selected',String(name===tab));tabs[name].tabIndex=name===tab?0:-1;}
       if(!dialog.open)return;
       if(tab==='overview'){renderOverview();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='management'){renderManagement();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='security'){renderSecurity();hydrate(current);}else if(tab==='system'){renderSystem();hydrate(current);}
       else if(tab==='resources'){pending=false;renderResourceFacts();renderPlot();request();}
 
     }
-    function open(id,key='overview',trigger=null){if(dead||!agents.has(id))return;
-      if(current!==id){conceal();leave();release();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
+    function open(id,key='overview',trigger=null,options=null){if(dead||!agents.has(id))return;
+      if(current!==id){conceal();leave();release();inventoryOpenState.clear();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
+      const scrollTo=options?.scrollTo||'';
       if(trigger||current!==origin?.id)origin={node:trigger,id,key:trigger?.dataset?.focusKey||'manage'};
       const opening=!dialog.open;if(opening){opened=true;if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
-      updateTitle();activate(key);if(opening)tabs[tab].focus({preventScroll:true});
+      updateTitle();activate(key,scrollTo);
+      if(scrollTo){root.requestAnimationFrame?.(()=>{if(dialog.open&&tab===key)panes[key]?.querySelector(scrollTo)?.scrollIntoView({block:'start'});});}
+      if(opening)tabs[tab].focus({preventScroll:true});
     }
-    function close({restoreFocus=true}={}){if(!opened)return;opened=false;conceal();leave();release();pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
+    function close({restoreFocus=true}={}){if(!opened)return;opened=false;conceal();leave();release();inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
       if(!shell&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}
       if(!shell&&scroll)root.scrollTo?.(...scroll);}
     function apply(next){release();query=next;data=null;error='';pending=false;renderPlot();request();}

@@ -2,10 +2,12 @@
 (function(root) {
   'use strict';
   const M = root.DashboardModel || (typeof require === 'function' ? require('./dashboard-model.js') : null);
+  const SC = root.SystemChecks || (typeof require === 'function' ? require('./system-checks.js') : null);
   const VALID_TAG_COLORS = new Set(['blue', 'sky', 'cyan', 'teal', 'indigo', 'purple', 'pink', 'gray']);
   const KNOWN_KINDS = new Set(['certificate', 'service', 'service_restart', 'time', 'dns']);
   const NETWORK_DESC = '这台机器有线路在持续丢包或延迟超过门槛';
   const IGNORE_FOOTER_NOTE = '忽略后这一项不再提醒，可在 详情 → 系统 里取消。';
+  const SECURITY_BASELINE_NOTE = '确认是你自己做的修改后点“知道了”；如果不是你做的，请立即检查这台机器。';
   const observers = new WeakMap();
   const callbacks = new WeakMap();
   const copyTimers = new WeakMap();
@@ -166,6 +168,25 @@
         pushSystem(unknownKind, unknownKind + ' 异常', maxLevel(unknownKind) || 'warning');
       }
     }
+    if (!agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.status === 'changed') {
+      const sb = agent.security_baseline;
+      const changes = Array.isArray(sb.changes) ? sb.changes : [];
+      const changeCount = Number.isFinite(sb.change_count) ? sb.change_count : changes.length;
+      const reasonLines = SC ? SC.baselineHoverLines(changes, changeCount, 5) : ['安全基线变化'];
+      faults.push({
+        kind: 'security_baseline',
+        attentionKind: 'security_baseline',
+        label: '安全基线变化',
+        tone: 'danger',
+        agentId,
+        agentName,
+        items: changes,
+        changeCount,
+        snapshotDigest: sb.snapshot_digest || '',
+        reason: reasonLines.join('\n'),
+        reasonLines,
+      });
+    }
     if (M) {
       const networkWarn = warnings ? !!warnings.network : !!M.flags(agent, server, now).network;
       if (networkWarn) {
@@ -190,12 +211,18 @@
     activeTooltip = null;
   }
 
-  function showTooltip(doc, target, text) {
-    if (!text) return;
+  function showTooltip(doc, target, textOrLines) {
+    const isList = Array.isArray(textOrLines) && textOrLines.length > 0;
+    if (!isList && !textOrLines) return;
     if (activePopover && activePopover.button === target) return;
     hideTooltip();
     const win = doc.defaultView || root;
-    const tip = el(doc, 'div', 'status-fault-tip', text);
+    const tip = el(doc, 'div', isList ? 'status-fault-tip is-multiline' : 'status-fault-tip', isList ? null : textOrLines);
+    if (isList) {
+      for (const line of textOrLines) {
+        tip.append(el(doc, 'div', 'status-fault-tip-line', String(line)));
+      }
+    }
     tip.setAttribute('role', 'tooltip');
     doc.body.append(tip);
     const anchor = target.getBoundingClientRect();
@@ -322,6 +349,7 @@
     head.append(titleEl, deviceEl);
     popover.append(head);
 
+    let updateContent = null;
     if (fault.kind === 'network') {
       const body = el(doc, 'div', 'fault-network-body');
       body.append(el(doc, 'p', 'fault-network-desc', NETWORK_DESC));
@@ -338,6 +366,67 @@
         }
       });
       body.append(jump);
+      popover.append(body);
+    } else if (fault.kind === 'security_baseline') {
+      let currentFault = fault;
+      const body = el(doc, 'div', 'sb-popover-body');
+      const listEl = el(doc, 'ul', 'sb-change-list sb-popover-list');
+      const moreEl = el(doc, 'p', 'sb-change-more');
+      const noteEl = el(doc, 'p', 'sb-popover-note', SECURITY_BASELINE_NOTE);
+      const feedbackEl = el(doc, 'p', 'sb-ack-feedback', '');
+      feedbackEl.setAttribute('role', 'alert');
+      const actionsRow = el(doc, 'div', 'sb-popover-actions');
+      const ackBtn = el(doc, 'button', 'sb-ack-btn primary-action', '知道了');
+      ackBtn.type = 'button';
+      const detailBtn = el(doc, 'button', 'sb-detail-btn', '查看详情');
+      detailBtn.type = 'button';
+
+      const fillChanges = nextFault => {
+        currentFault = nextFault;
+        const all = Array.isArray(nextFault.items) ? nextFault.items : [];
+        const shown = all.slice(0, 20);
+        const total = Math.max(Number.isFinite(nextFault.changeCount) ? nextFault.changeCount : 0, all.length);
+        listEl.replaceChildren(...shown.map(entry =>
+          SC ? SC.renderBaselineChange(doc, entry) : el(doc, 'li', 'sb-change-item', String(entry?.kind || ''))
+        ));
+        const remaining = total - shown.length;
+        moreEl.hidden = remaining <= 0;
+        moreEl.textContent = remaining > 0 ? `还有 ${remaining} 项，见详情` : '';
+      };
+      fillChanges(fault);
+      updateContent = fillChanges;
+
+      ackBtn.addEventListener('click', async event => {
+        event.stopPropagation();
+        if (ackBtn.disabled) return;
+        ackBtn.disabled = true;
+        feedbackEl.textContent = '';
+        try {
+          if (!actions?.onAcknowledgeSecurityBaseline) throw new Error('暂不支持确认操作');
+          const res = await actions.onAcknowledgeSecurityBaseline(currentFault.agentId, currentFault.snapshotDigest);
+          if (res?.ok) {
+            closePopover(false);
+          } else if (popover.isConnected) {
+            feedbackEl.textContent = res?.message || '操作失败，请稍后重试';
+            ackBtn.disabled = false;
+          }
+        } catch {
+          if (popover.isConnected) {
+            feedbackEl.textContent = '操作失败，请稍后重试';
+            ackBtn.disabled = false;
+          }
+        }
+      });
+
+      detailBtn.addEventListener('click', event => {
+        event.stopPropagation();
+        const triggerBtn = activePopover?.button || button;
+        closePopover(false);
+        actions?.onOpenSecurityBaseline?.(currentFault.agentId, triggerBtn);
+      });
+
+      actionsRow.append(ackBtn, detailBtn);
+      body.append(listEl, moreEl, noteEl, feedbackEl, actionsRow);
       popover.append(body);
     } else {
       const listEl = el(doc, 'div', 'fault-popover-list');
@@ -431,6 +520,7 @@
       rowId,
       attentionKind: fault.attentionKind || fault.kind,
       titleEl,
+      updateContent,
     };
   }
 
@@ -448,11 +538,12 @@
     node.setAttribute('aria-haspopup', 'dialog');
     node.setAttribute('aria-expanded', 'false');
     node.setAttribute('aria-label', item.reason ? `${text}：${item.reason}` : text);
-    node.addEventListener('pointerenter', () => showTooltip(doc, node, item.reason));
+    const tipContent = item.reasonLines || item.reason;
+    node.addEventListener('pointerenter', () => showTooltip(doc, node, tipContent));
     node.addEventListener('pointerleave', () => {
       if (activeTooltip?.target === node) hideTooltip();
     });
-    node.addEventListener('focus', () => showTooltip(doc, node, item.reason));
+    node.addEventListener('focus', () => showTooltip(doc, node, tipContent));
     node.addEventListener('blur', () => {
       if (activeTooltip?.target === node) hideTooltip();
     });
@@ -529,9 +620,9 @@
     return node;
   }
 
-  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null} = {}) {
+  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null, onAcknowledgeSecurityBaseline = null, onOpenSecurityBaseline = null} = {}) {
     const rowId = ++rowSeq;
-    const actions = {onIgnore, onNavigateNetwork};
+    const actions = {onIgnore, onNavigateNetwork, onAcknowledgeSecurityBaseline, onOpenSecurityBaseline};
     const node = el(doc, 'div', 'status-row ' + (variant === 'list' ? 'banner-system-badges' : 'dashboard-card-tags'));
     node.dataset.variant = variant;
     node.dataset.empty = 'true';
@@ -744,6 +835,7 @@
             } else {
               const matchedFault = data.faults[matchIdx];
               if (activePopover.titleEl) activePopover.titleEl.textContent = matchedFault.label;
+              if (activePopover.updateContent) activePopover.updateContent(matchedFault);
               const nextBtn = rightNodes[matchIdx];
               if (nextBtn) {
                 activePopover.button = nextBtn;

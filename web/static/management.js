@@ -18,7 +18,7 @@
           let body;
           try { body = await response.json(); } catch (_) { /* status is authoritative */ }
           throw Object.assign(new Error(body?.error?.message || response.statusText || '请求失败'),
-            {status: response.status});
+            {status: response.status, code: body?.error?.code || body?.code || ''});
         }
         return response.status === 204 ? {ok: true, status: 200, json: async () => null} : response;
       }});

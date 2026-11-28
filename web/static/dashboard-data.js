@@ -1,7 +1,7 @@
 /* Batch summaries use the same per-resource request/mutation barriers as detail. */
 (function(root){
  'use strict';
- const GROUPS=['runtime','name','lifecycle','country','plan','organization','summary','google','outbounds','traffic','disk'];
+ const GROUPS=['runtime','name','lifecycle','country','plan','organization','summary','google','outbounds','traffic','disk','security_baseline'];
  function telemetryPhase(id){let hash=2166136261;for(const c of id)hash=Math.imul(hash^c.charCodeAt(0),16777619)>>>0;return hash%10000;}
  function normalize(row){
   const result={...row,dashboard_traffic:row.traffic,traffic:row.accumulated_traffic,dashboard_loaded:true,dashboard_received_at:Date.now()};
@@ -88,7 +88,7 @@
    const id=value.agent_id;
    if((value.revoked||value.kind==='delete')&&state.agents.has(id)){const token=state.beginDelete(id);state.finishDelete(token,true);dirty.delete(id);telemetryDirty.delete(id);telemetryReady.delete(id);summaryDue.delete(id);onchange(new Set([id]),{full:false});wantFull=true;schedule();return;}
    if(id){
-    const groups={name:['name'], 'country-check':['country'], 'youtube-check':['google'], 'disk-fault-acknowledgement':['disk'], 'startup-disk-failure':['disk'],'system-check-settings':['system_settings']}[value.kind];
+    const groups={name:['name'], 'country-check':['country'], 'youtube-check':['google'], 'disk-fault-acknowledgement':['disk'], 'startup-disk-failure':['disk'],'system-check-settings':['system_settings'],'security-baseline':['security_baseline']}[value.kind];
     state.invalidate(id,[...(groups||['lifecycle']),'summary']);notify(id);
    }
   }
