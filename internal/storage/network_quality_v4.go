@@ -81,7 +81,7 @@ func (s *Store) SaveQualityConfigV4(ctx context.Context, id string, request prot
 	if err != nil {
 		return protocol.QualityV4Config{}, err
 	}
-	slots, err := qualityLibrarySlotsTx(ctx, tx, request)
+	slots, err := qualityLibrarySlotsTx(ctx, tx, id, request)
 	if err != nil {
 		return protocol.QualityV4Config{}, err
 	}
@@ -210,7 +210,7 @@ type QualityLibraryFieldErrors struct {
 func (*QualityLibraryFieldErrors) Error() string { return ErrQualityInvalid.Error() }
 func (*QualityLibraryFieldErrors) Unwrap() error { return ErrQualityInvalid }
 
-func qualityLibrarySlotsTx(ctx context.Context, tx *sql.Tx, request protocol.QualityV4SaveRequest) ([]protocol.QualityV4Slot, error) {
+func qualityLibrarySlotsTx(ctx context.Context, tx *sql.Tx, agentID string, request protocol.QualityV4SaveRequest) ([]protocol.QualityV4Slot, error) {
 	seen := map[string]bool{}
 	var details []protocol.QualityFieldError
 	var slots []protocol.QualityV4Slot
@@ -224,7 +224,7 @@ func qualityLibrarySlotsTx(ctx context.Context, tx *sql.Tx, request protocol.Qua
 			shown++
 		}
 		if slot.LibraryID != "" {
-			target, err := readNetworkTargetTx(ctx, tx, slot.LibraryID)
+			target, err := readNetworkTargetForSlotTx(ctx, tx, slot.LibraryID, agentID, slot.Slot)
 			if errors.Is(err, ErrNetworkTargetNotFound) {
 				details = append(details, protocol.QualityFieldError{Slot: slot.Slot, Field: "library_id", Code: "library_not_found"})
 				continue
