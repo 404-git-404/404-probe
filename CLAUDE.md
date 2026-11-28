@@ -18,6 +18,7 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 - Windows 全仓测试在沙箱外跑。R31 使用真实 Python 和 Git Bash，必要时设置 `R31_PYTHON` 和 `R31_BASH`。worktree 的 VCS 构建信息失败用独立干净克隆对照。发布的 Linux 测试需要 IPv6 回环可用，Go 临时路径要短，避免 Unix socket 触及路径上限。
 - 全仓测试使用非 root。Linux root 安装器测试经 `scripts/installer-fixture.py`，要求金丝雀、宿主路径和服务快照、设备 mode/uid/gid/ctime 比对通过。禁止在真实安装主机上用 root 直接跑全仓测试。明确记录 PASS、SKIP 和首次失败，复测保留独立日志。
 - 旧 Node 基线为 `test-p1-agent-state.cjs`（24/51）、`test-p2c-google-ui.cjs`（3/2）、`test-n3-network-quality.cjs`（10/4）以及 `test-m02-real-chain.cjs` 的 R33 焦点检查（6/1）。只有核对为相同基线的失败才归入历史问题。Go 偶发和 root 夹具历史见 v1.3.1 发布报告，先保留首次结果再针对性复测。
+- 已知偶发（v1.5.0 S2 评审登记）：`internal/server` 的 `TestPlanRenewalCleanupRealBatchesStartupTickerAndShutdown` 在 WSL2 Debian 的 `-race` 下偶发 `plan_renewal_retention_test.go:124: database is locked (5) (SQLITE_BUSY)`（约 4 秒处失败）。`-count=20` 单跑该用例：本版之前的基线 `c4e18b6e9` 和候选各有失败轮次，基线上也有，不是回归（续期相关文件自 v1.4.1 起没有改动）；Windows 的 `-race` 没见到。遇到时保留首次失败，单独重跑，不把重跑通过写成首次通过。这一版不修。
 - 仓库文本一律 LF，Git 使用 `core.autocrlf=false`。提交用 `type(scope): subject`，作者邮箱为 `305518817+404-git-404@users.noreply.github.com`。同一版本指定一方负责数据库迁移。
 
 ## 发布
