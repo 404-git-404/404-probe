@@ -246,3 +246,26 @@ func TestSingboxStructureWhitelistAndLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSingboxStructureMergesArraysBeforeExtracting(t *testing.T) {
+	first := []byte(`{"inbounds":[{"tag":"in-1"}],"outbounds":[{"tag":"out-1"}],"endpoints":[{"tag":"endpoint-1"}],
+		"route":{"rules":[{"type":"logical","mode":"and","invert":true,"rules":[{"domain_suffix":"example.test","rule_set_ip_cidr_accept_empty":true,"rule_set_ipcidr_match_source":true,"rule_set_ip_cidr_match_source":true}]}],"final":"out-1"}}`)
+	second := []byte(`{"inbounds":[{"tag":"in-2"}],"outbounds":[{"tag":"out-2"}],"endpoints":[{"tag":"endpoint-2"}],
+		"route":{"rules":[{"inbound":"in-2","outbound":"out-2"}],"final":"out-2"}}`)
+	got, truncated, err := extractSingboxStructure(t.Context(), [][]byte{first, second})
+	if err != nil || truncated {
+		t.Fatal(truncated, err)
+	}
+	var outbounds []string
+	for _, item := range got.Outbounds {
+		outbounds = append(outbounds, item.Tag)
+	}
+	if !slices.Equal(outbounds, []string{"out-1", "out-2", "endpoint-1", "endpoint-2"}) || len(got.Inbounds) != 2 ||
+		got.Inbounds[0].Tag != "in-1" || got.Inbounds[1].Tag != "in-2" || got.Route.Final != "out-2" || len(got.Route.Rules) != 2 {
+		t.Fatal(got)
+	}
+	logical := got.Route.Rules[0]
+	if len(logical.Conditions) != 0 || len(logical.Rules) != 1 || len(logical.Rules[0].Conditions) != 1 || logical.Rules[0].Conditions["domain_suffix"] != 1 {
+		t.Fatal(logical)
+	}
+}

@@ -99,9 +99,19 @@ func (s *Store) ListNetworkTargets(ctx context.Context) ([]NetworkTarget, error)
 }
 
 func readNetworkTargetTx(ctx context.Context, tx *sql.Tx, id string) (NetworkTarget, error) {
+	return scanNetworkTarget(id, tx.QueryRowContext(ctx, `SELECT region,isp,host,port,revision FROM network_target_library WHERE id=? AND retired=0`, id))
+}
+
+func readNetworkTargetForSlotTx(ctx context.Context, tx *sql.Tx, id, agentID, slot string) (NetworkTarget, error) {
+	return scanNetworkTarget(id, tx.QueryRowContext(ctx, `SELECT l.region,l.isp,l.host,l.port,l.revision
+		FROM network_target_library l WHERE l.id=? AND (l.retired=0 OR EXISTS (
+			SELECT 1 FROM quality_slot_settings s WHERE s.agent_id=? AND s.slot=? AND s.library_id=l.id
+		))`, id, agentID, slot))
+}
+
+func scanNetworkTarget(id string, row *sql.Row) (NetworkTarget, error) {
 	target := NetworkTarget{ID: id, UsedBy: []NetworkTargetAgent{}}
-	err := tx.QueryRowContext(ctx, `SELECT region,isp,host,port,revision FROM network_target_library WHERE id=? AND retired=0`, id).
-		Scan(&target.Region, &target.ISP, &target.Host, &target.Port, &target.Revision)
+	err := row.Scan(&target.Region, &target.ISP, &target.Host, &target.Port, &target.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNetworkTargetNotFound
 	}
@@ -187,9 +197,9 @@ func networkTargetQualityProposal(ctx context.Context, tx *sql.Tx, agentID strin
 }
 
 func networkTargetAgentSkip(ctx context.Context, tx *sql.Tx, id string) (string, error) {
-	if err := requireActiveAgentTx(ctx, tx, id); err != nil {
+	if err := requireActiveAgentTx(ctx, tx, id); err != nil && !errors.Is(err, ErrAgentDisabled) {
 		switch {
-		case errors.Is(err, ErrAgentRevoked), errors.Is(err, ErrAgentDisabled):
+		case errors.Is(err, ErrAgentRevoked):
 			return "revoked", nil
 		case errors.Is(err, ErrUnauthorized):
 			return "not_found", nil

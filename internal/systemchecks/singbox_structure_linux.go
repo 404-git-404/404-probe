@@ -20,8 +20,10 @@ import (
 
 const singboxStructureFile = "singbox-structure.json"
 const inventoryEnvelopeBytes = 4096
+const singboxCacheVersion = 1
 
 type singboxCache struct {
+	Version      int                             `json:"version"`
 	ConfigDigest string                          `json:"config_digest"`
 	Report       protocol.SingboxStructureReport `json:"report"`
 }
@@ -62,7 +64,7 @@ func collectSingboxStructure(ctx context.Context, dir, defaultPath string, now t
 	var cache singboxCache
 	cachePath := filepath.Join(dir, "singbox-structure-cache.json")
 	if readJSON(cachePath, protocol.MaxSingboxStructureBytes+inventoryEnvelopeBytes, &cache) == nil &&
-		cache.ConfigDigest == configDigest && cache.Report.Status == protocol.CheckOK && cache.Report.Structure != nil && cache.Report.Validate() == nil {
+		cache.Version == singboxCacheVersion && cache.ConfigDigest == configDigest && cache.Report.Status == protocol.CheckOK && cache.Report.Structure != nil && cache.Report.Validate() == nil {
 		cache.Report.CollectedAt = result.CollectedAt
 		return cache.Report
 	}
@@ -81,7 +83,7 @@ func collectSingboxStructure(ctx context.Context, dir, defaultPath string, now t
 	}
 	result.Status, result.Digest, result.Truncated, result.Structure = protocol.CheckOK, digest, truncated, structure
 	// The source digest covers secrets and is only needed by the root collector.
-	_ = writeJSON(cachePath, singboxCache{ConfigDigest: configDigest, Report: result}, 0600)
+	_ = writeJSON(cachePath, singboxCache{Version: singboxCacheVersion, ConfigDigest: configDigest, Report: result}, 0600)
 	return result
 }
 
@@ -258,8 +260,18 @@ var singboxConditionNames = []string{
 	"source_port", "source_port_range", "port", "port_range", "process_name", "process_path", "process_path_regex",
 	"package_name", "package_name_regex", "user", "user_id", "clash_mode", "network_type", "network_is_expensive",
 	"network_is_constrained", "interface_address", "network_interface_address", "default_interface_address", "wifi_ssid", "wifi_bssid",
-	"preferred_by", "dns_server_address", "dns_search_domain", "source_mac_address", "source_hostname", "rule_set_ipcidr_match_source",
-	"rule_set_ip_cidr_match_source", "rule_set_ip_cidr_accept_empty", "invert", "mode",
+	"preferred_by", "dns_server_address", "dns_search_domain", "source_mac_address", "source_hostname",
+}
+
+type singboxSourceConfig struct {
+	Inbounds  []protocol.SingboxInbound  `json:"inbounds"`
+	Outbounds []protocol.SingboxOutbound `json:"outbounds"`
+	Endpoints []protocol.SingboxOutbound `json:"endpoints"`
+	Route     struct {
+		Rules   []json.RawMessage         `json:"rules"`
+		Final   *string                   `json:"final"`
+		RuleSet []protocol.SingboxRuleSet `json:"rule_set"`
+	} `json:"route"`
 }
 
 type singboxExtraction struct {
@@ -308,56 +320,56 @@ func extractSingboxStructure(ctx context.Context, documents [][]byte) (*protocol
 		Inbounds: []protocol.SingboxInbound{}, Outbounds: []protocol.SingboxOutbound{},
 		Route: protocol.SingboxRoute{Rules: []protocol.SingboxRule{}, RuleSet: []protocol.SingboxRuleSet{}},
 	}
+	var merged singboxSourceConfig
 	for _, data := range documents {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		var config *struct {
-			Inbounds  []protocol.SingboxInbound  `json:"inbounds"`
-			Outbounds []protocol.SingboxOutbound `json:"outbounds"`
-			Endpoints []protocol.SingboxOutbound `json:"endpoints"`
-			Route     struct {
-				Rules   []json.RawMessage         `json:"rules"`
-				Final   *string                   `json:"final"`
-				RuleSet []protocol.SingboxRuleSet `json:"rule_set"`
-			} `json:"route"`
-		}
+		var config *singboxSourceConfig
 		if err := json.Unmarshal(data, &config); err != nil || config == nil {
 			return nil, false, errors.New("invalid sing-box configuration")
 		}
-		for _, item := range config.Inbounds[:e.listLen(len(config.Inbounds))] {
-			item.Tag, item.Type = e.text(item.Tag), e.text(item.Type)
-			appendSingboxItem(&e, &result.Inbounds, item)
-		}
-		for _, list := range [][]protocol.SingboxOutbound{config.Outbounds, config.Endpoints} {
-			for _, item := range list[:e.listLen(len(list))] {
-				if item.Type == "selector" || item.Type == "urltest" {
-					item.Outbounds, item.Default = e.tags(item.Outbounds), e.text(item.Default)
-				} else {
-					item.Outbounds, item.Default = nil, ""
-				}
-				item.Tag, item.Type, item.Detour = e.text(item.Tag), e.text(item.Type), e.text(item.Detour)
-				appendSingboxItem(&e, &result.Outbounds, item)
-			}
-		}
-		for _, raw := range config.Route.Rules[:e.listLen(len(config.Route.Rules))] {
-			if e.rulesLeft == 0 {
-				e.truncated = true
-				break
-			}
-			rule, err := e.rule(ctx, raw, 0)
-			if err != nil {
-				return nil, false, err
-			}
-			appendSingboxItem(&e, &result.Route.Rules, rule)
-		}
+		merged.Inbounds = append(merged.Inbounds, config.Inbounds...)
+		merged.Outbounds = append(merged.Outbounds, config.Outbounds...)
+		merged.Endpoints = append(merged.Endpoints, config.Endpoints...)
+		merged.Route.Rules = append(merged.Route.Rules, config.Route.Rules...)
+		merged.Route.RuleSet = append(merged.Route.RuleSet, config.Route.RuleSet...)
 		if config.Route.Final != nil {
-			result.Route.Final = e.text(*config.Route.Final)
+			merged.Route.Final = config.Route.Final
 		}
-		for _, item := range config.Route.RuleSet[:e.listLen(len(config.Route.RuleSet))] {
-			item.Tag, item.Type = e.text(item.Tag), e.text(item.Type)
-			appendSingboxItem(&e, &result.Route.RuleSet, item)
+	}
+	for _, item := range merged.Inbounds[:e.listLen(len(merged.Inbounds))] {
+		item.Tag, item.Type = e.text(item.Tag), e.text(item.Type)
+		appendSingboxItem(&e, &result.Inbounds, item)
+	}
+	for _, list := range [][]protocol.SingboxOutbound{merged.Outbounds, merged.Endpoints} {
+		for _, item := range list[:e.listLen(len(list))] {
+			if item.Type == "selector" || item.Type == "urltest" {
+				item.Outbounds, item.Default = e.tags(item.Outbounds), e.text(item.Default)
+			} else {
+				item.Outbounds, item.Default = nil, ""
+			}
+			item.Tag, item.Type, item.Detour = e.text(item.Tag), e.text(item.Type), e.text(item.Detour)
+			appendSingboxItem(&e, &result.Outbounds, item)
 		}
+	}
+	for _, raw := range merged.Route.Rules[:e.listLen(len(merged.Route.Rules))] {
+		if e.rulesLeft == 0 {
+			e.truncated = true
+			break
+		}
+		rule, err := e.rule(ctx, raw, 0)
+		if err != nil {
+			return nil, false, err
+		}
+		appendSingboxItem(&e, &result.Route.Rules, rule)
+	}
+	if merged.Route.Final != nil {
+		result.Route.Final = e.text(*merged.Route.Final)
+	}
+	for _, item := range merged.Route.RuleSet[:e.listLen(len(merged.Route.RuleSet))] {
+		item.Tag, item.Type = e.text(item.Tag), e.text(item.Type)
+		appendSingboxItem(&e, &result.Route.RuleSet, item)
 	}
 	return result, e.truncated, ctx.Err()
 }

@@ -66,6 +66,7 @@ type Agent struct {
 }
 
 type State struct {
+	RootInventoryRequest   protocol.RootInventoryRequest      `json:"-"`
 	PublicEgress           EgressState                        `json:"public_egress"`
 	AgentID                string                             `json:"agent_id"`
 	Name                   string                             `json:"name"`
@@ -1462,7 +1463,8 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	if err := saveQualityCapabilityTx(ctx, tx, r); err != nil {
 		return State{}, false, "", err
 	}
-	if err := saveRootInventoriesTx(ctx, tx, r, received); err != nil {
+	state.RootInventoryRequest, err = saveRootInventoriesTx(ctx, tx, r, received)
+	if err != nil {
 		return State{}, false, "", err
 	}
 	if err := accountPlanTrafficTx(ctx, tx, previous, state, exists, state.ContinuityPartial, received); err != nil {

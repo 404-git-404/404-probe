@@ -11,24 +11,18 @@ import (
 
 const securityBaselineFreshness = 15 * time.Minute
 
-type securityChange struct {
-	Kind   string `json:"kind"`
-	Change string `json:"change"`
-	Item   any    `json:"item"`
-}
-
 type securityBaselineView struct {
-	Status         string           `json:"status"`
-	Reason         string           `json:"reason,omitempty"`
-	BaselineAt     *int64           `json:"baseline_at"`
-	SnapshotAt     *int64           `json:"snapshot_at"`
-	SnapshotDigest string           `json:"snapshot_digest"`
-	ChangeCount    int              `json:"change_count"`
-	Changes        []securityChange `json:"changes"`
+	Status         string                   `json:"status"`
+	Reason         string                   `json:"reason,omitempty"`
+	BaselineAt     *int64                   `json:"baseline_at"`
+	SnapshotAt     *int64                   `json:"snapshot_at"`
+	SnapshotDigest string                   `json:"snapshot_digest"`
+	ChangeCount    int                      `json:"change_count"`
+	Changes        []storage.SecurityChange `json:"changes"`
 }
 
-func summarizeSecurityBaseline(b storage.SecurityBaseline, now time.Time, full bool) securityBaselineView {
-	out := securityBaselineView{Status: b.Status, Reason: b.Reason, SnapshotDigest: b.SnapshotDigest, Changes: []securityChange{}}
+func summarizeSecurityBaseline(b storage.SecurityBaselineSummary, now time.Time) securityBaselineView {
+	out := securityBaselineView{Status: b.Status, Reason: b.Reason, SnapshotDigest: b.SnapshotDigest, Changes: []storage.SecurityChange{}}
 	if b.BaselineAt != 0 {
 		out.BaselineAt = &b.BaselineAt
 	}
@@ -39,69 +33,16 @@ func summarizeSecurityBaseline(b storage.SecurityBaseline, now time.Time, full b
 	case out.Status == "":
 		out.Status, out.Reason = protocol.InventoryUnavailable, "not_collected"
 	case out.Status == protocol.InventoryUnavailable || out.Status == "pending":
-	case b.Baseline == nil || b.Current == nil:
-		out.Status = "pending"
 	default:
-		out.Changes = securityChanges(b.Baseline, b.Current)
-		out.ChangeCount = len(out.Changes)
-		if now.Sub(time.UnixMilli(b.SnapshotAt)) > securityBaselineFreshness {
-			out.Status = "stale"
-		} else if out.ChangeCount > 0 {
-			out.Status = "changed"
+		if b.Changes != nil {
+			out.Changes = b.Changes
 		}
-	}
-	if !full && len(out.Changes) > 20 {
-		out.Changes = out.Changes[:20]
+		out.ChangeCount = b.ChangeCount
+		if now.Sub(time.UnixMilli(b.SnapshotReceivedAt)) > securityBaselineFreshness {
+			out.Status = "stale"
+		}
 	}
 	return out
-}
-
-func securityChanges(baseline, current *protocol.SecuritySnapshot) []securityChange {
-	changes := []securityChange{}
-	sshIdentity := func(item protocol.SecuritySSHKey) [2]string { return [2]string{item.User, item.Fingerprint} }
-	type portKey struct {
-		Protocol string
-		Port     uint16
-	}
-	portIdentity := func(item protocol.SecurityPort) portKey { return portKey{item.Protocol, item.Port} }
-	appendSecurityChanges(&changes, "ssh_key", baseline.SSHKeys, current.SSHKeys, sshIdentity, true, nil)
-	appendSecurityChanges(&changes, "port", baseline.Ports, current.Ports, portIdentity, false, nil)
-	appendSecurityChanges(&changes, "uid0", baseline.UID0, current.UID0, func(item string) string { return item }, false, nil)
-	appendSecurityChanges(&changes, "sudo_member", baseline.SudoMembers, current.SudoMembers,
-		func(item protocol.SecuritySudoMember) protocol.SecuritySudoMember { return item }, false, nil)
-	appendSecurityChanges(&changes, "sudoers_file", baseline.SudoersFiles, current.SudoersFiles,
-		func(item protocol.SecuritySudoersFile) string { return item.Path }, true,
-		func(a, b protocol.SecuritySudoersFile) bool { return a.SHA256 != b.SHA256 })
-	return changes
-}
-
-func appendSecurityChanges[T any, K comparable](changes *[]securityChange, kind string, baseline, current []T,
-	identity func(T) K, reportRemoved bool, modified func(T, T) bool) {
-	before := make(map[K]T, len(baseline))
-	for _, item := range baseline {
-		before[identity(item)] = item
-	}
-	after := make(map[K]bool, len(current))
-	for _, item := range current {
-		key := identity(item)
-		old, exists := before[key]
-		if !after[key] {
-			if !exists {
-				*changes = append(*changes, securityChange{kind, "added", item})
-			} else if modified != nil && modified(old, item) {
-				*changes = append(*changes, securityChange{kind, "modified", item})
-			}
-		}
-		after[key] = true
-	}
-	if reportRemoved {
-		for _, item := range baseline {
-			if key := identity(item); !after[key] {
-				*changes = append(*changes, securityChange{kind, "removed", item})
-				after[key] = true
-			}
-		}
-	}
 }
 
 func rootInventoryAgentID(w http.ResponseWriter, r *http.Request, route string) (string, bool) {
@@ -123,11 +64,15 @@ func (a *App) handleSecurityBaseline(w http.ResponseWriter, r *http.Request) {
 		a.rootInventoryHTTPError(w, id, err)
 		return
 	}
+	view := summarizeSecurityBaseline(b.SecurityBaselineSummary, a.now())
+	if view.ChangeCount > 0 && b.Baseline != nil && b.Current != nil {
+		view.Changes = storage.SecurityChanges(b.Baseline, b.Current)
+	}
 	writeJSON(w, 200, struct {
 		securityBaselineView
 		Baseline *protocol.SecuritySnapshot `json:"baseline"`
 		Current  *protocol.SecuritySnapshot `json:"current"`
-	}{summarizeSecurityBaseline(b, a.now(), true), b.Baseline, b.Current})
+	}{view, b.Baseline, b.Current})
 }
 
 func (a *App) handleSecurityBaselineAcknowledgement(w http.ResponseWriter, r *http.Request) {

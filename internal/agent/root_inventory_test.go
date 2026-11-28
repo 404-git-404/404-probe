@@ -33,6 +33,14 @@ func TestRootInventoryResend(t *testing.T) {
 	s.accepted(prepare(now.Add(time.Minute), true, false), now.Add(time.Minute))
 	prepare(now.Add(30*time.Minute), false, true)
 	prepare(now.Add(31*time.Minute), true, true)
+	if !s.requestDocuments(&protocol.RootInventoryRequest{SingboxStructure: true}) {
+		t.Fatal("request did not schedule the next report")
+	}
+	s.accepted(prepare(now.Add(2*time.Minute), false, true), now.Add(2*time.Minute))
+	if !s.requestDocuments(&protocol.RootInventoryRequest{SecurityBaseline: true}) {
+		t.Fatal("request did not schedule the next report")
+	}
+	prepare(now.Add(3*time.Minute), true, false)
 	unsupported := checks
 	inventoryReports{}.prepare(&unsupported, now)
 	if unsupported.SecurityBaseline != nil || unsupported.SingboxStructure != nil || checks.SecurityBaseline.Snapshot == nil {

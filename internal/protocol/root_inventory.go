@@ -23,6 +23,11 @@ type SecurityBaselineReport struct {
 	Snapshot    *SecuritySnapshot `json:"snapshot,omitempty"`
 }
 
+type RootInventoryRequest struct {
+	SecurityBaseline bool `json:"security_baseline,omitempty"`
+	SingboxStructure bool `json:"singbox_structure,omitempty"`
+}
+
 type SecuritySnapshot struct {
 	SSHKeys      []SecuritySSHKey      `json:"ssh_keys"`
 	Ports        []SecurityPort        `json:"ports"`

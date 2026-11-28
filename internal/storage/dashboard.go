@@ -11,7 +11,7 @@ import (
 type DashboardRecord struct {
 	AgentControls
 	SystemCheckIgnores             SystemCheckIgnores
-	SecurityBaseline               SecurityBaseline
+	SecurityBaseline               SecurityBaselineSummary
 	StartupDiskFailure             bool
 	NetworkSlots                   [3]DashboardNetworkSlot
 	Snapshot                       AgentSnapshot

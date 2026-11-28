@@ -23,6 +23,19 @@ type inventoryReports struct {
 	structure inventorySent
 }
 
+func (s *inventoryReports) requestDocuments(request *protocol.RootInventoryRequest) bool {
+	if request == nil || !s.supported {
+		return false
+	}
+	if request.SecurityBaseline {
+		s.baseline = inventorySent{}
+	}
+	if request.SingboxStructure {
+		s.structure = inventorySent{}
+	}
+	return request.SecurityBaseline || request.SingboxStructure
+}
+
 func (s inventoryReports) prepare(checks *protocol.SystemChecks, now time.Time) {
 	if !s.supported {
 		checks.SecurityBaseline, checks.SingboxStructure = nil, nil

@@ -635,6 +635,9 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.lastSystemSample = systemSample
 		r.inventoryReports.accepted(measurement.SystemChecks, time.Now())
 	}
+	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) {
+		r.lastSystemSample = nil // Resend even if the collector's next sample is not ready yet.
+	}
 	r.managementAPISupported.Store(response.Capabilities.ManagementReport)
 	if !r.platformUnsupported() && response.Capabilities.AgentUpgrade {
 		r.upgradeAPISupported.Store(true)
@@ -743,12 +746,13 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (protocol.Rep
 		return protocol.ReportResponse{}, fmt.Errorf("server returned %s: %s", resp.Status, strings.TrimSpace(string(limited)))
 	}
 	var wire struct {
-		SystemCheckSettings *protocol.SystemCheckSettings `json:"system_check_settings"`
-		SystemServerTime    int64                         `json:"system_server_time"`
-		Accepted            *bool                         `json:"accepted"`
-		Reason              string                        `json:"reason"`
-		Capabilities        protocol.ReportCapabilities   `json:"capabilities"`
-		NetworkQuality      json.RawMessage               `json:"network_quality"`
+		RootInventoryRequest *protocol.RootInventoryRequest `json:"root_inventory_request"`
+		SystemCheckSettings  *protocol.SystemCheckSettings  `json:"system_check_settings"`
+		SystemServerTime     int64                          `json:"system_server_time"`
+		Accepted             *bool                          `json:"accepted"`
+		Reason               string                         `json:"reason"`
+		Capabilities         protocol.ReportCapabilities    `json:"capabilities"`
+		NetworkQuality       json.RawMessage                `json:"network_quality"`
 	}
 	if err := json.Unmarshal(limited, &wire); err != nil {
 		return protocol.ReportResponse{}, fmt.Errorf("decode server response: %w", err)
@@ -756,7 +760,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (protocol.Rep
 	if wire.Accepted == nil {
 		return protocol.ReportResponse{}, errors.New("decode server response: accepted field is required")
 	}
-	response := protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities}
+	response := protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {
 		response.SystemCheckSettings = wire.SystemCheckSettings
 		if wire.SystemServerTime > 0 && roundTrip < 5*time.Second {

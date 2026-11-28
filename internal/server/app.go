@@ -345,6 +345,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response := protocol.ReportResponse{Accepted: accepted, Reason: reason, Capabilities: protocol.ReportCapabilities{AgentVersionReport: true, LinuxMetricsReport: true, CountryCodeReport: true, AgentUpgrade: true, InteractiveControl: true, GoogleStatus: true, GoogleStatusChinaSignal: true, PublicEgressJob: true, PublicEgressSites: true, Security: true, ManagementReport: true, NetworkCountersReport: true, HostHealthReport: true}}
+	if request := state.RootInventoryRequest; accepted && (request.SecurityBaseline || request.SingboxStructure) {
+		response.RootInventoryRequest = &request
+	}
 	// Agents of v1.0.3 run their own public IP monitor whenever this capability is true, whatever the
 	// Server does with the data. It is only advertised while detection is switched on for this Agent, so
 	// an Agent that never opted in makes no third-party request; v1.0.4 Agents ignore it (they use jobs).
@@ -657,11 +660,11 @@ func (a *App) publishReportedState(state storage.State, owner trafficOwner, rece
 			}
 		}
 		if newSystemChecks {
-			baseline, err := a.store.SecurityBaseline(ctx, state.AgentID)
+			baseline, err := a.store.SecurityBaselineSummary(ctx, state.AgentID)
 			if err != nil {
 				a.logger.Warn("read security baseline for agent event", "agent_id", state.AgentID, "error", err)
 			} else {
-				view := summarizeSecurityBaseline(baseline, time.UnixMilli(state.LastSeen), false)
+				view := summarizeSecurityBaseline(baseline, time.UnixMilli(state.LastSeen))
 				event.SecurityBaseline = &view
 			}
 		}

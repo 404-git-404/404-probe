@@ -17,7 +17,10 @@ func migrateRootInventories50Tx(ctx context.Context, tx *sql.Tx) error {
 			baseline_at INTEGER NOT NULL DEFAULT 0,
 			snapshot_json TEXT,
 			snapshot_digest TEXT NOT NULL DEFAULT '',
-			snapshot_at INTEGER NOT NULL DEFAULT 0
+			snapshot_at INTEGER NOT NULL DEFAULT 0,
+			snapshot_received_at INTEGER NOT NULL DEFAULT 0,
+			change_count INTEGER NOT NULL DEFAULT 0,
+			changes_json TEXT NOT NULL DEFAULT '[]'
 		);
 		CREATE TABLE agent_singbox_structures (
 			agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,

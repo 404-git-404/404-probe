@@ -250,7 +250,7 @@ func (a *App) handleGetWebAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, item := range items {
 		items[i].SystemAttention = checkAttention(checks[item.AgentID], now, ignores[item.AgentID])
-		items[i].SecurityBaseline = summarizeSecurityBaseline(baselines[item.AgentID], now, false)
+		items[i].SecurityBaseline = summarizeSecurityBaseline(baselines[item.AgentID], now)
 	}
 	nextCursor, err := encodeControlCursor(webAgentCursorResource, filters, next)
 	if err != nil {
@@ -302,11 +302,11 @@ func (a *App) webAgentDetail(ctx context.Context, agentID string) (webAgentDetai
 		return webAgentDetailView{}, err
 	}
 	view.SystemChecks = a.currentSystemChecks(record, now)
-	baseline, err := a.store.SecurityBaseline(ctx, agentID)
+	baseline, err := a.store.SecurityBaselineSummary(ctx, agentID)
 	if err != nil {
 		return webAgentDetailView{}, err
 	}
-	view.SecurityBaseline = summarizeSecurityBaseline(baseline, now, false)
+	view.SecurityBaseline = summarizeSecurityBaseline(baseline, now)
 	if view.SystemChecks != nil {
 		ignores, err := a.store.SystemCheckIgnores(ctx, agentID)
 		if err != nil {

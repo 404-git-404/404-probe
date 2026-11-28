@@ -3,10 +3,10 @@ package server
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,7 +39,7 @@ func TestSecurityBaselineChangeRules(t *testing.T) {
 		SudoMembers:  []protocol.SecuritySudoMember{member("sudo", "keep"), member("wheel", "add")},
 		SudoersFiles: []protocol.SecuritySudoersFile{file("/a", "new"), file("/c", "add"), file("/d", "keep")},
 	}
-	changes := securityChanges(base, current)
+	changes := storage.SecurityChanges(base, current)
 	var got []string
 	for _, ch := range changes {
 		got = append(got, ch.Kind+" "+ch.Change)
@@ -48,27 +48,19 @@ func TestSecurityBaselineChangeRules(t *testing.T) {
 	if strings.Join(got, ",") != want || changes[5].Item != current.SudoersFiles[0] {
 		t.Fatalf("changes = %#v", changes)
 	}
-	now := time.Now()
-	for i := range 30 {
-		current.UID0 = append(current.UID0, fmt.Sprintf("extra-%02d", i))
-	}
-	b := storage.SecurityBaseline{Status: "ok", Current: current, Baseline: base, SnapshotAt: now.UnixMilli()}
-	if summary := summarizeSecurityBaseline(b, now, false); summary.Status != "changed" || len(summary.Changes) != 20 || summary.ChangeCount != 38 {
-		t.Fatal(summary)
-	}
-	if detail := summarizeSecurityBaseline(b, now.Add(15*time.Minute+time.Second), true); detail.Status != "stale" || len(detail.Changes) != 38 {
-		t.Fatal(detail)
-	}
 }
 
 func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 	a, store, id, token := testApp(t)
 	t.Cleanup(func() { a.Shutdown(); store.Close() })
 	now := a.now()
+	var serverClock atomic.Int64
+	serverClock.Store(now.UnixMilli())
+	a.now = func() time.Time { return time.UnixMilli(serverClock.Load()) }
 	a.debianStable.next = now.Add(24 * time.Hour)
 	basePath := "/api/v1/web/agents/" + id
 	seq := uint64(0)
-	send := func(checks *protocol.SystemChecks) {
+	send := func(checks *protocol.SystemChecks) *protocol.RootInventoryRequest {
 		t.Helper()
 		seq++
 		report := reportFor(id, seq)
@@ -81,9 +73,11 @@ func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 		req.Header.Set(protocol.RootInventoryHeader, "1")
 		w := httptest.NewRecorder()
 		a.Handler().ServeHTTP(w, req)
-		if response := decodeReportResponse(t, w); w.Code != 200 || !response.Accepted || !response.Capabilities.RootInventory {
+		response := decodeReportResponse(t, w)
+		if w.Code != 200 || !response.Accepted || !response.Capabilities.RootInventory {
 			t.Fatalf("report status=%d body=%s", w.Code, w.Body.String())
 		}
+		return response.RootInventoryRequest
 	}
 	get := func(path string) securityBaselineView {
 		t.Helper()
@@ -115,14 +109,30 @@ func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 		}
 		return protocol.SecurityBaselineReport{Status: "ok", CollectedAt: at.UnixMilli(), Digest: digest, Snapshot: doc}
 	}
-	first := report(&snapshot, now)
-	checks.SecurityBaseline = &first
+	first := report(&snapshot, now.Add(-24*time.Hour))
 	structure := &protocol.SingboxStructure{Outbounds: []protocol.SingboxOutbound{{Tag: "main", Type: "selector"}}}
 	digest, _, _ := protocol.InventoryDigest(structure)
-	checks.SingboxStructure = &protocol.SingboxStructureReport{Status: "ok", CollectedAt: now.UnixMilli(), Digest: digest, Structure: structure}
-	send(checks)
-	if got := status("ok", 0); got.BaselineAt == nil || got.SnapshotDigest != first.Digest {
+	firstBeat := first
+	firstBeat.Snapshot = nil
+	singboxBeat := protocol.SingboxStructureReport{Status: "ok", CollectedAt: now.UnixMilli(), Digest: digest}
+	checks.SecurityBaseline, checks.SingboxStructure = &firstBeat, &singboxBeat
+	if hint := send(checks); hint == nil || !hint.SecurityBaseline || !hint.SingboxStructure {
+		t.Fatal(hint)
+	}
+	status("pending", 0)
+	checks.SecurityBaseline = &first
+	singbox := singboxBeat
+	singbox.Structure = structure
+	checks.SingboxStructure = &singbox
+	if hint := send(checks); hint != nil {
+		t.Fatal(hint)
+	}
+	if got := status("ok", 0); got.BaselineAt == nil || got.SnapshotDigest != first.Digest || *got.SnapshotAt != first.CollectedAt {
 		t.Fatal(got)
+	}
+	checks.SecurityBaseline, checks.SingboxStructure = &firstBeat, &singboxBeat
+	if hint := send(checks); hint != nil {
+		t.Fatal("already known fingerprints requested again", hint)
 	}
 	w := organizationHTTP(t, a, "GET", basePath+"/singbox-structure", "", true, false)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"tag":"main"`) {
@@ -130,12 +140,14 @@ func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 	}
 	changed := snapshot
 	changed.SSHKeys = []protocol.SecuritySSHKey{{User: "fixture", Type: "ssh-ed25519", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}}
-	second := report(&changed, now)
+	second := report(&changed, now.Add(24*time.Hour))
 	beat := second
 	beat.Snapshot = nil
 	checks.SecurityBaseline = &beat
 	checks.SingboxStructure = nil
-	send(checks)
+	if hint := send(checks); hint == nil || !hint.SecurityBaseline || hint.SingboxStructure {
+		t.Fatal(hint)
+	}
 	if status("ok", 0).SnapshotDigest != first.Digest {
 		t.Fatal("different heartbeat digest replaced latest document")
 	}
@@ -162,10 +174,15 @@ func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 	checks.SecurityBaseline = &first // Deleting the key warns again.
 	send(checks)
 	status("changed", 1)
-	first.CollectedAt = now.Add(-16 * time.Minute).UnixMilli()
+	serverClock.Store(now.Add(16 * time.Minute).UnixMilli())
 	first.Snapshot = nil
 	send(checks)
 	status("stale", 1)
+	first.CollectedAt += time.Minute.Milliseconds()
+	send(checks)
+	if fresh := status("changed", 1); *fresh.SnapshotAt != first.CollectedAt {
+		t.Fatal(fresh)
+	}
 	checks.SecurityBaseline = &protocol.SecurityBaselineReport{Status: "error", Reason: "passwd:read_failed"}
 	send(checks)
 	if status("unavailable", 0).Reason != "passwd:read_failed" {

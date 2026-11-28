@@ -205,12 +205,13 @@ func validID(s string, max int) bool {
 func validText(s string, max int) bool { return validID(s, max) }
 
 type ReportResponse struct {
-	SystemServerTime    int64                `json:"system_server_time,omitempty"`
-	SystemCheckSettings *SystemCheckSettings `json:"system_check_settings,omitempty"`
-	NetworkQuality      *QualityConfig       `json:"network_quality,omitempty"`
-	Accepted            bool                 `json:"accepted"`
-	Reason              string               `json:"reason,omitempty"`
-	Capabilities        ReportCapabilities   `json:"capabilities,omitempty"`
+	RootInventoryRequest *RootInventoryRequest `json:"root_inventory_request,omitempty"`
+	SystemServerTime     int64                 `json:"system_server_time,omitempty"`
+	SystemCheckSettings  *SystemCheckSettings  `json:"system_check_settings,omitempty"`
+	NetworkQuality       *QualityConfig        `json:"network_quality,omitempty"`
+	Accepted             bool                  `json:"accepted"`
+	Reason               string                `json:"reason,omitempty"`
+	Capabilities         ReportCapabilities    `json:"capabilities,omitempty"`
 }
 
 type ReportCapabilities struct {
