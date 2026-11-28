@@ -1021,10 +1021,14 @@
       await loadTargets();
       window.dispatchEvent(new CustomEvent('404-probe:network-targets-changed'));
       const removedFrom = Number(result?.removed_from || 0);
-      setNtStatus(
-        removedFrom > 0 ? `已删除目标「${label}」（已从 ${removedFrom} 台设备移除）` : `已删除目标「${label}」`,
-        true
-      );
+      const deletedText = removedFrom > 0 ? `已删除目标「${label}」（已从 ${removedFrom} 台设备移除）` : `已删除目标「${label}」`;
+      const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+      if (skipped.length) {
+        const skippedNames = skipped.map(item => ntAgentName(item?.agent_id, item?.name)).join('、');
+        setNtNotice([deletedText, `以下设备未修改（已撤销 / 正在删除 / 不支持）：${skippedNames}`], [], 'warn');
+      } else {
+        setNtStatus(deletedText, true);
+      }
     } catch (error) {
       const details = error.details || {};
       if (error.status === 409 && details.code === 'revision_conflict') {
