@@ -71,9 +71,12 @@ const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinato
   overview: agent => detailsFor(agent.agent_id)?.overview,
   upgradeTargets: id => loadDetailUpgradeTargets(id),
   // Revealed IP addresses never outlive the dialog or a switch to another Agent.
-  conceal: () => { resetDetailPoll(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
+  conceal: () => { resetDetailPoll(); securityBaselineFeedbackMap.clear(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
   resourceFacts: agent => resourceFactsFor(agent).filter(row=>row[0]==='DISK'),
-  hydrate: id => hydrateActiveDetail(id), serverNow: () => dashboardData.serverNow()});
+  hydrate: id => hydrateActiveDetail(id), serverNow: () => dashboardData.serverNow(),
+  acknowledgeSecurityBaseline: (id, digest) => acknowledgeSecurityBaseline(id, digest),
+  securityBaselineFeedback: id => securityBaselineFeedback(id),
+  readSecurityBaseline: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/security-baseline`)});
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({
   state: agentState, fetcher: (...args) => fetch(...args), csrf: () => mutationCSRFToken,
@@ -1154,7 +1157,75 @@ function setCardText(node, value) {
 const renderedCardKeys=new Map();
 const dormantCards=new Map();
 let youtubeRegionKey='',youtubeRegionGeneration=0;
-function cardRenderKey(a){return JSON.stringify([globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.server_local,a.system_attention,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
+function cardRenderKey(a){return JSON.stringify([globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.server_local,a.system_attention,a.security_baseline,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
+const securityBaselineFeedbackMap = new Map();
+function securityBaselineFeedback(agentId) {
+  const entry = securityBaselineFeedbackMap.get(agentId);
+  if (!entry) return '';
+  const currentDigest = agents.get(agentId)?.security_baseline?.snapshot_digest || '';
+  return entry.digest === currentDigest ? entry.message : '';
+}
+function openSecurityBaselineDetail(agentId, trigger = null) {
+  planRenewal.close();
+  deviceDetails.open(agentId, 'system', trigger, {scrollTo: '#system-security-baseline'});
+}
+async function acknowledgeSecurityBaseline(agentId, digest) {
+  let csrf = mutationCSRFToken;
+  if (!csrf) {
+    try {
+      const session = await readJSON('/api/v1/web/session');
+      csrf = session.csrf_token || '';
+      mutationCSRFToken = csrf;
+    } catch { /* fall through */ }
+  }
+  if (!csrf) return {ok: false, conflict: false, message: '操作失败，请稍后重试'};
+  const token = agentState.beginMutation(agentId, ['security_baseline']);
+  if (!token) return {ok: false, conflict: false, message: '操作失败，请稍后重试'};
+  securityBaselineFeedbackMap.delete(agentId);
+  try {
+    await Management.write(`/api/v1/web/agents/${encodeURIComponent(agentId)}/security-baseline-acknowledgement`, {
+      method: 'PUT', csrf, payload: {snapshot_digest: digest}, unauthorized: () => location.assign('/login'),
+    });
+    const prev = agents.get(agentId)?.security_baseline || {};
+    const now = dashboardData.serverNow() ?? Date.now();
+    finishResource(token, {
+      security_baseline: {
+        ...prev,
+        status: 'ok',
+        baseline_at: now,
+        change_count: 0,
+        changes: [],
+      },
+    });
+    return {ok: true, conflict: false, message: ''};
+  } catch (error) {
+    agentState.finishMutation(token);
+    if (error?.status === 409 && (!error.code || error.code === 'snapshot_changed')) {
+      try {
+        const [dashRes] = await Promise.allSettled([
+          readJSON('/api/v1/web/dashboard?ids=' + encodeURIComponent(agentId)),
+          readAgentDetail(agentId),
+        ]);
+        if (dashRes.status === 'fulfilled') {
+          const row = dashRes.value?.items?.find(item => item.agent_id === agentId);
+          if (row && row.security_baseline) {
+            const ticket = agentState.read(agentId, null, ['security_baseline', 'summary']);
+            agentState.commitRead(ticket, DashboardData.normalize(row));
+          }
+        }
+      } catch { /* best effort refresh */ }
+      const refreshedDigest = agents.get(agentId)?.security_baseline?.snapshot_digest || '';
+      const message = '状态刚有变化，已刷新，请再确认一次';
+      securityBaselineFeedbackMap.set(agentId, {digest: refreshedDigest, message});
+      if (!suspended) renderDashboard(new Set([agentId]));
+      return {ok: false, conflict: true, message};
+    }
+    const message = '操作失败，请稍后重试';
+    securityBaselineFeedbackMap.set(agentId, {digest: agents.get(agentId)?.security_baseline?.snapshot_digest || '', message});
+    if (!suspended) renderDashboard(new Set([agentId]));
+    return {ok: false, conflict: false, message};
+  }
+}
 async function ignoreSystemCheck(agentId, kind, item) {
   let csrf = mutationCSRFToken;
   if (!csrf) {
@@ -1174,7 +1245,7 @@ let renderAll=false;
 const renderDirty=new Set();
 const groupViews=new Map();
 let bannerHost=null,bannerView=null;
-function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id)});}
+function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail});}
 function render(ids){if(!ids)renderAll=true;else for(const id of ids)renderDirty.add(id);if(renderFrame)return;renderFrame=requestAnimationFrame(()=>{renderFrame=0;const dirty=renderAll?null:new Set(renderDirty);renderAll=false;renderDirty.clear();renderDashboard(dirty);});}
 function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
@@ -1462,7 +1533,7 @@ function createAgentCard(initialAgent) {
     head.append(mark, identity);
     card.classList.add(`state-${stateName}`);
     card.append(head);
-    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id)});
+    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail});
     const tags=statusRow.node;
     const diskBadge=document.createElement('span');diskBadge.className='dashboard-warning dashboard-disk-warning';
     const diskLabel=document.createElement('span'),diskAck=document.createElement('button');
