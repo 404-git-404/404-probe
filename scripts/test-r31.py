@@ -427,6 +427,12 @@ class RegisteredReleaseTests(unittest.TestCase):
         self.assertEqual(len(v140['added_tables']), 13)
         self.assertEqual(v140['removed_tables'], [])
         self.assertEqual(v140['generation_chain'], ['v1.2.1', 'v1.3.0', 'v1.3.1', 'v1.4.0'])
+        v141 = releases.registered('v1.4.1')
+        self.assertEqual((v141['commit'], v141['schema'], v141['previous_version']),
+                         ('fc2ced6f2e1b7e6220467a1f0b6b27ea52a97c17', 48, 'v1.4.0'))
+        self.assertEqual(v141['added_tables'], ['agent_system_check_ignores', 'deleted_agent_credentials'])
+        self.assertEqual(v141['removed_tables'], [])
+        self.assertEqual(v141['generation_chain'], ['v1.2.1', 'v1.3.0', 'v1.3.1', 'v1.4.0', 'v1.4.1'])
         base = releases.registered('v1.2.0')
         self.assertEqual(base, dict(commit='36aa47afdc0c27c81632ab9b7fff4124d62e2cf3',
             schema=37, previous_version=None, added_tables=[], removed_tables=[], generation_chain=[]))
