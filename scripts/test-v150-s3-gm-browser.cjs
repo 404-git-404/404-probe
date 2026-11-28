@@ -151,6 +151,17 @@ test('unit: change formatting, truncation, hover lines, disabled reasons, and Da
     assert.equal(SC.isDisabledBaselineReason(r), false, `expected error reason: ${r}`);
   }
 
+  assert.equal(SC.describeBaselineError('ssh_keys:read_failed,ports:timeout'), '采集出错：SSH 密钥读取失败、监听端口超时');
+  assert.equal(SC.describeBaselineError('passwd:not_found'), '采集出错：用户列表找不到');
+  assert.equal(SC.describeBaselineError('sudo_members:too_large,sudoers_files:read_failed'), '采集出错：sudo 成员超出上限、sudoers 文件读取失败');
+  assert.equal(SC.describeBaselineError('too_large'), '采集出错：快照超出上限');
+  assert.equal(SC.describeBaselineError('invalid_export'), '采集出错：导出文件损坏');
+  assert.equal(SC.describeBaselineError('permission_denied'), '采集出错（原因代码：permission_denied）');
+  assert.equal(SC.describeBaselineError('ssh_keys:read_failed,foo:timeout'), '采集出错（原因代码：ssh_keys:read_failed,foo:timeout）');
+  assert.equal(SC.describeBaselineError('ports:weird'), '采集出错（原因代码：ports:weird）');
+  assert.equal(SC.describeBaselineError('__proto__:timeout'), '采集出错（原因代码：__proto__:timeout）');
+  assert.equal(SC.describeBaselineError(''), '采集出错');
+
   const baseAgent = status => ({
     agent_id: 'a'.repeat(32),
     name: 'Node',
@@ -674,7 +685,7 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
     };
     await page.evaluate(() => dashboardData.reload());
     await settle(page);
-    await page.waitForFunction(() => document.querySelector('#system-security-baseline .sb-status-error')?.textContent === '采集出错：invalid_export');
+    await page.waitForFunction(() => document.querySelector('#system-security-baseline .sb-status-error')?.textContent === '采集出错：导出文件损坏');
     assert.equal(await sbSection.locator('.sb-setup-row').count(), 0);
     await capture(page, 'light-detail-unavailable-error', dialog);
     await page.evaluate(() => window.ProbeTheme.set('dark'));
@@ -880,7 +891,7 @@ test('browser: XSS payloads in username, comment, process name, path, and error 
     await dialog.waitFor({state: 'visible'});
     await sbSection.waitFor({state: 'visible'});
     assert.equal(await sbSection.locator('img').count(), 0);
-    assert.equal(await sbSection.locator('.sb-status-error').textContent(), '采集出错：' + payload);
+    assert.equal(await sbSection.locator('.sb-status-error').textContent(), '采集出错（原因代码：' + payload + '）');
 
     assert.equal(await page.evaluate(() => window.__sbXss), undefined, 'XSS payload must never execute');
     assert.deepEqual(session.errors, [], `unexpected page errors: ${session.errors.join('; ')}`);

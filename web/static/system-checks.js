@@ -9,6 +9,13 @@
     '', 'disabled', 'not_enabled', 'not_collected',
     'root_collection_disabled', 'root_disabled', 'unsupported',
   ]);
+  const BASELINE_ERROR_CATEGORIES = {
+    passwd: '用户列表', ssh_keys: 'SSH 密钥', ports: '监听端口',
+    sudo_members: 'sudo 成员', sudoers_files: 'sudoers 文件',
+  };
+  const BASELINE_ERROR_REASONS = {
+    timeout: '超时', too_large: '超出上限', not_found: '找不到', read_failed: '读取失败',
+  };
   const BASELINE_VERBS = {added: '新增', removed: '删除', modified: '修改'};
   const BASELINE_GROUP_ORDER = ['sudo', 'wheel', 'admin'];
   const statusText = {
@@ -38,6 +45,26 @@
 
   function isDisabledBaselineReason(reason) {
     return BASELINE_DISABLED_REASONS.has(String(reason ?? '').trim());
+  }
+
+  // Reason codes come from the Agent as "category:reason" pairs joined by commas,
+  // or as a whole-snapshot code. Always returns plain text; callers must not use innerHTML.
+  function describeBaselineError(reason) {
+    const raw = String(reason ?? '').trim();
+    if (!raw) return '采集出错';
+    if (raw === 'too_large') return '采集出错：快照超出上限';
+    if (raw === 'invalid_export') return '采集出错：导出文件损坏';
+    const parts = raw.split(',').map(part => part.trim());
+    const items = [];
+    for (const part of parts) {
+      const [category, why, ...extra] = part.split(':');
+      if (extra.length || !Object.hasOwn(BASELINE_ERROR_CATEGORIES, category)
+        || !Object.hasOwn(BASELINE_ERROR_REASONS, why)) {
+        return `采集出错（原因代码：${raw}）`;
+      }
+      items.push(BASELINE_ERROR_CATEGORIES[category] + BASELINE_ERROR_REASONS[why]);
+    }
+    return `采集出错：${items.join('、')}`;
   }
 
   function formatBaselineTime(value) {
@@ -397,7 +424,7 @@
     } else {
       const reason = String(sb.reason ?? '').trim();
       if (status === 'error' || (reason && !isDisabledBaselineReason(reason))) {
-        statusRow.append(element(doc, 'span', 'sb-status-error', `采集出错：${reason || '未知错误'}`));
+        statusRow.append(element(doc, 'span', 'sb-status-error', describeBaselineError(reason)));
         box.append(statusRow);
       } else {
         statusRow.append(element(doc, 'span', 'details-note sb-status-text', '未开启（需要 root 采集）'));
@@ -792,7 +819,7 @@
 
   const api = {
     badges, systemPane, fail2banPane, settingsEditor, virtualization,
-    shortFingerprint, shortSHA256, isDisabledBaselineReason, formatBaselineTime,
+    shortFingerprint, shortSHA256, isDisabledBaselineReason, describeBaselineError, formatBaselineTime,
     baselineChangeTone, formatBaselineChange, renderBaselineChange, baselineHoverLines,
     renderBaselineInventory, renderSecurityBaselineSection,
   };
