@@ -2,10 +2,12 @@
 (function(root) {
   'use strict';
   const M = root.DashboardModel || (typeof require === 'function' ? require('./dashboard-model.js') : null);
+  const SC = root.SystemChecks || (typeof require === 'function' ? require('./system-checks.js') : null);
   const VALID_TAG_COLORS = new Set(['blue', 'sky', 'cyan', 'teal', 'indigo', 'purple', 'pink', 'gray']);
   const KNOWN_KINDS = new Set(['certificate', 'service', 'service_restart', 'time', 'dns']);
   const NETWORK_DESC = '这台机器有线路在持续丢包或延迟超过门槛';
   const IGNORE_FOOTER_NOTE = '忽略后这一项不再提醒，可在 详情 → 系统 里取消。';
+  const SECURITY_BASELINE_NOTE = '确认是你自己做的修改后点“知道了”；如果不是你做的，请立即检查这台机器。';
   const observers = new WeakMap();
   const callbacks = new WeakMap();
   const copyTimers = new WeakMap();
@@ -96,7 +98,20 @@
     }
   }
 
-  function items(agent, {catalog, server, warnings, now} = {}) {
+  function items(agent, {catalog, server, warnings, now, score} = {}) {
+    const scoreModel = score !== undefined ? score : root.DeviceScores?.forAgent?.(agent);
+    const highValue = root.DeviceScores?.isHighValue
+      ? root.DeviceScores.isHighValue(scoreModel)
+      : Boolean(scoreModel?.high_value === true && typeof scoreModel?.overall?.score === 'number');
+    let medal = null;
+    if (highValue) {
+      const tip = root.DeviceScores?.valueMedalTip
+        ? root.DeviceScores.valueMedalTip(scoreModel)
+        : (scoreModel.value_rank > 0 && scoreModel.value_count > 0
+          ? '高性价比 · 第 ' + scoreModel.value_rank + ' / ' + scoreModel.value_count + ' 名'
+          : '高性价比');
+      medal = {title: tip};
+    }
     const tags = [];
     if (agent?.server_local) {
       tags.push({kind: 'server', label: 'Server', tone: 'server'});
@@ -153,6 +168,25 @@
         pushSystem(unknownKind, unknownKind + ' 异常', maxLevel(unknownKind) || 'warning');
       }
     }
+    if (!agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.status === 'changed') {
+      const sb = agent.security_baseline;
+      const changes = Array.isArray(sb.changes) ? sb.changes : [];
+      const changeCount = Number.isFinite(sb.change_count) ? sb.change_count : changes.length;
+      const reasonLines = SC ? SC.baselineHoverLines(changes, changeCount, 5) : ['安全基线变化'];
+      faults.push({
+        kind: 'security_baseline',
+        attentionKind: 'security_baseline',
+        label: '安全基线变化',
+        tone: 'danger',
+        agentId,
+        agentName,
+        items: changes,
+        changeCount,
+        snapshotDigest: sb.snapshot_digest || '',
+        reason: reasonLines.join('\n'),
+        reasonLines,
+      });
+    }
     if (M) {
       const networkWarn = warnings ? !!warnings.network : !!M.flags(agent, server, now).network;
       if (networkWarn) {
@@ -168,7 +202,7 @@
         });
       }
     }
-    return {tags, faults};
+    return {medal, tags, faults};
   }
 
   function hideTooltip() {
@@ -177,12 +211,18 @@
     activeTooltip = null;
   }
 
-  function showTooltip(doc, target, text) {
-    if (!text) return;
+  function showTooltip(doc, target, textOrLines) {
+    const isList = Array.isArray(textOrLines) && textOrLines.length > 0;
+    if (!isList && !textOrLines) return;
     if (activePopover && activePopover.button === target) return;
     hideTooltip();
     const win = doc.defaultView || root;
-    const tip = el(doc, 'div', 'status-fault-tip', text);
+    const tip = el(doc, 'div', isList ? 'status-fault-tip is-multiline' : 'status-fault-tip', isList ? null : textOrLines);
+    if (isList) {
+      for (const line of textOrLines) {
+        tip.append(el(doc, 'div', 'status-fault-tip-line', String(line)));
+      }
+    }
     tip.setAttribute('role', 'tooltip');
     doc.body.append(tip);
     const anchor = target.getBoundingClientRect();
@@ -309,6 +349,7 @@
     head.append(titleEl, deviceEl);
     popover.append(head);
 
+    let updateContent = null;
     if (fault.kind === 'network') {
       const body = el(doc, 'div', 'fault-network-body');
       body.append(el(doc, 'p', 'fault-network-desc', NETWORK_DESC));
@@ -325,6 +366,67 @@
         }
       });
       body.append(jump);
+      popover.append(body);
+    } else if (fault.kind === 'security_baseline') {
+      let currentFault = fault;
+      const body = el(doc, 'div', 'sb-popover-body');
+      const listEl = el(doc, 'ul', 'sb-change-list sb-popover-list');
+      const moreEl = el(doc, 'p', 'sb-change-more');
+      const noteEl = el(doc, 'p', 'sb-popover-note', SECURITY_BASELINE_NOTE);
+      const feedbackEl = el(doc, 'p', 'sb-ack-feedback', '');
+      feedbackEl.setAttribute('role', 'alert');
+      const actionsRow = el(doc, 'div', 'sb-popover-actions');
+      const ackBtn = el(doc, 'button', 'sb-ack-btn primary-action', '知道了');
+      ackBtn.type = 'button';
+      const detailBtn = el(doc, 'button', 'sb-detail-btn', '查看详情');
+      detailBtn.type = 'button';
+
+      const fillChanges = nextFault => {
+        currentFault = nextFault;
+        const all = Array.isArray(nextFault.items) ? nextFault.items : [];
+        const shown = all.slice(0, 20);
+        const total = Math.max(Number.isFinite(nextFault.changeCount) ? nextFault.changeCount : 0, all.length);
+        listEl.replaceChildren(...shown.map(entry =>
+          SC ? SC.renderBaselineChange(doc, entry) : el(doc, 'li', 'sb-change-item', String(entry?.kind || ''))
+        ));
+        const remaining = total - shown.length;
+        moreEl.hidden = remaining <= 0;
+        moreEl.textContent = remaining > 0 ? `还有 ${remaining} 项，见详情` : '';
+      };
+      fillChanges(fault);
+      updateContent = fillChanges;
+
+      ackBtn.addEventListener('click', async event => {
+        event.stopPropagation();
+        if (ackBtn.disabled) return;
+        ackBtn.disabled = true;
+        feedbackEl.textContent = '';
+        try {
+          if (!actions?.onAcknowledgeSecurityBaseline) throw new Error('暂不支持确认操作');
+          const res = await actions.onAcknowledgeSecurityBaseline(currentFault.agentId, currentFault.snapshotDigest);
+          if (res?.ok) {
+            closePopover(false);
+          } else if (popover.isConnected) {
+            feedbackEl.textContent = res?.message || '操作失败，请稍后重试';
+            ackBtn.disabled = false;
+          }
+        } catch {
+          if (popover.isConnected) {
+            feedbackEl.textContent = '操作失败，请稍后重试';
+            ackBtn.disabled = false;
+          }
+        }
+      });
+
+      detailBtn.addEventListener('click', event => {
+        event.stopPropagation();
+        const triggerBtn = activePopover?.button || button;
+        closePopover(false);
+        actions?.onOpenSecurityBaseline?.(currentFault.agentId, triggerBtn);
+      });
+
+      actionsRow.append(ackBtn, detailBtn);
+      body.append(listEl, moreEl, noteEl, feedbackEl, actionsRow);
       popover.append(body);
     } else {
       const listEl = el(doc, 'div', 'fault-popover-list');
@@ -418,6 +520,7 @@
       rowId,
       attentionKind: fault.attentionKind || fault.kind,
       titleEl,
+      updateContent,
     };
   }
 
@@ -435,11 +538,12 @@
     node.setAttribute('aria-haspopup', 'dialog');
     node.setAttribute('aria-expanded', 'false');
     node.setAttribute('aria-label', item.reason ? `${text}：${item.reason}` : text);
-    node.addEventListener('pointerenter', () => showTooltip(doc, node, item.reason));
+    const tipContent = item.reasonLines || item.reason;
+    node.addEventListener('pointerenter', () => showTooltip(doc, node, tipContent));
     node.addEventListener('pointerleave', () => {
       if (activeTooltip?.target === node) hideTooltip();
     });
-    node.addEventListener('focus', () => showTooltip(doc, node, item.reason));
+    node.addEventListener('focus', () => showTooltip(doc, node, tipContent));
     node.addEventListener('blur', () => {
       if (activeTooltip?.target === node) hideTooltip();
     });
@@ -482,14 +586,49 @@
     activePopover = {type: 'overflow', popover, button, controller, side, rowId};
   }
 
-  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null} = {}) {
+  function createMedalNode(doc) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const node = el(doc, 'span', 'value-medal');
+    node.hidden = true;
+    node.setAttribute('role', 'img');
+    const svg = doc.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('aria-hidden', 'true');
+    const leftRibbon = doc.createElementNS(ns, 'path');
+    leftRibbon.setAttribute('class', 'value-medal-ribbon');
+    leftRibbon.setAttribute('d', 'M5.2 9.2L3.4 15.2l2.5-1.1 1.5 1.4.8-5.1Z');
+    const rightRibbon = doc.createElementNS(ns, 'path');
+    rightRibbon.setAttribute('class', 'value-medal-ribbon');
+    rightRibbon.setAttribute('d', 'M10.8 9.2l1.8 6-2.5-1.1-1.5 1.4-.8-5.1Z');
+    const disc = doc.createElementNS(ns, 'circle');
+    disc.setAttribute('class', 'value-medal-disc');
+    disc.setAttribute('cx', '8');
+    disc.setAttribute('cy', '6');
+    disc.setAttribute('r', '4.6');
+    const ring = doc.createElementNS(ns, 'circle');
+    ring.setAttribute('class', 'value-medal-ring');
+    ring.setAttribute('cx', '8');
+    ring.setAttribute('cy', '6');
+    ring.setAttribute('r', '3.1');
+    const star = doc.createElementNS(ns, 'path');
+    star.setAttribute('class', 'value-medal-star');
+    star.setAttribute('d', 'M8 3.7l.7 1.4 1.5.2-1.1 1.1.3 1.5L8 7.2l-1.4.7.3-1.5-1.1-1.1 1.5-.2Z');
+    svg.append(leftRibbon, rightRibbon, disc, ring, star);
+    node.append(svg);
+    return node;
+  }
+
+  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null, onAcknowledgeSecurityBaseline = null, onOpenSecurityBaseline = null} = {}) {
     const rowId = ++rowSeq;
-    const actions = {onIgnore, onNavigateNetwork};
+    const actions = {onIgnore, onNavigateNetwork, onAcknowledgeSecurityBaseline, onOpenSecurityBaseline};
     const node = el(doc, 'div', 'status-row ' + (variant === 'list' ? 'banner-system-badges' : 'dashboard-card-tags'));
     node.dataset.variant = variant;
     node.dataset.empty = 'true';
     const left = el(doc, 'div', 'status-row-side status-row-tags');
     const right = el(doc, 'div', 'status-row-side status-row-faults');
+    const medalNode = createMedalNode(doc);
     const leftMore = el(doc, 'button', 'status-more status-more-tags');
     leftMore.type = 'button';
     leftMore.hidden = true;
@@ -500,12 +639,16 @@
     rightMore.hidden = true;
     rightMore.setAttribute('aria-haspopup', 'dialog');
     rightMore.setAttribute('aria-expanded', 'false');
+    left.append(medalNode, leftMore);
+    right.append(rightMore);
     node.append(left, right);
 
-    let data = {tags: [], faults: []};
+    let data = {medal: null, tags: [], faults: []};
     let leftNodes = [], rightNodes = [];
     let signature = '';
     let frame = 0;
+    let fittedWidth = -1;
+    let fittedSignature = null;
 
     leftMore.addEventListener('click', event => {
       event.stopPropagation();
@@ -528,6 +671,11 @@
       frame = 0;
       const width = Math.floor(node.clientWidth) - 1;
       if (width <= 0) return;
+      if (width === fittedWidth && signature === fittedSignature) return;
+      fittedWidth = width;
+      fittedSignature = signature;
+
+      const hasMedal = !medalNode.hidden;
       const hasTags = leftNodes.length > 0;
       const hasFaults = rightNodes.length > 0;
       if (!hasTags && !hasFaults) {
@@ -540,7 +688,8 @@
       }
 
       const itemGap = variant === 'list' ? 3 : 4;
-      const sideGap = hasTags && hasFaults ? (variant === 'list' ? 4 : 6) : 0;
+      const hasLeft = hasMedal || hasTags;
+      const sideGap = hasLeft && hasFaults ? (variant === 'list' ? 4 : 6) : 0;
 
       for (const item of leftNodes) { item.hidden = false; item.classList.remove('is-truncated'); }
       for (const item of rightNodes) { item.hidden = false; item.classList.remove('is-truncated'); }
@@ -548,6 +697,7 @@
       rightMore.hidden = true;
 
       right.hidden = true;
+      const medalW = hasMedal ? Math.ceil(medalNode.getBoundingClientRect().width) : 0;
       const lw = leftNodes.map(item => Math.ceil(item.getBoundingClientRect().width));
       const tagMoreWidths = new Map();
       const measureLeftMore = count => {
@@ -586,18 +736,21 @@
       const minTagMore = hasTags ? measureLeftMore(lw.length) : 0;
       right.hidden = false;
       left.hidden = true;
-      let rFit = fitWith(rw, width, measureRightMore);
+      const maxRight = hasMedal ? Math.max(0, width - medalW - sideGap) : width;
+      let rFit = fitWith(rw, maxRight, measureRightMore);
       let lFit = {shown: 0, hidden: 0, used: 0};
       if (hasTags) {
-        let availL = hasFaults ? Math.max(0, width - rFit.used - sideGap) : width;
-        if (hasFaults && lw.length > 0 && availL < minTagMore && width > minTagMore + sideGap) {
-          rFit = fitWith(rw, Math.max(0, width - minTagMore - sideGap), measureRightMore);
-          availL = Math.max(0, width - rFit.used - sideGap);
+        const medalPrefix = hasMedal ? medalW + itemGap : 0;
+        let availL = (hasFaults ? Math.max(0, width - rFit.used - sideGap) : width) - medalPrefix;
+        if (hasFaults && lw.length > 0 && availL < minTagMore && width > medalPrefix + minTagMore + sideGap) {
+          rFit = fitWith(rw, Math.max(0, width - medalPrefix - minTagMore - sideGap), measureRightMore);
+          availL = Math.max(0, width - rFit.used - sideGap - medalPrefix);
         }
+        availL = Math.max(0, availL);
         left.hidden = false;
         right.hidden = true;
-        if (!hasFaults && lw.length === 1 && lw[0] > width) {
-          lFit = {shown: 1, hidden: 0, used: width};
+        if (!hasFaults && lw.length === 1 && lw[0] > availL) {
+          lFit = {shown: 1, hidden: 0, used: availL};
           leftNodes[0].classList.add('is-truncated');
         } else {
           lFit = fitWith(lw, availL, measureLeftMore);
@@ -632,7 +785,11 @@
 
     function scheduleFit() {
       const win = doc.defaultView || root;
-      if (node.clientWidth > 0) fit();
+      const width = Math.floor(node.clientWidth) - 1;
+      if (width > 0) {
+        if (width === fittedWidth && signature === fittedSignature) return;
+        fit();
+      }
       if (!frame && win.requestAnimationFrame) {
         frame = win.requestAnimationFrame(fit);
       }
@@ -648,12 +805,24 @@
       const nextSig = JSON.stringify(next);
       if (nextSig !== signature) {
         signature = nextSig;
-        data = {tags: next.tags || [], faults: next.faults || []};
+        fittedWidth = -1;
+        fittedSignature = null;
+        data = {medal: next.medal || null, tags: next.tags || [], faults: next.faults || []};
+        if (data.medal) {
+          const tip = data.medal.title || '高性价比';
+          medalNode.hidden = false;
+          medalNode.title = tip;
+          medalNode.setAttribute('aria-label', tip);
+        } else {
+          medalNode.hidden = true;
+          medalNode.removeAttribute('title');
+          medalNode.removeAttribute('aria-label');
+        }
         leftNodes = data.tags.map(item => renderTagNode(doc, item));
         rightNodes = data.faults.map(item => renderFaultNode(doc, item, variant, {forPopover: false, actions, rowId}));
-        left.replaceChildren(...leftNodes, leftMore);
+        left.replaceChildren(medalNode, ...leftNodes, leftMore);
         right.replaceChildren(...rightNodes, rightMore);
-        node.dataset.empty = String(!leftNodes.length && !rightNodes.length);
+        node.dataset.empty = String(!data.medal && !leftNodes.length && !rightNodes.length);
         node.dataset.signature = signature;
         if (activeTooltip && !activeTooltip.target.isConnected) hideTooltip();
         if (activePopover && activePopover.rowId === rowId) {
@@ -666,6 +835,7 @@
             } else {
               const matchedFault = data.faults[matchIdx];
               if (activePopover.titleEl) activePopover.titleEl.textContent = matchedFault.label;
+              if (activePopover.updateContent) activePopover.updateContent(matchedFault);
               const nextBtn = rightNodes[matchIdx];
               if (nextBtn) {
                 activePopover.button = nextBtn;

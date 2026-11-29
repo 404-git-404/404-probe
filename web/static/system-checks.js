@@ -4,6 +4,20 @@
 
   const day = 86400000;
   const setup = '404-probe-install setup-root-collector';
+  const copyTimers = new WeakMap();
+  const BASELINE_DISABLED_REASONS = new Set([
+    '', 'disabled', 'not_enabled', 'not_collected',
+    'root_collection_disabled', 'root_disabled', 'unsupported',
+  ]);
+  const BASELINE_ERROR_CATEGORIES = {
+    passwd: '用户列表', ssh_keys: 'SSH 密钥', ports: '监听端口',
+    sudo_members: 'sudo 成员', sudoers_files: 'sudoers 文件',
+  };
+  const BASELINE_ERROR_REASONS = {
+    timeout: '超时', too_large: '超出上限', not_found: '找不到', read_failed: '读取失败',
+  };
+  const BASELINE_VERBS = {added: '新增', removed: '删除', modified: '修改'};
+  const BASELINE_GROUP_ORDER = ['sudo', 'wheel', 'admin'];
   const statusText = {
     ok: '正常', disabled: '未开启', unsupported: '不支持',
     not_installed: '未安装', not_running: '未运行', error: '采集出错'
@@ -16,6 +30,168 @@
     if (classes) node.className = classes;
     if (text != null) node.textContent = text;
     return node;
+  }
+
+  function shortFingerprint(fp) {
+    const text = String(fp ?? '');
+    const chars = Array.from(text);
+    return chars.length > 16 ? chars.slice(0, 16).join('') + '…' : text;
+  }
+
+  function shortSHA256(hash) {
+    const text = String(hash ?? '');
+    return Array.from(text).slice(0, 12).join('');
+  }
+
+  function isDisabledBaselineReason(reason) {
+    return BASELINE_DISABLED_REASONS.has(String(reason ?? '').trim());
+  }
+
+  // Reason codes come from the Agent as "category:reason" pairs joined by commas,
+  // or as a whole-snapshot code. Always returns plain text; callers must not use innerHTML.
+  function describeBaselineError(reason) {
+    const raw = String(reason ?? '').trim();
+    if (!raw) return '采集出错';
+    if (raw === 'too_large') return '采集出错：快照超出上限';
+    if (raw === 'invalid_export') return '采集出错：导出文件损坏';
+    const parts = raw.split(',').map(part => part.trim());
+    const items = [];
+    for (const part of parts) {
+      const [category, why, ...extra] = part.split(':');
+      if (extra.length || !Object.hasOwn(BASELINE_ERROR_CATEGORIES, category)
+        || !Object.hasOwn(BASELINE_ERROR_REASONS, why)) {
+        return `采集出错（原因代码：${raw}）`;
+      }
+      items.push(BASELINE_ERROR_CATEGORIES[category] + BASELINE_ERROR_REASONS[why]);
+    }
+    return `采集出错：${items.join('、')}`;
+  }
+
+  function formatBaselineTime(value) {
+    if (!value) return '未知';
+    const d = new Date(value);
+    if (!Number.isFinite(d.getTime())) return '未知';
+    const p = n => String(n).padStart(2, '0');
+    return (d.getFullYear() !== new Date().getFullYear() ? d.getFullYear() + '-' : '') +
+      p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function baselineChangeTone(change) {
+    return change === 'removed' ? 'muted' : 'warning';
+  }
+
+  function formatBaselineChange(entry) {
+    const kind = entry?.kind || '';
+    const change = entry?.change || 'added';
+    const verb = BASELINE_VERBS[change] || change;
+    const item = entry?.item;
+    if (kind === 'ssh_key') {
+      const user = String(item?.user ?? '');
+      const type = String(item?.type ?? '');
+      const fp = shortFingerprint(item?.fingerprint);
+      const comment = String(item?.comment ?? '');
+      return `${verb} SSH 密钥：${user} · ${type} · ${fp}${comment ? `（${comment}）` : ''}`;
+    }
+    if (kind === 'port') {
+      const proto = String(item?.protocol ?? '');
+      const port = item?.port != null ? String(item.port) : '';
+      const procs = Array.isArray(item?.processes) ? item.processes.filter(Boolean).map(String) : [];
+      return `${verb}监听端口：${proto} ${port}${procs.length ? `（${procs.join('、')}）` : ''}`;
+    }
+    if (kind === 'uid0') {
+      const user = typeof item === 'string' ? item : String(item?.user ?? item?.name ?? '');
+      return `${verb} UID 0 用户：${user}`;
+    }
+    if (kind === 'sudo_member') {
+      const group = String(item?.group ?? '');
+      const user = String(item?.user ?? '');
+      return `${verb} ${group} 组成员：${user}`;
+    }
+    if (kind === 'sudoers_file') {
+      const filePath = String(item?.path ?? '');
+      return `${verb} sudoers 文件：${filePath}`;
+    }
+    return `${verb} ${kind}：${typeof item === 'string' ? item : JSON.stringify(item ?? '')}`;
+  }
+
+  function renderBaselineChange(doc, entry) {
+    const kind = entry?.kind || '';
+    const change = entry?.change || 'added';
+    const verb = BASELINE_VERBS[change] || change;
+    const item = entry?.item;
+    const row = element(doc, 'li', 'sb-change-item');
+    row.dataset.kind = kind;
+    row.dataset.change = change;
+    row.dataset.tone = baselineChangeTone(change);
+    const verbNode = element(doc, 'span', 'sb-change-verb', verb);
+    verbNode.dataset.change = change;
+    verbNode.dataset.tone = baselineChangeTone(change);
+    row.append(verbNode);
+    const val = text => element(doc, 'code', 'sb-val', String(text ?? ''));
+    if (kind === 'ssh_key') {
+      const fullFp = String(item?.fingerprint ?? '');
+      const fpNode = element(doc, 'code', 'sb-val sb-fp', shortFingerprint(fullFp));
+      if (fullFp) fpNode.title = fullFp;
+      row.append(doc.createTextNode(' SSH 密钥：'), val(item?.user), doc.createTextNode(' · '), val(item?.type), doc.createTextNode(' · '), fpNode);
+      const comment = String(item?.comment ?? '');
+      if (comment) {
+        row.append(doc.createTextNode('（'), element(doc, 'span', 'sb-comment', comment), doc.createTextNode('）'));
+      }
+    } else if (kind === 'port') {
+      const proto = String(item?.protocol ?? '');
+      const port = item?.port != null ? String(item.port) : '';
+      const procs = Array.isArray(item?.processes) ? item.processes.filter(Boolean).map(String) : [];
+      row.append(doc.createTextNode('监听端口：'), val(`${proto} ${port}`));
+      if (procs.length) {
+        row.append(doc.createTextNode('（'));
+        procs.forEach((proc, idx) => {
+          if (idx > 0) row.append(doc.createTextNode('、'));
+          row.append(val(proc));
+        });
+        row.append(doc.createTextNode('）'));
+      }
+    } else if (kind === 'uid0') {
+      const user = typeof item === 'string' ? item : String(item?.user ?? item?.name ?? '');
+      row.append(doc.createTextNode(' UID 0 用户：'), val(user));
+    } else if (kind === 'sudo_member') {
+      row.append(doc.createTextNode(' '), val(item?.group), doc.createTextNode(' 组成员：'), val(item?.user));
+    } else if (kind === 'sudoers_file') {
+      row.append(doc.createTextNode(' sudoers 文件：'), val(item?.path));
+    } else {
+      row.append(doc.createTextNode(` ${kind}：`), val(typeof item === 'string' ? item : JSON.stringify(item ?? '')));
+    }
+    return row;
+  }
+
+  function baselineHoverLines(changes, changeCount, limit = 5) {
+    const list = Array.isArray(changes) ? changes : [];
+    const total = Math.max(Number.isFinite(changeCount) ? changeCount : 0, list.length);
+    const shown = list.slice(0, limit);
+    const lines = shown.map(formatBaselineChange);
+    const remaining = total - shown.length;
+    if (remaining > 0) lines.push(`还有 ${remaining} 项`);
+    return lines.length ? lines : ['安全基线变化'];
+  }
+
+  function copyCommandWithFeedback(doc, button, text) {
+    const win = doc.defaultView || root;
+    const prev = copyTimers.get(button);
+    const baseLabel = prev?.label || button.textContent || '复制';
+    if (prev) win.clearTimeout(prev.timer);
+    const finish = ok => {
+      button.textContent = ok ? '已复制' : '复制失败';
+      const timer = win.setTimeout(() => {
+        button.textContent = baseLabel;
+        copyTimers.delete(button);
+      }, 1500);
+      copyTimers.set(button, {label: baseLabel, timer});
+    };
+    const clipboard = win.navigator?.clipboard;
+    if (!clipboard?.writeText) {
+      finish(false);
+      return;
+    }
+    Promise.resolve(clipboard.writeText(text)).then(() => finish(true), () => finish(false));
   }
 
   function pill(doc, text, tone) {
@@ -36,7 +212,297 @@
     });
   }
 
-  function systemPane(doc, agent, now, hydrate) {
+  function renderBaselineInventory(doc, current) {
+    const wrap = element(doc, 'div', 'sb-inventory-groups');
+    if (!current || typeof current !== 'object') {
+      wrap.append(element(doc, 'p', 'details-note sb-inventory-empty', '暂无当前清单数据'));
+      return wrap;
+    }
+    const groupBox = (key, title, count) => {
+      const box = element(doc, 'div', 'sb-inventory-group');
+      box.dataset.group = key;
+      const head = element(doc, 'h3', 'sb-inventory-heading');
+      head.textContent = `${title}（${count}）`;
+      box.append(head);
+      wrap.append(box);
+      return box;
+    };
+    const appendEmpty = box => box.append(element(doc, 'p', 'details-note sb-inventory-empty', '无'));
+
+    const sshKeys = Array.isArray(current.ssh_keys) ? current.ssh_keys : [];
+    const sshBox = groupBox('ssh_keys', 'SSH 密钥', sshKeys.length);
+    if (!sshKeys.length) appendEmpty(sshBox);
+    else {
+      const ul = element(doc, 'ul', 'sb-inventory-list');
+      for (const item of sshKeys) {
+        const li = element(doc, 'li', 'sb-inventory-item');
+        li.append(
+          element(doc, 'code', 'sb-val', String(item?.user ?? '')),
+          doc.createTextNode(' · '),
+          element(doc, 'code', 'sb-val', String(item?.type ?? '')),
+          doc.createTextNode(' · '),
+          element(doc, 'code', 'sb-val sb-fp-full', String(item?.fingerprint ?? ''))
+        );
+        const comment = String(item?.comment ?? '');
+        if (comment) {
+          li.append(doc.createTextNode(' · '), element(doc, 'span', 'sb-comment', comment));
+        }
+        ul.append(li);
+      }
+      sshBox.append(ul);
+    }
+
+    const ports = Array.isArray(current.ports) ? current.ports : [];
+    const portBox = groupBox('ports', '监听端口', ports.length);
+    if (!ports.length) appendEmpty(portBox);
+    else {
+      const ul = element(doc, 'ul', 'sb-inventory-list');
+      for (const item of ports) {
+        const li = element(doc, 'li', 'sb-inventory-item');
+        const proto = String(item?.protocol ?? '');
+        const port = item?.port != null ? String(item.port) : '';
+        li.append(element(doc, 'code', 'sb-val', `${proto} ${port}`));
+        const procs = Array.isArray(item?.processes) ? item.processes.filter(Boolean).map(String) : [];
+        if (procs.length) {
+          li.append(doc.createTextNode(' · '));
+          procs.forEach((proc, idx) => {
+            if (idx > 0) li.append(doc.createTextNode('、'));
+            li.append(element(doc, 'code', 'sb-val', proc));
+          });
+        }
+        ul.append(li);
+      }
+      portBox.append(ul);
+    }
+
+    const uid0 = Array.isArray(current.uid0) ? current.uid0 : [];
+    const uid0Box = groupBox('uid0', 'UID 0 用户', uid0.length);
+    if (!uid0.length) appendEmpty(uid0Box);
+    else {
+      const ul = element(doc, 'ul', 'sb-inventory-list sb-inventory-inline');
+      for (const entry of uid0) {
+        const user = typeof entry === 'string' ? entry : String(entry?.user ?? entry?.name ?? '');
+        const li = element(doc, 'li', 'sb-inventory-item');
+        li.append(element(doc, 'code', 'sb-val', user));
+        ul.append(li);
+      }
+      uid0Box.append(ul);
+    }
+
+    const sudoMembers = Array.isArray(current.sudo_members) ? current.sudo_members : [];
+    const sudoBox = groupBox('sudo_members', 'sudo / wheel / admin 成员', sudoMembers.length);
+    if (!sudoMembers.length) appendEmpty(sudoBox);
+    else {
+      const byGroup = new Map();
+      for (const m of sudoMembers) {
+        const group = String(m?.group ?? '');
+        const user = String(m?.user ?? '');
+        if (!byGroup.has(group)) byGroup.set(group, []);
+        byGroup.get(group).push(user);
+      }
+      const groupNames = [...byGroup.keys()].sort((a, b) => {
+        const ia = BASELINE_GROUP_ORDER.indexOf(a);
+        const ib = BASELINE_GROUP_ORDER.indexOf(b);
+        if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        return a.localeCompare(b);
+      });
+      const ul = element(doc, 'ul', 'sb-inventory-list');
+      for (const group of groupNames) {
+        const li = element(doc, 'li', 'sb-inventory-item');
+        li.append(element(doc, 'code', 'sb-val', group), doc.createTextNode('：'));
+        const users = byGroup.get(group) || [];
+        users.forEach((user, idx) => {
+          if (idx > 0) li.append(doc.createTextNode('、'));
+          li.append(element(doc, 'code', 'sb-val', user));
+        });
+        ul.append(li);
+      }
+      sudoBox.append(ul);
+    }
+
+    const sudoersFiles = Array.isArray(current.sudoers_files) ? current.sudoers_files : [];
+    const sudoersBox = groupBox('sudoers_files', 'sudoers 文件', sudoersFiles.length);
+    if (!sudoersFiles.length) appendEmpty(sudoersBox);
+    else {
+      const ul = element(doc, 'ul', 'sb-inventory-list');
+      for (const item of sudoersFiles) {
+        const li = element(doc, 'li', 'sb-inventory-item');
+        const fullHash = String(item?.sha256 ?? '');
+        const hashNode = element(doc, 'code', 'sb-val sb-sha', shortSHA256(fullHash));
+        if (fullHash) hashNode.title = fullHash;
+        li.append(element(doc, 'code', 'sb-val', String(item?.path ?? '')), doc.createTextNode(' · '), hashNode);
+        ul.append(li);
+      }
+      sudoersBox.append(ul);
+    }
+    return wrap;
+  }
+
+  function renderSecurityBaselineSection(doc, agent, options = {}) {
+    const sb = agent?.security_baseline || {status: 'unavailable', reason: 'not_collected'};
+    const status = sb.status || 'unavailable';
+    const changes = Array.isArray(sb.changes) ? sb.changes : [];
+    const changeCount = Number.isFinite(sb.change_count) ? sb.change_count : changes.length;
+    const digest = sb.snapshot_digest || '';
+    const cache = options.baselineCache || null;
+    const cacheKey = `${agent?.agent_id || ''}:${digest}`;
+    const cachedDetail = cache && cache.get(cacheKey) || null;
+    const readDetail = options.readSecurityBaseline || (id =>
+      root.AgentState.fetchJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/security-baseline`, {fetcher: root.fetch}));
+
+    const box = element(doc, 'section', 'details-box system-wide sb-section');
+    box.id = 'system-security-baseline';
+    box.dataset.section = 'security-baseline';
+    box.dataset.status = status;
+
+    const heading = element(doc, 'div', 'details-box-head');
+    heading.append(element(doc, 'h2', '', '安全基线'));
+    if (status === 'changed') heading.append(pill(doc, '安全基线变化', 'danger'));
+    else if (status === 'ok') heading.append(pill(doc, '正常', 'ok'));
+    else if (status === 'stale') heading.append(pill(doc, '数据已过期', 'warning'));
+    box.append(heading);
+
+    const statusRow = element(doc, 'div', 'sb-status-row');
+    if (status === 'ok') {
+      statusRow.append(element(doc, 'span', 'sb-status-text',
+        `正常 · 基线建立于 ${formatBaselineTime(sb.baseline_at)} · 最后采集 ${formatBaselineTime(sb.snapshot_at)}`));
+      box.append(statusRow);
+    } else if (status === 'changed') {
+      const countText = element(doc, 'span', 'sb-status-changed', `有 ${changeCount} 项变化`);
+      const ackBtn = element(doc, 'button', 'sb-ack-btn primary-action', '知道了');
+      ackBtn.type = 'button';
+      ackBtn.dataset.focusKey = 'security-baseline-ack';
+      const feedback = element(doc, 'span', 'sb-ack-feedback', options.baselineFeedback || '');
+      feedback.setAttribute('role', 'status');
+      feedback.setAttribute('aria-live', 'polite');
+      ackBtn.addEventListener('click', async () => {
+        if (ackBtn.disabled) return;
+        ackBtn.disabled = true;
+        feedback.textContent = '';
+        try {
+          if (!options.acknowledgeSecurityBaseline) throw new Error('暂不支持确认操作');
+          const res = await options.acknowledgeSecurityBaseline(agent.agent_id, digest);
+          if (res && !res.ok) {
+            feedback.textContent = res.message || '操作失败，请稍后重试';
+          }
+        } catch {
+          feedback.textContent = '操作失败，请稍后重试';
+        } finally {
+          if (ackBtn.isConnected) ackBtn.disabled = false;
+        }
+      });
+      statusRow.append(countText, ackBtn, feedback);
+      box.append(statusRow);
+
+      const listEl = element(doc, 'ul', 'sb-change-list');
+      const initialChanges = cachedDetail && Array.isArray(cachedDetail.changes) ? cachedDetail.changes : changes;
+      for (const item of initialChanges) listEl.append(renderBaselineChange(doc, item));
+      box.append(listEl);
+
+      // When summary changes are truncated at 20, fetch the full change list for the detail view.
+      if (changeCount > initialChanges.length && agent?.agent_id) {
+        const loadingNote = element(doc, 'p', 'details-note sb-changes-loading', `正在加载全部 ${changeCount} 项变化…`);
+        box.append(loadingNote);
+        Promise.resolve(readDetail(agent.agent_id)).then(detail => {
+          if (cache && detail) cache.set(cacheKey, detail);
+          if (!listEl.isConnected) return;
+          loadingNote.remove();
+          if (Array.isArray(detail?.changes)) {
+            listEl.replaceChildren(...detail.changes.map(item => renderBaselineChange(doc, item)));
+          }
+        }, () => {
+          if (loadingNote.isConnected) loadingNote.textContent = `还有 ${changeCount - initialChanges.length} 项变化，加载失败`;
+        });
+      }
+    } else if (status === 'pending') {
+      statusRow.append(element(doc, 'span', 'details-note sb-status-text', '等待首次采集'));
+      box.append(statusRow);
+    } else if (status === 'stale') {
+      statusRow.append(element(doc, 'span', 'details-note sb-status-text',
+        `数据已过期 · 最后采集 ${formatBaselineTime(sb.snapshot_at)}`));
+      box.append(statusRow);
+    } else {
+      const reason = String(sb.reason ?? '').trim();
+      if (status === 'error' || (reason && !isDisabledBaselineReason(reason))) {
+        statusRow.append(element(doc, 'span', 'sb-status-error', describeBaselineError(reason)));
+        box.append(statusRow);
+      } else {
+        statusRow.append(element(doc, 'span', 'details-note sb-status-text', '未开启（需要 root 采集）'));
+        box.append(statusRow);
+        const setupRow = element(doc, 'div', 'sb-setup-row');
+        setupRow.append(element(doc, 'span', 'details-note', '在这台机器上以 root 运行：'));
+        const cmdRow = element(doc, 'div', 'sb-cmd-row');
+        const cmdCode = element(doc, 'code', '', setup);
+        const copyBtn = element(doc, 'button', 'sb-cmd-copy', '复制');
+        copyBtn.type = 'button';
+        copyBtn.setAttribute('aria-label', '复制命令 ' + setup);
+        copyBtn.addEventListener('click', () => copyCommandWithFeedback(doc, copyBtn, setup));
+        cmdRow.append(cmdCode, copyBtn);
+        setupRow.append(cmdRow);
+        box.append(setupRow);
+      }
+    }
+
+    if (status === 'ok' || status === 'changed' || status === 'stale') {
+      const details = element(doc, 'details', 'sb-inventory');
+      const summary = element(doc, 'summary', '', '当前清单');
+      const body = element(doc, 'div', 'sb-inventory-body');
+      details.append(summary, body);
+      let loaded = false;
+      let loading = false;
+
+      function populate(detail) {
+        loaded = true;
+        body.replaceChildren(renderBaselineInventory(doc, detail?.current));
+      }
+
+      async function loadInventory() {
+        if (loaded || loading || !agent?.agent_id) return;
+        const existing = cache && cache.get(cacheKey);
+        if (existing) {
+          populate(existing);
+          return;
+        }
+        loading = true;
+        body.replaceChildren(element(doc, 'p', 'details-note sb-inventory-loading', '正在加载当前清单…'));
+        try {
+          const detail = await readDetail(agent.agent_id);
+          if (cache && detail) cache.set(cacheKey, detail);
+          if (!body.isConnected) return;
+          populate(detail);
+        } catch {
+          if (!body.isConnected) return;
+          const errRow = element(doc, 'div', 'sb-inventory-error');
+          errRow.append(element(doc, 'span', '', '加载失败，请重试'));
+          const retryBtn = element(doc, 'button', 'sb-inventory-retry', '重试');
+          retryBtn.type = 'button';
+          retryBtn.addEventListener('click', () => void loadInventory());
+          errRow.append(retryBtn);
+          body.replaceChildren(errRow);
+        } finally {
+          loading = false;
+        }
+      }
+
+      const openState = options.inventoryOpenState || null;
+      if (openState && openState.has(agent?.agent_id)) {
+        details.open = true;
+        void loadInventory();
+      }
+      details.addEventListener('toggle', () => {
+        if (openState && agent?.agent_id) {
+          if (details.open) openState.add(agent.agent_id);
+          else openState.delete(agent.agent_id);
+        }
+        if (details.open && !loaded) void loadInventory();
+      });
+      box.append(details);
+    }
+
+    return box;
+  }
+
+  function systemPane(doc, agent, now, hydrate, options = {}) {
     const frame = doc.createDocumentFragment();
     const checks = agent?.online ? agent.system_checks : null;
     const unsupported = checks && !checks.supported;
@@ -115,7 +581,8 @@
     const alarmRestarts = restarts.filter(s => !ignored.has(key('service_restart', s.unit)));
     const serviceDanger = stopped > 0 || failed > 0 || alarmRestarts.some(s => s.count >= 3);
     const warnings = Number(expiring > 0) + Number(timeWarning) + Number(alarmRestarts.length > 0 && !serviceDanger);
-    const dangers = Number(expired > 0) + Number(serviceDanger) + Number(!!attention.dns);
+    const baselineChanged = !agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.status === 'changed';
+    const dangers = Number(expired > 0) + Number(serviceDanger) + Number(!!attention.dns) + Number(baselineChanged);
     if (!supportNote) {
       if (warnings) header.append(pill(doc, warnings + ' 项提醒', 'warning'));
       if (dangers) header.append(pill(doc, dangers + ' 项异常', 'danger'));
@@ -251,6 +718,8 @@
 
     const machine = section('机器', true);
     fact(machine, '虚拟化', supportNote || virtualization(checks.virtualization));
+
+    grid.append(renderSecurityBaselineSection(doc, agent, options));
     return frame;
   }
 
@@ -348,5 +817,12 @@
     return {node, update};
   }
 
-  root.SystemChecks = {badges, systemPane, fail2banPane, settingsEditor, virtualization};
+  const api = {
+    badges, systemPane, fail2banPane, settingsEditor, virtualization,
+    shortFingerprint, shortSHA256, isDisabledBaselineReason, describeBaselineError, formatBaselineTime,
+    baselineChangeTone, formatBaselineChange, renderBaselineChange, baselineHoverLines,
+    renderBaselineInventory, renderSecurityBaselineSection,
+  };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  root.SystemChecks = api;
 })(globalThis);

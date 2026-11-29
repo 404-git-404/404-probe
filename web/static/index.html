@@ -6,6 +6,7 @@
   <title>404-probe</title>
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/skin.css">
   <link rel="stylesheet" href="/vendor/uplot/uPlot.min.css">
   <link rel="stylesheet" href="/network-quality.css">
   <link rel="stylesheet" href="/network-status.css">
@@ -69,9 +70,10 @@
         <div class="panel-items">
           <button class="panel-item" data-settings="update" type="button">检查新版本</button>
           <button class="panel-item" data-settings="password" type="button">修改密码</button>
+          <button class="panel-item" data-settings="targets" type="button">网络目标</button>
           <button class="panel-item" data-settings="regions" type="button">YouTube 无广告地区名单</button>
           <button class="panel-item" data-settings="backup" type="button">备份</button>
-          <div class="panel-item panel-appearance">外观 <span class="panel-theme" role="group" aria-label="外观"><button type="button" data-panel-theme="dark">深色</button><button type="button" data-panel-theme="light">浅色</button></span></div>
+          <button class="panel-item" data-settings="appearance" type="button">外观</button>
           <button class="panel-item" data-settings="about" type="button">关于</button>
           <hr>
           <button id="logout" class="panel-item" type="button" disabled>退出登录</button>
@@ -130,6 +132,37 @@
         </form>
         <p class="settings-note">忘记密码时：在 Server 上以 root 运行 <code>404-probe-install web-password reset</code>，所有浏览器都会退出。</p>
       </section>
+      <section id="targets" hidden aria-labelledby="targets-title">
+        <div class="targets-head">
+          <div class="targets-head-main">
+            <h2 id="targets-title">网络目标</h2>
+            <p class="settings-note">在这里录入监测目标，各设备从这里选择。修改目标会同时修改所有使用它的设备。</p>
+          </div>
+          <div class="targets-head-actions">
+            <span id="nt-count" class="targets-count">0 / 64</span>
+            <button id="nt-create" class="primary-action" type="button" disabled>新建目标</button>
+          </div>
+        </div>
+        <p id="nt-status" class="settings-note" role="status" hidden></p>
+        <div id="nt-notice" class="settings-banner nt-notice" role="status" hidden></div>
+        <div id="nt-empty" class="targets-empty" hidden>还没有网络目标。新建一个，然后应用到设备。</div>
+        <div class="targets-table-wrap">
+          <table id="nt-table" class="targets-table" hidden>
+            <thead>
+              <tr>
+                <th>地区</th>
+                <th>运营商</th>
+                <th>地址</th>
+                <th>端口</th>
+                <th>使用中</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="nt-tbody"></tbody>
+          </table>
+        </div>
+        <datalist id="nt-isp-hints"><option value="电信"><option value="联通"><option value="移动"></datalist>
+      </section>
       <section id="regions" hidden aria-labelledby="regions-title">
         <h2 id="regions-title">YouTube 无广告地区</h2>
         <p>名单里的地区，卡片和列表上的 YouTube 地区显示为红色，左侧“YouTube 无广告地区”筛选也按这份名单。只能从下面的列表里选，不能手填。</p>
@@ -178,6 +211,34 @@
         <p id="backup-overdue" class="settings-error" role="status" hidden>超过 2 天没有成功备份。</p>
         <div class="settings-actions"><button id="backup-run" type="button" disabled>立即备份</button></div>
         <p id="backup-result" class="settings-note" role="status"></p>
+      </section>
+      <section id="appearance" hidden aria-labelledby="appearance-title">
+        <h2 id="appearance-title">外观</h2>
+        <div class="appearance-block">
+          <h3>颜色模式</h3>
+          <div id="appearance-mode" class="appearance-mode-group" role="group" aria-label="颜色模式">
+            <button type="button" data-appearance-mode="light" aria-pressed="false">浅色</button>
+            <button type="button" data-appearance-mode="dark" aria-pressed="false">深色</button>
+            <button type="button" data-appearance-mode="system" aria-pressed="false">跟随系统</button>
+          </div>
+          <p class="settings-note">仅对当前浏览器生效；选择“跟随系统”时会随系统深浅模式实时切换。</p>
+        </div>
+        <div class="appearance-block appearance-skins">
+          <div class="appearance-skins-head">
+            <div>
+              <h3>皮肤</h3>
+              <p class="settings-note">所有浏览器共用当前皮肤，最多保存 20 个。</p>
+            </div>
+            <div class="settings-actions">
+              <input id="skin-file-input" class="sr-only" type="file" accept=".json,application/json">
+              <button id="skin-import" type="button" disabled>导入皮肤…</button>
+              <a id="skin-example" class="settings-link-btn" href="/api/v1/web/skins/example" download>下载示例皮肤</a>
+            </div>
+          </div>
+          <p id="skin-status" class="settings-note" role="status" hidden></p>
+          <div id="skin-errors" class="settings-banner settings-error" role="alert" hidden></div>
+          <div id="skin-list" class="skin-list"></div>
+        </div>
       </section>
       <section id="about" hidden aria-labelledby="about-title">
         <h2 id="about-title">关于</h2>

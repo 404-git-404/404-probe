@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 readonly REPOSITORY="404-git-404/404-probe"
-readonly DEFAULT_VERSION="v1.4.1"
+readonly DEFAULT_VERSION="v1.5.0"
 readonly INSTALL_HELPER="/usr/local/sbin/404-probe-install"
 readonly SERVER_BINARY="/usr/local/bin/404-probe-server"
 readonly AGENT_BINARY="/usr/local/bin/404-probe-agent"
@@ -3337,7 +3337,19 @@ install_agent_oneclick() {
   install_agent ""
   if [[ "${PROBE_404_SETUP_ROOT_COLLECTOR:-}" == 1 ]]; then
     if [[ "${INSTALL_INIT}" == systemd ]]; then
-      setup_root_collector
+      # A tested conditional would suppress errexit inside setup_root_collector.
+      (
+        trap - ERR
+        set +e
+        local collector_output collector_status
+        collector_output="$( (set -e; setup_root_collector) 2>&1 )"
+        collector_status=$?
+        if (( collector_status != 0 )); then
+          note "root 采集启用失败（${collector_output:-退出码 ${collector_status}}），Agent 已安装。以后可运行 404-probe-install setup-root-collector 重试。" >&2
+        elif [[ -n "${collector_output}" ]]; then
+          printf '%s\n' "${collector_output}"
+        fi
+      )
     else
       note "已跳过 root 采集：仅 Debian 支持。"
     fi
@@ -3632,20 +3644,20 @@ identify_installed_server_version() {
   if version_json="$("${SERVER_BINARY}" version --json 2>/dev/null)"; then
     version="$(json_string_field "${version_json}" version)"
     release_version "${version}" && [[ "${version_json}" == *'"dirty":false'* ]] \
-      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.4.0 (PROBE_404_VERSION=v1.4.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.4.1 (PROBE_404_VERSION=v1.4.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
     printf '%s\n' "${version}"
     return
   fi
-  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.4.0 (PROBE_404_VERSION=v1.4.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.4.1 (PROBE_404_VERSION=v1.4.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 # Update before each release according to the supported upgrade window.
 require_supported_server_version() {
   local comparison
-  comparison="$(compare_versions "$1" v1.4.0)" \
-    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.4.0 (PROBE_404_VERSION=v1.4.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  comparison="$(compare_versions "$1" v1.4.1)" \
+    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.4.1 (PROBE_404_VERSION=v1.4.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
   [[ "${comparison}" != -1 ]] \
-    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.4.0 (PROBE_404_VERSION=v1.4.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.4.1 (PROBE_404_VERSION=v1.4.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 write_server_upgrade_state() {

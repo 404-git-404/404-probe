@@ -73,6 +73,7 @@
     return 0;
   }
   function upgradeButtonHint(agent, server, busy = false) {
+    if (agent?.server_local) return '随 Server 一起升级';
     if (busy || (agent.upgrade && !['succeeded', 'failed', 'rolled_back'].includes(agent.upgrade.status))) return '正在升级，请等待完成';
     const order = compareReleaseVersions(agent.version, server.version);
     const rcAware = agent.upgrade_v2 && compareReleaseVersions(agent.version, 'v1.0.3-rc.1') !== null && compareReleaseVersions(agent.version, 'v1.0.3-rc.1') >= 0;
@@ -91,7 +92,7 @@
     country_code: 'country', country_source: 'country', country_code_lookup_operation: 'country', country_lookup_enabled: 'country',
     plan: 'plan', outbounds: 'outbounds', upgrade: 'upgrade', google_status: 'google', youtube_check_enabled: 'google',
     public_egress_check: 'egress', detail_public_egress: 'egress', disk_fault_acknowledged_at: 'disk', startup_disk_failure: 'disk',
-    system_check_settings:'system_settings',system_checks:'system_checks',debian_stable_major:'system_checks',
+    system_check_settings:'system_settings',system_checks:'system_checks',debian_stable_major:'system_checks',security_baseline:'security_baseline',
     security: 'security', management: 'management', traffic: 'traffic', removal: 'removal',
     group_id:'organization', tag_ids:'organization', organization_revision:'organization',
     renewal:'plan', dashboard_traffic:'plan', search_fields:'summary', masked_ips:'summary', masked_egress:'summary', dashboard_loaded:'summary', dashboard_received_at:'summary', network:'summary', network_slots:'summary',
@@ -171,7 +172,7 @@
       const e = entry(id), token = {id, entry: e, lifetime: e.lifetime, start: e.revision, context,
         versions: new Map(e.versions), reads: new Map(), groups};
       // Per-resource latest invocation; an upgrade read cannot invalidate detail fields.
-      const all = groups || ['runtime','name','lifecycle','country','plan','outbounds','google','egress','disk','security','system_checks','system_settings','management','traffic','removal','organization','summary'];
+      const all = groups || ['runtime','name','lifecycle','country','plan','outbounds','google','egress','disk','security','system_checks','system_settings','security_baseline','management','traffic','removal','organization','summary'];
       for (const group of all) {
         const next = (e.reads.get(group) || 0) + 1;
         e.reads.set(group, next); token.reads.set(group, next);
@@ -248,7 +249,7 @@
         }
         if(newer)update={...update,detail_public_egress:observations};
       }
-      return merge(update.agent_id, update, group => (group === 'runtime'||group === 'egress') && !entry(update.agent_id).pending.has(group));
+      return merge(update.agent_id, update, group => (group === 'runtime'||group === 'egress'||group === 'security_baseline') && !entry(update.agent_id).pending.has(group));
     }
     function beginMutation(id, groups) {
       const e = entry(id);

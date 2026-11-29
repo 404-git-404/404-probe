@@ -161,3 +161,28 @@ html { scrollbar-gutter: stable; }
 .device-details .details-machine{justify-content:flex-end;text-align:right;min-width:0}
 .device-details .details-title-line{justify-content:flex-end}
 .device-details .details-identity{justify-items:end}
+
+.sb-section{gap:10px}
+.sb-status-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;font-size:13px;line-height:1.5}
+.sb-status-text{color:var(--color-text-secondary)}
+.sb-status-changed{color:var(--color-danger-text);font-weight:700}
+.sb-status-error{color:var(--color-danger-text);font-weight:600;overflow-wrap:anywhere}
+#device-details .sb-ack-btn{border-color:var(--color-accent);background:var(--color-accent);color:var(--color-text-02);padding:4px 12px;font-size:12.5px;font-weight:600;height:auto}
+#device-details .sb-ack-btn:not(:disabled):is(:hover,:focus-visible){background:var(--color-accent);color:var(--color-text-02);filter:brightness(1.06)}
+#device-details .sb-ack-btn:disabled{opacity:.6;cursor:wait}
+.sb-setup-row{display:flex;flex-direction:column;gap:6px}
+.sb-cmd-row{display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--color-line-soft);border-radius:8px;background:var(--color-page)}
+.sb-cmd-row code{flex:1 1 auto;min-width:0;font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--color-text);overflow-wrap:anywhere}
+#device-details .sb-cmd-copy{flex:none;padding:3px 9px;font-size:12px;height:auto;color:var(--color-accent-text)}
+.sb-inventory{border-top:1px solid var(--color-line-soft);padding-top:8px}
+.sb-inventory>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--color-text);user-select:none}
+.sb-inventory-body{margin-top:10px}
+.sb-inventory-groups{display:grid;gap:12px}
+.sb-inventory-group{display:flex;flex-direction:column;gap:5px}
+.sb-inventory-heading{margin:0;font-size:12.5px;font-weight:650;color:var(--color-text-secondary)}
+.sb-inventory-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.sb-inventory-list.sb-inventory-inline{flex-direction:row;flex-wrap:wrap;gap:6px}
+.sb-inventory-item{font-size:12.5px;line-height:1.5;color:var(--color-text);padding:4px 8px;border:1px solid var(--color-line-soft);border-radius:6px;background:var(--color-surface-module);overflow-wrap:anywhere}
+.sb-inventory-empty{margin:0;color:var(--color-text-muted)}
+.sb-inventory-error{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--color-danger-text)}
+#device-details .sb-inventory-retry{padding:3px 10px;font-size:12px;height:auto}

@@ -92,6 +92,8 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 	if !result.Supported {
 		result.RootStatus = protocol.CheckUnsupported
 		result.Fail2ban.Status = protocol.CheckUnsupported
+		result.SecurityBaseline = &protocol.SecurityBaselineReport{Status: protocol.InventoryUnavailable, Reason: "unsupported"}
+		result.SingboxStructure = &protocol.SingboxStructureReport{Status: protocol.InventoryUnavailable, Reason: "unsupported"}
 		return result
 	}
 	now := time.Now()
@@ -108,7 +110,10 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 	result.RootStatus = protocol.CheckDisabled
 	result.Packages.Status = protocol.CheckDisabled
 	result.Fail2ban.Status = protocol.CheckDisabled
+	result.SecurityBaseline = &protocol.SecurityBaselineReport{Status: protocol.InventoryUnavailable, Reason: "root_collection_disabled"}
+	result.SingboxStructure = &protocol.SingboxStructureReport{Status: protocol.InventoryUnavailable, Reason: "root_collection_disabled"}
 	if _, err := os.Stat(rootDir); err == nil {
+		readRootInventories(rootDir, &result)
 		if requestErr != nil {
 			result.RootStatus = protocol.CheckError
 		}
@@ -145,6 +150,29 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 		result.Virtualization = value
 	}
 	return result
+}
+
+func readRootInventories(dir string, result *protocol.SystemChecks) {
+	var baseline protocol.SecurityBaselineReport
+	err := readJSON(filepath.Join(dir, securityBaselineFile), protocol.MaxSecuritySnapshotBytes+inventoryEnvelopeBytes, &baseline)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		result.SecurityBaseline = nil // Root collection is enabled, but no inventory has been exported yet.
+	case err == nil && baseline.Validate() == nil && (baseline.Status != protocol.CheckOK || baseline.Snapshot != nil):
+		result.SecurityBaseline = &baseline
+	default:
+		result.SecurityBaseline = &protocol.SecurityBaselineReport{Status: protocol.CheckError, Reason: "invalid_export"}
+	}
+	var structure protocol.SingboxStructureReport
+	err = readJSON(filepath.Join(dir, singboxStructureFile), protocol.MaxSingboxStructureBytes+inventoryEnvelopeBytes, &structure)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		result.SingboxStructure = &protocol.SingboxStructureReport{Status: protocol.InventoryUnavailable, Reason: "not_collected"}
+	case err == nil && structure.Validate() == nil && (structure.Status != protocol.CheckOK || structure.Structure != nil):
+		result.SingboxStructure = &structure
+	default:
+		result.SingboxStructure = &protocol.SingboxStructureReport{Status: protocol.CheckError, Reason: "invalid_export"}
+	}
 }
 
 func mergeCertificates(agent, root protocol.CertificateScan) protocol.CertificateScan {
@@ -194,9 +222,14 @@ func rebootRequired() (string, bool) {
 	return protocol.CheckOK, false
 }
 
+const (
+	rebootPackageFileLimit = 16 << 10
+	rebootPackageLineLimit = 256
+)
+
 func readRebootPackages(paths ...string) ([]string, bool) {
 	for _, path := range paths {
-		f, _, err := openRegular(path, math.MaxInt64)
+		f, size, err := openRegular(path, math.MaxInt64)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -204,25 +237,34 @@ func readRebootPackages(paths ...string) ([]string, bool) {
 			return nil, false
 		}
 		defer f.Close()
-		reader := bufio.NewReader(f)
+		limited := &io.LimitedReader{R: f, N: rebootPackageFileLimit}
+		reader := bufio.NewReaderSize(limited, rebootPackageLineLimit)
 		var names []string
 		seen := make(map[string]bool, protocol.MaxRebootPackages)
+		fileTruncated, discard := size > rebootPackageFileLimit, false
 		for {
-			line, err := reader.ReadString('\n')
-			if err != nil && !errors.Is(err, io.EOF) {
+			fragment, err := reader.ReadSlice('\n')
+			if err != nil && err != bufio.ErrBufferFull && err != io.EOF {
 				return nil, false
 			}
-			name := strings.TrimSpace(line)
-			name = strings.ToValidUTF8(name[:min(len(name), protocol.MaxRebootPackageBytes)], "")
-			if name != "" && !seen[name] {
-				if len(names) == protocol.MaxRebootPackages {
-					return names, true
-				}
-				seen[name] = true
-				names = append(names, name)
+			// A partial final name at the file limit is not a complete package.
+			if err == io.EOF && limited.N == 0 && fileTruncated {
+				return names, true
 			}
-			if errors.Is(err, io.EOF) {
-				return names, false
+			if !discard {
+				name := strings.TrimSpace(string(fragment))
+				name = strings.ToValidUTF8(name[:min(len(name), protocol.MaxRebootPackageBytes)], "")
+				if name != "" && !seen[name] {
+					if len(names) == protocol.MaxRebootPackages {
+						return names, true
+					}
+					seen[name] = true
+					names = append(names, name)
+				}
+			}
+			discard = err == bufio.ErrBufferFull
+			if err == io.EOF {
+				return names, fileTruncated
 			}
 		}
 	}

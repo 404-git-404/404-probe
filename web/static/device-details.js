@@ -147,33 +147,40 @@
    if(select!==doc.activeElement)select.value=p.country_code_override||'';select.disabled=region.hidden||!canWrite(a);
    updateCountrySwitch(a);
    set('hostname',s.hostname||'—');set('config',`${s.cpu_cores?s.cpu_cores+' 核':'核心数未知'} · ${s.ram_total?format(s.ram_total,true):'—'} 内存 · ${s.disk_total?format(s.disk_total,true):'—'} 磁盘 · ${s.swap_total==null?'—':format(s.swap_total,true)} Swap`);
-   actions.upgrade.disabled=actions.upgrade.disabled||!target?.supported;
-   const healthCode=root.AgentState?.updaterHealthReason(a.updater_health);
-   const targetReason=root.AgentState?.upgradeReasonDisplay(target,a)||target?.reason||'暂时不能升级，请刷新后查看原因';
-   const noteCode=healthCode||(targetReason.includes('升级服务排查文档')?target?.reason_code:'');
-   const upgrade=target?.supported?`可升级到 ${target.version}`:'';values.version.replaceChildren(el('span','',a.version||'—'));if(upgrade)values.version.append(el('span','details-upgrade-badge',upgrade));
-   let upgradeText=healthCode==='updater_unsupported'?'':(a.version||'—')+(target?' → '+target.version+(target.supported?'（与面板相同）':target.reason_code===noteCode?'':' · '+targetReason):' · '+(a.online?'正在读取可升级版本，请稍候':'机器离线，请先恢复连接再升级'));
-   if(a.upgrade?.status==='downloading'){
-    upgradeText+=(upgradeText?' · ':'')+'正在下载新版本';
-    // The Server updates this timestamp only on an accepted state transition.
-    const now=serverNow();
-    if(now!==null&&a.upgrade.updated_at>0&&now-a.upgrade.updated_at>=120000)upgradeText+='。网络较慢，最长等待 30 分钟';
-   }
-   set('upgrade',upgradeText);
-   if(noteCode){const note=el('span','details-note');note.style.display='block';root.AgentState.appendUpgradeReason(note,{reason_code:noteCode},serverBuild,a);values.upgrade.append(note);}
-   const failure=a.upgrade;
-   if(failure?.status==='succeeded'&&typeof failure.failure_message==='string'&&failure.failure_message.startsWith('管理脚本未更新：')){
-    values.upgrade.append(el('span','details-note details-upgrade-failure',failure.failure_message));
-   }
-   if(failure?.status==='failed'||failure?.status==='rolled_back'){
-    const prefix=failure.status==='rolled_back'?'上次升级失败，已自动恢复到原版本：':'上次升级失败：';
-    const note=el('span','details-note details-upgrade-failure',prefix+upgradeFailureReason(failure.failure_code));
-    if(failure.failure_code==='rollback_failed'){
-     const link=el('a','','升级服务排查文档');
-     link.href=root.AgentState.updaterTroubleshootingURL(serverBuild);link.target='_blank';link.rel='noopener noreferrer';
-     note.append(el('span','',' · '),link);
+   if(a.server_local){
+    actions.upgrade.disabled=true;
+    actions.upgrade.title='随 Server 一起升级';
+    values.version.replaceChildren(el('span','',a.version||'—'));
+    set('upgrade',(a.version||'—')+' · 随 Server 一起升级');
+   }else{
+    actions.upgrade.disabled=actions.upgrade.disabled||!target?.supported;
+    const healthCode=root.AgentState?.updaterHealthReason(a.updater_health);
+    const targetReason=root.AgentState?.upgradeReasonDisplay(target,a)||target?.reason||'暂时不能升级，请刷新后查看原因';
+    const noteCode=healthCode||(targetReason.includes('升级服务排查文档')?target?.reason_code:'');
+    const upgrade=target?.supported?`可升级到 ${target.version}`:'';values.version.replaceChildren(el('span','',a.version||'—'));if(upgrade)values.version.append(el('span','details-upgrade-badge',upgrade));
+    let upgradeText=healthCode==='updater_unsupported'?'':(a.version||'—')+(target?' → '+target.version+(target.supported?'（与面板相同）':target.reason_code===noteCode?'':' · '+targetReason):' · '+(a.online?'正在读取可升级版本，请稍候':'机器离线，请先恢复连接再升级'));
+    if(a.upgrade?.status==='downloading'){
+     upgradeText+=(upgradeText?' · ':'')+'正在下载新版本';
+     // The Server updates this timestamp only on an accepted state transition.
+     const now=serverNow();
+     if(now!==null&&a.upgrade.updated_at>0&&now-a.upgrade.updated_at>=120000)upgradeText+='。网络较慢，最长等待 30 分钟';
     }
-    values.upgrade.append(note);
+    set('upgrade',upgradeText);
+    if(noteCode){const note=el('span','details-note');note.style.display='block';root.AgentState.appendUpgradeReason(note,{reason_code:noteCode},serverBuild,a);values.upgrade.append(note);}
+    const failure=a.upgrade;
+    if(failure?.status==='succeeded'&&typeof failure.failure_message==='string'&&failure.failure_message.startsWith('管理脚本未更新：')){
+     values.upgrade.append(el('span','details-note details-upgrade-failure',failure.failure_message));
+    }
+    if(failure?.status==='failed'||failure?.status==='rolled_back'){
+     const prefix=failure.status==='rolled_back'?'上次升级失败，已自动恢复到原版本：':'上次升级失败：';
+     const note=el('span','details-note details-upgrade-failure',prefix+upgradeFailureReason(failure.failure_code));
+     if(failure.failure_code==='rollback_failed'){
+      const link=el('a','','升级服务排查文档');
+      link.href=root.AgentState.updaterTroubleshootingURL(serverBuild);link.target='_blank';link.rel='noopener noreferrer';
+      note.append(el('span','',' · '),link);
+     }
+     values.upgrade.append(note);
+    }
    }
    set('seen',a.last_seen?time(a.last_seen)+':'+String(new Date(a.last_seen).getSeconds()).padStart(2,'0'):'未知');values.config.title=values.config.textContent;values.sample.title=s.collected_at?new Date(s.collected_at).toLocaleString():'';values.since.title=a.traffic?.started_at?new Date(a.traffic.started_at).toLocaleString():'';values.since.title+='；只改变累计显示，不改历史或套餐周期用量';values.seen.title=a.last_seen?new Date(a.last_seen).toLocaleString():'';set('sample','随上报自动更新 · 最近采样 '+time(s.collected_at));set('egress',a.public_egress_check?.next_check_at?'下次 '+time(a.public_egress_check.next_check_at):'按服务端计划检测');
    set('since',a.traffic?.started_at?'从 '+time(a.traffic.started_at,true)+' 起 · 重新开始不影响套餐用量':'重新开始不影响套餐用量');set('pause',a.disabled_at?'已暂停，可以恢复监控':'不再接收数据，可随时恢复');set('revoke','撤销只会让面板不再接收这台机器的数据，保留历史记录。要在机器上彻底卸载，请在那台机器上运行：sudo 404-probe-install uninstall agent');values.revoke.title='运行卸载命令时需确认删除机器上的托管数据';
@@ -204,7 +211,8 @@
   const C=root.NetworkQualityCore||(typeof require==='function'?require('./network-quality-core.js'):null);
   function create({document:doc=root.document,state=root.AgentState,agents,coordinator,fetcher=(...args)=>root.fetch(...args),
     unauthorized=()=>root.location.assign('/login'),Plot=root.uPlot,Resize=root.ResizeObserver,
-    management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{}}={}) {
+    management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
+    acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
     let query={hours:1},data=null,error='',metric='traffic',plot=null,resize=null,tap=null,plots=[],selected=0,savedCustom=['',''];
@@ -235,7 +243,11 @@
     function active(key,id=current){return !dead&&dialog.open&&!doc.hidden&&tab===key&&current===id&&agents.has(id);}
     function destroyPlot(){resize?.disconnect();resize=null;for(const p of plots)p.destroy();plots=[];plot=null;chart.replaceChildren();output.textContent='';}
     function release(){serial++;loading=false;coordinator.release(owner);destroyPlot();}
-    function leave(){if(tab==='resources'){pending=loading;release();}}
+    const baselineCache=new Map(),inventoryOpenState=new Set();
+    let pendingScrollTo='';
+    body.addEventListener('wheel',()=>{pendingScrollTo='';},{passive:true});
+    body.addEventListener('pointerdown',()=>{pendingScrollTo='';});
+    function leave(){if(tab==='resources'){pending=loading;release();}pendingScrollTo='';}
     let titleIdentity = null, securityIdentity = null, systemIdentity = null;
     function updateTitle(){const agent=agents.get(current),s=agent?.state||{};machine.replaceChildren();const mark=identity(agent);if(mark)machine.append(mark);
       const group=el('div','details-identity'),line=el('div','details-title-line'),name=el('strong','',agent?.name||s.hostname||'未命名设备');
@@ -253,8 +265,12 @@
     function renderManagement(){const pane=panes.management,focused=pane.contains(doc.activeElement)?doc.activeElement?.dataset?.focusKey:null;
       const node=management(agents.get(current));if(node){node.hidden=false;if(node.parentNode!==pane)pane.replaceChildren(node);if(focused)pane.querySelector(`[data-focus-key="${focused}"]`)?.focus({preventScroll:true});}}
     const shortTime=(v,seconds=false)=>{if(!v)return '未知';const d=new Date(v),p=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+(seconds?':'+p(d.getSeconds()):'');};
-    function renderSystem(){const agent=agents.get(current),signature=JSON.stringify([current,agent?.online,agent?.system_checks,agent?.system_attention,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
-      if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate));}
+    function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.system_checks,agent?.system_attention,agent?.security_baseline,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
+      if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;
+      panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{
+        acknowledgeSecurityBaseline,baselineFeedback:feedback,readSecurityBaseline,baselineCache,inventoryOpenState,
+      }));
+      if(pendingScrollTo){const target=pendingScrollTo;root.requestAnimationFrame?.(()=>{if(dialog.open&&tab==='system')panes.system.querySelector(target)?.scrollIntoView({block:'start'});});}}
     function renderSecurity(){const agent=agents.get(current),security=agent?.security,pane=panes.security,signature=JSON.stringify([current,security,agent?.online,agent?.system_checks?.fail2ban]);if(signature===securityIdentity)return;securityIdentity=signature;pane.replaceChildren();if(root.SystemChecks)pane.append(root.SystemChecks.fail2banPane(doc,agent));
       const date=shortTime,batch=security?.current,box=el('section','details-security-conclusion'),copy=el('div','security-conclusion-copy');box.append(copy);pane.append(box);
       const reasons={setup_required:'需要配置',sandbox_unavailable:'当前环境无法运行安全观察',collector_start_failed:'本地安全采集服务启动失败',platform_unsupported:'此平台暂不支持安全观察',no_sing_box_logs:'未发现 sing-box 日志'};
@@ -271,20 +287,23 @@
       pane.append(table);if(sources.length>8){let expanded=false;const toggle=button(`显示全部已记录来源（${sources.length} 个）`,()=>{expanded=!expanded;rows.forEach((n,i)=>{n.hidden=!expanded&&i>=8;});toggle.textContent=expanded?'收起来源':`显示全部已记录来源（${sources.length} 个）`;toggle.setAttribute('aria-expanded',String(expanded));});toggle.setAttribute('aria-expanded','false');pane.append(toggle);}
       if(!sources.length)pane.append(el('p','',valid&&batch.status==='complete'?'本窗口未观察到匹配事件':'没有可展示的完整来源数据'));
     }
-    function activate(key){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}tab=key;
+    function activate(key,scrollTo=''){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}pendingScrollTo=scrollTo;tab=key;
       for(const [name,pane]of Object.entries(panes)){pane.hidden=name!==tab;tabs[name].setAttribute('aria-selected',String(name===tab));tabs[name].tabIndex=name===tab?0:-1;}
       if(!dialog.open)return;
       if(tab==='overview'){renderOverview();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='management'){renderManagement();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='security'){renderSecurity();hydrate(current);}else if(tab==='system'){renderSystem();hydrate(current);}
       else if(tab==='resources'){pending=false;renderResourceFacts();renderPlot();request();}
 
     }
-    function open(id,key='overview',trigger=null){if(dead||!agents.has(id))return;
-      if(current!==id){conceal();leave();release();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
+    function open(id,key='overview',trigger=null,options=null){if(dead||!agents.has(id))return;
+      if(current!==id){conceal();leave();release();inventoryOpenState.clear();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
+      const scrollTo=options?.scrollTo||'';
       if(trigger||current!==origin?.id)origin={node:trigger,id,key:trigger?.dataset?.focusKey||'manage'};
       const opening=!dialog.open;if(opening){opened=true;if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
-      updateTitle();activate(key);if(opening)tabs[tab].focus({preventScroll:true});
+      updateTitle();activate(key,scrollTo);
+      if(scrollTo){root.requestAnimationFrame?.(()=>{if(dialog.open&&tab===key)panes[key]?.querySelector(scrollTo)?.scrollIntoView({block:'start'});});}
+      if(opening)tabs[tab].focus({preventScroll:true});
     }
-    function close({restoreFocus=true}={}){if(!opened)return;opened=false;conceal();leave();release();pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
+    function close({restoreFocus=true}={}){if(!opened)return;opened=false;conceal();leave();release();inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
       if(!shell&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}
       if(!shell&&scroll)root.scrollTo?.(...scroll);}
     function apply(next){release();query=next;data=null;error='';pending=false;renderPlot();request();}
@@ -327,6 +346,7 @@
     // Native close events are queued: an older event must not close a reopened modal.
     const themeChanged=()=>{if(active('resources'))renderPlot();};
     root.addEventListener?.('404-probe:themechange',themeChanged);
+    root.addEventListener?.('404-probe:skinchange',themeChanged);
     const cancel=e=>{e.preventDefault();close();},closed=()=>{if(!dialog.open)close();};
     let backdropPress=false;
     const outside=e=>{const r=dialog.getBoundingClientRect();return e.target===dialog&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom);};
@@ -337,7 +357,7 @@
     if(!shell)dialog.addEventListener('cancel',cancel);dialog.addEventListener('close',closed);doc.addEventListener('visibilitychange',visibility);
     return {open,close,update,active,
       sync(){if(current&&!agents.has(current)){close({restoreFocus:false});current=null;data=null;}},
-      shutdown(){close({restoreFocus:false});dead=true;release();root.removeEventListener?.('404-probe:themechange',themeChanged);doc.removeEventListener('visibilitychange',visibility);dialog.removeEventListener('cancel',cancel);dialog.removeEventListener('close',closed);dialog.removeEventListener('pointerdown',pointerDown);dialog.removeEventListener('pointercancel',pointerCancel);dialog.removeEventListener('click',backdropClick);current=null;data=null;},
+      shutdown(){close({restoreFocus:false});dead=true;release();root.removeEventListener?.('404-probe:themechange',themeChanged);root.removeEventListener?.('404-probe:skinchange',themeChanged);doc.removeEventListener('visibilitychange',visibility);dialog.removeEventListener('cancel',cancel);dialog.removeEventListener('close',closed);dialog.removeEventListener('pointerdown',pointerDown);dialog.removeEventListener('pointercancel',pointerCancel);dialog.removeEventListener('click',backdropClick);current=null;data=null;},
       snapshot:()=>({id:current,tab,open:dialog.open,loading,points:data?.points.length||0,plot:!!plot,query:{...query},draft:{from:from.value,to:to.value}})};
   }
   const api={create};if(typeof module==='object'&&module.exports)module.exports=api;else root.DeviceDetails=api;

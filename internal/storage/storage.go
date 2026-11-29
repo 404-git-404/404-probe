@@ -21,17 +21,17 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 48
+const currentSchemaVersion = 50
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
-const minimumUpgradeSchemaVersion = 46
+const minimumUpgradeSchemaVersion = 48
 
 var (
 	ErrUnauthorized             = errors.New("unauthorized")
 	ErrAgentRevoked             = fmt.Errorf("agent revoked: %w", ErrUnauthorized)
 	ErrAgentDisabled            = fmt.Errorf("agent disabled: %w", ErrUnauthorized)
 	ErrUnsupportedSchemaVersion = errors.New("unsupported newer schema version")
-	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.4.0 (PROBE_404_VERSION=v1.4.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
+	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.4.1 (PROBE_404_VERSION=v1.4.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
 	ErrUpgradeNotFound          = errors.New("upgrade operation not found")
 	ErrUpgradeConflict          = errors.New("agent already has an active upgrade")
 	ErrUpgradeTransition        = errors.New("invalid upgrade status transition")
@@ -66,6 +66,7 @@ type Agent struct {
 }
 
 type State struct {
+	RootInventoryRequest   protocol.RootInventoryRequest      `json:"-"`
 	PublicEgress           EgressState                        `json:"public_egress"`
 	AgentID                string                             `json:"agent_id"`
 	Name                   string                             `json:"name"`
@@ -1034,6 +1035,16 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 48: %w", err)
 		}
 	}
+	if version < 49 && !migration34Skip {
+		if err := migrateNetworkTargetsAndSkins49Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 49: %w", err)
+		}
+	}
+	if version < 50 && !migration34Skip {
+		if err := migrateRootInventories50Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 50: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1450,6 +1461,10 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 		return State{}, false, "", err
 	}
 	if err := saveQualityCapabilityTx(ctx, tx, r); err != nil {
+		return State{}, false, "", err
+	}
+	state.RootInventoryRequest, err = saveRootInventoriesTx(ctx, tx, r, received)
+	if err != nil {
 		return State{}, false, "", err
 	}
 	if err := accountPlanTrafficTx(ctx, tx, previous, state, exists, state.ContinuityPartial, received); err != nil {
