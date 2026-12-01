@@ -14,6 +14,7 @@ import (
 )
 
 const deviceScoreInterval = 10 * time.Minute
+const networkAvailabilityPart = 0
 const networkEveningPart = 3
 
 type scorePart struct {
@@ -40,7 +41,8 @@ type scoreLine struct {
 
 type deviceNetworkScore struct {
 	scoreSummary
-	Lines []scoreLine `json:"lines,omitempty"`
+	Lines           []scoreLine `json:"lines,omitempty"`
+	ICMPLossPercent *float64    `json:"icmp_loss_percent,omitempty"`
 }
 
 type deviceScore struct {
@@ -130,7 +132,9 @@ func scoreLatencyRatio(value, reference float64) float64 {
 
 func scoreNetworkLine(line storage.DeviceScoreLine) [len(networkScoreParts)]float64 {
 	scores := [len(networkScoreParts)]float64{}
-	scores[0] = scoreDescending(*line.FailurePercent, 0, 10)
+	if line.Protocol != "icmp" {
+		scores[networkAvailabilityPart] = scoreDescending(*line.FailurePercent, 0, 20)
+	}
 	if line.P50 != nil {
 		scores[1] = scoreDescending(*line.P50, 50, 600)
 		if line.P95 != nil {
@@ -154,6 +158,8 @@ func scoreMachineNetwork(lines []storage.DeviceScoreLine, paused bool) deviceNet
 	var sums [len(networkScoreParts)]float64
 	var weights [len(networkScoreParts)]float64
 	count := 0
+	var icmpSum float64
+	icmpCount := 0
 	reason := ""
 	for _, line := range lines {
 		item := scoreLine{NetworkLine: line.NetworkLine, CoveredMS: line.CoveredMS}
@@ -164,14 +170,18 @@ func scoreMachineNetwork(lines []storage.DeviceScoreLine, paused bool) deviceNet
 			item.Reason = "no_probe_results"
 		default:
 			scores := scoreNetworkLine(line)
+			hasAvailability := line.Protocol != "icmp"
 			hasEvening := line.Evening != nil && line.P50 != nil
 			weightTotal := 100
+			if !hasAvailability {
+				weightTotal -= parts[networkAvailabilityPart].Weight
+			}
 			if !hasEvening {
 				weightTotal -= parts[networkEveningPart].Weight
 			}
 			total := 0.0
 			for i, score := range scores {
-				if i == networkEveningPart && !hasEvening {
+				if (i == networkEveningPart && !hasEvening) || (i == networkAvailabilityPart && !hasAvailability) {
 					continue
 				}
 				weight := float64(parts[i].Weight) / float64(weightTotal)
@@ -182,6 +192,10 @@ func scoreMachineNetwork(lines []storage.DeviceScoreLine, paused bool) deviceNet
 			}
 			total = min(100, total)
 			item.Score = &total
+			if line.ICMPLossPercent != nil {
+				icmpSum += *line.ICMPLossPercent
+				icmpCount++
+			}
 			count++
 		}
 		out.Lines = append(out.Lines, item)
@@ -201,12 +215,19 @@ func scoreMachineNetwork(lines []storage.DeviceScoreLine, paused bool) deviceNet
 		}
 		return out
 	}
+	if icmpCount > 0 {
+		average := icmpSum / float64(icmpCount)
+		out.ICMPLossPercent = &average
+	}
 	// Each eligible line contributes equally. Average its effective weight
 	// and weighted score so the displayed parts still explain the total.
 	var sum float64
 	for i := range parts {
 		if weights[i] == 0 {
 			parts[i].Reason = "no_evening_data"
+			if i == networkAvailabilityPart {
+				parts[i].Reason = "no_tcp_results"
+			}
 			continue
 		}
 		value := min(100, sums[i]/weights[i])

@@ -55,18 +55,37 @@ func ReadIdentity(ctx context.Context) Identity {
 	}
 	deferred := detect(runtime.GOOS, readOnce)
 	quality := detectQuality(runtime.GOOS, readOnce)
-	_, releaseErr := readOnce("/etc/os-release")
-	return Identity{OS: systemName(ctx, releaseErr), Deferred: deferred, Quality: quality}
+	return Identity{OS: systemName(ctx, readOnce, os.Stat, host.PlatformInformationWithContext), Deferred: deferred, Quality: quality}
 }
 
-func systemName(ctx context.Context, releaseErr error) string {
+func systemName(ctx context.Context, read func(string) ([]byte, error), stat func(string) (os.FileInfo, error),
+	platformInfo func(context.Context) (string, string, string, error)) string {
 	if ctx.Err() != nil {
 		return ""
 	}
-	// v1.1.2 used host.InfoWithContext, which gets these fields from
-	// PlatformInformationWithContext. Debian's version comes from debian_version.
-	platform, _, version, err := host.PlatformInformationWithContext(ctx)
-	if err != nil || ctx.Err() != nil {
+	release, releaseErr := read("/etc/os-release")
+	id, _ := releaseID(string(release))
+	var platform, version string
+	if releaseErr == nil && id == "debian" {
+		if data, err := read("/etc/debian_version"); err == nil {
+			first, _, _ := strings.Cut(string(data), "\n")
+			version = strings.TrimSpace(first)
+			if version != "" {
+				platform = "debian"
+				if info, err := stat("/usr/bin/raspi-config"); err == nil && !info.IsDir() {
+					platform = "raspbian"
+				}
+			}
+		}
+	}
+	if platform == "" && ctx.Err() == nil {
+		var err error
+		platform, _, version, err = platformInfo(ctx)
+		if err != nil {
+			return ""
+		}
+	}
+	if ctx.Err() != nil {
 		return ""
 	}
 	name := strings.TrimSpace(strings.Join([]string{platform, version}, " "))

@@ -97,15 +97,11 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 		return result
 	}
 	now := time.Now()
-	key := settingsKey(settings.CertificateDirectories)
-	if c.scanKey != key || now.After(c.scanNext) {
-		scanCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		c.scan = scanCertificates(scanCtx, append(protocol.DefaultCertificateDirectories(), settings.CertificateDirectories...))
-		cancel()
-		c.scanKey, c.scanNext = key, time.Now().Add(6*time.Hour)
-	}
-	result.CertificateScan = c.scan
-	request := rootRequest{Roots: settings.CertificateDirectories, Directories: c.scan.Unreadable}
+	roots := append(protocol.DefaultCertificateDirectories(), settings.CertificateDirectories...)
+	c.certificates.refresh(ctx, now, settingsKey(settings.CertificateDirectories), roots, roots, true, scanCertificateSubtrees)
+	scan := c.certificates.Scan
+	result.CertificateScan = scan
+	request := rootRequest{Roots: settings.CertificateDirectories, Directories: scan.Unreadable}
 	requestErr := writeRequest(filepath.Join(stateDir, rootRequestFile), request)
 	result.RootStatus = protocol.CheckDisabled
 	result.Packages.Status = protocol.CheckDisabled
@@ -135,7 +131,7 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 				result.RootStatus = protocol.CheckOK
 			}
 			if root.RequestKey == settingsKey(request) {
-				result.CertificateScan = mergeCertificates(c.scan, root.Scan)
+				result.CertificateScan = mergeCertificates(scan, root.Scan)
 			}
 		}
 	}

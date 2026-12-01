@@ -25,6 +25,7 @@ import (
 const securityBaselineFile = "security-baseline.json"
 
 var errInventoryLimit = errors.New("root inventory limit exceeded")
+var errNotRegularInventory = errors.New("inventory input is not a regular file")
 
 type baselineUser struct {
 	name, home string
@@ -84,6 +85,12 @@ func collectSecurityBaseline(ctx context.Context, etc, proc string, now time.Tim
 		s.Ports = append(s.Ports, part.Ports...)
 		s.SudoMembers = append(s.SudoMembers, part.SudoMembers...)
 		s.SudoersFiles = append(s.SudoersFiles, part.SudoersFiles...)
+		s.Skipped = append(s.Skipped, part.Skipped...)
+		s.SkippedCount += part.SkippedCount
+		s.Truncated = s.Truncated || part.Truncated
+		if part.Truncated {
+			s.TruncatedCount += len(part.SSHKeys) + len(part.Ports)
+		}
 	}
 	if len(reasons) != 0 {
 		report.Reason = inventoryText(strings.Join(reasons, ","), protocol.MaxInventoryTextBytes)
@@ -157,7 +164,7 @@ func openInventoryFile(path string) (*os.File, error) {
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		f.Close()
-		return nil, errors.New("inventory input is not a regular file")
+		return nil, errNotRegularInventory
 	}
 	return f, nil
 }
@@ -268,6 +275,68 @@ func expandAuthorizedKeyPath(pattern string, user baselineUser) (string, error) 
 	return path, nil
 }
 
+func openAuthorizedKeyFile(home, path string) (*os.File, error) {
+	name, err := filepath.Rel(home, path)
+	if err != nil {
+		return nil, err
+	}
+	flags := uint64(unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK)
+	var fd int
+	if name == ".." || strings.HasPrefix(name, "../") {
+		// An absolute AuthorizedKeysFile may be system-managed. Its path must
+		// resolve directly, without following links outside the configured file.
+		fd, err = unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_NO_SYMLINKS})
+	} else {
+		base, openErr := unix.Open(home, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer unix.Close(base)
+		fd, err = unix.Openat2(base, name, &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS})
+	}
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		if err == nil {
+			err = errNotRegularInventory
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+func noteSkippedKeyFile(s *protocol.SecuritySnapshot, user, path string, err error) {
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	s.SkippedCount++
+	if len(s.Skipped) == protocol.MaxSecuritySkippedFiles {
+		return
+	}
+	reason := inventoryErrorReason(err)
+	switch {
+	case errors.Is(err, errNotRegularInventory), errors.Is(err, unix.ENOTDIR):
+		reason = "not_regular"
+	case errors.Is(err, unix.EXDEV), errors.Is(err, unix.ELOOP):
+		reason = "unsafe_path"
+	}
+	s.Skipped = append(s.Skipped, protocol.SecuritySkippedFile{User: user, Path: inventoryText(path, protocol.MaxSecuritySkippedPath), Reason: reason})
+}
+
+func inventoryPrefix(f *os.File, limit int64) ([]byte, bool, error) {
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if int64(len(data)) > limit {
+		lastNewline := bytes.LastIndexByte(data[:limit], '\n')
+		return data[:lastNewline+1], true, err
+	}
+	return data, false, err
+}
+
 func collectAuthorizedKeys(ctx context.Context, users []baselineUser, run commandRunner, s *protocol.SecuritySnapshot) error {
 	patterns := authorizedKeyPaths(ctx, run)
 	if len(patterns) > 32 {
@@ -279,33 +348,49 @@ func collectAuthorizedKeys(ctx context.Context, users []baselineUser, run comman
 		}
 		keys := make(map[string]protocol.SecuritySSHKey)
 		for _, pattern := range patterns {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if strings.EqualFold(pattern, "none") {
 				continue
 			}
 			path, err := expandAuthorizedKeyPath(pattern, user)
 			if err != nil {
-				return err
+				noteSkippedKeyFile(s, user.name, pattern, err)
+				continue
 			}
-			err = inventoryLines(ctx, path, 512<<10, func(line string) error {
-				if len(line) > 8192 || line == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
-					return nil
+			f, err := openAuthorizedKeyFile(user.home, path)
+			if err != nil {
+				noteSkippedKeyFile(s, user.name, path, err)
+				continue
+			}
+			data, truncated, err := inventoryPrefix(f, 512<<10)
+			if err != nil {
+				noteSkippedKeyFile(s, user.name, path, err)
+				continue
+			}
+			s.Truncated = s.Truncated || truncated
+			for line := range bytes.Lines(data) {
+				if err := ctx.Err(); err != nil {
+					return err
 				}
-				key, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+				line = bytes.TrimRight(line, "\r\n")
+				if len(line) > 8192 || len(line) == 0 || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+					continue
+				}
+				key, comment, _, _, err := ssh.ParseAuthorizedKey(line)
 				if err != nil {
-					return nil // OpenSSH also ignores malformed authorized_keys lines.
+					continue // OpenSSH also ignores malformed authorized_keys lines.
 				}
 				fingerprint := ssh.FingerprintSHA256(key)
 				if _, found := keys[fingerprint]; !found {
 					if len(keys) == 64 || len(s.SSHKeys)+len(keys) == 256 {
-						return errInventoryLimit
+						s.Truncated = true
+						break
 					}
 					keys[fingerprint] = protocol.SecuritySSHKey{User: user.name, Type: key.Type(), Fingerprint: fingerprint,
 						Comment: inventoryText(comment, protocol.MaxInventoryTextBytes)}
 				}
-				return nil
-			})
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
 			}
 		}
 		for _, key := range keys {
@@ -451,13 +536,15 @@ func collectBaselinePorts(ctx context.Context, proc string, s *protocol.Security
 			key := baselinePortKey{proto, uint16(port)}
 			if ports[key] == nil {
 				if len(ports) == 256 {
-					return errInventoryLimit
+					s.Truncated = true
+					return nil
 				}
 				ports[key] = make(map[string]bool)
 			}
 			if fields[9] != "0" {
-				if len(inodes) == 8192 {
-					return errInventoryLimit
+				if len(inodes) == 8192 && inodes[fields[9]].port == 0 {
+					s.Truncated = true
+					return nil
 				}
 				inodes[fields[9]] = key
 			}
@@ -469,7 +556,10 @@ func collectBaselinePorts(ctx context.Context, proc string, s *protocol.Security
 	}
 	if len(inodes) > 0 {
 		if err := collectPortProcesses(ctx, proc, inodes, ports); err != nil {
-			return err
+			if !errors.Is(err, errInventoryLimit) {
+				return err
+			}
+			s.Truncated = true
 		}
 	}
 	for key, names := range ports {
@@ -531,10 +621,10 @@ func collectPortProcesses(ctx context.Context, proc string, inodes map[string]ba
 			}
 			name := inventoryText(strings.TrimSuffix(string(comm), "\n"), protocol.MaxInventoryTextBytes)
 			if name != "" {
-				ports[key][name] = true
-				if len(ports[key]) > 32 {
+				if len(ports[key]) == 32 && !ports[key][name] {
 					return errInventoryLimit
 				}
+				ports[key][name] = true
 			}
 			return nil
 		})

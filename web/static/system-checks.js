@@ -15,6 +15,7 @@
   };
   const BASELINE_ERROR_REASONS = {
     timeout: '超时', too_large: '超出上限', not_found: '找不到', read_failed: '读取失败',
+    not_regular: '不是普通文件', unsafe_path: '链接超出允许的路径',
   };
   const BASELINE_VERBS = {added: '新增', removed: '删除', modified: '修改'};
   const BASELINE_GROUP_ORDER = ['sudo', 'wheel', 'admin'];
@@ -349,6 +350,16 @@
     const cachedDetail = cache && cache.get(cacheKey) || null;
     const readDetail = options.readSecurityBaseline || (id =>
       root.AgentState.fetchJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/security-baseline`, {fetcher: root.fetch}));
+    let detailRequest;
+    function loadDetail() {
+      const existing = cache?.get(cacheKey);
+      if (existing) return Promise.resolve(existing);
+      detailRequest ||= Promise.resolve().then(() => readDetail(agent.agent_id)).then(detail => {
+        if (detail && (!detail.snapshot_digest || detail.snapshot_digest === digest)) cache?.set(cacheKey, detail);
+        return detail;
+      }).finally(() => { detailRequest = null; });
+      return detailRequest;
+    }
 
     const box = element(doc, 'section', 'details-box system-wide sb-section');
     box.id = 'system-security-baseline';
@@ -361,6 +372,9 @@
     else if (status === 'ok') heading.append(pill(doc, '正常', 'ok'));
     else if (status === 'stale') heading.append(pill(doc, '数据已过期', 'warning'));
     box.append(heading);
+    if (sb.collection_status === 'error' && ['ok', 'changed', 'stale'].includes(status)) {
+      box.append(element(doc, 'div', 'sb-status-error', describeBaselineError(sb.reason)));
+    }
 
     const statusRow = element(doc, 'div', 'sb-status-row');
     if (status === 'ok') {
@@ -403,8 +417,7 @@
       if (changeCount > initialChanges.length && agent?.agent_id) {
         const loadingNote = element(doc, 'p', 'details-note sb-changes-loading', `正在加载全部 ${changeCount} 项变化…`);
         box.append(loadingNote);
-        Promise.resolve(readDetail(agent.agent_id)).then(detail => {
-          if (cache && detail) cache.set(cacheKey, detail);
+        loadDetail().then(detail => {
           if (!listEl.isConnected) return;
           loadingNote.remove();
           if (Array.isArray(detail?.changes)) {
@@ -423,7 +436,7 @@
       box.append(statusRow);
     } else {
       const reason = String(sb.reason ?? '').trim();
-      if (status === 'error' || (reason && !isDisabledBaselineReason(reason))) {
+      if (status === 'error' || sb.collection_status === 'error' || (reason && !isDisabledBaselineReason(reason))) {
         statusRow.append(element(doc, 'span', 'sb-status-error', describeBaselineError(reason)));
         box.append(statusRow);
       } else {
@@ -442,6 +455,35 @@
         box.append(setupRow);
       }
     }
+
+    if (sb.skipped_count > 0) {
+      const skipped = element(doc, 'details', 'sb-inventory sb-skipped');
+      const summary = element(doc, 'summary', '', `跳过了 ${sb.skipped_count} 个读不了的文件`);
+      const body = element(doc, 'div', 'sb-inventory-body');
+      skipped.append(summary, body);
+      box.append(skipped);
+      let loaded = false;
+      skipped.addEventListener('toggle', async () => {
+        if (!skipped.open || loaded) return;
+        loaded = true;
+        body.textContent = '正在加载跳过的文件…';
+        try {
+          const detail = await loadDetail();
+          const entries = detail?.current?.skipped || [];
+          const list = element(doc, 'ul', 'sb-change-list');
+          for (const entry of entries) {
+            const reason = BASELINE_ERROR_REASONS[entry.reason] || '读取失败';
+            list.append(element(doc, 'li', 'sb-change-item', `${entry.user} · ${entry.path} · ${reason}`));
+          }
+          body.replaceChildren(list);
+          if (entries.length < sb.skipped_count) body.append(element(doc, 'p', 'details-note', `已列出前 ${entries.length} 个文件`));
+        } catch {
+          body.textContent = '加载失败，收起后可重试';
+          loaded = false;
+        }
+      });
+    }
+    if (sb.truncated) box.append(element(doc, 'div', 'details-note', `超过上限，只比对了前 ${sb.truncated_count ?? 0} 项`));
 
     if (status === 'ok' || status === 'changed' || status === 'stale') {
       const details = element(doc, 'details', 'sb-inventory');
@@ -466,8 +508,7 @@
         loading = true;
         body.replaceChildren(element(doc, 'p', 'details-note sb-inventory-loading', '正在加载当前清单…'));
         try {
-          const detail = await readDetail(agent.agent_id);
-          if (cache && detail) cache.set(cacheKey, detail);
+          const detail = await loadDetail();
           if (!body.isConnected) return;
           populate(detail);
         } catch {
@@ -580,7 +621,8 @@
     const restarts = checks?.service_restarts || [];
     const alarmRestarts = restarts.filter(s => !ignored.has(key('service_restart', s.unit)));
     const serviceDanger = stopped > 0 || failed > 0 || alarmRestarts.some(s => s.count >= 3);
-    const warnings = Number(expiring > 0) + Number(timeWarning) + Number(alarmRestarts.length > 0 && !serviceDanger);
+    const baselineError = !agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.collection_status === 'error';
+    const warnings = Number(expiring > 0) + Number(timeWarning) + Number(alarmRestarts.length > 0 && !serviceDanger) + Number(baselineError);
     const baselineChanged = !agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.status === 'changed';
     const dangers = Number(expired > 0) + Number(serviceDanger) + Number(!!attention.dns) + Number(baselineChanged);
     if (!supportNote) {

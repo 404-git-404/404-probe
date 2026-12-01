@@ -105,6 +105,7 @@
    for(const [kind,tone] of unknown)badges.push([kind+' 异常',tone]);
   }
   if(securityBaselineChanged(a))badges.push(['安全基线变化','danger']);
+  if(!a?.revoked&&!a?.disabled_at&&a?.security_baseline?.collection_status==='error')badges.push(['安全基线采集出错','warning']);
   return badges;
  }
  function flags(a,server,now=Date.now()){

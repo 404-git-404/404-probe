@@ -213,7 +213,7 @@ func NewWithExecutor(config Config, logger *slog.Logger, executor Executor) (*Ru
 		return nil, err
 	}
 	if runtime.GOOS == "linux" {
-		r.platform = &platformMonitor{read: platformsupport.ReadIdentity, timeout: 3 * time.Second}
+		r.platform = &platformMonitor{read: platformsupport.ReadIdentity, timeout: 3 * time.Second, logger: r.logger}
 	}
 	r.diskHealth = hosthealth.New(filepath.Dir(config.StatePath))
 	return r, nil
@@ -462,11 +462,16 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	if _, production := r.collector.(diskUsageCollector); production {
 		if r.platform != nil {
 			identity := r.platform.snapshot()
-			measurement.OS = identity.lastOS
-			osReadFailed = identity.identity.OS == ""
+			measurement.OS = identity.identity.OS
+			osReadFailed = r.platform.osReadFailed(identity, time.Now())
 		} else {
 			measurement.OS = runtime.GOOS
 		}
+	}
+	// A startup sample without an OS still has to pass report validation
+	// without overwriting a system name the Server already knows.
+	if measurement.OS == "" && (!r.reportHostHealth || !osReadFailed) {
+		measurement.OS = protocol.UnavailableSystemName
 	}
 	measurement.HostHealth = nil
 	if r.reportHostHealth {
@@ -475,8 +480,6 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			disk = r.diskHealth.Snapshot()
 		}
 		measurement.HostHealth = &protocol.HostHealth{Disk: disk, OSReadFailed: osReadFailed}
-	} else if measurement.OS == "" {
-		measurement.OS = protocol.UnavailableSystemName
 	}
 	if r.config.CountryCode != "" {
 		measurement.CountryCode = r.config.CountryCode

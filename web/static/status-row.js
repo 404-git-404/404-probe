@@ -187,6 +187,12 @@
         reasonLines,
       });
     }
+    if (!agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.collection_status === 'error') {
+      faults.push({
+        kind: 'security_baseline_error', label: '安全基线采集出错', tone: 'warning', agentId, agentName,
+        reason: SC?.describeBaselineError(agent.security_baseline.reason) || '采集出错',
+      });
+    }
     if (M) {
       const networkWarn = warnings ? !!warnings.network : !!M.flags(agent, server, now).network;
       if (networkWarn) {
@@ -366,6 +372,17 @@
         }
       });
       body.append(jump);
+      popover.append(body);
+    } else if (fault.kind === 'security_baseline_error') {
+      const body = el(doc, 'div', 'sb-popover-body');
+      const detail = el(doc, 'button', 'sb-detail-btn', '查看详情');
+      detail.type = 'button';
+      detail.addEventListener('click', event => {
+        event.stopPropagation();
+        closePopover(false);
+        actions?.onOpenSecurityBaseline?.(fault.agentId, button);
+      });
+      body.append(el(doc, 'p', 'sb-popover-note', fault.reason), detail);
       popover.append(body);
     } else if (fault.kind === 'security_baseline') {
       let currentFault = fault;

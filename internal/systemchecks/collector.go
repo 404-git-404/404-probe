@@ -16,16 +16,23 @@ const (
 )
 
 type Collector struct {
-	mu          sync.Mutex
-	key         string
-	next        time.Time
-	running     bool
-	current     *protocol.SystemChecks
-	scanKey     string
-	scanNext    time.Time
-	scan        protocol.CertificateScan
-	restarts    serviceRestartTracker
-	dnsFailures map[string]int
+	mu           sync.Mutex
+	key          string
+	next         time.Time
+	running      bool
+	current      *protocol.SystemChecks
+	certificates certificateCache
+	restarts     serviceRestartTracker
+	dnsFailures  map[string]int
+}
+
+type certificateCache struct {
+	Key         string
+	At          int64
+	Scan        protocol.CertificateScan
+	Tracked     bool
+	Fingerprint string   `json:",omitempty"`
+	Files       []string `json:",omitempty"`
 }
 
 func (c *Collector) SingboxStructure() *protocol.SingboxStructure {

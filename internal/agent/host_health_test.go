@@ -237,29 +237,102 @@ func TestHostHealthOnlyFollowsAcceptedCapabilitiesAndDoesNotWaitForProbe(t *test
 	cancel()
 }
 
-func TestPlatformTimeoutKeepsOSAndClosesGatesUntilRetry(t *testing.T) {
-	m := &platformMonitor{timeout: 100 * time.Millisecond, read: func(context.Context) platformsupport.Identity { return platformsupport.Identity{OS: "debian 12"} }}
-	ctx := context.Background()
-	wake := func() {}
-	m.refresh(ctx, wake)
-	release := make(chan struct{})
-	woke := make(chan struct{}, 2)
-	m.read = func(context.Context) platformsupport.Identity { <-release; return platformsupport.Identity{OS: "late"} }
-	done := make(chan struct{})
-	go func() { m.refresh(ctx, func() { woke <- struct{}{} }); close(done) }()
-	<-woke
-	s := m.snapshot()
-	if s.lastOS != "debian 12" || s.identity.OS != "" || !s.identity.Deferred.DeferredUnsupported || !s.identity.Quality.Excluded {
-		t.Errorf("timed-out identity: %+v", s)
-	}
-	close(release)
-	<-done
-	m.read = func(context.Context) platformsupport.Identity { return platformsupport.Identity{OS: "debian 13"} }
-	m.refresh(ctx, wake)
-	s = m.snapshot()
-	if s.lastOS != "debian 13" || s.identity.Deferred.DeferredUnsupported || s.identity.Quality.Excluded {
-		t.Fatalf("recovered identity: %+v", s)
-	}
+func TestPlatformTimeoutPreservesIdentityAndWarnsAfterThreeFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		known := platformsupport.Identity{OS: "debian 12"}
+		m := &platformMonitor{startedAt: time.Now(), timeout: 3 * time.Second, logger: slog.New(slog.NewTextHandler(&logs, nil)),
+			read: func(context.Context) platformsupport.Identity { return known }}
+		r := &Runner{platform: m}
+		ctx := t.Context()
+		wake := func() {}
+		m.refresh(ctx, wake)
+		release := make(chan struct{})
+		m.read = func(ctx context.Context) platformsupport.Identity {
+			<-ctx.Done()
+			<-release
+			return platformsupport.Identity{OS: "too late"}
+		}
+		done := make(chan struct{})
+		go func() { m.refresh(ctx, wake); close(done) }()
+		time.Sleep(m.timeout)
+		if s := m.snapshot(); s.identity != known || m.osReadFailed(s, time.Now()) || r.qualityExclusion() != "" || r.platformUnsupported() {
+			t.Errorf("identity during slow read: %+v", s)
+		}
+		close(release)
+		<-done
+		for failures := 1; failures <= 3; failures++ {
+			s := m.snapshot()
+			if s.identity != known || s.failures != failures || m.osReadFailed(s, time.Now()) != (failures == 3) || r.qualityExclusion() != "" {
+				t.Errorf("after %d failures: %+v", failures, s)
+			}
+			if failures < 3 {
+				m.refresh(ctx, wake)
+			}
+		}
+		m.read = func(context.Context) platformsupport.Identity {
+			time.Sleep(1500 * time.Millisecond)
+			return platformsupport.Identity{OS: "debian 13"}
+		}
+		m.refresh(ctx, wake)
+		if s := m.snapshot(); s.identity.OS != "debian 13" || s.failures != 0 || m.osReadFailed(s, time.Now()) {
+			t.Fatalf("recovered identity: %+v", s)
+		}
+		if strings.Count(logs.String(), "reason=timeout") != 1 || strings.Count(logs.String(), "reason=slow") != 1 {
+			t.Fatal(logs.String())
+		}
+	})
+}
+
+func TestPlatformStartupReportingGraceAndRecovery(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "epoch")
+	synctest.Test(t, func(t *testing.T) {
+		m := &platformMonitor{startedAt: time.Now(), timeout: 3 * time.Second}
+		r, err := newRunner(Config{ServerURL: "http://127.0.0.1:1", AgentID: "test", Token: "synthetic", Interval: time.Second,
+			Timeout: time.Second, StatePath: statePath, AllowInsecureHTTP: true}, nil, UnsupportedExecutor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.platform, r.collector, r.reportHostHealth = m, &startupDiskCollector{}, true
+		var report protocol.Report
+		r.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			report = protocol.Report{}
+			if err := json.NewDecoder(req.Body).Decode(&report); err != nil {
+				t.Error(err)
+			}
+			if err := report.Validate(); err != nil {
+				t.Errorf("invalid report: %v", err)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"accepted":true,"capabilities":{"host_health_report":true}}`))}, nil
+		})
+		var sequence uint64
+		checkReport := func(wantOS string, failed bool) {
+			t.Helper()
+			if accepted, err := r.sendReport(t.Context(), &sequence); !accepted || err != nil || report.HostHealth == nil || report.HostHealth.OSReadFailed != failed || report.OS != wantOS {
+				t.Fatalf("report OS=%q host health=%+v accepted=%t err=%v; want OS=%q failed=%t", report.OS, report.HostHealth, accepted, err, wantOS, failed)
+			}
+		}
+		for _, age := range []time.Duration{3 * time.Second, 3 * time.Minute} {
+			time.Sleep(age - time.Since(m.startedAt))
+			if s := m.snapshot(); s.identity.OS != "" || m.osReadFailed(s, time.Now()) {
+				t.Fatalf("startup grace at %v: %+v", age, s)
+			}
+			checkReport(protocol.UnavailableSystemName, false)
+		}
+		time.Sleep(time.Millisecond)
+		m.read = func(context.Context) platformsupport.Identity { return platformsupport.Identity{} }
+		m.refresh(t.Context(), func() {})
+		if s := m.snapshot(); s.identity.OS != "" || !m.osReadFailed(s, time.Now()) {
+			t.Fatalf("startup grace elapsed: %+v", s)
+		}
+		checkReport("", true)
+		m.read = func(context.Context) platformsupport.Identity { return platformsupport.Identity{OS: "debian sid"} }
+		m.refresh(t.Context(), func() {})
+		if s := m.snapshot(); s.identity.OS != "debian sid" || m.osReadFailed(s, time.Now()) {
+			t.Fatalf("startup recovery: %+v", s)
+		}
+		checkReport("debian sid", false)
+	})
 }
 
 func TestHostHealthReportFallsBackAfterServerRollback(t *testing.T) {

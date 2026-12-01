@@ -44,6 +44,7 @@ for (const theme of ['light', 'dark']) {
       [ID(2)]: makeScore(76, 'A', {rank: 3, count: 6, high: false}),
       [ID(3)]: makeScore(90, 'SS', {rank: 1, count: 6, high: true}), // paused -> hidden
     };
+    scoreItems[ID(0)].network.icmp_loss_percent = 12.5;
     const panel = await open(browser, {
       width: 1520, height: 1000, n: 4, theme,
       handle: ({url, json}) => {
@@ -74,6 +75,18 @@ for (const theme of ['light', 'dark']) {
       await page.waitForFunction(() => document.querySelectorAll('.agent-card').length === 4 && !renderFrame);
       await cardOf(page, 0).locator('.value-medal:not([hidden])').waitFor();
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const scoreTip = page.locator('#device-score-tooltip');
+      await cardOf(page, 0).locator('.score-stamp:visible').first().hover();
+      await scoreTip.getByText('ICMP 丢包 12.5%（仅参考，不计分）', {exact: true}).waitFor();
+      if (screens) {
+        fs.mkdirSync(screens, {recursive: true});
+        await page.evaluate(() => document.fonts.ready);
+        await scoreTip.screenshot({path: path.join(screens, `${theme}-icmp-reference.png`), animations: 'disabled'});
+      }
+      await cardOf(page, 1).locator('.score-stamp:visible').first().hover();
+      await scoreTip.getByText('综合评分 S', {exact: true}).waitFor();
+      assert.equal(await scoreTip.getByText(/ICMP 丢包/).count(), 0);
+      await page.mouse.move(0, 0);
 
       // Legacy ribbons must not exist anywhere.
       assert.equal(await page.locator('.value-ribbon,.value-ribbon-card,.value-ribbon-list').count(), 0);

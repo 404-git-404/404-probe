@@ -138,4 +138,27 @@ func TestDeviceScoreInputsReadStoredNetworkWithDNS(t *testing.T) {
 	if got.CoveredMS != time.Hour.Milliseconds() || got.FailurePercent == nil || *got.FailurePercent != 10+100.0/90 || got.P50 == nil || *got.P50 != 50 || got.Evening == nil || got.AlertMS != time.Minute.Milliseconds() {
 		t.Fatalf("stored line %+v", got)
 	}
+	if got.ICMPLossPercent != nil {
+		t.Fatal("unexpected ICMP reference", *got.ICMPLossPercent)
+	}
+	icmp, err := qualityEncodeBucket(c.icmp("ipv4", 10, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.s.db.Exec(`INSERT INTO quality_buckets SELECT ?,?,?,?`,
+		c.series("telecom", "ipv4", "icmp"), qualityHourMS, start.UnixMilli(), icmp); err != nil {
+		t.Fatal(err)
+	}
+	out, err = c.s.ReadDeviceScoreInputs(c.ctx, c.id, now)
+	if err != nil || len(out.Lines) != 1 {
+		t.Fatalf("network inputs = %+v (%v)", out.Lines, err)
+	}
+	got = out.Lines[0]
+	if got.ICMPLossPercent == nil || *got.ICMPLossPercent != 100 || got.FailurePercent == nil || *got.FailurePercent != 10+100.0/90 {
+		t.Fatalf("stored TCP and ICMP line %+v", got)
+	}
+	loss, errorRate := 85.0, 20.0
+	if rate := deviceScoreTCPFailure(&loss, &errorRate); *rate != 100 {
+		t.Fatalf("TCP failure rate exceeded 100: %v", *rate)
+	}
 }

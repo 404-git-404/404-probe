@@ -60,23 +60,12 @@ func runExistingRootChecks(ctx context.Context, state, root string, now time.Tim
 	}
 	requestKey := settingsKey(request)
 	result := rootResult{At: now.UnixMilli(), RequestKey: requestKey}
-	var cache struct {
-		Key  string
-		At   int64
-		Scan protocol.CertificateScan
+	var err error
+	result.Scan, err = collectRootCertificates(ctx, filepath.Join(root, "certificate-cache.json"), now, requestKey,
+		append(protocol.DefaultCertificateDirectories(), settings.CertificateDirectories...), request.Directories, scanCertificateSubtrees)
+	if err != nil {
+		return err
 	}
-	cachePath := filepath.Join(root, "certificate-cache.json")
-	_ = readJSON(cachePath, maxRootExport, &cache)
-	if cache.Key != requestKey || now.UnixMilli()-cache.At >= (6*time.Hour).Milliseconds() {
-		scanCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		cache.Scan = scanCertificateSubtrees(scanCtx, append(protocol.DefaultCertificateDirectories(), settings.CertificateDirectories...), request.Directories)
-		cancel()
-		cache.Key, cache.At = requestKey, now.UnixMilli()
-		if err := writeJSON(cachePath, cache, 0600); err != nil {
-			return err
-		}
-	}
-	result.Scan = cache.Scan
 	fail2banCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	result.Fail2ban = collectFail2ban(fail2banCtx, runShort)
 	cancel()
