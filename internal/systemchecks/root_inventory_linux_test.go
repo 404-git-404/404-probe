@@ -120,6 +120,11 @@ func TestSecurityBaselineCollection(t *testing.T) {
 	if err := os.Symlink("authorized_keys", validKey); err != nil {
 		t.Fatal(err)
 	}
+	insideKey := filepath.Join(home, ".ssh/absolute-link")
+	inventoryFixtureFile(t, filepath.Join(home, ".ssh/second-file"), keyLine(100)+"\n")
+	if err := os.Symlink(filepath.Join(home, ".ssh/second-file"), insideKey); err != nil {
+		t.Fatal(err)
+	}
 	outKey := filepath.Join(home, ".ssh/outside")
 	if err := os.Symlink("../../etc/sudoers", outKey); err != nil {
 		t.Fatal(err)
@@ -129,10 +134,10 @@ func TestSecurityBaselineCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	inexact := func(context.Context, string, ...string) (string, error) {
-		return "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 .ssh/valid-link .ssh/outside .ssh/fifo", nil
+		return "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 .ssh/valid-link .ssh/absolute-link .ssh/outside .ssh/fifo", nil
 	}
 	partial := collectSecurityBaseline(t.Context(), etc, proc, now, inexact)
-	if partial.Status != "ok" || partial.Validate() != nil || len(partial.Snapshot.SSHKeys) != 1 || partial.Snapshot.SkippedCount != 3 ||
+	if partial.Status != "ok" || partial.Validate() != nil || len(partial.Snapshot.SSHKeys) != 2 || partial.Snapshot.SkippedCount != 3 ||
 		!slices.Equal(partial.Snapshot.Skipped, []protocol.SecuritySkippedFile{
 			{User: "fixture", Path: directoryKey, Reason: "not_regular"},
 			{User: "fixture", Path: outKey, Reason: "unsafe_path"},

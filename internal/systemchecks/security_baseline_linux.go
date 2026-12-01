@@ -292,7 +292,19 @@ func openAuthorizedKeyFile(home, path string) (*os.File, error) {
 			return nil, openErr
 		}
 		defer unix.Close(base)
-		fd, err = unix.Openat2(base, name, &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS})
+		how := unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS}
+		fd, err = unix.Openat2(base, name, &how)
+		if errors.Is(err, unix.EXDEV) {
+			// RESOLVE_BENEATH also rejects absolute symlinks that stay in the
+			// home. Resolve the name, then reopen it beneath the original fd.
+			resolvedPath, pathErr := filepath.EvalSymlinks(path)
+			resolvedHome, homeErr := filepath.EvalSymlinks(home)
+			if pathErr == nil && homeErr == nil && under(resolvedPath, resolvedHome) {
+				if relative, relErr := filepath.Rel(resolvedHome, resolvedPath); relErr == nil {
+					fd, err = unix.Openat2(base, relative, &how)
+				}
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
