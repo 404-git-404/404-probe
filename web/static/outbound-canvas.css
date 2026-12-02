@@ -42,6 +42,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-stage{position:relative;height:clamp(32rem,calc(100dvh - 10.5rem),58rem);overflow:hidden;border:1px solid var(--color-line);border-radius:.75rem;background-color:var(--color-outbound-canvas-bg);background-image:radial-gradient(var(--color-outbound-canvas-grid) 1px,transparent 1px);background-size:24px 24px;-webkit-user-select:none;user-select:none;cursor:grab;touch-action:none}
 .ob-stage.is-panning,.ob-stage.is-node-dragging,.ob-stage.is-sub-dragging{cursor:grabbing}
 .ob-stage.is-wire-dragging{cursor:crosshair}
+.ob-stage [hidden]{display:none!important}
 
 .ob-world{position:absolute;top:0;left:0;transform-origin:0 0;will-change:transform}
 .ob-col-headers{position:absolute;top:0;left:0;z-index:1;pointer-events:none}

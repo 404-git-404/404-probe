@@ -228,7 +228,7 @@
     for(const entry of parsed.positions){
      if(!Array.isArray(entry)||entry.length!==3){pruned=true;continue;}
      const [name,x,y]=entry;
-     if(typeof name==='string'&&name&&typeof x==='number'&&Number.isFinite(x)&&typeof y==='number'&&Number.isFinite(y)&&(!validNames||validNames.has(name)))cleaned.set(name,{x,y});
+     if(typeof name==='string'&&name&&(x===null||Number.isFinite(x))&&Number.isFinite(y)&&(!validNames||validNames.has(name)))cleaned.set(name,{x,y});
      else pruned=true;
     }
     if(pruned&&validNames)writeSavedLayout(storage,agentId,cleaned);
@@ -259,9 +259,10 @@
      let x=val.x;
      if(typeof x!=='number'||!Number.isFinite(x)){
       const fb=fallbackPositions?.get?.(name);
-      if(fb&&Number.isFinite(fb.x))x=Math.round(fb.x);else continue;
+      // A hidden legacy node still needs its automatic column when it reappears.
+      x=Number.isFinite(fb?.x)?Math.round(fb.x):null;
      }
-     entries.push([name,Math.round(x),Math.round(val.y)]);
+     entries.push([name,x===null?null:Math.round(x),Math.round(val.y)]);
     }
    }
    if(entries.length)storage.setItem(storageKey(agentId),JSON.stringify({v:LAYOUT_SCHEMA_VERSION,positions:entries}));
@@ -447,13 +448,13 @@
 
   function contentBounds(){
    if(!positions.size)return {minX:PAD_X,minY:12,maxX:600,maxY:400};
-   let minX=Infinity,minY=12,maxX=-Infinity,maxY=-Infinity;
+   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
    for(const [name,pos] of positions){
     const w=nodeWidths.get(name)||GROUP_WIDTH,h=nodeHeights.get(name)||88;
     if(pos.x<minX)minX=pos.x;if(pos.y<minY)minY=pos.y;
     if(pos.x+w>maxX)maxX=pos.x+w;if(pos.y+h>maxY)maxY=pos.y+h;
    }
-   return Number.isFinite(minX)?{minX:Math.min(minX,PAD_X),minY:Math.min(minY,12),maxX,maxY}:{minX:PAD_X,minY:12,maxX:600,maxY:400};
+   return {minX,minY,maxX,maxY};
   }
 
   function clampPan(){
@@ -465,7 +466,9 @@
    const maxPX=Math.max(PAN_MARGIN-minX*zoom,Math.min(sw-maxX*zoom,PAN_MARGIN));
    const minPY=Math.min(sh-maxY*zoom-PAN_MARGIN,-Math.min(PAN_MARGIN,Math.max(80,ch*0.5)));
    const maxPY=Math.max(PAN_MARGIN-minY*zoom,Math.min(sh-maxY*zoom,PAN_MARGIN));
-   panX=Math.min(maxPX,Math.max(minPX,panX));panY=Math.min(maxPY,Math.max(minPY,panY));
+   const visible=24;
+   panX=Math.min(maxPX,sw-minX*zoom-visible,Math.max(minPX,visible-maxX*zoom,panX));
+   panY=Math.min(maxPY,sh-minY*zoom-visible,Math.max(minPY,visible-maxY*zoom,panY));
   }
 
   function applyTransform({syncHeader=false}={}){
@@ -1043,15 +1046,9 @@
   function cancelPanDrag(){if(!panDrag)return;releaseCap(panDrag.pointerId);stage.classList.remove('is-panning');panDrag=null;}
   function cancelAllDrags(){cancelWireDrag();cancelSubDrag();cancelNodeDrag();cancelPanDrag();}
 
-  function hitTestNodeAt(cx,cy,cachedRect=null){
+  function hitTestNodeAt(cx,cy){
    const domHit=doc.elementFromPoint(cx,cy)?.closest?.('.ob-node');
-   if(domHit&&nodesLayer.contains(domHit))return domHit.dataset.nodeName;
-   const pt=clientToWorld(cx,cy,cachedRect),entries=[...positions.entries()];
-   for(let i=entries.length-1;i>=0;i--){
-    const [name,pos]=entries[i],w=nodeWidths.get(name)||GROUP_WIDTH,h=nodeHeights.get(name)||88;
-    if(pt.x>=pos.x&&pt.x<=pos.x+w&&pt.y>=pos.y&&pt.y<=pos.y+h)return name;
-   }
-   return null;
+   return domHit&&nodesLayer.contains(domHit)?domHit.dataset.nodeName:null;
   }
 
   // ---- Events ----
@@ -1125,7 +1122,7 @@
    if(wireDrag&&dragPathEl){
     const pt=clientToWorld(e.clientX,e.clientY,wireDrag.stageRect);
     dragPathEl.setAttribute('d',bezierPath(wireDrag.startX,wireDrag.startY,pt.x,pt.y));
-    const hit=hitTestNodeAt(e.clientX,e.clientY,wireDrag.stageRect);
+    const hit=hitTestNodeAt(e.clientX,e.clientY);
     const nextH=hit&&wireDrag.validTargets.has(hit)?hit:null;
     if(nextH!==wireDrag.hoveredTarget){
      if(wireDrag.hoveredTarget)nodeEls.get(wireDrag.hoveredTarget)?.classList.remove('is-drop-hover');
@@ -1174,14 +1171,14 @@
 
   root.addEventListener('pointerup',e=>{
    if(wireDrag){
-    const {group,validTargets,stageRect}=wireDrag,hit=hitTestNodeAt(e.clientX,e.clientY,stageRect);
+    const {group,validTargets}=wireDrag,hit=hitTestNodeAt(e.clientX,e.clientY);
     cancelWireDrag();if(hit&&validTargets.has(hit))void triggerSwitch(group,hit,null);return;
    }
    if(subDrag){
     const {group,choice,moved,stageRect}=subDrag,pt=clientToWorld(e.clientX,e.clientY,stageRect);
     cancelSubDrag();
     if(!moved)setToast('info',`把 ${choice} 拖到画布上松开，才会切换`,{autoHideMs:2200,kind:'sub-hint'});
-    else void triggerSwitch(group,choice,pt);
+    else if(stage.contains(doc.elementFromPoint(e.clientX,e.clientY)))void triggerSwitch(group,choice,pt);
     return;
    }
    if(nodeDrag){
