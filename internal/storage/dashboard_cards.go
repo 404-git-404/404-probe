@@ -79,7 +79,7 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 		return nil, err
 	}
 	for rows.Next() {
-		v, _, scanErr := scanDashboardOutbound(rows)
+		v, _, scanErr := scanOutboundSnapshot(rows, false)
 		if scanErr != nil {
 			rows.Close()
 			return nil, scanErr

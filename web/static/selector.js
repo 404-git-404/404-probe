@@ -17,15 +17,23 @@
     outbounds_unavailable: 'Clash API 当前不可用',
     selector_choice_not_allowed: '目标已不在设备最新状态中，请刷新后重试',
   };
+  function translateError(code, fallback = '切换失败') {
+    return (code && Object.hasOwn(errors, code)) ? errors[code] : (fallback || '切换失败');
+  }
+  function statusText(out) {
+    if (!out?.configured) return '未配置出站发现';
+    if (out.status === 'auth_required') return errors.clash_api_auth_required;
+    if (out.status === 'not_detected') return errors.clash_api_not_detected;
+    if (!out.available) return 'Clash API 当前不可用';
+    return '';
+  }
   function reason(agent, csrf) {
     const out = agent?.outbounds;
     if (!agent || agent.revoked) return 'Agent 已撤销或移除';
     if (agent.disabled_at) return 'Agent 已暂停';
     if (!agent.online) return 'Agent 离线';
-    if (!out?.configured) return '未配置出站发现';
-    if (out.status === 'auth_required') return errors.clash_api_auth_required;
-    if (out.status === 'not_detected') return errors.clash_api_not_detected;
-    if (!out.available) return 'Clash API 当前不可用';
+    const unavailable = statusText(out);
+    if (unavailable) return unavailable;
     if (out.stale) return '状态已过期，等待设备更新';
     if (!csrf) return '等待安全会话';
     return '';
@@ -159,7 +167,7 @@
         const response = await bounded(fetcher(path, {cache: 'no-store', ...options, signal: controller.signal}));
         if (response.status === 401) { unauthorized(); throw new Error('authentication required'); }
         const body = await bounded(response.json());
-        if (!response.ok) throw Object.assign(new Error(errors[body.error?.code] || body.error?.message || response.statusText), {definitive: options.method === 'POST'});
+        if (!response.ok) throw Object.assign(new Error(translateError(body.error?.code, body.error?.message || response.statusText)), {definitive: options.method === 'POST'});
         return body;
       }
       const wait = ms => bounded(new Promise(resolve => {
@@ -185,7 +193,7 @@
         } while (!controller.signal.aborted);
         if (job.operation_status === 'expired') throw Object.assign(new Error('切换任务已过期（可能因暂停或超时）'), {definitive: true});
         if (job.operation_status !== 'success' || !job.result?.success) {
-          throw Object.assign(new Error(errors[job.result?.error_category] || job.result?.error_message || '切换失败'), {definitive: true});
+          throw Object.assign(new Error(translateError(job.result?.error_category, job.result?.error_message || '切换失败')), {definitive: true});
         }
         const target = job.result.measurement?.selector_switch?.current || choice;
         let latest, reflected = false;
@@ -224,7 +232,7 @@
   }
   // The modal lives outside card re-renders. Native dialog supplies top-layer
   // focus trapping; dismissal hands focus back to the opening button.
-  function view({controller, state, csrf, onopen = () => {}}) {
+  function view({controller, state, csrf, onopen = () => {}, onOpenCanvas = null}) {
     const triggers = new Map();
     const compactTriggers = new Map();
     let activeTrigger=null;
@@ -232,14 +240,15 @@
     const el = (tag, text, className = '') => {
       const node = document.createElement(tag); node.textContent = text; node.className = className; return node;
     };
-    function hide() {
+    function hide(restoreFocus = true) {
       if (!panel || !activeID) return;
       const id = activeID;
       activeID = '';
       if (panel.open) panel.close();
       controller.close(id);
       (activeTrigger||triggers.get(id))?.setAttribute('aria-expanded', 'false');
-      (activeTrigger||triggers.get(id))?.focus({preventScroll: true});activeTrigger=null;
+      if (restoreFocus) (activeTrigger||triggers.get(id))?.focus({preventScroll: true});
+      activeTrigger=null;
     }
     function ensure() {
       if (panel) return;
@@ -259,6 +268,7 @@
         const node=event.target.closest('[data-selector-kind]');if(!node||!panel.contains(node))return;
         const kind=node.dataset.selectorKind;
         if(kind==='close')hide();
+        else if(kind==='canvas'){if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();const id=activeID;hide(false);onOpenCanvas?.(id);}
         else if(kind==='submit'){const name=node.dataset.selectorName,g=controller.group(activeID,name);controller.submit(activeID,name,g.draft);}
       });
       panel.addEventListener('change', event => {
@@ -337,7 +347,15 @@
       if(message)content.append(el('p',message,'selector-status'));
       const actions=el('div','','selector-actions'),cancel=el('button','关闭');
       cancel.type='button';cancel.dataset.selectorKind='close';
-      actions.append(el('span','切换记录可在 Probe Jobs 查看','selector-record-hint'),cancel);content.append(actions);
+      const right=el('div','','selector-actions-right');
+      if(typeof onOpenCanvas==='function'){
+        const canvasLink=el('a','在出站画布中打开 →','selector-canvas-link');
+        canvasLink.href='#outbounds/'+encodeURIComponent(id);
+        canvasLink.dataset.selectorKind='canvas';
+        right.append(canvasLink);
+      }
+      right.append(cancel);
+      actions.append(el('span','切换记录可在 Probe Jobs 查看','selector-record-hint'),right);content.append(actions);
       patchChildren(panel,content);
       if (focus?.isConnected && panel.contains(focus)) return;
       const liveClose = panel.querySelector('[data-selector-kind="close"]');
@@ -398,7 +416,7 @@
     }
     return {trigger, compactTrigger, refresh, hide, sync: ids => {const live=new Set(ids);for(const cache of [triggers,compactTriggers])for(const id of cache.keys())if(!live.has(id)){cache.delete(id);if(activeID===id)hide();}}, refreshActive: () => { if (activeID) refresh(activeID); }};
   }
-  const api = {create, view, reason, errors};
+  const api = {create, view, reason, errors, translateError, statusText};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.Selector = api;
 })(typeof globalThis === 'object' ? globalThis : this);

@@ -24,10 +24,11 @@ type clashClient struct {
 }
 
 type clashProxy struct {
-	Type string   `json:"type"`
-	Name string   `json:"name"`
-	Now  string   `json:"now"`
-	All  []string `json:"all"`
+	Type    string          `json:"type"`
+	Name    string          `json:"name"`
+	Now     string          `json:"now"`
+	All     []string        `json:"all"`
+	History json.RawMessage `json:"history"`
 }
 
 type selectorSwitchError struct {
@@ -38,14 +39,14 @@ type selectorSwitchError struct {
 func (e *selectorSwitchError) Error() string { return e.message }
 
 func (c clashClient) discover(ctx context.Context) ([]protocol.OutboundSelector, error) {
-	selectors, _, err := c.discoverOrdered(ctx)
-	return selectors, err
+	snapshot, err := c.discoverOrdered(ctx, false)
+	return snapshot.Selectors, err
 }
 
-func (c clashClient) discoverOrdered(ctx context.Context) ([]protocol.OutboundSelector, string, error) {
+func (c clashClient) discoverOrdered(ctx context.Context, includeGraph bool) (protocol.OutboundSnapshot, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.endpoint, "/")+"/proxies", nil)
 	if err != nil {
-		return nil, "", err
+		return protocol.OutboundSnapshot{}, err
 	}
 	response, err := c.client.Do(req)
 	if err != nil {
@@ -54,44 +55,41 @@ func (c clashClient) discoverOrdered(ctx context.Context) ([]protocol.OutboundSe
 		if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
 			category = "clash_api_not_detected"
 		}
-		return nil, "", &selectorSwitchError{category: category, message: "local Clash API request failed"}
+		return protocol.OutboundSnapshot{}, &selectorSwitchError{category: category, message: "local Clash API request failed"}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxClashResponseBytes+1))
 	if err != nil {
-		return nil, "", fmt.Errorf("read Clash API response: %w", err)
+		return protocol.OutboundSnapshot{}, fmt.Errorf("read Clash API response: %w", err)
 	}
 	if len(body) > maxClashResponseBytes {
-		return nil, "", errors.New("Clash API response is too large")
+		return protocol.OutboundSnapshot{}, errors.New("Clash API response is too large")
 	}
 	if response.StatusCode != http.StatusOK {
 		category := "clash_api_unavailable"
 		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 			category = "clash_api_auth_required"
 		}
-		return nil, "", &selectorSwitchError{category: category, message: fmt.Sprintf("Clash API returned HTTP %d", response.StatusCode)}
+		return protocol.OutboundSnapshot{}, &selectorSwitchError{category: category, message: fmt.Sprintf("Clash API returned HTTP %d", response.StatusCode)}
 	}
 	var wire struct {
 		Proxies map[string]clashProxy `json:"proxies"`
 	}
 	if err := json.Unmarshal(body, &wire); err != nil {
-		return nil, "", &selectorSwitchError{category: "clash_api_unavailable", message: "decode Clash API response failed"}
+		return protocol.OutboundSnapshot{}, &selectorSwitchError{category: "clash_api_unavailable", message: "decode Clash API response failed"}
 	}
 	if wire.Proxies == nil {
-		return nil, "", errors.New("decode Clash API response: proxies field is required")
+		return protocol.OutboundSnapshot{}, errors.New("decode Clash API response: proxies field is required")
 	}
 	selectors := make([]protocol.OutboundSelector, 0)
 	for key, proxy := range wire.Proxies {
 		if proxy.Type != "Selector" {
 			continue
 		}
-		name := proxy.Name
-		if name == "" {
-			name = key
-		}
+		name := proxy.nameOrKey(key)
 		selector := protocol.OutboundSelector{Name: name, Current: proxy.Now, Choices: append([]string(nil), proxy.All...)}
 		if err := (protocol.OutboundSnapshot{Available: true, Selectors: []protocol.OutboundSelector{selector}}).Validate(); err != nil {
-			return nil, "", fmt.Errorf("invalid selector %q: %w", name, err)
+			return protocol.OutboundSnapshot{}, fmt.Errorf("invalid selector %q: %w", name, err)
 		}
 		selectors = append(selectors, selector)
 	}
@@ -99,11 +97,33 @@ func (c clashClient) discoverOrdered(ctx context.Context) ([]protocol.OutboundSe
 	if c.structure != nil {
 		structure = c.structure()
 	}
-	orderSource := orderSelectorsWithStructure(selectors, structure, c.orderPath)
-	if err := (protocol.OutboundSnapshot{Available: true, Selectors: selectors}).Validate(); err != nil {
-		return nil, "", err
+	snapshot := protocol.OutboundSnapshot{
+		Available: true, Status: protocol.OutboundStatusConnected, Selectors: selectors,
+		OrderSource: orderSelectorsWithStructure(selectors, structure, c.orderPath),
 	}
-	return selectors, orderSource, nil
+	if err := snapshot.Validate(); err != nil {
+		return protocol.OutboundSnapshot{}, err
+	}
+	if includeGraph {
+		snapshot.Graph, snapshot.GraphOmitted = clashOutboundGraph(wire.Proxies, structure)
+		if snapshot.Graph != nil {
+			body, err := json.Marshal(snapshot)
+			if err != nil {
+				return protocol.OutboundSnapshot{}, err
+			}
+			if len(body) > protocol.MaxOutboundSnapshotBytes {
+				snapshot.Graph, snapshot.GraphOmitted = nil, protocol.OutboundGraphTooMany
+			}
+		}
+	}
+	return snapshot, nil
+}
+
+func (p clashProxy) nameOrKey(key string) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return key
 }
 
 func (c clashClient) switchSelector(ctx context.Context, selectorName, choiceName string) (protocol.SelectorSwitchResult, error) {

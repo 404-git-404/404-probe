@@ -3,7 +3,7 @@
   const M = root.DashboardModel;
   const settings = ['update', 'password', 'targets', 'regions', 'backup', 'appearance', 'about'];
 
-  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json())}={}){
+  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),onSwitched=()=>{}}={}){
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
     const search = get('dashboard-search'), sort = get('dashboard-sort'), direction = get('dashboard-direction');
     const devicesDrawer = get('dashboard-devices'), devicesSummary = devicesDrawer.querySelector('summary');
@@ -38,6 +38,16 @@
       networkButton.setAttribute('aria-expanded',String(expanded));
       if(networkMachines)networkMachines.hidden=!expanded;
     }
+    const outboundsButton=get('dashboard-outbounds'), outboundsMachines=get('dashboard-outbounds-machines'), outboundsHost=get('outbound-canvas-page');
+    const outbounds=outboundsHost&&root.OutboundCanvas?.create({
+      host:outboundsHost, nav:outboundsMachines, read, csrf, unauthorized, serverNow, onSwitched,
+      select:id=>{setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();}
+    });
+    const outboundsPage=()=>page.startsWith('outbounds/')&&page.length>10;
+    function setOutboundsExpanded(expanded){
+      outboundsButton?.setAttribute('aria-expanded',String(expanded));
+      if(outboundsMachines)outboundsMachines.hidden=!expanded;
+    }
     const mobileShell = root.DialogShell.attach(mobile,{decorate:false,guard:false,onclose:()=>app.prepend(panel)});
 
     function paintDevicesActive(){
@@ -49,9 +59,12 @@
       get('dashboard-toolbar').hidden = !devices;
       get('network-placeholder').hidden = !networkPage();
       network?.show(networkPage()?page.slice(8):null);
+      if(outboundsHost) outboundsHost.hidden = !outboundsPage();
+      outbounds?.show(outboundsPage()?decodeURIComponent(page.slice(10)):null);
       get('dashboard-settings-content').hidden = !settings.includes(page);
       paintDevicesActive();
       pressed(networkButton,page==='network');
+      if(outboundsButton) pressed(outboundsButton,outboundsPage());
       for(const item of doc.querySelectorAll('[data-settings]')){
         const active = item.dataset.settings===page;
         get(item.dataset.settings).hidden = !active;
@@ -78,7 +91,8 @@
     function fromHash(){
       const hash = root.location.hash.slice(1);
       if(hash.startsWith('network/'))setNetworkExpanded(true);
-      navigate(settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices',{history:false});
+      if(hash.startsWith('outbounds/'))setOutboundsExpanded(true);
+      navigate(settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds\/[a-zA-Z0-9_-]+$/.test(hash)?hash:'devices',{history:false});
       onchange();
     }
     root.addEventListener('popstate',fromHash);
@@ -210,6 +224,15 @@
       setNetworkExpanded(page!=='network'||!expanded);
       navigate('network');onchange();
     });
+    outboundsButton?.addEventListener('click',()=>{
+      const expanded=outboundsButton.getAttribute('aria-expanded')==='true';
+      if(app.classList.contains('panel-collapsed')){
+        setCollapsed(false);
+        setOutboundsExpanded(true);
+        return;
+      }
+      setOutboundsExpanded(!expanded);
+    });
     for(const button of doc.querySelectorAll('[data-settings]')) button.addEventListener('click',()=>{
       navigate(button.dataset.settings,{closeMobile:true});onchange();
     });
@@ -295,7 +318,11 @@
     const toolbarActions = doc.querySelector('.dashboard-toolbar-actions');
     if(toolbarActions) tagResize.observe(toolbarActions);
     const initialPage=root.location.hash.slice(1);
-    if(settings.includes(initialPage)||initialPage==='network') page=initialPage;
+    if(settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds\/[a-zA-Z0-9_-]+$/.test(initialPage)){
+      page=initialPage;
+      if(initialPage.startsWith('network/'))setNetworkExpanded(true);
+      if(initialPage.startsWith('outbounds/'))setOutboundsExpanded(true);
+    }
     paintPage();
 
     const countryNames = typeof Intl.DisplayNames==='function'?new Intl.DisplayNames(['zh-CN'],{type:'region'}):null;
@@ -346,6 +373,7 @@
       if(ready) preferences.validate(catalog);
       const model=M.select(agents,catalog,p,server);
       if(networkPage())network?.updateAgents(agents);
+      outbounds?.updateAgents(agents);
       lastSummary=model.summary;
       order.apply(model,catalog,p);
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
@@ -425,12 +453,14 @@
       preferences, page:()=>page, effectiveView:()=>p.viewMode==='list'&&phone.matches?'cards':p.viewMode,
       update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,
       openNetwork(id){setNetworkExpanded(true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
+      openOutbounds(id){if(!id)return;setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
       openSettings(section){if(!settings.includes(section))return;drawer('settings').open=true;navigate(section,{closeMobile:true});onchange();},
       setSlot(slot){p.latencySlot=slot;change();},
       collapse(id){p.collapsed=p.collapsed.includes(id)?p.collapsed.filter(value=>value!==id):[...p.collapsed,id];change();},
       close(){
         closed=true;
         network?.close();
+        outbounds?.close();
         tagResize.disconnect();
         if(tagFrame) root.cancelAnimationFrame(tagFrame);
         phone.removeEventListener('change',breakpoint);
