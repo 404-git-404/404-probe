@@ -34,6 +34,17 @@ func unavailableInventoryCommand(context.Context, string, ...string) (string, er
 	return "", os.ErrNotExist
 }
 
+func inventoryFixtureKey(t *testing.T, n byte) string {
+	t.Helper()
+	seed := make([]byte, ed25519.SeedSize)
+	seed[0] = n
+	key, err := ssh.NewPublicKey(ed25519.NewKeyFromSeed(seed).Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+}
+
 func TestSecurityBaselineBoundsSlowInput(t *testing.T) {
 	blocked := make(chan struct{})
 	defer close(blocked)
@@ -52,17 +63,8 @@ func TestSecurityBaselineCollection(t *testing.T) {
 	inventoryFixtureFile(t, filepath.Join(etc, "group"), "sudo:x:27:fixture,another\nwheel:x:42:other\nadmin:x:43:\n")
 	inventoryFixtureFile(t, filepath.Join(etc, "sudoers"), "fixture ALL=(ALL) ALL\n")
 	inventoryFixtureFile(t, filepath.Join(etc, "sudoers.d/extra"), "# fixture only\n")
-	keyLine := func(n byte) string {
-		seed := make([]byte, ed25519.SeedSize)
-		seed[0] = n
-		key, err := ssh.NewPublicKey(ed25519.NewKeyFromSeed(seed).Public())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
-	}
 	keyPath := filepath.Join(home, "fixture%", "keys")
-	key := keyLine(0)
+	key := inventoryFixtureKey(t, 0)
 	inventoryFixtureFile(t, keyPath, "bad line\n"+`from="10.0.0.0/24",command="echo \"quoted\" with spaces" `+key+" key comment\n")
 	keyPathFallback := filepath.Join(home, ".ssh", "authorized_keys")
 	inventoryFixtureFile(t, keyPathFallback, key+" key comment\n")
@@ -110,7 +112,7 @@ func TestSecurityBaselineCollection(t *testing.T) {
 	}
 	var many strings.Builder
 	for i := range 65 {
-		fmt.Fprintln(&many, keyLine(byte(i)))
+		fmt.Fprintln(&many, inventoryFixtureKey(t, byte(i)))
 	}
 	directoryKey := filepath.Join(home, ".ssh/authorized_keys2")
 	if err := os.Mkdir(directoryKey, 0700); err != nil {
@@ -121,7 +123,7 @@ func TestSecurityBaselineCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	insideKey := filepath.Join(home, ".ssh/absolute-link")
-	inventoryFixtureFile(t, filepath.Join(home, ".ssh/second-file"), keyLine(100)+"\n")
+	inventoryFixtureFile(t, filepath.Join(home, ".ssh/second-file"), inventoryFixtureKey(t, 100)+"\n")
 	if err := os.Symlink(filepath.Join(home, ".ssh/second-file"), insideKey); err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +177,115 @@ func TestSecurityBaselineCollection(t *testing.T) {
 	}
 	if missing := collectSecurityBaseline(t.Context(), etc, proc, now, runner); !strings.Contains(missing.Reason, "passwd:not_found") {
 		t.Fatal(missing)
+	}
+}
+
+func TestSecurityBaselineAuthorizedKeysLinkedHome(t *testing.T) {
+	work := t.TempDir()
+	home := filepath.Join(work, "u")
+	realHome := filepath.Join(work, "data", "u")
+	inventoryFixtureFile(t, filepath.Join(realHome, ".ssh", "authorized_keys"), inventoryFixtureKey(t, 0)+" linked home\n")
+	inventoryFixtureFile(t, filepath.Join(realHome, ".ssh", "second-key"), inventoryFixtureKey(t, 1)+" linked key\n")
+	if err := os.Symlink(realHome, home); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".ssh", "second-key"), filepath.Join(realHome, ".ssh", "authorized_keys2")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		run  commandRunner
+	}{
+		{"default", unavailableInventoryCommand},
+		{"explicit home paths", func(context.Context, string, ...string) (string, error) {
+			return "authorizedkeysfile %h/.ssh/authorized_keys " + filepath.Join(home, ".ssh", "authorized_keys2"), nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var snapshot protocol.SecuritySnapshot
+			if err := collectAuthorizedKeys(t.Context(), []baselineUser{{name: "u", home: home}}, tc.run, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if len(snapshot.SSHKeys) != 2 || snapshot.SkippedCount != 0 || len(snapshot.Skipped) != 0 {
+				t.Fatalf("linked home: %d keys, %d skipped (%v)", len(snapshot.SSHKeys), snapshot.SkippedCount, snapshot.Skipped)
+			}
+		})
+	}
+}
+
+func TestSecurityBaselineAuthorizedKeysDebianPasswd(t *testing.T) {
+	work := t.TempDir()
+	bin := filepath.Join(work, "bin")
+	if err := os.MkdirAll(filepath.Join(work, "usr", "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/bin", bin); err != nil {
+		t.Fatal(err)
+	}
+	regularFile := filepath.Join(work, "file")
+	inventoryFixtureFile(t, regularFile, "not a home directory\n")
+	sshFileHome := filepath.Join(work, "sshfile")
+	inventoryFixtureFile(t, filepath.Join(sshFileHome, ".ssh"), "not an SSH directory\n")
+	passwd := filepath.Join(work, "passwd")
+	// Debian 13's default system users, with homes rebased into the fixture.
+	inventoryFixtureFile(t, passwd, fmt.Sprintf(`bin:x:2:2:bin:%[1]s:/usr/sbin/nologin
+sync:x:4:65534:sync:%[1]s:/bin/sync
+proxy:x:13:13:proxy:%[1]s:/usr/sbin/nologin
+nobody:x:65534:65534:nobody:%[2]s:/usr/sbin/nologin
+filehome:x:1001:1001::%[3]s:/usr/sbin/nologin
+fileparent:x:1002:1002::%[3]s/child:/usr/sbin/nologin
+sshfile:x:1003:1003::%[4]s:/usr/sbin/nologin
+`, bin, filepath.Join(work, "nonexistent"), regularFile, sshFileHome))
+	users, err := readBaselineUsers(t.Context(), passwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot protocol.SecuritySnapshot
+	if err := collectAuthorizedKeys(t.Context(), users, unavailableInventoryCommand, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.SSHKeys) != 0 || snapshot.SkippedCount != 0 || len(snapshot.Skipped) != 0 {
+		t.Fatalf("Debian system users: %d keys, %d skipped (%v)", len(snapshot.SSHKeys), snapshot.SkippedCount, snapshot.Skipped)
+	}
+}
+
+func TestSecurityBaselineAuthorizedKeysRejectsPathsOutsideLinkedHome(t *testing.T) {
+	work := t.TempDir()
+	home := filepath.Join(work, "u")
+	realHome := filepath.Join(work, "data", "u")
+	sshDir := filepath.Join(realHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, home); err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(sshDir, "/etc/passwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, link, target, path string
+	}{
+		{"absolute file", ".ssh/absolute", "/etc/passwd", ".ssh/absolute"},
+		{"relative file", ".ssh/relative", relative, ".ssh/relative"},
+		{"directory under .ssh", ".ssh/dir", "/etc", ".ssh/dir/passwd"},
+		{"directory under home", "etclink", "/etc", "etclink/passwd"},
+		{"proc magic link", ".ssh/environ", "/proc/self/environ", ".ssh/environ"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Symlink(tc.target, filepath.Join(realHome, tc.link)); err != nil {
+				t.Fatal(err)
+			}
+			file, err := openAuthorizedKeyFile(home, realHome, filepath.Join(home, tc.path))
+			if file != nil {
+				file.Close()
+				t.Fatal("opened an authorization path outside the home")
+			}
+			if !errors.Is(err, unix.EXDEV) && !errors.Is(err, unix.ELOOP) {
+				t.Fatalf("expected the path constraint to reject the link, got %v", err)
+			}
+		})
 	}
 }
 
