@@ -793,11 +793,13 @@ test('browser: switch result vs refresh separation (success+refresh-fail, defini
       let serverCurrent = 'a';
       let reads = 0;
       let failNextRead = false;
+      let unknownToast;
       const canvas = OutboundCanvas.create({
         host,
         csrf: () => 'synthetic',
         read: async () => {
           reads++;
+          if (mode === 'unknown_network') unknownToast = host.querySelector('.ob-toast-text')?.textContent;
           if (failNextRead) {
             failNextRead = false;
             throw new Error('graph read lost');
@@ -866,13 +868,11 @@ test('browser: switch result vs refresh separation (success+refresh-fail, defini
       mode = 'unknown_network';
       const readsBeforeUnknown = reads;
       host.querySelector('.ob-row[data-choice="c"]').click();
-      await until(() => host.querySelector('.ob-toast')?.dataset.tone === 'warning'
-        && host.querySelector('.ob-toast')?.textContent.includes('切换结果未知，正在刷新确认…')
-        && reads > readsBeforeUnknown
+      await until(() => reads > readsBeforeUnknown
         && host.querySelector('.ob-row[data-choice="c"]')?.classList.contains('is-current'));
       const case3 = {
-        toastTone: host.querySelector('.ob-toast').dataset.tone,
-        toastText: host.querySelector('.ob-toast .ob-toast-text').textContent,
+        toastText: unknownToast,
+        toastCleared: host.querySelector('.ob-toast').hidden,
         cSyncedFromServer: host.querySelector('.ob-row[data-choice="c"]').classList.contains('is-current'),
         refreshed: reads > readsBeforeUnknown,
       };
@@ -893,8 +893,8 @@ test('browser: switch result vs refresh separation (success+refresh-fail, defini
     assert.equal(res.case2.bStaysCurrent, true);
     assert.equal(res.case2.refreshed, true);
 
-    assert.equal(res.case3.toastTone, 'warning');
     assert.equal(res.case3.toastText, '切换结果未知，正在刷新确认…');
+    assert.equal(res.case3.toastCleared, true);
     assert.equal(res.case3.cSyncedFromServer, true);
     assert.equal(res.case3.refreshed, true);
     assert.deepEqual(f.errors, []);
