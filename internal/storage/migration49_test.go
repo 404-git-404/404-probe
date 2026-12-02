@@ -76,7 +76,7 @@ func TestMigration49FromV141PreservesTargetsAndTags(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Open(ctx, path)
+	s, err := openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
