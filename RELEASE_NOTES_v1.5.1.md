@@ -31,3 +31,7 @@ v1.5.1 是 v1.5.0 的修复版：修好卡片背面的“网络质量”小图�
 - `SHA256SUMS` 文件自身的 SHA-256 见本版 GitHub release 说明。
 - 七个文件：`404-probe-server-linux-amd64`、`404-probe-server-linux-arm64`、`404-probe-agent-linux-amd64`、`404-probe-agent-linux-arm64`、`install.sh`、`RELEASE-METADATA.json`、`SHA256SUMS`。
 - 手动下载与核对步骤见 README“网络慢时的升级办法”。
+
+## 已知问题
+
+- 卡片背面网络质量小图目前只显示 ICMP 曲线，TCP 曲线将在 v1.6.0 修复。
