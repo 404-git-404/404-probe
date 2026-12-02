@@ -16,6 +16,7 @@ type DeviceScoreLine struct {
 	NetworkLine
 	CoveredMS                 int64
 	FailurePercent            *float64
+	ICMPLossPercent           *float64
 	P50, P95, Jitter, Evening *float64
 	AlertMS                   int64
 }
@@ -91,6 +92,7 @@ func readDeviceScoreLines(ctx context.Context, tx *sql.Tx, id string, start, end
 	}
 	lines := make([]DeviceScoreLine, 0, 3)
 	acc := map[NetworkLine]*networkFleetAccumulator{}
+	icmpReference := map[NetworkLine]qualityBucketData{}
 	for _, object := range objects {
 		if !object.ShowOnCard {
 			continue
@@ -106,8 +108,8 @@ func readDeviceScoreLines(ctx context.Context, tx *sql.Tx, id string, start, end
 		lines = append(lines, DeviceScoreLine{NetworkLine: line, CoveredMS: covered})
 		if covered >= DeviceScoreMinLineCoverage.Milliseconds() {
 			acc[line] = &networkFleetAccumulator{whole: qualityNewBucket(), evening: qualityNewBucket()}
-			if icmp := (NetworkLine{line.Slot, line.Family, "icmp"}); line.Protocol == "tcp" && targets[icmp] != nil {
-				acc[icmp] = &networkFleetAccumulator{whole: qualityNewBucket(), evening: qualityNewBucket()}
+			if icmp := (NetworkLine{line.Slot, line.Family, "icmp"}); targets[icmp] != nil {
+				icmpReference[icmp] = qualityNewBucket()
 			}
 		}
 		if len(lines) == 3 {
@@ -130,6 +132,10 @@ func readDeviceScoreLines(ctx context.Context, tx *sql.Tx, id string, start, end
 	reader := networkFleetBucketReader{raw: raw, rollup: rollup, staleBefore: networkFleetStaleBefore(), newTCPOnly: true}
 	for _, span := range networkFleetSpans(start, end, deviceScoreCoverageBucket, start, end-start) {
 		err := reader.scan(ctx, id, NetworkLine{}, span, func(line NetworkLine, bucket networkFleetBucket) {
+			if ref, ok := icmpReference[line]; ok && bucket.targetID == targets[line].ID {
+				qualityMergeBucket(&ref, bucket.whole)
+				icmpReference[line] = ref
+			}
 			if a := acc[line]; a != nil {
 				qualityMergeBucket(&a.whole, bucket.whole)
 				if bucket.evening.Stats.Count > 0 {
@@ -154,13 +160,13 @@ func readDeviceScoreLines(ctx context.Context, tx *sql.Tx, id string, start, end
 		stats := networkStats(a.whole, line.Protocol)
 		line.P50, line.P95, line.Jitter = stats.P50, stats.P95, stats.Jitter
 		line.Evening = networkP50(a.evening)
+		// For an ICMP-only slot this signals probe coverage, never availability.
 		line.FailurePercent = stats.PacketLossPercent
+		if ref, ok := icmpReference[NetworkLine{line.Slot, line.Family, "icmp"}]; ok {
+			line.ICMPLossPercent = networkStats(ref, "icmp").PacketLossPercent
+		}
 		if line.Protocol == "tcp" {
-			var icmpLoss *float64
-			if paired := acc[NetworkLine{line.Slot, line.Family, "icmp"}]; paired != nil {
-				icmpLoss = networkStats(paired.whole, "icmp").PacketLossPercent
-			}
-			line.FailurePercent = deviceScoreTCPFailure(stats.PacketLossPercent, stats.ErrorPercent, icmpLoss)
+			line.FailurePercent = deviceScoreTCPFailure(stats.PacketLossPercent, stats.ErrorPercent)
 			// Historical episodes remain visible in K4. The score only counts the
 			// part of an episode within the time span of new TCP measurements.
 			coveredStart := max(start, a.whole.FirstTime)
@@ -216,15 +222,13 @@ func deviceScoreSemantics(proto string) string {
 	return protocol.QualityStagedSemantics
 }
 
-func deviceScoreTCPFailure(tcpLoss, errors, icmpLoss *float64) *float64 {
+func deviceScoreTCPFailure(tcpLoss, errors *float64) *float64 {
 	if tcpLoss == nil && errors == nil {
 		return nil
 	}
 	loss, errorRate := 0.0, 0.0
-	for _, value := range []*float64{tcpLoss, icmpLoss} {
-		if value != nil {
-			loss = max(loss, *value)
-		}
+	if tcpLoss != nil {
+		loss = *tcpLoss
 	}
 	if errors != nil {
 		errorRate = *errors

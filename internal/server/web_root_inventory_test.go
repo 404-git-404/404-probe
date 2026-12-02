@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -140,6 +141,9 @@ func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 	}
 	changed := snapshot
 	changed.SSHKeys = []protocol.SecuritySSHKey{{User: "fixture", Type: "ssh-ed25519", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}}
+	changed.Skipped = []protocol.SecuritySkippedFile{{User: "other-user", Path: "/home/other-user/.ssh/authorized_keys2", Reason: "not_regular"}}
+	changed.SkippedCount = 1
+	changed.Truncated, changed.TruncatedCount = true, 1
 	second := report(&changed, now.Add(24*time.Hour))
 	beat := second
 	beat.Snapshot = nil
@@ -153,7 +157,9 @@ func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 	}
 	checks.SecurityBaseline = &second
 	send(checks)
-	status("changed", 1)
+	if got := status("changed", 1); got.SkippedCount != 1 || !got.Truncated || got.TruncatedCount == nil || *got.TruncatedCount != 1 {
+		t.Fatal(got)
+	}
 	for _, path := range []string{basePath, "/api/v1/web/dashboard", "/api/v1/web/agents"} {
 		w := organizationHTTP(t, a, "GET", path, "", true, false)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"security_baseline":{"status":"changed"`) {
@@ -180,12 +186,27 @@ func TestSecurityBaselineReportAndWebLifecycle(t *testing.T) {
 	status("stale", 1)
 	first.CollectedAt += time.Minute.Milliseconds()
 	send(checks)
-	if fresh := status("changed", 1); *fresh.SnapshotAt != first.CollectedAt {
+	fresh := status("changed", 1)
+	if *fresh.SnapshotAt != first.CollectedAt {
 		t.Fatal(fresh)
 	}
+	serverClock.Store(now.Add(time.Hour).UnixMilli())
 	checks.SecurityBaseline = &protocol.SecurityBaselineReport{Status: "error", Reason: "passwd:read_failed"}
 	send(checks)
-	if status("unavailable", 0).Reason != "passwd:read_failed" {
-		t.Fatal("collection failure reason not returned")
+	if got := status("changed", 1); got.Reason != "passwd:read_failed" || got.CollectionStatus != "error" ||
+		got.SnapshotDigest != fresh.SnapshotDigest || !reflect.DeepEqual(got.Changes, fresh.Changes) {
+		t.Fatalf("collection failure lost prior comparison: %+v", got)
+	}
+	for _, path := range []string{basePath, "/api/v1/web/dashboard", "/api/v1/web/agents"} {
+		w := organizationHTTP(t, a, "GET", path, "", true, false)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"security_baseline":{"status":"changed"`) || !strings.Contains(w.Body.String(), `"collection_status":"error"`) {
+			t.Fatal(path, w.Code, w.Body.String())
+		}
+	}
+	first.CollectedAt = serverClock.Load()
+	checks.SecurityBaseline = &first
+	send(checks)
+	if got := status("changed", 1); got.CollectionStatus != "" || got.Reason != "" {
+		t.Fatal(got)
 	}
 }

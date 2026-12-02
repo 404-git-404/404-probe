@@ -63,6 +63,20 @@
       "added_tables": ["agent_system_check_ignores", "deleted_agent_credentials"],
       "removed_tables": [],
       "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1"]
+    },
+    "v1.5.0": {
+      "commit": "577943834df6470e6377fac60c65b825187d181d",
+      "schema": 50,
+      "previous_version": "v1.4.1",
+      "added_tables": [
+        "agent_security_baselines",
+        "agent_singbox_structures",
+        "network_target_library",
+        "skin_settings",
+        "skins"
+      ],
+      "removed_tables": [],
+      "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0"]
     }
   }
 }

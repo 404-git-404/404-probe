@@ -788,6 +788,59 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
   }
 });
 
+test('browser: collection errors count toward attention and partial inventories stay visible', {timeout: 120000}, async () => {
+  const sc = createScenario();
+  let fixture;
+  const session = await open(browser, {
+    width: 1440, height: 960, n: 6, handle: sc.makeHandle(() => fixture),
+  });
+  fixture = session.f;
+  sc.seed(fixture);
+  const error = {collection_status: 'error', reason: 'passwd:read_failed'};
+  Object.assign(fixture.state.items[0].security_baseline, error);
+  Object.assign(fixture.state.items[2].security_baseline, error, {skipped_count: 1, truncated: true, truncated_count: 64});
+  sc.currentByAgent.get(ID(2)).skipped = [{user: 'fixture', path: '/home/fixture/.ssh/authorized_keys2', reason: 'not_regular'}];
+  const {page} = session;
+  page.setDefaultTimeout(15000);
+  try {
+    await page.evaluate(() => dashboardData.reload());
+    await settle(page);
+    const amber = '.status-fault[data-fault-kind="security_baseline_error"]';
+    const badge = cardOf(page, 2).locator(amber);
+    await badge.waitFor();
+    assert.equal(await badge.getAttribute('data-tone'), 'warning');
+    await cardOf(page, 0).locator(amber).waitFor();
+    await cardOf(page, 0).locator('.status-fault[data-fault-kind="security_baseline"]').waitFor();
+    assert.equal(await page.locator('#overview-health-stat').textContent(), '⚠ 3 台需要关注');
+    await page.locator('#overview-health').click();
+    await settle(page);
+    await badge.waitFor();
+    assert.equal(await page.locator('.agent-card').count(), 3);
+    const tip = page.locator('.status-fault-tip:visible');
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => window.ProbeTheme.set(theme), theme);
+      await badge.hover();
+      await tip.getByText('采集出错：用户列表读取失败', {exact: true}).waitFor();
+      await capture(page, `${theme}-collection-error-badge`);
+      await page.mouse.move(0, 0);
+    }
+    await badge.click();
+    await page.locator('.status-fault-popover[data-fault-kind="security_baseline_error"]').getByRole('button', {name: '查看详情'}).click();
+    const details = page.locator('#system-security-baseline');
+    await details.getByText('超过上限，只比对了前 64 项', {exact: true}).waitFor();
+    await details.getByText('跳过了 1 个读不了的文件', {exact: true}).click();
+    await details.getByText('fixture · /home/fixture/.ssh/authorized_keys2 · 不是普通文件', {exact: true}).waitFor();
+    assert.equal(sc.baselineRequests.length, 1);
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => window.ProbeTheme.set(theme), theme);
+      await capture(page, `${theme}-collection-partial-detail`, details);
+    }
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('browser: XSS payloads in username, comment, process name, path, and error reason never execute and render verbatim', {timeout: 120000}, async () => {
   const sc = createScenario();
   const payload = '<img src=x onerror="window.__sbXss=(window.__sbXss||0)+1">';

@@ -9,6 +9,8 @@ import (
 
 const (
 	MaxSecuritySnapshotBytes = 256 << 10
+	MaxSecuritySkippedFiles  = 32
+	MaxSecuritySkippedPath   = 512
 	MaxSingboxStructureBytes = 256 << 10
 	MaxInventoryTextBytes    = 128
 	MaxSingboxItems          = 512
@@ -29,11 +31,21 @@ type RootInventoryRequest struct {
 }
 
 type SecuritySnapshot struct {
-	SSHKeys      []SecuritySSHKey      `json:"ssh_keys"`
-	Ports        []SecurityPort        `json:"ports"`
-	UID0         []string              `json:"uid0"`
-	SudoMembers  []SecuritySudoMember  `json:"sudo_members"`
-	SudoersFiles []SecuritySudoersFile `json:"sudoers_files"`
+	SSHKeys        []SecuritySSHKey      `json:"ssh_keys"`
+	Ports          []SecurityPort        `json:"ports"`
+	UID0           []string              `json:"uid0"`
+	SudoMembers    []SecuritySudoMember  `json:"sudo_members"`
+	SudoersFiles   []SecuritySudoersFile `json:"sudoers_files"`
+	Skipped        []SecuritySkippedFile `json:"skipped,omitempty"`
+	SkippedCount   int                   `json:"skipped_count,omitempty"`
+	Truncated      bool                  `json:"truncated,omitempty"`
+	TruncatedCount int                   `json:"truncated_count,omitempty"`
+}
+
+type SecuritySkippedFile struct {
+	User   string `json:"user"`
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 type SecuritySSHKey struct {
@@ -163,6 +175,17 @@ func (r SecurityBaselineReport) Validate() error {
 		if s.SSHKeys == nil || s.Ports == nil || s.UID0 == nil || s.SudoMembers == nil || s.SudoersFiles == nil ||
 			len(s.SSHKeys) > 256 || len(s.Ports) > 256 || len(s.UID0) > 256 || len(s.SudoMembers) > 512 || len(s.SudoersFiles) > 512 {
 			return errors.New("incomplete security baseline snapshot")
+		}
+		if len(s.Skipped) > MaxSecuritySkippedFiles || (s.SkippedCount != 0 && s.SkippedCount < len(s.Skipped)) ||
+			s.SkippedCount > 4096*32 || s.TruncatedCount < 0 || s.TruncatedCount > len(s.SSHKeys)+len(s.Ports) ||
+			(!s.Truncated && s.TruncatedCount != 0) {
+			return errors.New("invalid security baseline collection notes")
+		}
+		for _, entry := range s.Skipped {
+			if len(entry.User) == 0 || len(entry.User) > MaxInventoryTextBytes || len(entry.Path) == 0 || len(entry.Path) > MaxSecuritySkippedPath ||
+				len(entry.Reason) == 0 || len(entry.Reason) > MaxInventoryTextBytes {
+				return errors.New("invalid skipped security baseline file")
+			}
 		}
 	}
 	return validateInventory(r.Status, r.Reason, r.Digest, r.CollectedAt, r.Snapshot != nil, r.Snapshot, MaxSecuritySnapshotBytes)

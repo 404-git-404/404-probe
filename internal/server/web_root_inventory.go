@@ -12,13 +12,17 @@ import (
 const securityBaselineFreshness = 15 * time.Minute
 
 type securityBaselineView struct {
-	Status         string                   `json:"status"`
-	Reason         string                   `json:"reason,omitempty"`
-	BaselineAt     *int64                   `json:"baseline_at"`
-	SnapshotAt     *int64                   `json:"snapshot_at"`
-	SnapshotDigest string                   `json:"snapshot_digest"`
-	ChangeCount    int                      `json:"change_count"`
-	Changes        []storage.SecurityChange `json:"changes"`
+	Status           string                   `json:"status"`
+	Reason           string                   `json:"reason,omitempty"`
+	BaselineAt       *int64                   `json:"baseline_at"`
+	SnapshotAt       *int64                   `json:"snapshot_at"`
+	SnapshotDigest   string                   `json:"snapshot_digest"`
+	ChangeCount      int                      `json:"change_count"`
+	Changes          []storage.SecurityChange `json:"changes"`
+	CollectionStatus string                   `json:"collection_status,omitempty"`
+	SkippedCount     int                      `json:"skipped_count,omitempty"`
+	Truncated        bool                     `json:"truncated,omitempty"`
+	TruncatedCount   *int                     `json:"truncated_count,omitempty"`
 }
 
 func summarizeSecurityBaseline(b storage.SecurityBaselineSummary, now time.Time) securityBaselineView {
@@ -29,6 +33,17 @@ func summarizeSecurityBaseline(b storage.SecurityBaselineSummary, now time.Time)
 	if b.SnapshotAt != 0 {
 		out.SnapshotAt = &b.SnapshotAt
 	}
+	if b.Status == protocol.CheckError {
+		out.CollectionStatus = protocol.CheckError
+		switch {
+		case b.ChangeCount > 0:
+			out.Status = "changed"
+		case out.SnapshotAt != nil:
+			out.Status = protocol.CheckOK
+		default:
+			out.Status = protocol.InventoryUnavailable
+		}
+	}
 	switch {
 	case out.Status == "":
 		out.Status, out.Reason = protocol.InventoryUnavailable, "not_collected"
@@ -38,7 +53,11 @@ func summarizeSecurityBaseline(b storage.SecurityBaselineSummary, now time.Time)
 			out.Changes = b.Changes
 		}
 		out.ChangeCount = b.ChangeCount
-		if now.Sub(time.UnixMilli(b.SnapshotReceivedAt)) > securityBaselineFreshness {
+		out.SkippedCount, out.Truncated = b.SkippedCount, b.Truncated
+		if b.Truncated {
+			out.TruncatedCount = &b.TruncatedCount
+		}
+		if (out.CollectionStatus != protocol.CheckError || out.Status != "changed") && now.Sub(time.UnixMilli(b.SnapshotReceivedAt)) > securityBaselineFreshness {
 			out.Status = "stale"
 		}
 	}

@@ -19,8 +19,8 @@ func TestDeviceNetworkScoreComponents(t *testing.T) {
 		want [5]float64
 	}{
 		{"best", storage.DeviceScoreLine{FailurePercent: scoreNumber(0), P50: scoreNumber(50), P95: scoreNumber(60), Jitter: scoreNumber(5), Evening: scoreNumber(55)}, [5]float64{100, 100, 100, 100, 100}},
-		{"midpoint", storage.DeviceScoreLine{FailurePercent: scoreNumber(5), P50: scoreNumber(325), P95: scoreNumber(601.25), Jitter: scoreNumber(27.5), Evening: scoreNumber(503.75), AlertMS: day / 2}, [5]float64{50, 50, 50, 50, 50}},
-		{"worst", storage.DeviceScoreLine{FailurePercent: scoreNumber(10), P50: scoreNumber(600), P95: scoreNumber(1500), Jitter: scoreNumber(50), Evening: scoreNumber(1200), AlertMS: day}, [5]float64{}},
+		{"midpoint", storage.DeviceScoreLine{FailurePercent: scoreNumber(10), P50: scoreNumber(325), P95: scoreNumber(601.25), Jitter: scoreNumber(27.5), Evening: scoreNumber(503.75), AlertMS: day / 2}, [5]float64{50, 50, 50, 50, 50}},
+		{"worst", storage.DeviceScoreLine{FailurePercent: scoreNumber(20), P50: scoreNumber(600), P95: scoreNumber(1500), Jitter: scoreNumber(50), Evening: scoreNumber(1200), AlertMS: day}, [5]float64{}},
 		{"all attempts failed", storage.DeviceScoreLine{FailurePercent: scoreNumber(100)}, [5]float64{0, 0, 0, 0, 100}},
 		{"quantized zero", storage.DeviceScoreLine{FailurePercent: scoreNumber(0), P50: scoreNumber(0), P95: scoreNumber(0), Jitter: scoreNumber(0), Evening: scoreNumber(0)}, [5]float64{100, 100, 100, 100, 100}},
 	} {
@@ -36,7 +36,7 @@ func TestDeviceNetworkScoreComponents(t *testing.T) {
 
 func TestDeviceNetworkScoreUsesOneHourAndAveragesLines(t *testing.T) {
 	best := storage.DeviceScoreLine{CoveredMS: time.Hour.Milliseconds(), FailurePercent: scoreNumber(0), P50: scoreNumber(50), P95: scoreNumber(60), Jitter: scoreNumber(5), Evening: scoreNumber(50)}
-	worst := storage.DeviceScoreLine{CoveredMS: (61 * time.Minute).Milliseconds(), FailurePercent: scoreNumber(10), P50: scoreNumber(600), P95: scoreNumber(1500), Jitter: scoreNumber(50), Evening: scoreNumber(1200), AlertMS: (24 * time.Hour).Milliseconds()}
+	worst := storage.DeviceScoreLine{CoveredMS: (61 * time.Minute).Milliseconds(), FailurePercent: scoreNumber(20), P50: scoreNumber(600), P95: scoreNumber(1500), Jitter: scoreNumber(50), Evening: scoreNumber(1200), AlertMS: (24 * time.Hour).Milliseconds()}
 	short := best
 	short.CoveredMS = (59 * time.Minute).Milliseconds()
 	if got := scoreMachineNetwork([]storage.DeviceScoreLine{short}, false); got.Score != nil || got.Lines[0].Reason != "line_coverage" {
@@ -44,6 +44,41 @@ func TestDeviceNetworkScoreUsesOneHourAndAveragesLines(t *testing.T) {
 	}
 	if got := scoreMachineNetwork([]storage.DeviceScoreLine{short, best, worst}, false); got.Score == nil || *got.Score != 50 || got.Grade != "C" || *got.Parts[1].Score != 50 ||
 		got.Lines[1].Score == nil || got.Lines[2].Score == nil {
+		t.Fatal(got)
+	}
+}
+
+func TestDeviceScoreICMPLossIsOnlyAReference(t *testing.T) {
+	tcp := storage.DeviceScoreLine{NetworkLine: storage.NetworkLine{Protocol: "tcp"}, CoveredMS: time.Hour.Milliseconds(),
+		FailurePercent: scoreNumber(0), ICMPLossPercent: scoreNumber(100)}
+	other := tcp
+	other.ICMPLossPercent = scoreNumber(20)
+	short := tcp
+	short.CoveredMS--
+	noICMP := tcp
+	noICMP.ICMPLossPercent = nil
+	if got := scoreMachineNetwork([]storage.DeviceScoreLine{tcp, other, short, noICMP}, false); *got.Parts[networkAvailabilityPart].Score != 100 ||
+		got.ICMPLossPercent == nil || *got.ICMPLossPercent != 60 {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct {
+		line storage.DeviceScoreLine
+		want string
+	}{
+		{tcp, "100"},
+		{noICMP, ""},
+	} {
+		got, err := json.Marshal(scoreMachineNetwork([]storage.DeviceScoreLine{tc.line}, false))
+		var fields map[string]json.RawMessage
+		if err != nil || json.Unmarshal(got, &fields) != nil || string(fields["icmp_loss_percent"]) != tc.want {
+			t.Fatalf("network JSON = %s (%v), want %s", got, err, tc.want)
+		}
+	}
+	icmpOnly := tcp
+	icmpOnly.Protocol = "icmp"
+	icmpOnly.FailurePercent = scoreNumber(100)
+	got := scoreMachineNetwork([]storage.DeviceScoreLine{icmpOnly}, false)
+	if got.Score == nil || got.Parts[networkAvailabilityPart].Score != nil || got.Parts[networkAvailabilityPart].Reason != "no_tcp_results" {
 		t.Fatal(got)
 	}
 }

@@ -9,7 +9,7 @@
     paused:'监控已暂停', no_history:'暂无足够历史数据',
     no_card_lines:'没有启用并在卡片显示的线路', network_coverage:'近 7 天没有达到覆盖要求的线路',
     line_coverage:'有数据的时长不到 1 小时', no_probe_results:'没有可计分的探测结果',
-    no_evening_data:'还没有晚高峰数据',
+    no_evening_data:'还没有晚高峰数据', no_tcp_results:'没有 TCP 探测结果',
     no_presence:'暂无在线或离线记录', no_resources:'暂无资源使用记录',
     once:'一次性付费', fewer_than_two:'可比较的计费设备少于 2 台', missing_rate:'没有设置该币种的汇率',
     missing_price:'未设置价格', invalid_price:'价格无效', missing_currency:'未设置币种', invalid_currency:'币种无效',
@@ -84,6 +84,11 @@
     if(!shown(score)){
       content.append(element(doc,'div','score-note',reason(score?.reason)));
     }
+    const icmpLoss = model?.network?.icmp_loss_percent;
+    const addICMP = () => {
+      if(Number.isFinite(icmpLoss)) content.append(element(doc,'div','score-note','ICMP 丢包 '+format(icmpLoss)+'%（仅参考，不计分）'));
+    };
+    if(network) addICMP();
     for(const part of score?.parts || []){
       if(!shown(score) && part.reason===score.reason) continue;
       const row = element(doc,'div','score-part');
@@ -106,6 +111,7 @@
           sub.append(element(doc,'span','',partNames[item.key]+' '+text));
         }
         content.append(sub);
+        addICMP();
       }
       if(part.key==='uptime' && model.online_percent!=null){
         content.append(element(doc,'div','score-note','近 7 天在线率 '+format(model.online_percent)+'%'));

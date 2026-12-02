@@ -7,7 +7,7 @@
   const C=root.NetworkQualityCore||(typeof require==='function'?require('./network-quality-core.js'):null);
   const RS=root.RangeSlider||(typeof require==='function'?require('./range-slider.js'):null);
   const MINUTE=60000,HOUR=3600000,DAY=24*HOUR,TTL=120000,MIN_SPAN=10*MINUTE;
-  const colors={telecom:'chart-memory',unicom:'chart-unicom',mobile:'chart-mobile'};
+  const colors=['chart-memory','chart-unicom','chart-mobile'];
   const finite=C.finite,integer=v=>Number.isSafeInteger(v)&&v>=0;
   const identity=t=>JSON.stringify([t.id,t.slot,t.family,t.protocol,t.slot_revision,t.status]);
   const metric=t=>t.protocol==='tcp'?'pure_connect':'echo_rtt';
@@ -40,17 +40,6 @@
     });
     return {now:h.now,points,supported:true};
   }
-  // The answer of v5/marks: runs of yellow / red blocks per lane. `to` may be earlier than asked (the Server stops at its evaluation cut-off).
-  function normalizeMarks(v,family){
-    const fail=()=>{throw Error('v5 标记契约不匹配，未采用');};
-    if(!v||v.family!==family||![v.eval_end,v.from,v.to].every(finite)||!Array.isArray(v.lanes))fail();
-    const runs=[];
-    for(const lane of v.lanes){
-      if(!lane||!C.slots.includes(lane.slot)||!Array.isArray(lane.runs))fail();
-      for(const r of lane.runs){if(!r||!finite(r.start)||!finite(r.end)||r.end<=r.start||!['yellow','red'].includes(r.state))fail();runs.push({slot:lane.slot,start:r.start,end:r.end,state:r.state});}
-    }
-    return {family,from:v.from,to:v.to,evalEnd:v.eval_end,runs,slots:v.lanes.map(l=>l.slot)};
-  }
   // Fixed ruler: sqrt(v/1000) over 0-1000ms, identical on every card. Above 1000ms is off the ruler and is drawn as a dashed run on the top edge.
   const CEIL=1000,DASH='3,2',GRID=[100,300,1000];
   function ratio(v){return v<=0?0:v>=CEIL?1:Math.sqrt(v/CEIL);}
@@ -82,7 +71,8 @@
     const btn=(text,fn,cls='')=>{const b=el('button',cls,text);b.type='button';b.addEventListener('click',fn);return b;};
     const inactive=c=>c.agent.revoked||c.agent.removal||c.agent.disabled_at;
     const effective=c=>!closed&&!c.dead&&c.active&&c.visible&&!doc.hidden&&c.node.isConnected&&!inactive(c);
-    const targets=c=>C.slots.map(slot=>(c.config?.targets||[]).find(t=>t.slot===slot&&t.family===family(c.id)&&t.protocol===c.protocol)||{slot,status:'unavailable'});
+    const targets=c=>c.slots.map(slot=>c.config.targets.find(t=>t.slot===slot&&t.family===family(c.id)&&t.protocol===c.protocol)||{slot,status:'unavailable'});
+    const colorFor=(c,slot)=>colorToken(colors[c.slots.indexOf(slot)]);
     const key=(c,t)=>JSON.stringify(['latency-mini',c.id,c.config.revision,identity(t)]);
     const selected=c=>targets(c).filter(t=>c.isps.has(t.slot));
     const view=c=>({start:c.range.start,end:c.range.end});
@@ -120,7 +110,7 @@
       add('path',{d:`M${left} 1V${ph}H${w}`,fill:'none',stroke:colorToken('chart-axis'),'stroke-width':.6});
       for(const v of GRID)add('text',{x:left-4,y:Math.max(8,y(v)+3),fill:colorToken('text-secondary'),'font-size':9,'font-family':'Arial,sans-serif','text-anchor':'end'},String(v)).dataset.axisTick=String(v);
       for(const {t,points}of rows){
-        const color=colorToken(colors[t.slot]),name=label(c,t.slot);let d='',prev=null,run=null;
+        const color=colorFor(c,t.slot),name=label(c,t.slot);let d='',prev=null,run=null;
         // Minutes above the ruler are one dashed run on the top edge; the solid line joins it from, and back to, the scale.
         const flush=()=>{if(!run)return;const x1=x(run.first.start),x2=x(run.last.start)+Math.max(mw,3);
           const dash=add('path',{d:`M${x1.toFixed(2)},${topY}H${x2.toFixed(2)}`,fill:'none',stroke:color,'stroke-width':1.4,'stroke-dasharray':DASH,'data-boundary':'above-scale','data-start':run.first.start,'data-minutes':run.n});
@@ -143,7 +133,7 @@
       }
       if(c.cursor!==null&&c.cursor>=start&&c.cursor<=end)add('path',{d:`M${x(c.cursor).toFixed(2)} 1V${ph}`,fill:'none',stroke:colorToken('text'),'stroke-width':.8,'data-cursor':'true'});
       const lanes=[...c.isps].map(slot=>C.laneNotice(c.config,slot,family(c.id),c.protocol)),stopped=lanes.filter(n=>n&&!n.measured),allStopped=c.config&&lanes.length>0&&stopped.length===lanes.length,
-        message=!c.isps.size?'未选择卡槽':inactive(c)?'设备暂停/撤销':!c.config?'等待配置':allStopped?stopped[0].text:!values.length?(c.loading.size?'读取历史…':rows.some(r=>r.entry?.error)?'历史读取失败':'暂无有效 RTT'):rows.some(r=>r.entry?.error)||c.agent.online===false?'旧历史':'';
+        message=inactive(c)?'设备暂停/撤销':!c.config?'等待配置':!c.isps.size?'未选择卡槽':allStopped?stopped[0].text:!values.length?(c.loading.size?'读取历史…':rows.some(r=>r.entry?.error)?'历史读取失败':'暂无有效 RTT'):rows.some(r=>r.entry?.error)||c.agent.online===false?'旧历史':'';
       if(message)add('text',{x:left+pw/2,y:14,fill:colorToken('text-secondary'),'font-size':10,'font-family':'Arial,sans-serif','text-anchor':'middle'},message);
       c.plot.replaceChildren(svg);
       c.plot.dataset.scale='fixed-sqrt';c.plot.dataset.start=String(start);c.plot.dataset.end=String(end);c.plot.dataset.pointCount=String(values.length);c.plot.dataset.axisLeft=String(left);
@@ -154,8 +144,7 @@
       c.node.dataset.protocol=c.protocol;
       for(const [protocol,b]of c.protocols)b.setAttribute('aria-pressed',String(protocol===c.protocol));
       for(const [f,b]of c.families)b.setAttribute('aria-pressed',String(f===family(c.id)));
-      for(const [slot,b]of c.legend)b.setAttribute('aria-pressed',String(c.isps.has(slot)));
-      for(const [slot,nodes]of c.legendNodes){const full=label(c,slot);nodes.nameNode.textContent=full;nodes.b.title=full;nodes.b.setAttribute('aria-label',full+' RTT 曲线');}
+      for(const [slot,{b,nameNode}]of c.legendNodes){const full=label(c,slot);nameNode.textContent=full;b.title=full;b.setAttribute('aria-label',full+' RTT 曲线');b.setAttribute('aria-pressed',String(c.isps.has(slot)));}
       // Headline numbers follow "now", not the selected range.
       const latest=new Map();for(const t of selected(c)){const v=recent(c.cache.get(t.id)?.data);if(v!==null)latest.set(t.slot,v);}
       const lowest=latest.size>1?Math.min(...latest.values()):null;
@@ -200,8 +189,8 @@
       if(!c){
         const node=el('section','latency-mini'),head=el('div','lm7-head'),legend=el('div','lm-legend'),plot=el('div','lm-plot'),
           rangeRow=el('div','lm7-range'),output=el('output','lm-note'),tip=el('div','lm7-tip');
-        c={id:agent.agent_id,agent,node,plot,note:output,tip,owner:{},config:null,serial:0,dead:false,active:true,visible:false,nums:new Map(),cache:new Map(),loading:new Set(),
-          protocol:'tcp',isps:new Set(C.slots),follow:true,latest:now(),latestServer:null,protocols:new Map(),families:new Map(),legend:new Map(),legendNodes:new Map(),cursor:null,resize:null};
+        c={id:agent.agent_id,agent,node,plot,note:output,tip,legend,owner:{},config:null,serial:0,dead:false,active:true,visible:false,nums:new Map(),cache:new Map(),loading:new Set(),
+          protocol:'tcp',slots:[],isps:new Set(),follow:true,latest:now(),latestServer:null,protocols:new Map(),families:new Map(),legendNodes:new Map(),cursor:null,resize:null};
         const t0=now();
         c.slider=RS.create({document:doc,min:t0-DAY,max:t0,start:t0-HOUR,end:t0,minSpan:MIN_SPAN,step:MINUTE,follow:true,labels:{start:'曲线开始时间',end:'曲线结束时间'},format:stamp,...(raf?{raf}:{}),
           onChange:(range,info)=>{c.range={start:range.start,end:range.end};c.follow=info.follow;c.cursor=null;hideTip(c);render(c);}});
@@ -213,7 +202,6 @@
         const fam=segment([['ipv4','IPv4'],['ipv6','IPv6']],'',f=>{if(family(c.id)!==f)setFamily(c.id,f);},'lm-family-');c.families=fam.map;
         const settings=btn('设置',event=>openSettings(c.id,event.currentTarget),'lm7-btn');settings.dataset.focusKey='lm-settings';
         head.append(title,proto.group,fam.group,settings);
-        for(const slot of C.slots){const b=btn('',()=>{invalidate(c);if(c.isps.has(slot))c.isps.delete(slot);else c.isps.add(slot);render(c);request(c);});const dot=el('span','lm-dot');dot.setAttribute('aria-hidden','true');dot.style.background=colorToken(colors[slot]);const num=el('span','lm-num'),loss=el('span','lm-loss');loss.hidden=true;c.nums.set(slot,num);const nameNode=el('span','lm-name',C.names[slot]);c.legendNodes.set(slot,{b,nameNode,loss});b.title=C.names[slot];b.append(dot,nameNode,num,loss);b.style.setProperty('--lm-color',colorToken(colors[slot]));b.setAttribute('aria-label',C.names[slot]+' RTT 曲线');b.dataset.focusKey='lm-'+slot;c.legend.set(slot,b);legend.append(b);}
         const span=el('span','lm7-span','24h');rangeRow.append(span,c.slider.element);
         head.title='每分钟一个点的 5 分钟滑动 P50；缺测断线；超过 1000 ms 用顶边虚线表示';
         node.append(head,legend,plot,rangeRow,output,tip);
@@ -231,15 +219,28 @@
       }
       const was=inactive(c);c.agent=agent;if(!was&&inactive(c))invalidate(c,true);render(c);return c.node;
     }
+    function rebuildLegend(c,slots){
+      c.slots=slots;c.isps=new Set(slots);
+      c.legend.replaceChildren();c.legendNodes.clear();c.nums.clear();
+      for(const slot of slots){
+        const b=btn('',()=>{invalidate(c);if(c.isps.has(slot))c.isps.delete(slot);else c.isps.add(slot);render(c);request(c);});
+        const dot=el('span','lm-dot'),num=el('span','lm-num'),loss=el('span','lm-loss'),nameNode=el('span','lm-name');
+        const color=colorFor(c,slot);dot.setAttribute('aria-hidden','true');dot.style.background=color;loss.hidden=true;
+        b.dataset.focusKey='lm-'+slot;b.style.setProperty('--lm-color',color);b.append(dot,nameNode,num,loss);
+        c.nums.set(slot,num);c.legendNodes.set(slot,{b,dot,nameNode,loss});c.legend.append(b);
+      }
+    }
     function bindConfig(id,config){const c=cards.get(id);if(!c)return;
-      const signature=JSON.stringify([config.revision,config.supported,config.enabled,config.targets.map(t=>[t.id,t.slot,t.family,t.protocol,t.slot_revision,t.status,t.lane_status,t.condition])]);if(signature===c.signature){c.config=config;render(c);return;}invalidate(c,true);
-      c.signature=signature;c.config=config;c.latestServer=null;render(c);request(c);}
+      const slots=C.cardSlots(config).slice(0,C.MAX_CARD_OBJECTS),signature=JSON.stringify([slots,config.revision,config.supported,config.enabled,config.targets.map(t=>[t.id,t.slot,t.family,t.protocol,t.slot_revision,t.status,t.lane_status,t.condition])]);
+      c.config=config;if(signature===c.signature){render(c);return;}invalidate(c,true);
+      if(slots.length!==c.slots.length||slots.some((slot,i)=>slot!==c.slots[i]))rebuildLegend(c,slots);
+      c.signature=signature;c.latestServer=null;render(c);request(c);}
     // The page's address family changed (the same choice drives face A): the old curves belong to the other family.
     function familyChanged(id){const c=cards.get(id);if(!c)return;invalidate(c,true);render(c);request(c);}
     function retire(c){invalidate(c,true);c.dead=true;c.slider.destroy();c.resize?.disconnect();observer?.unobserve(c.node);c.node.remove();cards.delete(c.id);}
     function tick(){if(closed||doc.hidden)return;fallback();queue.pump();for(const c of cards.values())request(c);}
     function visibility(){if(doc.hidden){for(const c of cards.values())invalidate(c);if(timer!==null)clear(timer);timer=null;}else{if(timer===null&&!closed)timer=interval(tick,30000);tick();}}
-    function themeChanged(){for(const c of cards.values()){for(const [slot,b] of c.legend){const color=colorToken(colors[slot]);b.style.setProperty('--lm-color',color);const dot=b.querySelector('.lm-dot');if(dot)dot.style.background=color;}render(c);}}
+    function themeChanged(){for(const c of cards.values()){for(const [slot,{b,dot}] of c.legendNodes){const color=colorFor(c,slot);b.style.setProperty('--lm-color',color);dot.style.background=color;}render(c);}}
     root.addEventListener?.('404-probe:themechange',themeChanged);
     root.addEventListener?.('404-probe:skinchange',themeChanged);
     root.addEventListener?.('scroll',hideActiveTip,{capture:true,passive:true});
@@ -251,5 +252,5 @@
       close(){if(closed)return;closed=true;if(timer!==null)clear(timer);observer?.disconnect();for(const c of [...cards.values()])retire(c);root.removeEventListener?.('404-probe:themechange',themeChanged);root.removeEventListener?.('404-probe:skinchange',themeChanged);root.removeEventListener?.('scroll',hideActiveTip,true);root.removeEventListener?.('resize',hideActiveTip);doc.removeEventListener('visibilitychange',visibility);if(!observer){root.removeEventListener?.('scroll',fallback);root.removeEventListener?.('resize',fallback);}if(!coordinator)queue.close();},
       snapshot:()=>({cards:cards.size,requests:queue.snapshot(),views:[...cards.values()].map(c=>({id:c.id,protocol:c.protocol,family:family(c.id),isps:[...c.isps],follow:c.follow,start:c.range.start,end:c.range.end,visible:c.visible,loading:c.loading.size,cachedTargets:c.cache.size}))})};
   }
-  const api={rangeText,create,normalize,normalizeMarks,mergeRuns,ratio,recent};if(typeof module==='object'&&module.exports)module.exports=api;else root.LatencyMini=api;
+  const api={rangeText,create,normalize,mergeRuns,ratio,recent};if(typeof module==='object'&&module.exports)module.exports=api;else root.LatencyMini=api;
 })(globalThis);
