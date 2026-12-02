@@ -22,6 +22,47 @@ test('fixed square-root ruler: ratio = sqrt(v/1000) up to 1000ms, then clamped',
 test('normalize plots the 5-minute P50 and keeps the minute P50 and P95 for the tooltip',()=>{
  const {h,target}=fixture();const p=L.normalize(h,target).points[1430];assert.equal(p.value,20);assert.equal(p.p50,30);assert.equal(p.p95,40);
 });
+// Observed buckets from the local Server's v3/history?view=1day TCP response.
+// Rebase timestamps and revisions to the shared test target.
+function tcpTimeoutGroup({h,points}){
+ const buckets=[
+  {count:2,valid_rtts:1,probe_attempts:2,connect_attempts:2,connect_successes:1,categories:{success:1,timeout:1},packet_loss_percent:50,p50_ms:120.25,p95_ms:120.25,p50_5m_ms:null},
+  {count:1,valid_rtts:1,probe_attempts:1,connect_attempts:1,connect_successes:1,categories:{success:1},packet_loss_percent:0,p50_ms:180.25,p95_ms:180.25,p50_5m_ms:null},
+  {count:1,valid_rtts:1,probe_attempts:1,connect_attempts:1,connect_successes:1,categories:{success:1},packet_loss_percent:0,p50_ms:220.25,p95_ms:220.25,p50_5m_ms:180.25},
+  {count:1,valid_rtts:0,probe_attempts:1,connect_attempts:1,connect_successes:0,categories:{timeout:1},packet_loss_percent:100,p50_ms:null,p95_ms:null,p50_5m_ms:null},
+ ];
+ const observed=points.map(({start,end})=>({start,end,count:0,valid_rtts:0,not_executed:0,sent:0,received:0,p50_ms:null,p50_5m_ms:null,p95_ms:null,completeness:'no_data',execution_coverage:'unverified',categories:{}}));
+ for(const [i,bucket] of buckets.entries()){
+  const index=1430+i;
+  Object.assign(observed[index],h.groups[0].points[index],bucket,{not_executed:0,execution_coverage:'unverified',completeness:'complete',provisional:true});
+ }
+ return {semantics:'tcp_connect_timeout_v1',metric:'pure_connect',points:observed};
+}
+test('new TCP group renders minute P50 when needed and never treats timeouts as missed executions',()=>{
+ const f=fixture(),group=tcpTimeoutGroup(f);f.h.groups=[group];
+ const data=L.normalize(f.h,f.target),observed=data.points.slice(1430,1434);
+ assert.equal(data.supported,true);
+ assert.deepEqual(observed.map(p=>p.value),[120.25,180.25,180.25,null]);
+ assert.deepEqual(observed.map(p=>p.minuteFallback),[true,true,false,false]);
+ assert.deepEqual(observed.map(p=>p.reason),['','','','无有效 RTT']);
+ assert.deepEqual(observed.map(p=>p.partial),[false,false,false,false]);
+ assert.equal(observed[0].notExecuted,0);
+ assert.equal(observed[0].categories.timeout,1);
+ group.points[1430].execution_coverage='known_gap';
+ const gap=L.normalize(f.h,f.target).points[1430];
+ assert.equal(gap.value,120.25);
+ assert.equal(gap.partial,true);
+});
+test('new TCP group wins over staged history even when the old group appears first',()=>{
+ const f=fixture();f.h.groups.push(tcpTimeoutGroup(f));
+ assert.equal(L.normalize(f.h,f.target).points[1430].value,120.25);
+});
+test('old staged TCP history still draws when a matching new group is absent',()=>{
+ const f=fixture();
+ assert.equal(L.normalize(f.h,f.target).points[1430].value,20);
+ f.h.groups.unshift({...tcpTimeoutGroup(f),metric:'echo_rtt'});
+ assert.equal(L.normalize(f.h,f.target).points[1430].value,20);
+});
 test('p50_5m_ms and p50_ms are validated like p95_ms',()=>{
  for(const key of ['p50_5m_ms','p50_ms']){const {h,target,points}=fixture();for(const bad of [-1,Infinity,'3'])assert.throws(()=>{points[1430][key]=bad;L.normalize(h,target);});delete points[1430][key];assert.throws(()=>L.normalize(h,target));points[1430][key]=null;L.normalize(h,target);}
  {const {h,target,points}=fixture();points[1430].p50_5m_ms=null;const p=L.normalize(h,target).points[1430];assert.equal(p.value,null);assert.match(p.reason,/5 分钟窗口内有效 RTT 不足/);}
@@ -37,7 +78,9 @@ test('old semantics and mismatched API remain rejected',()=>{
  const {h,target}=fixture();h.groups[0].semantics='single_probe_v1';assert.equal(L.normalize(h,target).supported,false);h.target={...target,family:'ipv6'};assert.throws(()=>L.normalize(h,target));h.target=target;h.algorithm='unknown';assert.throws(()=>L.normalize(h,target));
 });
 test('ICMP preserves the known_gap mask and has no partial field',()=>{
- const {h,target,points}=fixture('icmp');points[1431].execution_coverage='known_gap';const n=L.normalize(h,target);assert.equal(n.points[1431].value,null);assert.equal(Object.hasOwn(n.points[1430],'partial'),false);assert.equal(n.points[1430].value,20);
+ const f=fixture('icmp'),{h,target,points}=f;
+ h.groups.unshift(tcpTimeoutGroup(f));
+ points[1431].execution_coverage='known_gap';const n=L.normalize(h,target);assert.equal(n.points[1431].value,null);assert.equal(Object.hasOwn(n.points[1430],'partial'),false);assert.equal(n.points[1430].value,20);
 });
 test('recent(): the 5-minute P50 of the latest completed minute; null when that minute has none, is partial, or is still open',()=>{
  const run=(values,extra={})=>{const {h,target,points}=fixture();for(const p of points)Object.assign(p,{p50_ms:null,p50_5m_ms:null,p95_ms:null,valid_rtts:0,count:0,completeness:'no_data'});for(const [i,v]of values)set(points,i,v);extra.fn?.(points);return L.recent(L.normalize(h,target));};
