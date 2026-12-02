@@ -440,6 +440,12 @@ class RegisteredReleaseTests(unittest.TestCase):
                                                 'network_target_library', 'skin_settings', 'skins'])
         self.assertEqual(v150['removed_tables'], [])
         self.assertEqual(v150['generation_chain'], ['v1.2.1', 'v1.3.0', 'v1.3.1', 'v1.4.0', 'v1.4.1', 'v1.5.0'])
+        v151 = releases.registered('v1.5.1')
+        self.assertEqual((v151['commit'], v151['schema'], v151['previous_version']),
+                         ('3f1ed181adb88733e97e71b8e9a5c03277234957', 50, 'v1.5.0'))
+        self.assertEqual(v151['added_tables'], [])
+        self.assertEqual(v151['removed_tables'], [])
+        self.assertEqual(v151['generation_chain'], v150['generation_chain'] + ['v1.5.1'])
         base = releases.registered('v1.2.0')
         self.assertEqual(base, dict(commit='36aa47afdc0c27c81632ab9b7fff4124d62e2cf3',
             schema=37, previous_version=None, added_tables=[], removed_tables=[], generation_chain=[]))
