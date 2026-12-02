@@ -275,7 +275,7 @@ func expandAuthorizedKeyPath(pattern string, user baselineUser) (string, error) 
 	return path, nil
 }
 
-func openAuthorizedKeyFile(home, path string) (*os.File, error) {
+func openAuthorizedKeyFile(home, resolvedHome, path string) (*os.File, error) {
 	name, err := filepath.Rel(home, path)
 	if err != nil {
 		return nil, err
@@ -287,19 +287,22 @@ func openAuthorizedKeyFile(home, path string) (*os.File, error) {
 		// resolve directly, without following links outside the configured file.
 		fd, err = unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_NO_SYMLINKS})
 	} else {
-		base, openErr := unix.Open(home, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		if resolvedHome == "" {
+			return nil, os.ErrNotExist
+		}
+		base, openErr := unix.Open(resolvedHome, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 		if openErr != nil {
 			return nil, openErr
 		}
 		defer unix.Close(base)
+		path = filepath.Join(resolvedHome, name)
 		how := unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS}
 		fd, err = unix.Openat2(base, name, &how)
 		if errors.Is(err, unix.EXDEV) {
 			// RESOLVE_BENEATH also rejects absolute symlinks that stay in the
 			// home. Resolve the name, then reopen it beneath the original fd.
 			resolvedPath, pathErr := filepath.EvalSymlinks(path)
-			resolvedHome, homeErr := filepath.EvalSymlinks(home)
-			if pathErr == nil && homeErr == nil && under(resolvedPath, resolvedHome) {
+			if pathErr == nil && under(resolvedPath, resolvedHome) {
 				if relative, relErr := filepath.Rel(resolvedHome, resolvedPath); relErr == nil {
 					fd, err = unix.Openat2(base, relative, &how)
 				}
@@ -322,7 +325,7 @@ func openAuthorizedKeyFile(home, path string) (*os.File, error) {
 }
 
 func noteSkippedKeyFile(s *protocol.SecuritySnapshot, user, path string, err error) {
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
 		return
 	}
 	s.SkippedCount++
@@ -331,7 +334,7 @@ func noteSkippedKeyFile(s *protocol.SecuritySnapshot, user, path string, err err
 	}
 	reason := inventoryErrorReason(err)
 	switch {
-	case errors.Is(err, errNotRegularInventory), errors.Is(err, unix.ENOTDIR):
+	case errors.Is(err, errNotRegularInventory):
 		reason = "not_regular"
 	case errors.Is(err, unix.EXDEV), errors.Is(err, unix.ELOOP):
 		reason = "unsafe_path"
@@ -358,6 +361,12 @@ func collectAuthorizedKeys(ctx context.Context, users []baselineUser, run comman
 		if !filepath.IsAbs(user.home) {
 			continue
 		}
+		resolvedHome, err := filepath.EvalSymlinks(user.home)
+		if err != nil {
+			// There is no home-relative file to check. An independently
+			// configured absolute key path can still be checked as usual.
+			resolvedHome = ""
+		}
 		keys := make(map[string]protocol.SecuritySSHKey)
 		for _, pattern := range patterns {
 			if err := ctx.Err(); err != nil {
@@ -371,7 +380,7 @@ func collectAuthorizedKeys(ctx context.Context, users []baselineUser, run comman
 				noteSkippedKeyFile(s, user.name, pattern, err)
 				continue
 			}
-			f, err := openAuthorizedKeyFile(user.home, path)
+			f, err := openAuthorizedKeyFile(user.home, resolvedHome, path)
 			if err != nil {
 				noteSkippedKeyFile(s, user.name, path, err)
 				continue
