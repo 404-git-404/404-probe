@@ -4,6 +4,7 @@
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const LAYOUT_KEY_PREFIX = 'probe.outboundCanvas.layout.';
+  const LAYOUT_SCHEMA_VERSION = 1;
   const NODE_WIDTH = 216;
   const COL_GAP = 72;
   const NODE_GAP = 16;
@@ -75,6 +76,7 @@
         columnOf: new Map(),
         backEdges: new Set(),
         edges: [],
+        topOrder: [],
       };
     }
 
@@ -235,17 +237,87 @@
       columnOf: colOf,
       backEdges,
       edges,
+      topOrder: columns[0].map(n => n.name),
     };
   }
 
-  function resolvePositions(layout, heights, savedMap) {
+  // Check whether nextGraph has identical active topology (node set, types, top-level order,
+  // and every group's choice list & order) compared to an existing computed layout.
+  function sameTopology(prevLayout, nextGraph) {
+    if (!prevLayout?.hasGroups || !Array.isArray(nextGraph?.nodes)) return null;
+    const rawNodes = nextGraph.nodes;
+    const byName = new Map();
+    const ordered = [];
+    for (const node of rawNodes) {
+      if (!node || typeof node.name !== 'string' || !node.name || byName.has(node.name)) continue;
+      byName.set(node.name, node);
+      ordered.push(node);
+    }
+    const groups = ordered.filter(isGroupNode);
+    if (!groups.length) return null;
+    const referenced = new Set();
+    for (const g of groups) {
+      for (const c of g.choices || []) {
+        if (byName.has(c)) referenced.add(c);
+      }
+    }
+    let activeCount = 0;
+    const activeByName = new Map();
+    for (const node of ordered) {
+      if (isGroupNode(node) || referenced.has(node.name)) {
+        activeCount++;
+        const prev = prevLayout.nodes.get(node.name);
+        if (!prev || prev.type !== node.type) return null;
+        if (isGroupNode(node)) {
+          const pc = prev.choices || [];
+          const nc = node.choices || [];
+          if (pc.length !== nc.length) return null;
+          for (let i = 0; i < pc.length; i++) {
+            if (pc[i] !== nc[i]) return null;
+          }
+        }
+        activeByName.set(node.name, node);
+      }
+    }
+    if (activeCount !== prevLayout.nodes.size) return null;
+    // Top-level group order must also match (server config/name ordering).
+    let topGroups = groups.filter(g => !referenced.has(g.name));
+    if (!topGroups.length) topGroups = [groups[0]];
+    if (topGroups.length > prevLayout.topOrder.length) return null;
+    for (let i = 0; i < topGroups.length; i++) {
+      if (topGroups[i].name !== prevLayout.topOrder[i]) return null;
+    }
+    return activeByName;
+  }
+
+  // Resolve node (x, y) coordinates.
+  // - Initial open: auto-layout in first-referenced column order, honoring savedMap (Map).
+  // - Same-page refresh: existing nodes keep their previous y (or savedMap y); newly
+  //   appeared nodes in a column are appended to the bottom of that column.
+  function resolvePositions(layout, heights, savedMap, prevPositions = null) {
     const positions = new Map();
-    const saved = savedMap && typeof savedMap === 'object' ? savedMap : {};
+    const saved = savedMap instanceof Map ? savedMap : new Map();
+    const prev = prevPositions instanceof Map ? prevPositions : null;
     for (let c = 0; c < layout.columns.length; c++) {
       const x = PAD_X + c * (NODE_WIDTH + COL_GAP);
       const colNodes = layout.columns[c];
-      const hasAnySaved = colNodes.some(n => Number.isFinite(saved[n.name]));
-      if (!hasAnySaved) {
+      const pinned = new Map();
+      for (const node of colNodes) {
+        if (saved.has(node.name)) {
+          const v = saved.get(node.name);
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            pinned.set(node.name, Math.max(8, v));
+            continue;
+          }
+        }
+        if (prev && prev.has(node.name)) {
+          const p = prev.get(node.name);
+          if (p && p.col === c && Number.isFinite(p.y)) {
+            pinned.set(node.name, Math.max(8, p.y));
+          }
+        }
+      }
+      if (!pinned.size) {
         let y = PAD_Y;
         for (const node of colNodes) {
           const h = heights.get(node.name) || 88;
@@ -255,8 +327,8 @@
       } else {
         let maxBottom = PAD_Y - NODE_GAP;
         for (const node of colNodes) {
-          if (Number.isFinite(saved[node.name])) {
-            const y = Math.max(8, saved[node.name]);
+          if (pinned.has(node.name)) {
+            const y = pinned.get(node.name);
             const h = heights.get(node.name) || 88;
             positions.set(node.name, {x, y, col: c});
             maxBottom = Math.max(maxBottom, y + h);
@@ -279,37 +351,50 @@
     return LAYOUT_KEY_PREFIX + agentId;
   }
 
+  // Persist as {"v":1,"positions":[["nodeName", y], ...]} using Map to support all valid
+  // node names safely (including "__proto__", "constructor", etc.).
   function readSavedLayout(storage, agentId, validNames) {
-    if (!storage || !agentId) return {};
+    const cleaned = new Map();
+    if (!storage || !agentId) return cleaned;
     try {
       const raw = storage.getItem(storageKey(agentId));
-      if (!raw) return {};
+      if (!raw) return cleaned;
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-      const cleaned = {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+        || parsed.v !== LAYOUT_SCHEMA_VERSION || !Array.isArray(parsed.positions)) {
+        return cleaned;
+      }
       let pruned = false;
-      for (const [name, value] of Object.entries(parsed)) {
-        if (typeof value === 'number' && Number.isFinite(value) && (!validNames || validNames.has(name))) {
-          cleaned[name] = value;
+      for (const entry of parsed.positions) {
+        if (!Array.isArray(entry) || entry.length !== 2) {
+          pruned = true;
+          continue;
+        }
+        const [name, value] = entry;
+        if (typeof name === 'string' && name.length > 0 && typeof value === 'number' && Number.isFinite(value)
+          && (!validNames || validNames.has(name))) {
+          cleaned.set(name, value);
         } else {
           pruned = true;
         }
       }
       if (pruned && validNames) {
-        if (Object.keys(cleaned).length) storage.setItem(storageKey(agentId), JSON.stringify(cleaned));
-        else storage.removeItem(storageKey(agentId));
+        writeSavedLayout(storage, agentId, cleaned);
       }
       return cleaned;
     } catch {
-      return {};
+      return cleaned;
     }
   }
 
   function writeSavedLayout(storage, agentId, map) {
     if (!storage || !agentId) return;
     try {
-      if (map && Object.keys(map).length) storage.setItem(storageKey(agentId), JSON.stringify(map));
-      else storage.removeItem(storageKey(agentId));
+      if (map instanceof Map && map.size > 0) {
+        storage.setItem(storageKey(agentId), JSON.stringify({v: LAYOUT_SCHEMA_VERSION, positions: [...map.entries()]}));
+      } else {
+        storage.removeItem(storageKey(agentId));
+      }
     } catch {
       // Storage unavailable (private mode / quota): keep working in memory only.
     }
@@ -405,9 +490,8 @@
     let loading = false;
     let loadError = '';
     let data = null;
-    let dataKey = '';
     let layout = null;
-    let savedY = {};
+    let savedY = new Map();
     let positions = new Map();
     let selectedGroup = null;
     let showAllCandidates = false;
@@ -415,7 +499,7 @@
     let panY = 0;
     let zoom = 1;
     let switching = null; // { group, choice, controller }
-    let toast = null; // { tone: 'info'|'success'|'error', text: string }
+    let toast = null; // { tone, text, kind }
     let toastTimer = null;
     let fetchController = null;
     let refreshTimer = null;
@@ -424,6 +508,8 @@
     let nodeDrag = null;
     let panDrag = null;
     let suppressNextHeaderClick = false;
+    let svgBoundsW = 800;
+    let svgBoundsH = 500;
 
     // Static page shell created once inside host.
     const pageHead = el('header', 'ob-head');
@@ -539,10 +625,42 @@
     bodyGrid.append(stageWrap, aside);
     host.replaceChildren(pageHead, staleBanner, bodyGrid);
 
-    const nodeEls = new Map();
-    const rowEls = new Map(); // `${group}\0${choice}` -> { button, port, meta, dot }
-    const edgePaths = new Map(); // `${from}\0${to}` -> SVGPathElement
+    // Indexed caches for fast incremental updates and smooth 300-node drag/zoom.
+    const nodeEls = new Map();       // name -> HTMLElement
+    const nodeSubEls = new Map();    // name -> HTMLElement (.ob-node-sub)
+    const nodeHeights = new Map();   // name -> number
+    const nodeWidths = new Map();    // name -> number
+    const headMidY = new Map();      // name -> number
+    const rowEls = new Map();        // `${group}\0${choice}` -> { button, port, meta, dot }
+    const portOffsets = new Map();   // `${group}\0${choice}` -> { dx, dy }
+    const edgeByKey = new Map();     // `${from}\0${to}` -> edge
+    const edgePaths = new Map();     // `${from}\0${to}` -> SVGPathElement
+    const edgeState = new Map();     // `${from}\0${to}` -> { visible, kind, dimmed }
+    const edgesByFrom = new Map();   // groupName -> Edge[]
+    const edgesByTo = new Map();     // targetName -> Edge[]
+    const urltestRefs = new Map();   // targetName -> Array<{ group, choice }>
+    let dimmedNodes = new Set();     // currently .is-dimmed node names
+    let selectedNodeName = null;     // currently .is-selected node name
     let dragPathEl = null;
+
+    function clearCaches() {
+      nodeEls.clear();
+      nodeSubEls.clear();
+      nodeHeights.clear();
+      nodeWidths.clear();
+      headMidY.clear();
+      rowEls.clear();
+      portOffsets.clear();
+      edgeByKey.clear();
+      edgePaths.clear();
+      edgeState.clear();
+      edgesByFrom.clear();
+      edgesByTo.clear();
+      urltestRefs.clear();
+      dimmedNodes.clear();
+      selectedNodeName = null;
+      dragPathEl = null;
+    }
 
     function activeAgentName() {
       const found = agentsList.find(a => a.agent_id === activeId);
@@ -588,7 +706,7 @@
       if (activeId) updateHeader();
     }
 
-    function setToast(tone, text, autoHideMs = 0) {
+    function setToast(tone, text, {autoHideMs = 0, kind = ''} = {}) {
       clearTimeout(toastTimer);
       toastTimer = null;
       if (!text) {
@@ -598,13 +716,13 @@
         toastEl.replaceChildren();
         return;
       }
-      toast = {tone, text};
+      toast = {tone, text, kind};
       toastEl.hidden = false;
       toastEl.dataset.tone = tone;
       toastEl.setAttribute('role', tone === 'error' ? 'alert' : 'status');
       const msgSpan = el('span', 'ob-toast-text', text);
       toastEl.replaceChildren(msgSpan);
-      if (tone === 'error') {
+      if (tone === 'error' || tone === 'warning') {
         const dismiss = el('button', 'ob-toast-close', '×');
         dismiss.type = 'button';
         dismiss.setAttribute('aria-label', '关闭提示');
@@ -619,23 +737,27 @@
       }
     }
 
+    const setTextIfChanged = (node, value) => {
+      if (node.textContent !== value) node.textContent = value;
+    };
+
     function updateHeader() {
-      titleEl.textContent = `${activeAgentName()} · 出站画布`;
+      setTextIfChanged(titleEl, `${activeAgentName()} · 出站画布`);
       const ts = data?.updated_at ?? data?.checked_at ?? null;
       if (data && data.graph_state === 'ok' && layout?.hasGroups) {
         const ago = ts ? formatAgo(ts, now()) : '';
         const orderLabel = data.order_source === 'config' ? '顺序按配置文件' : '顺序按名称';
-        subtitleEl.textContent = ago ? `当前选择更新于 ${ago} · ${orderLabel}` : orderLabel;
+        setTextIfChanged(subtitleEl, ago ? `当前选择更新于 ${ago} · ${orderLabel}` : orderLabel);
       } else {
-        subtitleEl.textContent = 'sing-box 出站拓扑与切换';
+        setTextIfChanged(subtitleEl, 'sing-box 出站拓扑与切换');
       }
       const isStale = Boolean(data && data.graph_state === 'ok' && layout?.hasGroups && data.stale);
       staleBanner.hidden = !isStale;
       if (isStale) {
         const ago = ts ? formatAgo(ts, now()) : '未知时间前';
-        staleBanner.textContent = `数据已过期，最后更新于 ${ago}`;
+        setTextIfChanged(staleBanner, `数据已过期，最后更新于 ${ago}`);
       } else {
-        staleBanner.textContent = '';
+        setTextIfChanged(staleBanner, '');
       }
       const interactive = Boolean(data && data.graph_state === 'ok' && layout?.hasGroups);
       candidatesBtn.disabled = !interactive;
@@ -643,7 +765,7 @@
       zoomOutBtn.disabled = !interactive || zoom <= MIN_ZOOM + 1e-6;
       zoomInBtn.disabled = !interactive || zoom >= MAX_ZOOM - 1e-6;
       zoomLabelBtn.disabled = !interactive;
-      zoomLabelBtn.textContent = `${Math.round(zoom * 100)}%`;
+      setTextIfChanged(zoomLabelBtn, `${Math.round(zoom * 100)}%`);
       candidatesBtn.setAttribute('aria-pressed', String(showAllCandidates));
     }
 
@@ -691,10 +813,7 @@
       }
       nodesLayer.replaceChildren();
       edgesSvg.replaceChildren();
-      nodeEls.clear();
-      rowEls.clear();
-      edgePaths.clear();
-      dragPathEl = null;
+      clearCaches();
     }
 
     function computeSelectedPath() {
@@ -715,131 +834,315 @@
       return {pathNodes, pathEdges};
     }
 
-    function updateHighlightsAndRows() {
+    function updateSingleRow(groupNode, choice) {
+      const entry = rowEls.get(`${groupNode.name}\0${choice}`);
+      if (!entry) return;
+      const stale = Boolean(data?.stale);
+      const canSwitch = !stale && !switching && Boolean(csrf());
+      const isCurrent = groupNode.current === choice;
+      const isRowSwitching = Boolean(switching && switching.group === groupNode.name && switching.choice === choice);
+      entry.button.classList.toggle('is-current', isCurrent);
+      entry.button.classList.toggle('is-switching', isRowSwitching);
+      if (groupNode.type === 'selector') {
+        entry.button.disabled = Boolean(stale || switching);
+        setTextIfChanged(entry.meta, isRowSwitching ? '切换中…' : isCurrent ? '当前' : '');
+        if (entry.port) entry.port.classList.toggle('is-disabled', !canSwitch);
+      } else {
+        entry.button.disabled = true;
+        const target = layout.nodes.get(choice);
+        const delay = formatDelay(target);
+        const parts = [];
+        if (delay) parts.push(delay);
+        if (isCurrent) parts.push('当前');
+        setTextIfChanged(entry.meta, parts.join(' · '));
+      }
+    }
+
+    function updateAllSelectorDisabled() {
       if (!layout?.hasGroups) return;
       const stale = Boolean(data?.stale);
       const canSwitch = !stale && !switching && Boolean(csrf());
-      const sel = computeSelectedPath();
-      const dragTargets = wireDrag ? wireDrag.validTargets : null;
-
-      for (const [name, nodeEl] of nodeEls) {
-        const isSelected = selectedGroup === name;
-        nodeEl.classList.toggle('is-selected', isSelected);
-        if (dragTargets) {
-          const isTarget = dragTargets.has(name);
-          nodeEl.classList.toggle('is-drop-target', isTarget);
-          nodeEl.classList.toggle('is-drag-dimmed', !isTarget && name !== wireDrag.group);
-          nodeEl.classList.remove('is-dimmed');
-        } else {
-          nodeEl.classList.remove('is-drop-target', 'is-drop-hover', 'is-drag-dimmed');
-          nodeEl.classList.toggle('is-dimmed', Boolean(sel && !sel.pathNodes.has(name)));
-        }
-      }
-
+      const disabled = Boolean(stale || switching);
       for (const node of layout.nodes.values()) {
-        if (!isGroupNode(node)) continue;
+        if (node.type !== 'selector') continue;
         for (const choice of node.choices || []) {
           const entry = rowEls.get(`${node.name}\0${choice}`);
           if (!entry) continue;
-          const isCurrent = node.current === choice;
-          const isRowSwitching = Boolean(switching && switching.group === node.name && switching.choice === choice);
-          entry.button.classList.toggle('is-current', isCurrent);
-          entry.button.classList.toggle('is-switching', isRowSwitching);
-          if (node.type === 'selector') {
-            entry.button.disabled = Boolean(stale || switching);
-            entry.meta.textContent = isRowSwitching ? '切换中…' : isCurrent ? '当前' : '';
-            if (entry.port) {
-              entry.port.classList.toggle('is-disabled', !canSwitch);
-            }
-          } else {
-            entry.button.disabled = true;
-            const target = layout.nodes.get(choice);
-            const delay = formatDelay(target);
-            const parts = [];
-            if (delay) parts.push(delay);
-            if (isCurrent) parts.push('当前');
-            entry.meta.textContent = parts.join(' · ');
-          }
+          if (entry.button.disabled !== disabled) entry.button.disabled = disabled;
+          if (entry.port) entry.port.classList.toggle('is-disabled', !canSwitch);
         }
       }
+    }
 
-      // Update edge visibility & tones.
-      for (const edge of layout.edges) {
-        const key = `${edge.from}\0${edge.to}`;
-        const pathEl = edgePaths.get(key);
-        if (!pathEl) continue;
-        const isSwitchEdge = Boolean(switching && switching.group === edge.from && switching.choice === edge.to);
-        const showCandidate = edge.groupType === 'selector' && !edge.isCurrent && (showAllCandidates || selectedGroup === edge.from);
-        const visible = edge.isCurrent || isSwitchEdge || showCandidate;
+    function updateSingleEdgeVisual(edge, sel, dragTargets) {
+      const key = `${edge.from}\0${edge.to}`;
+      const pathEl = edgePaths.get(key);
+      if (!pathEl) return;
+      const isSwitchEdge = Boolean(switching && switching.group === edge.from && switching.choice === edge.to);
+      const showCandidate = edge.groupType === 'selector' && !edge.isCurrent && (showAllCandidates || selectedGroup === edge.from);
+      const visible = edge.isCurrent || isSwitchEdge || showCandidate;
+      let kind = 'candidate';
+      if (isSwitchEdge) kind = 'switching';
+      else if (edge.isCurrent) kind = 'current';
+      let dimmed = false;
+      if (dragTargets) {
+        dimmed = true;
+      } else if (sel) {
+        const isSelCandidate = kind === 'candidate' && edge.from === selectedGroup;
+        const isOnPath = sel.pathEdges.has(key);
+        dimmed = !isOnPath && !isSelCandidate && kind !== 'switching';
+      }
+
+      const prev = edgeState.get(key);
+      if (prev && prev.visible === visible && prev.kind === kind && prev.dimmed === dimmed) return;
+      edgeState.set(key, {visible, kind, dimmed});
+      if (!prev || prev.visible !== visible) {
         pathEl.style.display = visible ? '' : 'none';
-        let kind = 'candidate';
-        if (isSwitchEdge) kind = 'switching';
-        else if (edge.isCurrent) kind = 'current';
-        pathEl.setAttribute('class', `ob-edge ob-edge-${kind}`);
-
-        let dimmed = false;
-        if (dragTargets) {
-          dimmed = true;
-        } else if (sel) {
-          const isSelCandidate = kind === 'candidate' && edge.from === selectedGroup;
-          const isOnPath = sel.pathEdges.has(key);
-          dimmed = !isOnPath && !isSelCandidate && kind !== 'switching';
-        }
-        pathEl.classList.toggle('is-dimmed', dimmed);
       }
+      if (!prev || prev.kind !== kind || prev.dimmed !== dimmed) {
+        pathEl.setAttribute('class', `ob-edge ob-edge-${kind}${dimmed ? ' is-dimmed' : ''}`);
+      }
+      if ((kind === 'current' || kind === 'switching') && (!prev || prev.kind !== kind)) {
+        edgesSvg.append(pathEl);
+      }
+    }
+
+    function syncSelectionNodes(sel, dragTargets) {
+      if (selectedNodeName !== selectedGroup) {
+        if (selectedNodeName) nodeEls.get(selectedNodeName)?.classList.remove('is-selected');
+        if (selectedGroup) nodeEls.get(selectedGroup)?.classList.add('is-selected');
+        selectedNodeName = selectedGroup;
+      }
+      if (dragTargets) {
+        if (dimmedNodes.size) {
+          for (const name of dimmedNodes) nodeEls.get(name)?.classList.remove('is-dimmed');
+          dimmedNodes.clear();
+        }
+        for (const [name, nodeEl] of nodeEls) {
+          const isTarget = dragTargets.has(name);
+          nodeEl.classList.toggle('is-drop-target', isTarget);
+          nodeEl.classList.toggle('is-drag-dimmed', !isTarget && name !== wireDrag.group);
+        }
+        return;
+      }
+      // Clear any lingering wire-drag classes only when coming out of drag.
+      const nextDimmed = new Set();
+      if (sel) {
+        for (const name of nodeEls.keys()) {
+          if (!sel.pathNodes.has(name)) nextDimmed.add(name);
+        }
+      }
+      for (const name of dimmedNodes) {
+        if (!nextDimmed.has(name)) nodeEls.get(name)?.classList.remove('is-dimmed');
+      }
+      for (const name of nextDimmed) {
+        if (!dimmedNodes.has(name)) nodeEls.get(name)?.classList.add('is-dimmed');
+      }
+      dimmedNodes = nextDimmed;
+    }
+
+    function clearWireDragNodeClasses() {
+      for (const nodeEl of nodeEls.values()) {
+        nodeEl.classList.remove('is-drop-target', 'is-drop-hover', 'is-drag-dimmed');
+      }
+    }
+
+    function updateHighlights({edgesToUpdate = null} = {}) {
+      if (!layout?.hasGroups) return;
+      const sel = computeSelectedPath();
+      const dragTargets = wireDrag ? wireDrag.validTargets : null;
+      syncSelectionNodes(sel, dragTargets);
+      const list = edgesToUpdate || layout.edges;
+      for (const edge of list) {
+        updateSingleEdgeVisual(edge, sel, dragTargets);
+      }
+    }
+
+    function updateHighlightsAndRows() {
+      if (!layout?.hasGroups) return;
+      for (const node of layout.nodes.values()) {
+        if (!isGroupNode(node)) continue;
+        for (const choice of node.choices || []) {
+          updateSingleRow(node, choice);
+        }
+      }
+      updateHighlights();
     }
 
     function getPortWorldCoords(groupName, choiceName) {
       const pos = positions.get(groupName);
-      const nodeEl = nodeEls.get(groupName);
-      const row = rowEls.get(`${groupName}\0${choiceName}`);
-      if (!pos || !nodeEl || !row) return null;
-      const btn = row.button;
-      const port = row.port;
-      if (port) {
-        const cx = port.offsetLeft + port.offsetWidth / 2;
-        const cy = btn.offsetTop + port.offsetTop + port.offsetHeight / 2;
-        return {x: pos.x + cx, y: pos.y + cy};
-      }
-      return {x: pos.x + nodeEl.offsetWidth, y: pos.y + btn.offsetTop + btn.offsetHeight / 2};
+      if (!pos) return null;
+      const offset = portOffsets.get(`${groupName}\0${choiceName}`);
+      if (offset) return {x: pos.x + offset.dx, y: pos.y + offset.dy};
+      return null;
     }
 
     function getTargetWorldCoords(targetName) {
       const pos = positions.get(targetName);
-      const nodeEl = nodeEls.get(targetName);
-      if (!pos || !nodeEl) return null;
-      const head = nodeEl.querySelector('.ob-node-head');
-      const headH = head ? head.offsetHeight : 48;
-      return {x: pos.x, y: pos.y + headH / 2};
+      if (!pos) return null;
+      const midY = headMidY.get(targetName) ?? 24;
+      return {x: pos.x, y: pos.y + midY};
     }
 
-    function updateEdgeGeometry() {
+    function updateEdgePath(edge) {
+      const key = `${edge.from}\0${edge.to}`;
+      const pathEl = edgePaths.get(key);
+      if (!pathEl) return;
+      const start = getPortWorldCoords(edge.from, edge.to);
+      const end = getTargetWorldCoords(edge.to);
+      if (!start || !end) return;
+      pathEl.setAttribute('d', bezierPath(start.x, start.y, end.x, end.y));
+    }
+
+    function ensureSvgBounds(minW, minH) {
+      const nextW = Math.ceil(Math.max(svgBoundsW, minW));
+      const nextH = Math.ceil(Math.max(svgBoundsH, minH));
+      if (nextW !== svgBoundsW || nextH !== svgBoundsH) {
+        svgBoundsW = nextW;
+        svgBoundsH = nextH;
+        edgesSvg.setAttribute('width', String(svgBoundsW));
+        edgesSvg.setAttribute('height', String(svgBoundsH));
+        edgesSvg.setAttribute('viewBox', `0 0 ${svgBoundsW} ${svgBoundsH}`);
+      }
+    }
+
+    function updateAllEdgeGeometry() {
       if (!layout?.hasGroups) return;
       let maxX = 800;
       let maxY = 500;
       for (const [name, pos] of positions) {
-        const nodeEl = nodeEls.get(name);
-        const w = nodeEl?.offsetWidth || NODE_WIDTH;
-        const h = nodeEl?.offsetHeight || 88;
+        const w = nodeWidths.get(name) || NODE_WIDTH;
+        const h = nodeHeights.get(name) || 88;
         maxX = Math.max(maxX, pos.x + w + PAD_X);
         maxY = Math.max(maxY, pos.y + h + PAD_Y);
       }
-      edgesSvg.setAttribute('width', String(Math.ceil(maxX)));
-      edgesSvg.setAttribute('height', String(Math.ceil(maxY)));
-      edgesSvg.setAttribute('viewBox', `0 0 ${Math.ceil(maxX)} ${Math.ceil(maxY)}`);
+      svgBoundsW = Math.ceil(maxX);
+      svgBoundsH = Math.ceil(maxY);
+      edgesSvg.setAttribute('width', String(svgBoundsW));
+      edgesSvg.setAttribute('height', String(svgBoundsH));
+      edgesSvg.setAttribute('viewBox', `0 0 ${svgBoundsW} ${svgBoundsH}`);
 
       for (const edge of layout.edges) {
-        const key = `${edge.from}\0${edge.to}`;
-        const pathEl = edgePaths.get(key);
-        if (!pathEl) continue;
-        const start = getPortWorldCoords(edge.from, edge.to);
-        const end = getTargetWorldCoords(edge.to);
-        if (!start || !end) continue;
-        pathEl.setAttribute('d', bezierPath(start.x, start.y, end.x, end.y));
+        updateEdgePath(edge);
       }
     }
 
-    function renderGraph() {
+    // Fast path for node dragging: ZERO DOM reads, updates only incident edges.
+    function updateEdgesForNode(nodeName) {
+      const pos = positions.get(nodeName);
+      if (pos) {
+        const w = nodeWidths.get(nodeName) || NODE_WIDTH;
+        const h = nodeHeights.get(nodeName) || 88;
+        ensureSvgBounds(pos.x + w + PAD_X, pos.y + h + PAD_Y);
+      }
+      const outEdges = edgesByFrom.get(nodeName);
+      if (outEdges) {
+        for (const edge of outEdges) updateEdgePath(edge);
+      }
+      const inEdges = edgesByTo.get(nodeName);
+      if (inEdges) {
+        for (const edge of inEdges) updateEdgePath(edge);
+      }
+    }
+
+    function exitSubtitleText(node) {
+      const delay = formatDelay(node);
+      return delay ? `${node.type || 'outbound'} · ${delay}` : (node.type || 'outbound');
+    }
+
+    // Incremental update when graph topology is unchanged: mutates ONLY changed
+    // group currents, delay labels, stale state, and affected edges/selection.
+    function applyIncrementalUpdate(nextData, nextByName) {
+      const prevStale = Boolean(data?.stale);
+      const nextStale = Boolean(nextData?.stale);
+      const changedGroups = [];
+      const changedDelayNodes = [];
+
+      for (const [name, prevNode] of layout.nodes) {
+        const nextNode = nextByName.get(name);
+        if (!nextNode) continue;
+        if (prevNode.delay_ms !== nextNode.delay_ms) {
+          prevNode.delay_ms = nextNode.delay_ms;
+          changedDelayNodes.push(prevNode);
+        }
+        if (isGroupNode(prevNode) && prevNode.current !== nextNode.current) {
+          const prevCurrent = prevNode.current;
+          prevNode.current = nextNode.current;
+          changedGroups.push({node: prevNode, prevCurrent, nextCurrent: nextNode.current});
+        }
+      }
+
+      data = nextData;
+
+      if (prevStale !== nextStale) {
+        updateAllSelectorDisabled();
+      }
+
+      const affectedEdges = [];
+      for (const {node, prevCurrent, nextCurrent} of changedGroups) {
+        if (prevCurrent) {
+          const prevEdge = edgeByKey.get(`${node.name}\0${prevCurrent}`);
+          if (prevEdge) {
+            prevEdge.isCurrent = false;
+            affectedEdges.push(prevEdge);
+          }
+          updateSingleRow(node, prevCurrent);
+        }
+        if (nextCurrent) {
+          const nextEdge = edgeByKey.get(`${node.name}\0${nextCurrent}`);
+          if (nextEdge) {
+            nextEdge.isCurrent = true;
+            affectedEdges.push(nextEdge);
+          }
+          updateSingleRow(node, nextCurrent);
+        }
+      }
+
+      for (const node of changedDelayNodes) {
+        if (!isGroupNode(node)) {
+          const sub = nodeSubEls.get(node.name);
+          if (sub) setTextIfChanged(sub, exitSubtitleText(node));
+        }
+        const refs = urltestRefs.get(node.name);
+        if (refs) {
+          for (const {group, choice} of refs) {
+            const groupNode = layout.nodes.get(group);
+            if (groupNode) updateSingleRow(groupNode, choice);
+          }
+        }
+      }
+
+      if (changedGroups.length) {
+        const sel = computeSelectedPath();
+        const dragTargets = wireDrag ? wireDrag.validTargets : null;
+        if (selectedGroup) {
+          // Selection path may have changed: diff nodes + edges along old/new paths.
+          const oldPathEdges = new Set();
+          for (const [key, st] of edgeState) {
+            if (!st.dimmed && st.kind === 'current') oldPathEdges.add(key);
+          }
+          syncSelectionNodes(sel, dragTargets);
+          const toRefresh = new Set(affectedEdges);
+          for (const key of oldPathEdges) {
+            const e = edgeByKey.get(key);
+            if (e) toRefresh.add(e);
+          }
+          if (sel) {
+            for (const key of sel.pathEdges) {
+              const e = edgeByKey.get(key);
+              if (e) toRefresh.add(e);
+            }
+          }
+          for (const e of toRefresh) updateSingleEdgeVisual(e, sel, dragTargets);
+        } else {
+          for (const e of affectedEdges) updateSingleEdgeVisual(e, sel, dragTargets);
+        }
+      }
+
+      updateHeader();
+    }
+
+    function renderGraph({preservePositions = false} = {}) {
       if (!activeId) return;
       if (loading && !data) {
         showStateBox('正在读取出站画布…');
@@ -855,14 +1158,17 @@
       if (msg) {
         layout = null;
         selectedGroup = null;
+        positions = new Map();
         showStateBox(msg);
         updateHeader();
         return;
       }
 
+      const prevPositions = preservePositions ? positions : null;
       layout = computeLayout(data.graph);
       if (!layout.hasGroups) {
         selectedGroup = null;
+        positions = new Map();
         showStateBox('配置里没有 selector 或 urltest 分组');
         updateHeader();
         return;
@@ -871,11 +1177,7 @@
 
       stateBox.hidden = true;
       savedY = readSavedLayout(getStorage(), activeId, new Set(layout.nodes.keys()));
-
-      nodeEls.clear();
-      rowEls.clear();
-      edgePaths.clear();
-      dragPathEl = null;
+      clearCaches();
 
       const nodesFrag = doc.createDocumentFragment();
       for (let c = 0; c < layout.columns.length; c++) {
@@ -902,10 +1204,10 @@
           } else if (node.type === 'urltest') {
             subEl.textContent = `自动测速 · ${(node.choices || []).length} 项`;
           } else {
-            const delay = formatDelay(node);
-            subEl.textContent = delay ? `${node.type || 'outbound'} · ${delay}` : (node.type || 'outbound');
+            subEl.textContent = exitSubtitleText(node);
           }
           headText.append(nameEl, subEl);
+          nodeSubEls.set(node.name, subEl);
 
           const badgeKind = node.type === 'selector' ? 'selector' : node.type === 'urltest' ? 'urltest' : 'exit';
           const badgeLabel = badgeKind === 'exit' ? '出口' : badgeKind;
@@ -927,7 +1229,12 @@
               btn.type = 'button';
               btn.dataset.group = node.name;
               btn.dataset.choice = choice;
-              if (node.type === 'urltest') btn.classList.add('ob-row-urltest');
+              if (node.type === 'urltest') {
+                btn.classList.add('ob-row-urltest');
+                let refs = urltestRefs.get(choice);
+                if (!refs) { refs = []; urltestRefs.set(choice, refs); }
+                refs.push({group: node.name, choice});
+              }
 
               const dot = el('span', 'ob-row-dot');
               dot.setAttribute('aria-hidden', 'true');
@@ -957,12 +1264,35 @@
       }
       nodesLayer.replaceChildren(nodesFrag);
 
-      // Measure real DOM heights so vertical node spacing is exact (16 px).
-      const heights = new Map();
+      // Single batched DOM read pass: measure node heights, widths, header midpoints,
+      // and row port offsets BEFORE writing any left/top styles.
       for (const [name, nodeEl] of nodeEls) {
-        heights.set(name, nodeEl.offsetHeight || 88);
+        const w = nodeEl.offsetWidth || NODE_WIDTH;
+        const h = nodeEl.offsetHeight || 88;
+        nodeWidths.set(name, w);
+        nodeHeights.set(name, h);
+        const head = nodeEl.firstElementChild;
+        headMidY.set(name, head ? head.offsetHeight / 2 : 24);
       }
-      positions = resolvePositions(layout, heights, savedY);
+      for (const [key, entry] of rowEls) {
+        const btn = entry.button;
+        const port = entry.port;
+        if (port) {
+          portOffsets.set(key, {
+            dx: btn.offsetLeft + port.offsetLeft + port.offsetWidth / 2,
+            dy: btn.offsetTop + port.offsetTop + port.offsetHeight / 2,
+          });
+        } else {
+          const groupName = key.slice(0, key.indexOf('\0'));
+          portOffsets.set(key, {
+            dx: nodeWidths.get(groupName) || NODE_WIDTH,
+            dy: btn.offsetTop + btn.offsetHeight / 2,
+          });
+        }
+      }
+
+      // Single batched write pass: position all nodes.
+      positions = resolvePositions(layout, nodeHeights, savedY, prevPositions);
       for (const [name, pos] of positions) {
         const nodeEl = nodeEls.get(name);
         if (!nodeEl) continue;
@@ -970,27 +1300,55 @@
         nodeEl.style.top = `${pos.y}px`;
       }
 
-      // Build SVG edge paths (candidates first, then current/switching on top).
+      // Build SVG edge paths & indexes (candidates first, current on top).
       const svgFrag = doc.createDocumentFragment();
       const sortedEdges = [...layout.edges].sort((a, b) => Number(a.isCurrent) - Number(b.isCurrent));
       for (const edge of sortedEdges) {
+        const key = `${edge.from}\0${edge.to}`;
+        edgeByKey.set(key, edge);
+        let outList = edgesByFrom.get(edge.from);
+        if (!outList) { outList = []; edgesByFrom.set(edge.from, outList); }
+        outList.push(edge);
+        let inList = edgesByTo.get(edge.to);
+        if (!inList) { inList = []; edgesByTo.set(edge.to, inList); }
+        inList.push(edge);
+
         const p = svgEl('path', {
           class: `ob-edge ob-edge-${edge.isCurrent ? 'current' : 'candidate'}`,
           'data-from': edge.from,
           'data-to': edge.to,
         });
         svgFrag.append(p);
-        edgePaths.set(`${edge.from}\0${edge.to}`, p);
+        edgePaths.set(key, p);
       }
       edgesSvg.replaceChildren(svgFrag);
 
       updateHighlightsAndRows();
-      updateEdgeGeometry();
+      updateAllEdgeGeometry();
       applyTransform();
     }
 
     async function fetchGraph(agentId, signal) {
       return read(`/api/v1/web/agents/${encodeURIComponent(agentId)}/outbound-graph`, signal);
+    }
+
+    function applyFetchedData(next, {forcePaint = false} = {}) {
+      lastLoadedAt = Date.now();
+      loading = false;
+      loadError = '';
+      if (toast?.kind === 'refresh-failed') {
+        setToast('', '');
+      }
+      if (!forcePaint && data && data.graph_state === 'ok' && next?.graph_state === 'ok' && layout?.hasGroups) {
+        const nextByName = sameTopology(layout, next.graph);
+        if (nextByName) {
+          applyIncrementalUpdate(next, nextByName);
+          return;
+        }
+      }
+      const hadGraph = Boolean(layout?.hasGroups && data?.graph_state === 'ok' && next?.graph_state === 'ok');
+      data = next;
+      renderGraph({preservePositions: hadGraph && !forcePaint});
     }
 
     async function load(forcePaint = false) {
@@ -1007,17 +1365,7 @@
       try {
         const next = await fetchGraph(targetId, controller.signal);
         if (controller !== fetchController || targetId !== activeId || controller.signal.aborted) return;
-        lastLoadedAt = Date.now();
-        loading = false;
-        loadError = '';
-        const nextKey = JSON.stringify([next.configured, next.available, next.status, next.stale, next.order_source, next.graph_state, next.graph]);
-        data = next;
-        if (forcePaint || nextKey !== dataKey) {
-          dataKey = nextKey;
-          renderGraph();
-        } else {
-          updateHeader();
-        }
+        applyFetchedData(next, {forcePaint});
       } catch (error) {
         if (controller !== fetchController || targetId !== activeId || controller.signal.aborted || error?.name === 'AbortError') return;
         loading = false;
@@ -1028,6 +1376,36 @@
       }
     }
 
+    // Separate follow-up refresh after a confirmed successful switch.
+    // Never misreports a refresh error as a switch failure.
+    async function refreshAfterConfirmedSwitch(targetId, groupName, expectedCurrent) {
+      fetchController?.abort();
+      const controller = new AbortController();
+      fetchController = controller;
+      const wait = ms => new Promise((resolve, reject) => {
+        if (controller.signal.aborted) { reject(Object.assign(new Error('aborted'), {name: 'AbortError'})); return; }
+        const t = setTimeout(done, ms);
+        function done() { clearTimeout(t); controller.signal.removeEventListener('abort', onAbort); resolve(); }
+        function onAbort() { clearTimeout(t); reject(Object.assign(new Error('aborted'), {name: 'AbortError'})); }
+        controller.signal.addEventListener('abort', onAbort, {once: true});
+      });
+      try {
+        let latest = null;
+        for (let attempt = 0; attempt < 5; attempt++) {
+          latest = await fetchGraph(targetId, controller.signal);
+          if (controller !== fetchController || targetId !== activeId || controller.signal.aborted) return;
+          const updatedGroup = latest?.graph?.nodes?.find(n => n.name === groupName);
+          if (updatedGroup?.current === expectedCurrent) break;
+          if (attempt < 4) await wait(300);
+        }
+        if (controller !== fetchController || targetId !== activeId || controller.signal.aborted) return;
+        if (latest) applyFetchedData(latest);
+      } catch (error) {
+        if (controller !== fetchController || targetId !== activeId || controller.signal.aborted || error?.name === 'AbortError') return;
+        setToast('warning', '已切换，但刷新画布失败，30 秒后自动重试', {kind: 'refresh-failed'});
+      }
+    }
+
     async function triggerSwitch(groupName, choiceName) {
       if (!activeId || !layout?.hasGroups || !data || data.stale || switching) return false;
       const groupNode = layout.nodes.get(groupName);
@@ -1035,7 +1413,7 @@
       if (!(groupNode.choices || []).includes(choiceName) || groupNode.current === choiceName) return false;
       const token = csrf();
       if (!token) {
-        setToast('error', '切换失败：等待安全会话（已保持原出站）');
+        setToast('error', '切换失败：等待安全会话（已保持原出站）', {kind: 'switch-error'});
         return false;
       }
 
@@ -1043,8 +1421,11 @@
       const controller = new AbortController();
       const op = {group: groupName, choice: choiceName, controller};
       switching = op;
-      setToast('info', `正在切换 ${groupName} → ${choiceName}…`);
-      updateHighlightsAndRows();
+      setToast('info', `正在切换 ${groupName} → ${choiceName}…`, {kind: 'switching'});
+      updateAllSelectorDisabled();
+      updateSingleRow(groupNode, choiceName);
+      const switchingEdge = edgeByKey.get(`${groupName}\0${choiceName}`);
+      if (switchingEdge) updateHighlights({edgesToUpdate: [switchingEdge]});
 
       const deadline = Date.now() + switchBudgetMs;
       let rejectAbort;
@@ -1052,7 +1433,7 @@
       const onAbort = () => rejectAbort(Object.assign(new Error('操作已取消'), {name: 'AbortError'}));
       controller.signal.addEventListener('abort', onAbort, {once: true});
       const timer = setTimeout(() => {
-        rejectAbort(Object.assign(new Error('切换等待超时，请在 Probe Jobs 查看结果'), {name: 'TimeoutError'}));
+        rejectAbort(Object.assign(new Error('切换等待超时'), {name: 'TimeoutError', definite: false}));
         controller.abort();
       }, switchBudgetMs);
       const bounded = p => Promise.race([p, aborted]);
@@ -1072,16 +1453,28 @@
         const res = await bounded(fetcher(path, {cache: 'no-store', ...options, signal: controller.signal}));
         if (res.status === 401) {
           unauthorized();
-          throw new Error('authentication required');
+          throw Object.assign(new Error('authentication required'), {name: 'AbortError'});
         }
-        const body = await bounded(res.json().catch(() => ({})));
+        let body = null;
+        try {
+          body = await bounded(res.json());
+        } catch {
+          body = null;
+        }
         if (!res.ok) {
-          throw new Error(translateSwitchError(body?.error?.code, body?.error?.message || res.statusText));
+          const isClientDefinitive = options.method === 'POST' && res.status >= 400 && res.status < 500;
+          const msg = translateSwitchError(body?.error?.code, body?.error?.message || res.statusText);
+          throw Object.assign(new Error(msg), {definite: isClientDefinitive});
+        }
+        if (!body || typeof body !== 'object') {
+          throw Object.assign(new Error('无效响应'), {definite: false});
         }
         return body;
       }
 
       const requestID = root.crypto.randomUUID().replaceAll('-', '');
+      let confirmedCurrent = null;
+      let failureError = null;
       try {
         const accepted = await request(`/api/v1/web/agents/${encodeURIComponent(targetId)}/outbounds/switch`, {
           method: 'POST',
@@ -1089,7 +1482,7 @@
           body: JSON.stringify({request_id: requestID, selector: groupName, choice: choiceName}),
         });
         const jobId = accepted?.job_id;
-        if (!jobId) throw new Error('未取得任务编号');
+        if (!jobId) throw Object.assign(new Error('未取得任务编号'), {definite: false});
 
         let job;
         do {
@@ -1099,45 +1492,66 @@
         } while (!controller.signal.aborted);
 
         if (job.operation_status === 'expired') {
-          throw new Error('切换任务已过期（可能因暂停或超时）');
+          throw Object.assign(new Error('切换任务已过期（可能因暂停或超时）'), {definite: true});
         }
         if (job.operation_status !== 'success' || !job.result?.success) {
-          throw new Error(translateSwitchError(job.result?.error_category, job.result?.error_message || '切换失败'));
+          throw Object.assign(
+            new Error(translateSwitchError(job.result?.error_category, job.result?.error_message || '切换失败')),
+            {definite: true}
+          );
         }
-
-        const expectedCurrent = job.result.measurement?.selector_switch?.current || choiceName;
-        let latest = null;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          latest = await fetchGraph(targetId, controller.signal);
-          const updatedGroup = latest?.graph?.nodes?.find(n => n.name === groupName);
-          if (updatedGroup?.current === expectedCurrent) break;
-          if (attempt < 4) await wait(300);
-        }
-
-        if (switching !== op || targetId !== activeId) return false;
-        switching = null;
-        if (latest) {
-          data = latest;
-          dataKey = JSON.stringify([latest.configured, latest.available, latest.status, latest.stale, latest.order_source, latest.graph_state, latest.graph]);
-          lastLoadedAt = Date.now();
-          renderGraph();
-        }
-        setToast('success', `已切换 ${groupName} → ${choiceName}`, 3000);
-        onSwitched(targetId);
-        return true;
+        confirmedCurrent = job.result.measurement?.selector_switch?.current || choiceName;
       } catch (error) {
-        if (switching === op) {
-          switching = null;
-          updateHighlightsAndRows();
-          if (targetId === activeId && error?.name !== 'AbortError') {
-            setToast('error', `切换失败：${error.message || '切换失败'}（已保持原出站）`);
-          }
-        }
-        return false;
+        failureError = error;
       } finally {
         clearTimeout(timer);
         controller.signal.removeEventListener('abort', onAbort);
       }
+
+      if (switching !== op || targetId !== activeId) return false;
+      switching = null;
+
+      if (confirmedCurrent !== null) {
+        // Task definitely succeeded: mark new choice locally immediately, show green toast,
+        // and separately run canvas refresh (any refresh failure reports amber warning, not switch failure).
+        const nextNodes = new Map(layout.nodes);
+        const currentGroup = layout.nodes.get(groupName);
+        if (currentGroup) {
+          const updatedGroup = {...currentGroup, current: confirmedCurrent};
+          nextNodes.set(groupName, updatedGroup);
+          const nextData = {
+            ...data,
+            graph: {
+              ...data.graph,
+              nodes: (data.graph?.nodes || []).map(n => (n.name === groupName ? {...n, current: confirmedCurrent} : n)),
+            },
+          };
+          applyIncrementalUpdate(nextData, nextNodes);
+        }
+        updateAllSelectorDisabled();
+        updateSingleRow(layout.nodes.get(groupName), choiceName);
+        if (switchingEdge) updateHighlights({edgesToUpdate: [switchingEdge]});
+        setToast('success', `已切换 ${groupName} → ${confirmedCurrent}`, {autoHideMs: 3000, kind: 'switch-success'});
+        onSwitched(targetId);
+        void refreshAfterConfirmedSwitch(targetId, groupName, confirmedCurrent);
+        return true;
+      }
+
+      // Restore visuals before reporting failure / unknown outcome.
+      updateAllSelectorDisabled();
+      updateSingleRow(groupNode, choiceName);
+      if (switchingEdge) updateHighlights({edgesToUpdate: [switchingEdge]});
+
+      if (failureError?.name === 'AbortError') return false;
+
+      if (failureError?.definite) {
+        setToast('error', `切换失败：${failureError.message || '切换失败'}（已保持原出站）`, {kind: 'switch-error'});
+        void load(false);
+      } else {
+        setToast('warning', '切换结果未知，正在刷新确认…', {kind: 'switch-unknown'});
+        void load(false);
+      }
+      return false;
     }
 
     function cancelWireDrag() {
@@ -1148,14 +1562,14 @@
         dragPathEl = null;
       }
       stage.classList.remove('is-wire-dragging');
-      updateHighlightsAndRows();
+      clearWireDragNodeClasses();
+      updateHighlights();
     }
 
     function hitTestNodeAt(clientX, clientY) {
       const elAt = doc.elementFromPoint(clientX, clientY);
       const fromDom = elAt?.closest?.('.ob-node');
       if (fromDom && nodesLayer.contains(fromDom)) return fromDom.dataset.nodeName;
-      // Fallback: check bounding rects in case SVG overlay was hit.
       for (const [name, nodeEl] of nodeEls) {
         const r = nodeEl.getBoundingClientRect();
         if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
@@ -1176,17 +1590,18 @@
     candidatesBtn.addEventListener('click', () => {
       showAllCandidates = !showAllCandidates;
       candidatesBtn.setAttribute('aria-pressed', String(showAllCandidates));
-      updateHighlightsAndRows();
+      updateHighlights();
     }, {signal: events.signal});
 
     resetBtn.addEventListener('click', () => {
       if (!activeId) return;
       clearSavedLayout(getStorage(), activeId);
-      savedY = {};
+      savedY = new Map();
+      positions = new Map();
       panX = 0;
       panY = 0;
       zoom = 1;
-      renderGraph();
+      renderGraph({preservePositions: false});
     }, {signal: events.signal});
 
     zoomOutBtn.addEventListener('click', () => setZoom(zoom - ZOOM_STEP), {signal: events.signal});
@@ -1229,7 +1644,7 @@
         dragPathEl.setAttribute('d', bezierPath(start.x, start.y, pt.x, pt.y));
         edgesSvg.append(dragPathEl);
         stage.classList.add('is-wire-dragging');
-        updateHighlightsAndRows();
+        updateHighlights();
         return;
       }
 
@@ -1284,7 +1699,7 @@
           if (pos) {
             pos.y = nextY;
             nodeDrag.nodeEl.style.top = `${nextY}px`;
-            updateEdgeGeometry();
+            updateEdgesForNode(nodeDrag.name);
           }
         }
         return;
@@ -1324,7 +1739,14 @@
           setTimeout(() => { suppressNextHeaderClick = false; }, 0);
           const pos = positions.get(name);
           if (pos && activeId) {
-            savedY = {...savedY, [name]: Math.round(pos.y)};
+            // Save all nodes in the dragged column so untouched siblings stay pinned on reopen
+            // while newly appeared nodes still append to the bottom of the column.
+            const colNodes = layout?.columns?.[pos.col] || [];
+            for (const colNode of colNodes) {
+              const colPos = positions.get(colNode.name);
+              if (colPos) savedY.set(colNode.name, Math.round(colPos.y));
+            }
+            savedY.set(name, Math.round(pos.y));
             writeSavedLayout(getStorage(), activeId, savedY);
           }
         }
@@ -1336,7 +1758,7 @@
         stage.classList.remove('is-panning');
         if (!wasPan && selectedGroup) {
           selectedGroup = null;
-          updateHighlightsAndRows();
+          updateHighlights();
         }
       }
     }, {signal: events.signal});
@@ -1367,7 +1789,7 @@
         const name = head.closest('.ob-node')?.dataset.nodeName;
         if (!name) return;
         selectedGroup = selectedGroup === name ? null : name;
-        updateHighlightsAndRows();
+        updateHighlights();
       }
     }, {signal: events.signal});
 
@@ -1379,7 +1801,7 @@
       const name = head.closest('.ob-node')?.dataset.nodeName;
       if (!name) return;
       selectedGroup = selectedGroup === name ? null : name;
-      updateHighlightsAndRows();
+      updateHighlights();
     }, {signal: events.signal});
 
     doc.addEventListener('visibilitychange', () => {
@@ -1417,9 +1839,8 @@
 
       activeId = nextId;
       data = null;
-      dataKey = '';
       layout = null;
-      savedY = {};
+      savedY = new Map();
       positions = new Map();
       selectedGroup = null;
       showAllCandidates = false;
@@ -1428,6 +1849,7 @@
       zoom = 1;
       loading = false;
       loadError = '';
+      clearCaches();
       renderNav();
 
       if (!activeId) return;
@@ -1452,12 +1874,16 @@
   const api = {
     create,
     computeLayout,
+    sameTopology,
     resolvePositions,
+    readSavedLayout,
+    writeSavedLayout,
     navBadge,
     formatAgo,
     formatDelay,
     stateMessageFor,
     LAYOUT_KEY_PREFIX,
+    LAYOUT_SCHEMA_VERSION,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.OutboundCanvas = api;

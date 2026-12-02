@@ -536,6 +536,11 @@ body .dialog-shell .selector-canvas-link:focus-visible {
   border-color: var(--color-outbound-canvas-edge-current);
   color: var(--color-accent-text);
 }
+.ob-toast[data-tone=warning] {
+  border-color: var(--color-outbound-canvas-stale-border);
+  background: var(--color-outbound-canvas-stale-bg);
+  color: var(--color-outbound-canvas-stale-text);
+}
 .ob-toast[data-tone=error] {
   border-color: var(--color-outbound-canvas-toast-error-border);
   background: var(--color-outbound-canvas-toast-error-bg);

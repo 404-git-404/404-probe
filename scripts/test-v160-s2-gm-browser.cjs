@@ -179,6 +179,7 @@ async function openScenario({width = 1440, height = 900, theme = 'dark', skinCSS
   const graphRequests = [];
   const switchRequests = [];
   let switchHandler = null;
+  let failGraphReads = 0;
   const jobs = new Map();
   let jobCounter = 1;
 
@@ -250,6 +251,10 @@ async function openScenario({width = 1440, height = 900, theme = 'dark', skinCSS
     if (graphMatch && method === 'GET') {
       const id = graphMatch[1];
       graphRequests.push(id);
+      if (failGraphReads > 0) {
+        failGraphReads--;
+        return r.fulfill({status: 500, contentType: 'application/json', body: JSON.stringify({error: {code: 'internal_error', message: 'graph read lost'}})});
+      }
       const payload = graphByAgent.get(id) || {configured: false, available: false, status: 'unavailable', stale: false, graph_state: 'unavailable'};
       return r.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(payload)});
     }
@@ -311,6 +316,7 @@ async function openScenario({width = 1440, height = 900, theme = 'dark', skinCSS
     switchRequests,
     jobs,
     setSwitchHandler(fn) { switchHandler = fn; },
+    setFailGraphReads(count) { failGraphReads = count; },
   };
 }
 
@@ -479,6 +485,7 @@ for (const theme of ['dark', 'light']) {
       // Release job -> succeeds and re-fetches graph
       releaseJob();
       await page.waitForFunction(() => document.querySelector('.ob-toast')?.textContent.includes('已切换 Streaming → Manual-JP'));
+      await page.waitForTimeout(80);
       assert.ok(s.graphRequests.length > graphReadsBefore, 'must re-fetch outbound-graph after switch');
       assert.equal(s.switchRequests[0].csrfHeader, 'synthetic-csrf');
       assert.equal(s.switchRequests[0].body.selector, 'Streaming');
@@ -486,7 +493,8 @@ for (const theme of ['dark', 'light']) {
       assert.match(s.switchRequests[0].body.request_id, /^[a-f0-9]{32}$/);
       assert.equal(await targetRow.locator('.ob-row-meta').textContent(), '当前');
 
-      // --- Click-row switch failure: Chinese reason from selector.js + keeps previous choice ---
+      // --- Click-row switch failure: Chinese reason from selector.js + keeps previous choice + refreshes ---
+      const graphReadsBeforeFail = s.graphRequests.length;
       s.setSwitchHandler(({r}) => r.fulfill({
         status: 409,
         contentType: 'application/json',
@@ -494,10 +502,26 @@ for (const theme of ['dark', 'light']) {
       }));
       await page.locator('.ob-row[data-group="Streaming"][data-choice="direct"]').click();
       await page.waitForFunction(() => document.querySelector('.ob-toast[data-tone="error"]')?.textContent.includes('切换失败：Clash API 拒绝了切换（已保持原出站）'));
+      await page.waitForTimeout(80);
+      assert.ok(s.graphRequests.length > graphReadsBeforeFail, 'definite failure must trigger canvas refresh');
       // Original choice Manual-JP stays current
       assert.equal(await targetRow.locator('.ob-row-meta').textContent(), '当前');
       await capture(page, `${theme}-canvas-switch-failed`);
       await page.locator('.ob-toast-close').click();
+
+      // --- Switch succeeds, but follow-up canvas refresh fails -> amber warning, never "切换失败", local choice updated ---
+      s.setSwitchHandler(null);
+      s.setFailGraphReads(1);
+      await page.locator('.ob-row[data-group="Streaming"][data-choice="direct"]').click();
+      await page.waitForFunction(() => document.querySelector('.ob-toast[data-tone="warning"]')?.textContent.includes('已切换，但刷新画布失败，30 秒后自动重试'));
+      assert.equal(await page.locator('.ob-row[data-group="Streaming"][data-choice="direct"] .ob-row-meta').textContent(), '当前');
+      assert.equal(await page.locator('.ob-toast[data-tone="error"]').count(), 0);
+      await capture(page, `${theme}-canvas-refresh-failed`);
+      await page.locator('.ob-toast-close').click();
+      // Switch back to Manual-JP cleanly so subsequent wire-drag assertions start from Manual-JP
+      await page.locator('.ob-row[data-group="Streaming"][data-choice="Manual-JP"]').click();
+      await page.waitForFunction(() => document.querySelector('.ob-toast')?.textContent.includes('已切换 Streaming → Manual-JP'));
+      await page.waitForTimeout(80);
 
       // --- Blueprint wire-drag switching ---
       s.setSwitchHandler(null); // restore immediate success
@@ -562,23 +586,25 @@ for (const theme of ['dark', 'light']) {
       assert.equal(afterPos.left, beforePos.left, 'node drag must stay within its column');
       assert.ok(afterPos.top >= beforePos.top + 80, `expected vertical move, got ${beforePos.top} -> ${afterPos.top}`);
 
-      const stored = await page.evaluate(k => JSON.parse(localStorage.getItem(k) || '{}'), layoutKey);
-      assert.equal(stored['Streaming'], Math.round(afterPos.top));
+      const stored = await page.evaluate(k => JSON.parse(localStorage.getItem(k) || 'null'), layoutKey);
+      assert.equal(stored?.v, 1);
+      assert.ok(Array.isArray(stored?.positions));
+      assert.equal(new Map(stored.positions).get('Streaming'), Math.round(afterPos.top));
 
-      // Inject a disappeared node into localStorage, reload page -> kept valid node, pruned missing node
+      // Inject a disappeared node into localStorage (v1 positions format), reload page -> kept valid node, pruned missing node
       await page.evaluate(k => {
-        const cur = JSON.parse(localStorage.getItem(k) || '{}');
-        cur['Ghost-Removed-Node'] = 420;
+        const cur = JSON.parse(localStorage.getItem(k) || '{"v":1,"positions":[]}');
+        cur.positions.push(['Ghost-Removed-Node', 420]);
         localStorage.setItem(k, JSON.stringify(cur));
       }, layoutKey);
       await page.reload({waitUntil: 'domcontentloaded'});
       await page.locator('#outbound-canvas-page .ob-node[data-node-name="Streaming"]').waitFor({state: 'visible'});
       const afterReload = await page.evaluate(k => ({
         top: parseFloat(document.querySelector('.ob-node[data-node-name="Streaming"]').style.top),
-        stored: JSON.parse(localStorage.getItem(k) || '{}'),
+        stored: JSON.parse(localStorage.getItem(k) || 'null'),
       }), layoutKey);
       assert.equal(afterReload.top, Math.round(afterPos.top));
-      assert.equal(Object.hasOwn(afterReload.stored, 'Ghost-Removed-Node'), false, 'disappeared node position must be pruned');
+      assert.equal(new Map(afterReload.stored?.positions || []).has('Ghost-Removed-Node'), false, 'disappeared node position must be pruned');
 
       // Zoom buttons (50%-200%, step 10%) & Reset layout clears saved positions + zoom
       await page.locator('.ob-zoom-btn[aria-label="放大"]').click();
@@ -728,5 +754,399 @@ test('browser: outbound canvas adopts example skin variables cleanly (dark scree
     assert.deepEqual(s.errors, []);
   } finally {
     await s.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. Switch result vs canvas refresh separation (3 cases)
+// ---------------------------------------------------------------------------
+test('browser: switch result vs refresh separation (success+refresh-fail, definite failure+refresh, unknown outcome+immediate refresh)', async () => {
+  const f = await open(browser, {n: 1, width: 1440, height: 900, theme: 'dark'});
+  const {page} = f;
+  try {
+    const res = await page.evaluate(async () => {
+      const makePayload = current => ({
+        configured: true, available: true, status: 'connected', stale: false,
+        order_source: 'name', updated_at: Date.now(), graph_state: 'ok',
+        graph: {
+          nodes: [
+            {name: 'g', type: 'selector', current, choices: ['a', 'b', 'c']},
+            {name: 'a', type: 'direct'},
+            {name: 'b', type: 'direct'},
+            {name: 'c', type: 'direct'},
+          ],
+        },
+      });
+      const until = async pred => {
+        for (let i = 0; i < 200; i++) {
+          if (pred()) return;
+          await new Promise(r => setTimeout(r, 10));
+        }
+        throw new Error('timed out waiting for predicate');
+      };
+
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;inset:20px;z-index:10000;';
+      document.body.append(host);
+
+      let mode = 'success_refresh_fail';
+      let serverCurrent = 'a';
+      let reads = 0;
+      let failNextRead = false;
+      const canvas = OutboundCanvas.create({
+        host,
+        csrf: () => 'synthetic',
+        read: async () => {
+          reads++;
+          if (failNextRead) {
+            failNextRead = false;
+            throw new Error('graph read lost');
+          }
+          return makePayload(serverCurrent);
+        },
+        fetcher: async (_url, options) => {
+          if (mode === 'success_refresh_fail') {
+            if (options.method === 'POST') {
+              serverCurrent = JSON.parse(options.body).choice;
+              return new Response(JSON.stringify({job_id: 'j1'}), {status: 201});
+            }
+            failNextRead = true;
+            return new Response(JSON.stringify({operation_status: 'success', result: {success: true, measurement: {selector_switch: {current: serverCurrent}}}}));
+          }
+          if (mode === 'definite_job_fail') {
+            if (options.method === 'POST') return new Response(JSON.stringify({job_id: 'j2'}), {status: 201});
+            // Server actually has 'a' while user tried to switch to 'c'
+            return new Response(JSON.stringify({operation_status: 'failed', result: {success: false, error_category: 'switch_failed'}}));
+          }
+          if (mode === 'unknown_network') {
+            if (options.method === 'POST') {
+              // Simulate ambiguous server state: agent actually switched to 'c', but polling fails
+              serverCurrent = 'c';
+              return new Response(JSON.stringify({job_id: 'j3'}), {status: 201});
+            }
+            throw new TypeError('network lost');
+          }
+          throw new Error('unexpected mode');
+        },
+        switchBudgetMs: 1500,
+        switchPollMs: 20,
+      });
+
+      canvas.show('edge-case');
+      await until(() => host.querySelector('.ob-row[data-choice="a"]')?.classList.contains('is-current'));
+
+      // Case 1: task succeeded, follow-up graph GET failed -> locally updated to 'b', amber warning, never "切换失败"
+      host.querySelector('.ob-row[data-choice="b"]').click();
+      await until(() => host.querySelector('.ob-toast')?.dataset.tone === 'warning'
+        && host.querySelector('.ob-toast')?.textContent.includes('已切换，但刷新画布失败，30 秒后自动重试'));
+      const case1 = {
+        toastTone: host.querySelector('.ob-toast').dataset.tone,
+        toastText: host.querySelector('.ob-toast .ob-toast-text').textContent,
+        bIsCurrent: host.querySelector('.ob-row[data-choice="b"]').classList.contains('is-current'),
+        aIsCurrent: host.querySelector('.ob-row[data-choice="a"]').classList.contains('is-current'),
+      };
+
+      // Subsequent successful refresh clears the refresh-failed amber warning
+      await canvas.refresh();
+      const warningClearedAfterRefresh = host.querySelector('.ob-toast').hidden;
+
+      // Case 2: definite job failure -> red error toast + triggers canvas refresh
+      mode = 'definite_job_fail';
+      const readsBeforeDefFail = reads;
+      host.querySelector('.ob-row[data-choice="c"]').click();
+      await until(() => host.querySelector('.ob-toast')?.dataset.tone === 'error' && reads > readsBeforeDefFail);
+      const case2 = {
+        toastTone: host.querySelector('.ob-toast').dataset.tone,
+        toastText: host.querySelector('.ob-toast .ob-toast-text').textContent,
+        bStaysCurrent: host.querySelector('.ob-row[data-choice="b"]').classList.contains('is-current'),
+        refreshed: reads > readsBeforeDefFail,
+      };
+
+      // Case 3: unknown outcome (poll network error) -> amber unknown toast + immediate refresh adopts actual server state ('c')
+      mode = 'unknown_network';
+      const readsBeforeUnknown = reads;
+      host.querySelector('.ob-row[data-choice="c"]').click();
+      await until(() => host.querySelector('.ob-toast')?.dataset.tone === 'warning'
+        && host.querySelector('.ob-toast')?.textContent.includes('切换结果未知，正在刷新确认…')
+        && reads > readsBeforeUnknown
+        && host.querySelector('.ob-row[data-choice="c"]')?.classList.contains('is-current'));
+      const case3 = {
+        toastTone: host.querySelector('.ob-toast').dataset.tone,
+        toastText: host.querySelector('.ob-toast .ob-toast-text').textContent,
+        cSyncedFromServer: host.querySelector('.ob-row[data-choice="c"]').classList.contains('is-current'),
+        refreshed: reads > readsBeforeUnknown,
+      };
+
+      canvas.close();
+      host.remove();
+      return {case1, warningClearedAfterRefresh, case2, case3};
+    });
+
+    assert.equal(res.case1.toastTone, 'warning');
+    assert.equal(res.case1.toastText, '已切换，但刷新画布失败，30 秒后自动重试');
+    assert.equal(res.case1.bIsCurrent, true);
+    assert.equal(res.case1.aIsCurrent, false);
+    assert.equal(res.warningClearedAfterRefresh, true);
+
+    assert.equal(res.case2.toastTone, 'error');
+    assert.equal(res.case2.toastText, '切换失败：Clash API 拒绝了切换（已保持原出站）');
+    assert.equal(res.case2.bStaysCurrent, true);
+    assert.equal(res.case2.refreshed, true);
+
+    assert.equal(res.case3.toastTone, 'warning');
+    assert.equal(res.case3.toastText, '切换结果未知，正在刷新确认…');
+    assert.equal(res.case3.cSyncedFromServer, true);
+    assert.equal(res.case3.refreshed, true);
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. 300-node / 2,500-row incremental refresh performance (< 50 ms longtask)
+// ---------------------------------------------------------------------------
+test('browser: 300-node 2500-row incremental refresh has no >50ms longtask and preserves selection, drag y, and edges', async () => {
+  const groupCount = 50;
+  const exits = Array.from({length: 250}, (_, i) => ({
+    name: 'e' + String(i).padStart(3, '0'), type: 'direct', delay_ms: 10 + i,
+  }));
+  const groups = Array.from({length: groupCount}, (_, i) => {
+    const choices = Array.from({length: 50}, (_, j) => exits[(i * 5 + j) % exits.length].name);
+    return {name: 'g' + String(i).padStart(2, '0'), type: i % 5 === 4 ? 'urltest' : 'selector', current: choices[0], choices};
+  });
+  let graphRequests = 0;
+  const makePerfPayload = changed => ({
+    configured: true, available: true, status: 'connected', stale: false,
+    order_source: 'name', checked_at: Date.now(), updated_at: Date.now(),
+    agent_version: 'v1.6.0', graph_state: 'ok',
+    graph: {
+      nodes: [
+        changed ? {...groups[0], current: groups[0].choices[1]} : groups[0],
+        ...groups.slice(1),
+        ...exits,
+      ],
+    },
+  });
+
+  const f = await open(browser, {
+    n: 1,
+    width: 1440,
+    height: 900,
+    theme: 'dark',
+    handle: ({url, json}) => {
+      if (!url.pathname.endsWith('/outbound-graph')) return false;
+      graphRequests++;
+      json(makePerfPayload(graphRequests >= 2));
+      return true;
+    },
+  });
+  const {page} = f;
+  try {
+    const perf = await page.evaluate(async () => {
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;inset:0;z-index:10000;background:var(--color-page);overflow:auto;';
+      document.body.append(host);
+      const longTasks = [];
+      const obs = new PerformanceObserver(list => {
+        for (const e of list.getEntries()) longTasks.push({start: e.startTime, duration: e.duration});
+      });
+      obs.observe({type: 'longtask', buffered: false});
+
+      const canvas = OutboundCanvas.create({
+        host,
+        read: url => fetch(url).then(r => r.json()),
+        refreshMs: 60000,
+      });
+
+      const t0 = performance.now();
+      canvas.show('perf-agent');
+      for (let i = 0; i < 400; i++) {
+        if (host.querySelectorAll('.ob-node').length === 300) break;
+        await new Promise(r => setTimeout(r, 10));
+      }
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const initialMs = Math.round(performance.now() - t0);
+      const initialCounts = {
+        nodes: host.querySelectorAll('.ob-node').length,
+        rows: host.querySelectorAll('.ob-row').length,
+        paths: host.querySelectorAll('.ob-edges path').length,
+      };
+
+      // Drag g00 vertically and verify smooth frames
+      const g00Node = host.querySelector('.ob-node[data-node-name="g00"]');
+      const g00Head = g00Node.querySelector('.ob-node-head');
+      const rect = g00Head.getBoundingClientRect();
+      g00Head.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, clientX: rect.left + 20, clientY: rect.top + 10}));
+      const dragFrames = [];
+      let prevT = performance.now();
+      for (let i = 0; i < 15; i++) {
+        window.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, button: 0, clientX: rect.left + 20, clientY: rect.top + 16 + i * 3}));
+        await new Promise(r => requestAnimationFrame(r));
+        const nowT = performance.now();
+        dragFrames.push(Math.round(nowT - prevT));
+        prevT = nowT;
+      }
+      window.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, button: 0, clientX: rect.left + 20, clientY: rect.top + 16 + 14 * 3}));
+      const draggedTop = g00Node.style.top;
+
+      // Select g00 so selection path + candidates are active during refresh
+      await new Promise(r => setTimeout(r, 20));
+      g00Head.click();
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      // Measure incremental refresh (only g00.current flips e000 -> e001)
+      let addedNodes = 0;
+      const mo = new MutationObserver(entries => {
+        for (const e of entries) addedNodes += e.addedNodes.length;
+      });
+      mo.observe(host.querySelector('.ob-nodes'), {childList: true});
+
+      const refreshStart = performance.now();
+      await canvas.refresh();
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const refreshMs = Math.round(performance.now() - refreshStart);
+      mo.disconnect();
+      obs.disconnect();
+
+      const refreshLongTasks = longTasks
+        .filter(t => t.start + t.duration >= refreshStart - 5)
+        .map(t => Math.round(t.duration));
+
+      const after = {
+        sameDomNode: host.querySelector('.ob-node[data-node-name="g00"]') === g00Node,
+        addedNodes,
+        selected: g00Node.classList.contains('is-selected'),
+        top: g00Node.style.top,
+        e000Current: g00Node.querySelector('.ob-row[data-choice="e000"]').classList.contains('is-current'),
+        e001Current: g00Node.querySelector('.ob-row[data-choice="e001"]').classList.contains('is-current'),
+        e001EdgeCurrent: host.querySelector('.ob-edges path[data-from="g00"][data-to="e001"]').classList.contains('ob-edge-current'),
+        e000Dimmed: host.querySelector('.ob-node[data-node-name="e000"]').classList.contains('is-dimmed'),
+        e001NotDimmed: !host.querySelector('.ob-node[data-node-name="e001"]').classList.contains('is-dimmed'),
+      };
+
+      canvas.close();
+      host.remove();
+      localStorage.removeItem(OutboundCanvas.LAYOUT_KEY_PREFIX + 'perf-agent');
+      return {initialMs, initialCounts, dragMaxMs: Math.max(...dragFrames), draggedTop, refreshMs, refreshLongTasks, after};
+    });
+
+    assert.equal(perf.initialCounts.nodes, 300);
+    assert.equal(perf.initialCounts.rows, 2500);
+    assert.equal(perf.initialCounts.paths, 2500);
+    assert.equal(perf.after.sameDomNode, true, 'incremental refresh must reuse existing DOM nodes');
+    assert.equal(perf.after.addedNodes, 0, 'incremental refresh must not rebuild .ob-nodes children');
+    assert.equal(perf.after.selected, true);
+    assert.equal(perf.after.top, perf.draggedTop);
+    assert.equal(perf.after.e000Current, false);
+    assert.equal(perf.after.e001Current, true);
+    assert.equal(perf.after.e001EdgeCurrent, true);
+    assert.equal(perf.after.e000Dimmed, true);
+    assert.equal(perf.after.e001NotDimmed, true);
+    assert.equal(perf.refreshLongTasks.filter(d => d > 50).length, 0, `expected no >50ms longtask on refresh, got ${JSON.stringify(perf.refreshLongTasks)}`);
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 8. Layout edge cases: __proto__ / constructor persistence, legacy format ignored,
+//    and same-page refresh appends newly appeared node to column bottom
+// ---------------------------------------------------------------------------
+test('browser: __proto__ and constructor persist via Map v1 format, legacy format ignored, and refresh appends new node to column bottom', async () => {
+  const f = await open(browser, {n: 1, width: 1440, height: 900, theme: 'dark'});
+  const {page} = f;
+  try {
+    const result = await page.evaluate(async () => {
+      const make = choices => ({
+        configured: true, available: true, status: 'connected', stale: false,
+        order_source: 'name', updated_at: Date.now(), graph_state: 'ok',
+        graph: {
+          nodes: [
+            {name: 'g', type: 'selector', current: 'a', choices},
+            ...choices.map(name => ({name, type: 'direct'})),
+          ],
+        },
+      });
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;inset:20px;z-index:10000;';
+      document.body.append(host);
+
+      const key = OutboundCanvas.LAYOUT_KEY_PREFIX + 'layoutedge';
+      // Seed an unrecognized legacy object format -> must be treated as no saved layout
+      localStorage.setItem(key, JSON.stringify({a: 999}));
+
+      let payload = make(['a', '__proto__', 'constructor']);
+      const view = OutboundCanvas.create({host, read: async () => structuredClone(payload)});
+      const getY = name => {
+        for (const el of host.querySelectorAll('.ob-node')) {
+          if (el.dataset.nodeName === name) return parseInt(el.style.top, 10);
+        }
+        return null;
+      };
+      const dragNode = (name, dy) => {
+        let head = null;
+        for (const el of host.querySelectorAll('.ob-node')) {
+          if (el.dataset.nodeName === name) head = el.querySelector('.ob-node-head');
+        }
+        const r = head.getBoundingClientRect();
+        const evt = (type, offset) => new PointerEvent(type, {bubbles: true, button: 0, clientX: r.left + 8, clientY: r.top + 8 + offset});
+        head.dispatchEvent(evt('pointerdown', 0));
+        window.dispatchEvent(evt('pointermove', dy));
+        window.dispatchEvent(evt('pointerup', dy));
+      };
+
+      view.show('layoutedge');
+      await view.refresh();
+      const initialOrder = [getY('a'), getY('__proto__'), getY('constructor')];
+
+      // Drag __proto__ and constructor -> persist in {"v":1,"positions":[...]} -> reopen restores both
+      dragNode('__proto__', 90);
+      dragNode('constructor', 110);
+      const afterDrag = [getY('__proto__'), getY('constructor')];
+      const savedRaw = JSON.parse(localStorage.getItem(key));
+
+      view.show(null);
+      view.show('layoutedge');
+      await view.refresh();
+      const reopened = [getY('__proto__'), getY('constructor')];
+
+      // Clean storage, fresh initial open -> then same-page refresh inserts 'new' at index 0
+      view.show(null);
+      localStorage.removeItem(key);
+      view.show('layoutedge');
+      await view.refresh();
+      const beforeNew = [getY('a'), getY('__proto__'), getY('constructor')];
+
+      payload = make(['new', 'a', '__proto__', 'constructor']);
+      await view.refresh();
+      const afterNew = [getY('new'), getY('a'), getY('__proto__'), getY('constructor')];
+
+      view.close();
+      host.remove();
+      localStorage.removeItem(key);
+      return {initialOrder, afterDrag, savedRaw, reopened, beforeNew, afterNew};
+    });
+
+    // Legacy object format was ignored so 'a' started at auto-layout PAD_Y (28), not 999
+    assert.equal(result.initialOrder[0], 28);
+    assert.ok(result.initialOrder[1] > result.initialOrder[0]);
+    assert.ok(result.initialOrder[2] > result.initialOrder[1]);
+
+    // Saved format is {"v":1,"positions":[...]} and restores __proto__ & constructor identically
+    assert.equal(result.savedRaw.v, 1);
+    assert.ok(Array.isArray(result.savedRaw.positions));
+    const savedMap = new Map(result.savedRaw.positions);
+    assert.equal(savedMap.get('__proto__'), result.afterDrag[0]);
+    assert.equal(savedMap.get('constructor'), result.afterDrag[1]);
+    assert.deepEqual(result.reopened, result.afterDrag);
+
+    // On same-page refresh, existing nodes did NOT move and 'new' went to the bottom of the column
+    assert.deepEqual(result.afterNew.slice(1), result.beforeNew);
+    assert.ok(result.afterNew[0] > result.beforeNew[2], `expected new node below existing column end: ${JSON.stringify(result.afterNew)}`);
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
   }
 });
