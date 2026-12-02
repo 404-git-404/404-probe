@@ -200,8 +200,10 @@ test('unit: visibility rules, auto-collapse, shared retention, column labels, cy
 
   // Sidebar badges & Selector error translations
   assert.deepEqual(OutboundCanvas.navBadge({version: 'v1.6.0', outbounds: {configured: false}}), {text: '无 sing-box', tone: 'muted'});
+  assert.deepEqual(OutboundCanvas.navBadge({version: 'v1.6.0', outbounds: {configured: true, status: 'not_detected'}}), {text: '无 sing-box', tone: 'muted'});
   assert.deepEqual(OutboundCanvas.navBadge({version: 'v1.5.1', outbounds: {configured: true, status: 'connected', stale: false}}), {text: '需升级', tone: 'warn'});
   assert.deepEqual(OutboundCanvas.navBadge({version: 'v1.6.0', outbounds: {configured: true, status: 'connected', stale: true}}), {text: '过期', tone: 'warn'});
+  assert.equal(OutboundCanvas.navBadge({version: 'v1.6.0', outbounds: {configured: true, status: 'connected', stale: false}}), null);
   assert.equal(Selector.translateError('switch_failed'), 'Clash API 拒绝了切换');
 
   // CSS token parity between light & dark in style.css
@@ -378,16 +380,36 @@ for (const theme of ['dark', 'light']) {
     const {page} = s;
     try {
       // --- Sidebar & modal entry (unchanged invariants) ---
-      await page.locator('#dashboard-outbounds').click();
-      assert.equal(await page.locator('#dashboard-outbounds-machines').isVisible(), true);
+      const outBtn = page.locator('#dashboard-outbounds');
+      const outList = page.locator('#dashboard-outbounds-machines');
+      assert.equal(await outBtn.getAttribute('aria-expanded'), 'false');
+      assert.equal(await outList.isHidden(), true);
+      await outBtn.click();
+      assert.equal(await outBtn.getAttribute('aria-expanded'), 'true');
+      assert.equal(await outList.isVisible(), true);
+      assert.equal(await page.locator('#outbound-canvas-page').isHidden(), true);
       assert.equal(s.graphRequests.length, 0);
+      for (const [i, label, tone] of [[0, '', ''], [1, '需升级', 'warn'], [2, '过期', 'warn'], [4, '无 sing-box', 'muted']]) {
+        const badge = outList.locator(`[data-ob-agent="${ID(i)}"] .ob-nav-tag`);
+        if (label) {
+          assert.equal(await badge.textContent(), label);
+          assert.equal(await badge.getAttribute('data-tone'), tone);
+        } else {
+          assert.equal(await badge.count(), 0);
+        }
+      }
 
       await page.locator(`.agent-card[data-agent-id="${ID(0)}"] .selector-trigger`).click();
       const modal = page.locator('#selector-popover');
       await modal.waitFor({state: 'visible'});
-      await modal.locator('[data-selector-kind="canvas"]').click();
+      const canvasLink = modal.locator('[data-selector-kind="canvas"]');
+      assert.equal((await canvasLink.textContent()).trim(), '在出站画布中打开 →');
+      assert.equal((await modal.locator('.selector-record-hint').textContent()).trim(), '切换记录可在 Probe Jobs 查看');
+      await canvasLink.click();
       await modal.waitFor({state: 'hidden'});
       await page.locator('#outbound-canvas-page .ob-node').first().waitFor({state: 'visible'});
+      assert.equal(await page.locator('.ob-title').textContent(), 'Tokyo-Edge-1 · 出站画布');
+      assert.match(await page.locator('.ob-subtitle').textContent(), /当前选择更新于 .+前 · 顺序按配置文件/);
 
       // --- First-time guided tour (4 steps) ---
       const tourLayer = page.locator('.ob-tour-layer');
@@ -735,6 +757,18 @@ for (const theme of ['dark', 'light']) {
       await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(2)}"]`).click();
       await page.locator('.ob-stale-banner').waitFor({state: 'visible'});
       assert.match(await page.locator('.ob-stale-banner').textContent(), /数据已过期，最后更新于 .+前/);
+      const stalePort = page.locator('.ob-out-port[data-out-port-group="Streaming"]');
+      const staleExit = page.locator('.ob-node[data-node-name="direct"]');
+      assert.match(await stalePort.getAttribute('class'), /\bis-disabled\b/);
+      const requestsBeforeStaleDrag = s.switchRequests.length;
+      const from = await stalePort.boundingBox();
+      const to = await staleExit.boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, {steps: 6});
+      assert.equal(await page.locator('.ob-edge-drag').count(), 0);
+      await page.mouse.up();
+      assert.equal(s.switchRequests.length, requestsBeforeStaleDrag);
 
       await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(1)}"]`).click();
       await page.waitForFunction(() => document.querySelector('.ob-state-text')?.textContent === 'Agent 需要升级到 v1.6.0 才能显示出站画布');
@@ -907,9 +941,11 @@ test('browser: phone breakpoint hides sidebar drawer & modal link; example skin 
     await sMobile.page.locator('#panel-mobile-dialog').waitFor({state: 'visible'});
     assert.equal(await sMobile.page.locator('#dashboard-outbounds-drawer').isVisible(), false);
     await sMobile.page.keyboard.press('Escape');
+    await sMobile.page.locator('#panel-mobile-dialog').waitFor({state: 'hidden'});
     await sMobile.page.locator(`.agent-card[data-agent-id="${ID(0)}"] .selector-trigger`).click();
     await sMobile.page.locator('#selector-popover').waitFor({state: 'visible'});
     assert.equal(await sMobile.page.locator('#selector-popover [data-selector-kind="canvas"]').isVisible(), false);
+    assert.equal(await sMobile.page.locator('#selector-popover [data-selector-kind="close"]').isVisible(), true);
     assert.deepEqual(sMobile.errors, []);
   } finally {
     await sMobile.close();
