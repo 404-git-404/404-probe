@@ -47,6 +47,14 @@ func TestN3EmbeddedFixedLocalQualityDependencies(t *testing.T) {
 			t.Fatal(err)
 		}
 		source := string(data)
+		if name == "network-quality-core.js" {
+			const hint = `invalid_host:'只填域名或 IP，不要带 https:// 和路径，例如 www.gstatic.com'`
+			if !strings.Contains(source, hint) {
+				t.Fatal("missing invalid host guidance")
+			}
+			// This scheme describes input in a validation message.
+			source = strings.Replace(source, hint, "", 1)
+		}
 		if name == "network-quality.js" {
 			// M09 persists only the selected address-family UI preference.
 			// Keep rejecting any other storage access, including history data.

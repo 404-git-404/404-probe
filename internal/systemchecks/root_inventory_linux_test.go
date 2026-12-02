@@ -17,6 +17,7 @@ import (
 
 	"404-probe/internal/protocol"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 )
 
 func inventoryFixtureFile(t *testing.T, path, data string) {
@@ -111,7 +112,50 @@ func TestSecurityBaselineCollection(t *testing.T) {
 	for i := range 65 {
 		fmt.Fprintln(&many, keyLine(byte(i)))
 	}
+	directoryKey := filepath.Join(home, ".ssh/authorized_keys2")
+	if err := os.Mkdir(directoryKey, 0700); err != nil {
+		t.Fatal(err)
+	}
+	validKey := filepath.Join(home, ".ssh/valid-link")
+	if err := os.Symlink("authorized_keys", validKey); err != nil {
+		t.Fatal(err)
+	}
+	insideKey := filepath.Join(home, ".ssh/absolute-link")
+	inventoryFixtureFile(t, filepath.Join(home, ".ssh/second-file"), keyLine(100)+"\n")
+	if err := os.Symlink(filepath.Join(home, ".ssh/second-file"), insideKey); err != nil {
+		t.Fatal(err)
+	}
+	outKey := filepath.Join(home, ".ssh/outside")
+	if err := os.Symlink("../../etc/sudoers", outKey); err != nil {
+		t.Fatal(err)
+	}
+	fifoKey := filepath.Join(home, ".ssh/fifo")
+	if err := unix.Mkfifo(fifoKey, 0600); err != nil {
+		t.Fatal(err)
+	}
+	inexact := func(context.Context, string, ...string) (string, error) {
+		return "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2 .ssh/valid-link .ssh/absolute-link .ssh/outside .ssh/fifo", nil
+	}
+	partial := collectSecurityBaseline(t.Context(), etc, proc, now, inexact)
+	if partial.Status != "ok" || partial.Validate() != nil || len(partial.Snapshot.SSHKeys) != 2 || partial.Snapshot.SkippedCount != 3 ||
+		!slices.Equal(partial.Snapshot.Skipped, []protocol.SecuritySkippedFile{
+			{User: "fixture", Path: directoryKey, Reason: "not_regular"},
+			{User: "fixture", Path: outKey, Reason: "unsafe_path"},
+			{User: "fixture", Path: fifoKey, Reason: "not_regular"},
+		}) {
+		t.Fatalf("partial baseline: %+v (%+v)", partial, partial.Snapshot)
+	}
 	inventoryFixtureFile(t, keyPath, many.String())
+	var manyPorts strings.Builder
+	for i := range 257 {
+		fmt.Fprint(&manyPorts, socketRow(fmt.Sprintf("00000000:%04X", 1000+i), "0A", "0"))
+	}
+	inventoryFixtureFile(t, filepath.Join(proc, "net/tcp"), manyPorts.String())
+	limited := collectSecurityBaseline(t.Context(), etc, proc, now, runner)
+	if limited.Status != "ok" || limited.Validate() != nil || !limited.Snapshot.Truncated || limited.Snapshot.TruncatedCount != 64+256 ||
+		len(limited.Snapshot.SSHKeys) != 64 || len(limited.Snapshot.Ports) != 256 {
+		t.Fatalf("limited baseline: %+v (%+v)", limited, limited.Snapshot)
+	}
 	inventoryFixtureFile(t, filepath.Join(etc, "group"), "sudo:broken\n")
 	inventoryFixtureFile(t, filepath.Join(proc, "net/tcp"), "malformed\n")
 	if err := os.Remove(filepath.Join(etc, "sudoers.d/extra")); err != nil {
@@ -121,7 +165,7 @@ func TestSecurityBaselineCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := collectSecurityBaseline(t.Context(), etc, proc, now, runner)
-	if bad.Status != "error" || bad.Snapshot != nil || !strings.Contains(bad.Reason, "ssh_keys:too_large") ||
+	if bad.Status != "error" || bad.Snapshot != nil ||
 		!strings.Contains(bad.Reason, "ports:read_failed") || !strings.Contains(bad.Reason, "sudo_members:read_failed") ||
 		!strings.Contains(bad.Reason, "sudoers_files:not_found") {
 		t.Fatal(bad)

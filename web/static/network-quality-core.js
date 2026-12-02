@@ -254,7 +254,7 @@
     return /^[0-9]+$/.test(text)&&+text>=THRESHOLD_MIN&&+text<=THRESHOLD_MAX?'':'invalid_threshold';
   }
   const disabledSubs=host=>{const lit=literalFamily(host);return {ipv4_tcp:lit==='ipv6',ipv4_icmp:lit==='ipv6',ipv6_tcp:lit==='ipv4',ipv6_icmp:lit==='ipv4'};};
-  const errorText={invalid_host:'地址不合法',reserved_name:'这是保留名称，不能检测',unsafe_address:'地址不是公网地址',family_mismatch:'字面地址与勾选的地址族不符',invalid_port:'端口须为 1–65535',
+  const errorText={invalid_host:'只填域名或 IP，不要带 https:// 和路径，例如 www.gstatic.com',reserved_name:'这是保留名称，不能检测',unsafe_address:'地址不是公网地址',family_mismatch:'字面地址与勾选的地址族不符',invalid_port:'端口须为 1–65535',
     invalid_label:'标注不合法（1–32 个字符，不含控制字符和首尾空格）',label_required:'已填地址时必须填写',invalid_interval:'检测频率须为 30–300 秒，每档 30 秒',invalid_threshold:'慢连接门槛须为 50–3000 的整数（毫秒）',invalid_encoding:'含有非法字符',invalid_request:'请求不合法',library_required:'必须从目标库选择目标',library_not_found:'目标库中找不到该目标，请刷新后重试'};
   function savePayload(d,settingsRevision) {
     if(!isDecimal(settingsRevision))throw Error('配置版本缺失，不能保存');

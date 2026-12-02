@@ -39,6 +39,7 @@ const networkFleetRollupSelect = `WITH RECURSIVE
 
 type networkFleetBucket struct {
 	at, lastAt     int64
+	targetID       string
 	whole, evening qualityBucketData
 	lastWire       []byte
 }
@@ -58,8 +59,8 @@ func (r networkFleetBucketReader) scanRaw(ctx context.Context, id string, filter
 func (r networkFleetBucketReader) scan(ctx context.Context, id string, filter NetworkLine, span networkBucketSpan,
 	consume func(NetworkLine, networkFleetBucket)) error {
 	if span.resolution <= qualityHourMS {
-		return r.scanRaw(ctx, id, filter, span, func(line NetworkLine, _ string, at int64, b qualityBucketData) {
-			row := networkFleetBucket{at: at, lastAt: at, whole: b}
+		return r.scanRaw(ctx, id, filter, span, func(line NetworkLine, targetID string, at int64, b qualityBucketData) {
+			row := networkFleetBucket{at: at, lastAt: at, targetID: targetID, whole: b}
 			if networkEvening(at) {
 				row.evening = b
 			}
@@ -75,9 +76,8 @@ func (r networkFleetBucketReader) scan(ctx context.Context, id string, filter Ne
 	for rows.Next() {
 		var row networkFleetBucket
 		var line NetworkLine
-		var target string
 		var whole, evening []byte
-		if err := rows.Scan(&line.Slot, &line.Family, &line.Protocol, &target, &row.at, &whole, &evening, &row.lastAt, &row.lastWire); err != nil {
+		if err := rows.Scan(&line.Slot, &line.Family, &line.Protocol, &row.targetID, &row.at, &whole, &evening, &row.lastAt, &row.lastWire); err != nil {
 			return err
 		}
 		row.whole, err = qualityDecodeBucket(whole)

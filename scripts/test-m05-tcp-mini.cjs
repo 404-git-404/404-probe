@@ -65,14 +65,14 @@ class El{
 const fakeDoc={hidden:false,body:new El('body'),documentElement:{clientWidth:1000,clientHeight:1000},createElement:t=>new El(t),createElementNS:(ns,t)=>new El(t,ns),addEventListener(){},removeEventListener(){}};
 const IDS={telecom:1,unicom:2,mobile:3};
 const gate={history:null},clock={ms:0};
-async function card({height=80,protocol='tcp',series,id='a'}){
+async function card({height=80,protocol='tcp',series,id='a',slots=Object.keys(IDS).map(slot=>({slot,kind:'builtin',region:'',isp:slot,host:'example.com',port:443}))}){
  gate.history=null;clock.ms=0;
  // series: {slot: points => void}; slots absent from `series` get empty history.
  const histories={};
- for(const proto of ['tcp','icmp'])for(const slot of Object.keys(IDS)){const f=fixture(proto,slot);for(const p of f.points)Object.assign(p,{count:0,valid_rtts:0,p50_ms:null,p95_ms:null,completeness:'no_data'});if(proto===protocol)series[slot]?.(f.points);histories[f.target.id]=f.h;}
- const targets=['tcp','icmp'].flatMap(proto=>Object.keys(IDS).map(slot=>fixture(proto,slot).target));
+ for(const proto of ['tcp','icmp'])for(const {slot} of slots){const f=fixture(proto,slot);for(const p of f.points)Object.assign(p,{count:0,valid_rtts:0,p50_ms:null,p95_ms:null,completeness:'no_data'});if(proto===protocol)series[slot]?.(f.points);histories[f.target.id]=f.h;}
+ const targets=['tcp','icmp'].flatMap(proto=>slots.map(({slot})=>fixture(proto,slot).target));
  const lanes=new Map(targets.map(t=>[`${t.slot}/ipv4/${t.protocol}`,{slot:t.slot,family:'ipv4',protocol:t.protocol,status:'active',condition:''}]));
- const config={revision:'1',settings_revision:'1',supported:true,enabled:true,targets,lanes,slots:Object.keys(IDS).map(slot=>({slot,kind:'builtin',region:'',isp:slot,host:'example.com',port:443}))};
+ const config={revision:'1',settings_revision:'1',supported:true,enabled:true,targets,lanes,slots};
  const requests=[],state={};
  state.fetchJSON=async url=>{
   requests.push(url);
@@ -99,6 +99,27 @@ const firstY=d=>Number(/^M[\d.]+,([\d.]+)/.exec(d)[1]);
 const yOf=(v,ph=78)=>ph-Math.min(1,L.ratio(v))*(ph-4)-1; // plot height 80 => drawing height 78
 const line=(points,from,to,fn)=>{for(let i=from;i<=to;i++)set(points,i,fn(i-from));};
 const caption=c=>c.node.all().find(n=>n.className==='rs').title;
+
+test('per-card object slots use real labels, ordered colours and matching RTT history',async()=>{
+ const [a,b,hidden]=['obj-0011223344556677','obj-1122334455667788','obj-2233445566778899'];
+ const slots=[{slot:a,kind:'custom',region:'华东',isp:'Cloudflare'},
+  {slot:b,kind:'custom',region:'华南',isp:'Google'}, {slot:hidden,show_on_card:false}];
+ const c=await card({slots,series:{[a]:p=>line(p,1420,1428,i=>40+i),[b]:p=>line(p,1420,1428,i=>60+i)}});
+ const legend=()=>c.node.all().filter(n=>n.className==='lm-name').map(n=>n.textContent);
+ assert.deepEqual(legend(),['华东 Cloudflare','华南 Google']);
+ assert.doesNotMatch(c.plot.textContent,/等待配置/);
+ assert.deepEqual(solid(c).map(p=>p.attributes.stroke),['chart-memory','chart-unicom'].map(t=>resolveColor('--color-'+t)));
+ assert.equal(c.requests.length,2);
+ for(const slot of [a,b])assert.ok(c.requests.some(url=>url.includes('target_id=t-tcp-'+slot)));
+ c.node.all().find(n=>n.dataset.focusKey==='lm-'+b).dispatch('click');
+ c.api.bindConfig('a',{...c.config,slots:[slots[1],slots[2]]});
+ await c.flush();
+ assert.deepEqual(legend(),['华南 Google']);
+ assert.equal(solid(c)[0].attributes.stroke,resolveColor('--color-chart-memory'));
+ assert.deepEqual(c.api.snapshot().views[0].isps,[b]);
+ assert.equal(c.requests.length,3);
+ c.api.close();
+});
 
 test('curve is drawn from the 5-minute P50, not the minute P50 or P95',async()=>{
  const c2=await card({series:{telecom:p=>{line(p,1420,1428,()=>100);for(let i=1420;i<=1428;i++){p[i].p95_ms=3000;p[i].p50_ms=2500;}}}});

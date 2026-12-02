@@ -23,6 +23,8 @@ type SecurityBaselineSummary struct {
 	BaselineAt, SnapshotAt, SnapshotReceivedAt int64
 	ChangeCount                                int
 	Changes                                    []SecurityChange
+	SkippedCount, TruncatedCount               int
+	Truncated                                  bool
 }
 
 const securityBaselineSummaryLimit = 20
@@ -42,7 +44,7 @@ func saveRootInventoriesTx(ctx context.Context, tx *sql.Tx, r protocol.Report, r
 	case baseline == nil && (checks.RootStatus == protocol.CheckOK || checks.RootStatus == protocol.CheckError || checks.RootCollectedAt != 0):
 		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_security_baselines(agent_id,status) VALUES(?,'pending')
 			ON CONFLICT(agent_id) DO UPDATE SET status='pending',reason=''
-			WHERE snapshot_json IS NULL AND status<>'pending'`, r.AgentID); err != nil {
+			WHERE snapshot_json IS NULL AND status NOT IN ('pending','error')`, r.AgentID); err != nil {
 			return request, err
 		}
 	}
@@ -67,15 +69,15 @@ func saveRootInventoriesTx(ctx context.Context, tx *sql.Tx, r protocol.Report, r
 
 func saveSecurityBaselineTx(ctx context.Context, tx *sql.Tx, id string, r protocol.SecurityBaselineReport, received time.Time) (bool, error) {
 	if r.Status != protocol.CheckOK {
-		_, err := tx.ExecContext(ctx, `INSERT INTO agent_security_baselines(agent_id,status,reason) VALUES(?,'unavailable',?)
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_security_baselines(agent_id,status,reason) VALUES(?,?,?)
 			ON CONFLICT(agent_id) DO UPDATE SET status=excluded.status,reason=excluded.reason
-			WHERE status<>excluded.status OR reason<>excluded.reason`, id, r.Reason)
+			WHERE status<>excluded.status OR reason<>excluded.reason`, id, r.Status, r.Reason)
 		return false, err
 	}
 	if r.Snapshot == nil {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_security_baselines(agent_id,status) VALUES(?,'pending')
 			ON CONFLICT(agent_id) DO UPDATE SET status='pending',reason=''
-			WHERE snapshot_json IS NULL AND status<>'pending'`, id); err != nil {
+			WHERE snapshot_json IS NULL AND status NOT IN ('pending','error')`, id); err != nil {
 			return false, err
 		}
 		// A heartbeat can describe a newer collection of identical contents. A
@@ -159,7 +161,9 @@ func inventoryDocumentMissing(result sql.Result, err error) (bool, error) {
 }
 
 const securityBaselineMetadata = `status,reason,baseline_at,snapshot_at,snapshot_received_at,snapshot_digest,change_count`
-const securityBaselineSummaryColumns = securityBaselineMetadata + `,changes_json`
+const securityBaselineNotes = `COALESCE(json_extract(snapshot_json,'$.skipped_count'),json_array_length(snapshot_json,'$.skipped'),0),
+	COALESCE(json_extract(snapshot_json,'$.truncated_count'),0),COALESCE(json_extract(snapshot_json,'$.truncated'),0)`
+const securityBaselineSummaryColumns = securityBaselineMetadata + `,` + securityBaselineNotes + `,changes_json`
 
 func readSecurityBaselines(ctx context.Context, txn interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -200,7 +204,8 @@ func (s *Store) SecurityBaselinesForAgents(ctx context.Context, ids []string) (m
 }
 
 func (b *SecurityBaselineSummary) fields() []any {
-	return []any{&b.Status, &b.Reason, &b.BaselineAt, &b.SnapshotAt, &b.SnapshotReceivedAt, &b.SnapshotDigest, &b.ChangeCount}
+	return []any{&b.Status, &b.Reason, &b.BaselineAt, &b.SnapshotAt, &b.SnapshotReceivedAt, &b.SnapshotDigest, &b.ChangeCount,
+		&b.SkippedCount, &b.TruncatedCount, &b.Truncated}
 }
 
 func scanSecurityBaselineSummary(row dashboardScanner, prefix ...any) (SecurityBaselineSummary, error) {
@@ -224,7 +229,7 @@ func (s *Store) SecurityBaselineSummary(ctx context.Context, id string) (Securit
 func (s *Store) SecurityBaseline(ctx context.Context, id string) (SecurityBaseline, error) {
 	var b SecurityBaseline
 	var baseline, snapshot sql.NullString
-	row := s.db.QueryRowContext(ctx, `SELECT `+securityBaselineMetadata+`,baseline_json,snapshot_json FROM agent_security_baselines WHERE agent_id=?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+securityBaselineMetadata+`,`+securityBaselineNotes+`,baseline_json,snapshot_json FROM agent_security_baselines WHERE agent_id=?`, id)
 	err := row.Scan(append(b.fields(), &baseline, &snapshot)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SecurityBaseline{}, s.checkRootInventoryAgent(ctx, id)

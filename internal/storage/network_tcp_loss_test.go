@@ -112,15 +112,15 @@ func TestQualityLossAlertThresholdAndContinuity(t *testing.T) {
 	}
 }
 
-func TestDeviceScoreUsesGreaterLossAndAddsErrors(t *testing.T) {
-	tcp, icmp, errors := 4.0, 30.0, 3.0
-	if v := deviceScoreTCPFailure(&tcp, &errors, &icmp); v == nil || *v != 33 {
-		t.Fatalf("TCP/ICMP max plus errors=%v", v)
+func TestDeviceScoreAddsTCPLossAndErrors(t *testing.T) {
+	tcp, errors := 4.0, 3.0
+	if v := deviceScoreTCPFailure(&tcp, &errors); v == nil || *v != 7 {
+		t.Fatalf("TCP loss plus errors=%v", v)
 	}
-	if v := deviceScoreTCPFailure(&tcp, &errors, nil); v == nil || *v != 7 {
-		t.Fatal("TCP fallback")
+	if v := deviceScoreTCPFailure(nil, &errors); v == nil || *v != 3 {
+		t.Fatal("TCP errors without connection samples")
 	}
-	if v := deviceScoreTCPFailure(nil, nil, &icmp); v != nil {
+	if v := deviceScoreTCPFailure(nil, nil); v != nil {
 		t.Fatal("score published without new TCP data")
 	}
 }

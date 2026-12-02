@@ -15,6 +15,8 @@ const playwrightPath = process.env.M02_PLAYWRIGHT || (() => { throw Error('Set M
 const chromiumPath = process.env.M02_CHROMIUM || (() => { throw Error('Set M02_CHROMIUM'); })();
 const serverExe = process.env.M02_SERVER || (() => { throw Error('Set M02_SERVER'); })();
 const screensDir = process.env.V150_S2_GM_SCREENS || '';
+const urlInsteadOfHost = 'https://www.gstatic.com/generate_204';
+const invalidHostHint = '只填域名或 IP，不要带 https:// 和路径，例如 www.gstatic.com';
 
 const {chromium} = require(playwrightPath);
 const {listen} = require('./lib/browser-safe-port.cjs');
@@ -38,6 +40,18 @@ async function capture(page, name, locator = null) {
   const outPath = path.join(screensDir, name + '.png');
   if (locator) await locator.screenshot({path: outPath, animations: 'disabled'});
   else await page.screenshot({path: outPath, animations: 'disabled'});
+}
+
+async function assertInvalidHost(page, name, dialog, field, submit, error) {
+  await field.fill(urlInsteadOfHost);
+  await submit.click();
+  await error.filter({hasText: invalidHostHint}).waitFor();
+  assert.equal(await error.textContent(), invalidHostHint);
+  assert.equal(await field.inputValue(), urlInsteadOfHost);
+  await capture(page, `light-invalid-host-${name}`, dialog);
+  await page.evaluate(() => window.ProbeTheme.set('dark'));
+  await capture(page, `dark-invalid-host-${name}`, dialog);
+  await page.evaluate(() => window.ProbeTheme.set('light'));
 }
 
 async function startRealServer() {
@@ -179,8 +193,10 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       assert.equal(await editDialog.locator('[data-nt-error="port"]').textContent(), '端口须为 1–65535');
 
       await editDialog.locator('#nt-field-region').fill('华东');
-      await editDialog.locator('#nt-field-host').fill('2606:4700:4700::1111');
       await editDialog.locator('#nt-field-port').fill('443');
+      await assertInvalidHost(page, 'settings-create', editDialog, editDialog.locator('#nt-field-host'),
+        editDialog.getByRole('button', {name: '保存'}), editDialog.locator('[data-nt-error="host"]'));
+      await editDialog.locator('#nt-field-host').fill('2606:4700:4700::1111');
       await capture(page, 'light-target-create-dialog', editDialog);
       await page.evaluate(() => window.ProbeTheme.set('dark'));
       await capture(page, 'dark-target-create-dialog', editDialog);
@@ -267,6 +283,8 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await capture(page, 'dark-target-edit-dialog', editDialog);
       await page.evaluate(() => window.ProbeTheme.set('light'));
 
+      await assertInvalidHost(page, 'settings-edit', editDialog, editDialog.locator('#nt-field-host'),
+        editDialog.getByRole('button', {name: '保存'}), editDialog.locator('[data-nt-error="host"]'));
       await editDialog.locator('#nt-field-host').fill('1.1.1.1');
       await editDialog.locator('#nt-field-port').fill('8443');
       await editDialog.getByRole('button', {name: '保存'}).click();
@@ -479,8 +497,10 @@ test('Device Network Quality editor: picker, inline create, real save, 8-limit, 
       await picker.locator('[data-nq-picker="new-toggle"]').click();
       await picker.locator('[data-nq-picker-field="region"]').fill('香港');
       await picker.locator('[data-nq-picker-field="isp"]').fill('PCCW');
-      await picker.locator('[data-nq-picker-field="host"]').fill('149.112.112.112');
       await picker.locator('[data-nq-picker-field="port"]').fill('443');
+      await assertInvalidHost(page, 'device-create', picker, picker.locator('[data-nq-picker-field="host"]'),
+        picker.locator('[data-nq-picker="create-submit"]'), picker.locator('[data-nq-picker-error="host"]'));
+      await picker.locator('[data-nq-picker-field="host"]').fill('149.112.112.112');
       await picker.locator('[data-nq-picker="create-submit"]').click();
       await picker.waitFor({state: 'detached'});
       assert.equal(await dialog.locator('.nq-slot').count(), 2);

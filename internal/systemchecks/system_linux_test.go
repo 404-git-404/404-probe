@@ -124,7 +124,7 @@ func TestCertificateScannerLimitsAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
-	result := scanCertificates(t.Context(), []string{root})
+	result, _ := scanCertificateSubtrees(t.Context(), []string{root}, []string{root})
 	want := []string{"expired.example.test", "warning.example.test", "normal.example.test"}
 	unreadable := 1
 	if os.Geteuid() == 0 {
@@ -144,18 +144,101 @@ func TestCertificateScannerLimitsAndPrivacy(t *testing.T) {
 	if err := os.Chmod(blocked, 0700); err != nil {
 		t.Fatal(err)
 	}
-	supplement := scanCertificateSubtrees(t.Context(), []string{root}, []string{blocked})
+	supplement, _ := scanCertificateSubtrees(t.Context(), []string{root}, []string{blocked})
 	link := filepath.Join(t.TempDir(), "linked-root")
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
 	}
-	resolved := scanCertificateSubtrees(t.Context(), []string{link}, []string{blocked})
+	resolved, _ := scanCertificateSubtrees(t.Context(), []string{link}, []string{blocked})
 	if len(resolved.Certificates) != 1 || resolved.Certificates[0].Domains != "blocked.example.test" {
 		t.Fatal(resolved)
 	}
 	combined := mergeCertificates(result, supplement)
 	if len(combined.Certificates) != 4 || combined.UnreadableCount != 0 || combined.Certificates[2].Domains != "blocked.example.test" {
 		t.Fatal(combined)
+	}
+}
+
+func TestCertificateCacheRescansOnChangeAndFallsBackToInterval(t *testing.T) {
+	for _, agent := range []bool{true, false} {
+		name := "root"
+		if agent {
+			name = "agent"
+		}
+		t.Run(name, func(t *testing.T) {
+			now := time.Now().Truncate(time.Second)
+			root := t.TempDir()
+			roots := []string{root}
+			cacheFile := filepath.Join(t.TempDir(), "certificate-cache.json")
+			var memory certificateCache
+			calls := 0
+			scanner := func(ctx context.Context, roots, subtrees []string) (protocol.CertificateScan, []string) {
+				calls++
+				return scanCertificateSubtrees(ctx, roots, subtrees)
+			}
+			check := func(elapsed time.Duration, expectedCalls int, expiry time.Time) {
+				t.Helper()
+				var result protocol.CertificateScan
+				if agent {
+					memory.refresh(t.Context(), now.Add(elapsed), "test", roots, roots, true, scanner)
+					result = memory.Scan
+				} else {
+					var err error
+					result, err = collectRootCertificates(t.Context(), cacheFile, now.Add(elapsed), "test", roots, roots, scanner)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if calls != expectedCalls {
+					t.Fatalf("at %v got %d scans, want %d", elapsed, calls, expectedCalls)
+				}
+				if expiry.IsZero() && len(result.Certificates) != 0 || !expiry.IsZero() &&
+					(len(result.Certificates) != 1 || result.Certificates[0].ExpiresAt != expiry.UnixMilli()) {
+					t.Fatalf("at %v got %+v, want expiry %v", elapsed, result.Certificates, expiry)
+				}
+			}
+			check(0, 1, time.Time{})
+			check(time.Minute, 1, time.Time{})
+			domainDir := filepath.Join(root, "ssl", "fixture.example.test")
+			if err := os.MkdirAll(domainDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			public, private, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCertificate := func(serial int64, expiry, mtime time.Time) {
+				t.Helper()
+				cert := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: now, NotAfter: expiry, DNSNames: []string{"fixture.example.test"}}
+				der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, private)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(domainDir, "fullchain.pem")
+				if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expiry := now.Add(24 * time.Hour)
+			writeCertificate(1, expiry, now)
+			check(2*time.Minute, 2, expiry)
+			newExpiry := expiry.Add(24 * time.Hour)
+			writeCertificate(2, newExpiry, now.Add(2*time.Minute))
+			check(3*time.Minute, 3, newExpiry)
+			check(4*time.Minute, 3, newExpiry)
+			for i := range maxCertificateCheckEntries + 1 {
+				if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("entry-%04d.txt", i)), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(5*time.Minute, 3, newExpiry)
+			writeCertificate(3, expiry, now.Add(5*time.Minute))
+			check(6*time.Minute, 3, newExpiry)
+			check(time.Hour+3*time.Minute, 4, expiry)
+		})
 	}
 }
 

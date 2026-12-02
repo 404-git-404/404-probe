@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -11,14 +12,17 @@ import (
 
 type identitySample struct {
 	identity platformsupport.Identity
-	lastOS   string
-	started  time.Time
+	lastOKAt time.Time
+	failures int
 }
 
 type platformMonitor struct {
-	read    func(context.Context) platformsupport.Identity
-	timeout time.Duration
-	latest  atomic.Pointer[identitySample]
+	read      func(context.Context) platformsupport.Identity
+	timeout   time.Duration
+	startedAt time.Time
+	logger    *slog.Logger
+	lastWarn  map[string]time.Time
+	latest    atomic.Pointer[identitySample]
 }
 
 type diskUsageCollector interface {
@@ -34,6 +38,7 @@ func (r *Runner) startReportSampling(ctx context.Context) {
 		go c.RunDiskUsage(ctx, r.config.Interval, diskReady)
 	}
 	if r.platform != nil {
+		r.platform.startedAt = time.Now()
 		platformReady = make(chan struct{})
 		go r.platform.run(ctx, r.quality.signal, platformReady)
 		if r.config.UpdaterSocket != "" {
@@ -69,24 +74,39 @@ func (m *platformMonitor) run(ctx context.Context, wakeQuality func(), firstSamp
 }
 
 func (m *platformMonitor) refresh(ctx context.Context, wakeQuality func()) {
-	latest := m.snapshot()
-	latest.started = time.Now()
-	m.publish(latest)
-	timer := time.AfterFunc(m.timeout, wakeQuality)
+	started := time.Now()
 	deadline, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 	identity := m.read(deadline)
-	timer.Stop()
-	if deadline.Err() != nil || time.Since(latest.started) >= m.timeout {
-		identity = platformsupport.UnknownIdentity()
+	if ctx.Err() != nil {
+		return
 	}
-	latest.started = time.Time{}
-	latest.identity = identity
-	if identity.OS != "" {
-		latest.lastOS = identity.OS
+	now := time.Now()
+	elapsed := now.Sub(started)
+	latest := m.snapshot()
+	reason := ""
+	switch {
+	case deadline.Err() != nil || elapsed >= m.timeout:
+		reason = "timeout"
+		latest.failures++
+	case identity.OS == "":
+		reason = "empty_system_name"
+		latest.failures++
+	default:
+		latest = identitySample{identity: identity, lastOKAt: now}
+		if elapsed > time.Second {
+			reason = "slow"
+		}
 	}
 	m.publish(latest)
 	wakeQuality()
+	if m.logger != nil && reason != "" && now.Sub(m.lastWarn[reason]) >= 10*time.Minute {
+		if m.lastWarn == nil {
+			m.lastWarn = make(map[string]time.Time)
+		}
+		m.lastWarn[reason] = now
+		m.logger.Warn("system identity read", "duration", elapsed, "reason", reason)
+	}
 }
 
 func (m *platformMonitor) publish(s identitySample) { m.latest.Store(&s) }
@@ -96,11 +116,11 @@ func (m *platformMonitor) snapshot() identitySample {
 	if latest == nil {
 		return identitySample{identity: platformsupport.UnknownIdentity()}
 	}
-	s := *latest
-	if !s.started.IsZero() && time.Since(s.started) >= m.timeout {
-		s.identity = platformsupport.UnknownIdentity()
-	}
-	return s
+	return *latest
+}
+
+func (m *platformMonitor) osReadFailed(sample identitySample, now time.Time) bool {
+	return sample.failures >= 3 || (sample.lastOKAt.IsZero() && !m.startedAt.IsZero() && now.Sub(m.startedAt) > 3*time.Minute)
 }
 
 func (r *Runner) platformUnsupported() bool {
