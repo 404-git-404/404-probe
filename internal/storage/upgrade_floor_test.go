@@ -17,7 +17,7 @@ func TestUpgradeSchemaFloor(t *testing.T) {
 	if !strings.Contains(ErrSchemaTooOld.Error(), "if that installer also reports that your version is too old, follow its instructions to upgrade step by step") {
 		t.Fatal("schema floor rejection is missing step-by-step upgrade guidance")
 	}
-	for _, version := range []string{"v1.5.0"} {
+	for _, version := range []string{"v1.4.1"} {
 		if !strings.Contains(ErrSchemaTooOld.Error(), "PROBE_404_VERSION="+version) {
 			t.Fatalf("schema floor rejection is missing supported version %s", version)
 		}
@@ -64,7 +64,7 @@ func TestUpgradeSchemaFloor(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantErr := error(nil)
-			if version <= 49 {
+			if version <= 47 {
 				wantErr = ErrSchemaTooOld
 			}
 			if version == currentSchemaVersion+1 {
