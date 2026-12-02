@@ -8,14 +8,15 @@ import (
 )
 
 const (
-	MaxOutboundSnapshotBytes = 256 << 10
-	MaxOutboundSelectors     = 64
-	MaxOutboundChoices       = 256
-	MaxOutboundNameBytes     = 256
-	MaxOutboundNodes         = 512
-	MaxOutboundTypeBytes     = 32
-	MaxOutboundDelayMillis   = 600000
-	OutboundGraphTooMany     = "too_many"
+	MaxOutboundSnapshotBytes    = 256 << 10
+	LegacyOutboundSnapshotBytes = 64 << 10
+	MaxOutboundSelectors        = 64
+	MaxOutboundChoices          = 256
+	MaxOutboundNameBytes        = 256
+	MaxOutboundNodes            = 512
+	MaxOutboundTypeBytes        = 32
+	MaxOutboundDelayMillis      = 600000
+	OutboundGraphTooMany        = "too_many"
 )
 
 type OutboundStatus string

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -26,11 +27,7 @@ func clashOutboundGraph(proxies map[string]clashProxy, structure *protocol.Singb
 		if _, exists := nodes[name]; exists {
 			return nil, ""
 		}
-		node := protocol.OutboundNode{Name: name, Type: strings.ToLower(proxy.Type)}
-		if last := len(proxy.History) - 1; last >= 0 {
-			delay := proxy.History[last].Delay
-			node.DelayMS = &delay
-		}
+		node := protocol.OutboundNode{Name: name, Type: strings.ToLower(proxy.Type), DelayMS: clashHistoryDelay(proxy.History)}
 		if node.IsGroup() {
 			node.Current, node.Choices = proxy.Now, proxy.All
 		}
@@ -74,6 +71,24 @@ func clashOutboundGraph(proxies map[string]clashProxy, structure *protocol.Singb
 	}
 	sort.Slice(graph.Nodes, func(i, j int) bool { return graph.Nodes[i].Name < graph.Nodes[j].Name })
 	return graph, ""
+}
+
+func clashHistoryDelay(raw json.RawMessage) *int {
+	if len(raw) == 0 {
+		return nil
+	}
+	var history []struct {
+		Delay *int `json:"delay"`
+	}
+	if err := json.Unmarshal(raw, &history); err != nil || len(history) == 0 {
+		return nil
+	}
+	for _, record := range history {
+		if record.Delay == nil || *record.Delay < 0 || *record.Delay > protocol.MaxOutboundDelayMillis {
+			return nil
+		}
+	}
+	return history[len(history)-1].Delay
 }
 
 func excludedClashGraphNodes(nodes map[string]protocol.OutboundNode) map[string]bool {

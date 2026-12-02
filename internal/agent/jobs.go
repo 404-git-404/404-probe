@@ -472,7 +472,7 @@ func (r *Runner) executeSelectorSwitch(ctx context.Context, job protocol.Job) (E
 		return Execution{Success: false, ErrorCategory: category, ErrorMessage: message,
 			Result: protocol.ProbeResult{SelectorSwitch: &protocol.SelectorSwitchResult{}}}, nil
 	}
-	snapshot, discoverErr := client.discoverOrdered(ctx, true)
+	snapshot, discoverErr := client.discoverOrdered(ctx, r.outboundGraphSupported.Load())
 	if discoverErr == nil {
 		if !r.interactiveControlSupported.Load() {
 			snapshot.Status = ""

@@ -14,6 +14,19 @@ import (
 	"404-probe/internal/protocol"
 )
 
+func TestReportAdvertisesOutboundGraph(t *testing.T) {
+	app, store, id, token := testApp(t)
+	t.Cleanup(func() { app.Shutdown(); store.Close() })
+	w := postReport(t, app, token, reportFor(id, 1))
+	if w.Code != http.StatusOK {
+		t.Fatalf("report HTTP %d: %s", w.Code, w.Body.String())
+	}
+	response := decodeReportResponse(t, w)
+	if !response.Accepted || !response.Capabilities.OutboundGraph || !strings.Contains(w.Body.String(), `"outbound_graph":true`) {
+		t.Fatalf("report response does not advertise outbound graph: %s", w.Body.String())
+	}
+}
+
 func TestWebOutboundGraphStates(t *testing.T) {
 	app, store, id, token := testApp(t)
 	t.Cleanup(func() { app.Shutdown(); store.Close() })
