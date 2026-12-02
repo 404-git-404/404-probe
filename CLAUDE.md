@@ -4,13 +4,13 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 
 ## 分工与节奏
 
-- v1.6.0 从 `origin/dev/v1.5.1` 开出 `dev/v1.6.0`，起点 schema 50，本版不加迁移，支持从 v1.5.1 和 v1.5.0 升级。范围仅为出站画布，设计见 `release-records/v1.6.0/v160-计划.md`。v1.5.1 正式发布后，由发布会话合入 tag `v1.5.1`。
-- 施工方：Codex（gpt-6.2-sol，high）使用 `codex/v160-<主题>` 和目录 `404-probe-codex`，负责 Agent 和后端。Antigravity（Gemini 4 Neon，high）使用 `gemini/v160-<主题>` 和目录 `404-probe-gemini`，负责前端。都只施工明确授权的任务。
-- Codex 负责本版的施工评审和合并，评审通过后合到 `dev/v1.6.0`。发布前的独立评审（B 段）由 Antigravity 负责，包含 S1 后端代码的独立评审。
+- v1.6.1 从完成文档精简的 `main` 开出 `dev/v1.6.1`，起点 schema 50，本版不加迁移，支持从 v1.6.0、v1.5.1 或 v1.5.0 升级。四项范围见 `release-records/v1.6.1/v161-计划.md`。
+- Codex（gpt-6.2-sol，high）负责查清 `direct` 的来源。如果问题在 Agent 或 Server，则在 `codex/v161-s1` 修复并验收。Antigravity（AGY）负责每组一个输出插槽、画布滚动和平移、节点自由拖动。都只施工明确授权的任务。
+- Codex 负责本版的评审、合并和发布，评审通过后合到 `dev/v1.6.1`。AGY 负责 B 段，独立评审 Codex 的改动。
 - 同时最多两个会话，通常一个施工和一个评审或测试。评审方可评审上一批，施工方可施工下一批。
 - 任务书写目标、范围和验收标准。自己的脚本或环境故障自行修复重跑。需要改变产品方向、触及正式环境或可能丢失数据时停下来问。
 - 评审只查实际问题。阻塞项附复现步骤或失败测试，最多一轮复审，剩余记录为遗留。补充说明、反向验证及变异测试仅在安全相关改动确有需要时做。
-- 报告写结论、改动、测试和遗留，记录本轮联网操作及临时环境变量名称和用途。会话和报告命名示例为 `v160-CX-S1`，报告存于 `D:/Claude-Github/release-records/v1.6.0/`。对维护者的回复最多五行，包含结论、需要其处理的事项及报告路径。
+- 报告写结论、改动、测试和遗留，记录本轮联网操作及临时环境变量名称和用途。会话和报告命名示例为 `v161-CX-1`，报告存于 `D:/Claude-Github/release-records/v1.6.1/`。对维护者的回复最多五行，包含结论、需要其处理的事项及报告路径。
 
 ## 日常验证
 
@@ -23,14 +23,14 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 
 ## 发布
 
-1. Codex 从已验收的 `dev/v1.6.0` 准备候选，在 A 段运行一次完整发布检查并推送开发分支。B 段由 Antigravity 独立评审，通过后由 Codex 继续发布和真机验证。
+1. Codex 评审并合入 `dev/v1.6.1` 后准备候选，在 A 段运行一次完整发布检查并推送开发分支。轻量档从 A 段直接进入 C 段发布和真机验证。
 2. 执行一条准备和验收命令，路径替换成实际仓库外的 ASCII 正斜杠路径。发布说明先准备好 UTF-8 LF 文件。
    ```powershell
-   python -B scripts/release.py all --version v1.6.0 --from-version v1.5.1 --upgrade-floor v1.5.0 --out D:/Claude-Github/release-records/v1.6.0/tmp-rel/windows --notes D:/Claude-Github/release-records/v1.6.0/tmp-rel/RELEASE_NOTES_v1.6.0.md
+   python -B scripts/release.py all --version v1.6.1 --from-version v1.6.0 --upgrade-floor v1.5.0 --out D:/Claude-Github/release-records/v1.6.1/tmp-rel/windows --notes D:/Claude-Github/release-records/v1.6.1/tmp-rel/RELEASE_NOTES_v1.6.1.md
    ```
    命令在独立克隆产生候选提交、七件产物和 `results.md`。按发布任务书在 Windows 和 WSL2 Debian 验证同一提交，两个平台都跑全仓 Go 和全仓 `-race`。动态安装器夹具在 Debian 运行，要求零跳过。报告失败时按其提示单步重跑。
-3. v1.6.0 支持从 v1.5.1 或 v1.5.0 升级，最低数据库 schema 为 50。C 段真机执行一次 v1.5.1 → v1.6.0 升级。用同一批产物，核对测试 Server 的数据库和数据、测试 Agent 的版本和状态，Agent 面板升级按 R05 做前后快照。数据库审计脚本先显式关闭 SQLite 连接。升级窗口由安装器保证，发布说明写明支持起点和手动替换二进制的限制。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
-4. 将验收通过的候选提交推到 `release/vX.Y.Z`，注释 tag 指向该提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要。确认测试 Agent 面板升级，再标 latest；失败恢复为草稿。最后更新发布文档、快进 `main` 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
+3. v1.6.1 支持从 v1.6.0、v1.5.1 或 v1.5.0 升级，最低数据库 schema 为 50。C 段真机执行一次 v1.6.0 → v1.6.1 升级。用同一批产物，核对测试 Server 的数据库和数据、测试 Agent 的版本和状态，Agent 面板升级按 R05 做前后快照。数据库审计脚本先显式关闭 SQLite 连接。升级窗口由安装器保证，发布说明写明支持起点和手动替换二进制的限制。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
+4. 将验收通过的候选合入 `main` 并推到 `release/v1.6.1`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，标 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
 
 Web 升级按精确 tag 解析目标版本。目标 release 必须是已发布的正式版本，草稿和预发布均不可用。测试 Server 必须运行该 release 对应的提交。
 
