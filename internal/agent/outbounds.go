@@ -29,7 +29,7 @@ func (r *Runner) runOutboundDiscovery(ctx context.Context) {
 			return
 		}
 		r.outboundMu.Lock()
-		snapshot, discoverErr := local.discoverOrdered(ctx, true)
+		snapshot, discoverErr := local.discoverOrdered(ctx, r.outboundGraphSupported.Load())
 		if ctx.Err() != nil {
 			r.outboundMu.Unlock()
 			return
@@ -142,6 +142,12 @@ func outboundStatus(err error) protocol.OutboundStatus {
 }
 
 func (r *Runner) postOutboundSnapshot(ctx context.Context, snapshot protocol.OutboundSnapshot) error {
+	limit := protocol.MaxOutboundSnapshotBytes
+	if !r.outboundGraphSupported.Load() {
+		// The report capability may have changed since discovery read Clash.
+		snapshot.Graph, snapshot.GraphOmitted = nil, ""
+		limit = protocol.LegacyOutboundSnapshotBytes
+	}
 	if err := snapshot.Validate(); err != nil {
 		return err
 	}
@@ -149,8 +155,8 @@ func (r *Runner) postOutboundSnapshot(ctx context.Context, snapshot protocol.Out
 	if err != nil {
 		return err
 	}
-	if len(body) > protocol.MaxOutboundSnapshotBytes {
-		return fmt.Errorf("outbound snapshot exceeds %d bytes", protocol.MaxOutboundSnapshotBytes)
+	if len(body) > limit {
+		return fmt.Errorf("outbound snapshot exceeds %d bytes", limit)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.config.ServerURL, "/")+"/api/v1/agent/outbounds", bytes.NewReader(body))
 	if err != nil {

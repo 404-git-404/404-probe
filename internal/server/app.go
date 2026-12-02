@@ -344,7 +344,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 			a.logger.Error("recalculate quality authorization", "agent_id", authenticatedID, "error", err)
 		}
 	}
-	response := protocol.ReportResponse{Accepted: accepted, Reason: reason, Capabilities: protocol.ReportCapabilities{AgentVersionReport: true, LinuxMetricsReport: true, CountryCodeReport: true, AgentUpgrade: true, InteractiveControl: true, GoogleStatus: true, GoogleStatusChinaSignal: true, PublicEgressJob: true, PublicEgressSites: true, Security: true, ManagementReport: true, NetworkCountersReport: true, HostHealthReport: true}}
+	response := protocol.ReportResponse{Accepted: accepted, Reason: reason, Capabilities: protocol.ReportCapabilities{AgentVersionReport: true, LinuxMetricsReport: true, CountryCodeReport: true, AgentUpgrade: true, InteractiveControl: true, OutboundGraph: true, GoogleStatus: true, GoogleStatusChinaSignal: true, PublicEgressJob: true, PublicEgressSites: true, Security: true, ManagementReport: true, NetworkCountersReport: true, HostHealthReport: true}}
 	if request := state.RootInventoryRequest; accepted && (request.SecurityBaseline || request.SingboxStructure) {
 		response.RootInventoryRequest = &request
 	}

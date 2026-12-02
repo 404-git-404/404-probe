@@ -377,6 +377,7 @@ func TestSelectorSwitchCannotBeOverwrittenByStalePeriodicDiscovery(t *testing.T)
 	runner.config.ClashAPIURL = server.URL
 	runner.config.OutboundInterval = time.Hour
 	runner.client = server.Client()
+	runner.outboundGraphSupported.Store(true)
 	discoveryCtx, cancelDiscovery := context.WithCancel(context.Background())
 	discoveryDone := make(chan struct{})
 	go func() {

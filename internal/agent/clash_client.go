@@ -24,13 +24,11 @@ type clashClient struct {
 }
 
 type clashProxy struct {
-	Type    string   `json:"type"`
-	Name    string   `json:"name"`
-	Now     string   `json:"now"`
-	All     []string `json:"all"`
-	History []struct {
-		Delay int `json:"delay"`
-	} `json:"history"`
+	Type    string          `json:"type"`
+	Name    string          `json:"name"`
+	Now     string          `json:"now"`
+	All     []string        `json:"all"`
+	History json.RawMessage `json:"history"`
 }
 
 type selectorSwitchError struct {

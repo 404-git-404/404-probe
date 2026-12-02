@@ -146,6 +146,7 @@ type Runner struct {
 	upgradeV2UpdaterSupported    atomic.Bool
 	upgradeV2ClaimSupported      atomic.Bool
 	interactiveControlSupported  atomic.Bool
+	outboundGraphSupported       atomic.Bool
 	googleStatusSupported        atomic.Bool
 	googleChinaSignalSupported   atomic.Bool
 	publicEgressSupported        atomic.Bool
@@ -694,7 +695,10 @@ func (r *Runner) updaterHealth(ctx context.Context) protocol.UpdaterHealth {
 	return r.updaterHealthCached
 }
 
-func (r *Runner) post(ctx context.Context, report protocol.Report) (protocol.ReportResponse, error) {
+func (r *Runner) post(ctx context.Context, report protocol.Report) (response protocol.ReportResponse, err error) {
+	defer func() {
+		r.outboundGraphSupported.Store(err == nil && response.Accepted && response.Capabilities.OutboundGraph)
+	}()
 	body, err := json.Marshal(report)
 	if err != nil {
 		return protocol.ReportResponse{}, err
@@ -763,7 +767,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (protocol.Rep
 	if wire.Accepted == nil {
 		return protocol.ReportResponse{}, errors.New("decode server response: accepted field is required")
 	}
-	response := protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
+	response = protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {
 		response.SystemCheckSettings = wire.SystemCheckSettings
 		if wire.SystemServerTime > 0 && roundTrip < 5*time.Second {
