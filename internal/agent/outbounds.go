@@ -29,7 +29,7 @@ func (r *Runner) runOutboundDiscovery(ctx context.Context) {
 			return
 		}
 		r.outboundMu.Lock()
-		selectors, orderSource, discoverErr := local.discoverOrdered(ctx)
+		snapshot, discoverErr := local.discoverOrdered(ctx, true)
 		if ctx.Err() != nil {
 			r.outboundMu.Unlock()
 			return
@@ -45,12 +45,10 @@ func (r *Runner) runOutboundDiscovery(ctx context.Context) {
 			}
 			lastStatus = status
 		}
-		snapshot := protocol.OutboundSnapshot{Available: available, Selectors: selectors}
-		if available {
-			snapshot.OrderSource = orderSource
-		}
 		if r.interactiveControlSupported.Load() {
 			snapshot.Status = status
+		} else {
+			snapshot.Status = ""
 		}
 		var publishErr error
 		now := time.Now()
@@ -150,6 +148,9 @@ func (r *Runner) postOutboundSnapshot(ctx context.Context, snapshot protocol.Out
 	body, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
+	}
+	if len(body) > protocol.MaxOutboundSnapshotBytes {
+		return fmt.Errorf("outbound snapshot exceeds %d bytes", protocol.MaxOutboundSnapshotBytes)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.config.ServerURL, "/")+"/api/v1/agent/outbounds", bytes.NewReader(body))
 	if err != nil {

@@ -140,13 +140,26 @@ type HistoryPoint struct {
 }
 
 type OutboundSnapshot struct {
-	AgentID     string                      `json:"agent_id"`
-	Available   bool                        `json:"available"`
-	Status      protocol.OutboundStatus     `json:"status"`
+	AgentID      string                      `json:"agent_id"`
+	Available    bool                        `json:"available"`
+	Status       protocol.OutboundStatus     `json:"status"`
+	OrderSource  string                      `json:"order_source,omitempty"`
+	Selectors    []protocol.OutboundSelector `json:"selectors"`
+	CheckedAt    int64                       `json:"checked_at"`
+	UpdatedAt    *int64                      `json:"updated_at"`
+	Graph        *protocol.OutboundGraph     `json:"-"`
+	GraphOmitted string                      `json:"-"`
+}
+
+type outboundSnapshotSelectors struct {
 	OrderSource string                      `json:"order_source,omitempty"`
 	Selectors   []protocol.OutboundSelector `json:"selectors"`
-	CheckedAt   int64                       `json:"checked_at"`
-	UpdatedAt   *int64                      `json:"updated_at"`
+}
+
+type outboundSnapshotPayload struct {
+	outboundSnapshotSelectors
+	Graph        *protocol.OutboundGraph `json:"graph,omitempty"`
+	GraphOmitted string                  `json:"graph_omitted,omitempty"`
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
@@ -1081,10 +1094,10 @@ func (s *Store) SaveOutboundSnapshot(ctx context.Context, agentID string, snapsh
 		}
 	}
 	if snapshot.Available {
-		payload, err := json.Marshal(struct {
-			OrderSource string                      `json:"order_source,omitempty"`
-			Selectors   []protocol.OutboundSelector `json:"selectors"`
-		}{OrderSource: snapshot.OrderSource, Selectors: snapshot.Selectors})
+		payload, err := json.Marshal(outboundSnapshotPayload{
+			outboundSnapshotSelectors: outboundSnapshotSelectors{OrderSource: snapshot.OrderSource, Selectors: snapshot.Selectors},
+			Graph:                     snapshot.Graph, GraphOmitted: snapshot.GraphOmitted,
+		})
 		if err != nil {
 			return err
 		}
@@ -1105,9 +1118,18 @@ func (s *Store) SaveOutboundSnapshot(ctx context.Context, agentID string, snapsh
 }
 
 func (s *Store) GetOutboundSnapshot(ctx context.Context, agentID string) (OutboundSnapshot, bool, error) {
-	return scanDashboardOutbound(s.db.QueryRowContext(ctx, `SELECT agent_id,available,status,payload_json,checked_at,updated_at FROM agent_outbound_snapshots WHERE agent_id=?`, agentID))
+	return s.getOutboundSnapshot(ctx, agentID, false)
 }
-func scanDashboardOutbound(row dashboardScanner) (OutboundSnapshot, bool, error) {
+
+func (s *Store) GetOutboundGraphSnapshot(ctx context.Context, agentID string) (OutboundSnapshot, bool, error) {
+	return s.getOutboundSnapshot(ctx, agentID, true)
+}
+
+func (s *Store) getOutboundSnapshot(ctx context.Context, agentID string, includeGraph bool) (OutboundSnapshot, bool, error) {
+	return scanOutboundSnapshot(s.db.QueryRowContext(ctx, `SELECT agent_id,available,status,payload_json,checked_at,updated_at FROM agent_outbound_snapshots WHERE agent_id=?`, agentID), includeGraph)
+}
+
+func scanOutboundSnapshot(row dashboardScanner, includeGraph bool) (OutboundSnapshot, bool, error) {
 	var result OutboundSnapshot
 	var available int
 	var payload string
@@ -1128,14 +1150,16 @@ func scanDashboardOutbound(row dashboardScanner) (OutboundSnapshot, bool, error)
 			return OutboundSnapshot{}, false, fmt.Errorf("decode legacy outbound snapshot: %w", err)
 		}
 	} else {
-		var document struct {
-			OrderSource string                      `json:"order_source,omitempty"`
-			Selectors   []protocol.OutboundSelector `json:"selectors"`
+		var document outboundSnapshotPayload
+		var target any = &document.outboundSnapshotSelectors
+		if includeGraph && result.Available {
+			target = &document
 		}
-		if err := json.Unmarshal([]byte(payload), &document); err != nil {
+		if err := json.Unmarshal([]byte(payload), target); err != nil {
 			return OutboundSnapshot{}, false, fmt.Errorf("decode outbound snapshot: %w", err)
 		}
 		result.OrderSource, result.Selectors = document.OrderSource, document.Selectors
+		result.Graph, result.GraphOmitted = document.Graph, document.GraphOmitted
 	}
 	return result, true, nil
 }

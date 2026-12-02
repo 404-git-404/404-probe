@@ -347,7 +347,7 @@ func TestSelectorSwitchCannotBeOverwrittenByStalePeriodicDiscovery(t *testing.T)
 			} else if read == 2 {
 				close(secondRead)
 			}
-			_, _ = io.WriteString(w, `{"proxies":{"proxy":{"type":"Selector","name":"proxy","now":"`+observed+`","all":["hk","jp"]}}}`)
+			_, _ = io.WriteString(w, `{"proxies":{"proxy":{"type":"Selector","name":"proxy","now":"`+observed+`","all":["hk","jp"]},"hk":{"type":"Direct"},"jp":{"type":"VLESS"}}}`)
 		case r.Method == http.MethodPut && r.URL.Path == "/proxies/proxy":
 			stateMu.Lock()
 			current = "jp"
@@ -359,6 +359,9 @@ func TestSelectorSwitchCannotBeOverwrittenByStalePeriodicDiscovery(t *testing.T)
 				t.Error(err)
 				http.Error(w, "invalid", http.StatusBadRequest)
 				return
+			}
+			if snapshot.Graph == nil || len(snapshot.Graph.Nodes) != 3 || snapshot.Graph.Nodes[2].Name != "proxy" || snapshot.Graph.Nodes[2].Current != snapshot.Selectors[0].Current {
+				t.Errorf("graph does not reflect posted selector: %+v", snapshot)
 			}
 			stateMu.Lock()
 			posted = append(posted, snapshot.Selectors[0].Current)
