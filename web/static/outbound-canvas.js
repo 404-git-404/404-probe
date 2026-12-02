@@ -1156,6 +1156,7 @@
       }
       const msg = stateMessageFor(data);
       if (msg) {
+        if (data?.graph_state === 'ok' && Array.isArray(data.graph?.nodes)) clearSavedLayout(getStorage(), activeId);
         layout = null;
         selectedGroup = null;
         positions = new Map();
@@ -1167,6 +1168,7 @@
       const prevPositions = preservePositions ? positions : null;
       layout = computeLayout(data.graph);
       if (!layout.hasGroups) {
+        clearSavedLayout(getStorage(), activeId);
         selectedGroup = null;
         positions = new Map();
         showStateBox('配置里没有 selector 或 urltest 分组');
@@ -1336,7 +1338,7 @@
       lastLoadedAt = Date.now();
       loading = false;
       loadError = '';
-      if (toast?.kind === 'refresh-failed') {
+      if (toast?.kind === 'refresh-failed' || (toast?.kind === 'switch-unknown' && next?.graph_state === 'ok')) {
         setToast('', '');
       }
       if (!forcePaint && data && data.graph_state === 'ok' && next?.graph_state === 'ok' && layout?.hasGroups) {
@@ -1390,16 +1392,17 @@
         controller.signal.addEventListener('abort', onAbort, {once: true});
       });
       try {
-        let latest = null;
         for (let attempt = 0; attempt < 5; attempt++) {
-          latest = await fetchGraph(targetId, controller.signal);
+          const latest = await fetchGraph(targetId, controller.signal);
           if (controller !== fetchController || targetId !== activeId || controller.signal.aborted) return;
           const updatedGroup = latest?.graph?.nodes?.find(n => n.name === groupName);
-          if (updatedGroup?.current === expectedCurrent) break;
+          if (updatedGroup?.current === expectedCurrent) {
+            applyFetchedData(latest);
+            return;
+          }
           if (attempt < 4) await wait(300);
         }
-        if (controller !== fetchController || targetId !== activeId || controller.signal.aborted) return;
-        if (latest) applyFetchedData(latest);
+        throw new Error('画布尚未返回已确认的选择');
       } catch (error) {
         if (controller !== fetchController || targetId !== activeId || controller.signal.aborted || error?.name === 'AbortError') return;
         setToast('warning', '已切换，但刷新画布失败，30 秒后自动重试', {kind: 'refresh-failed'});
@@ -1494,13 +1497,17 @@
         if (job.operation_status === 'expired') {
           throw Object.assign(new Error('切换任务已过期（可能因暂停或超时）'), {definite: true});
         }
-        if (job.operation_status !== 'success' || !job.result?.success) {
+        if (job.operation_status !== 'success' || job.result?.success === false) {
           throw Object.assign(
             new Error(translateSwitchError(job.result?.error_category, job.result?.error_message || '切换失败')),
             {definite: true}
           );
         }
-        confirmedCurrent = job.result.measurement?.selector_switch?.current || choiceName;
+        const current = job.result?.measurement?.selector_switch?.current;
+        if (job.result?.success !== true || current !== choiceName) {
+          throw Object.assign(new Error('切换读回与目标不一致'), {definite: false});
+        }
+        confirmedCurrent = current;
       } catch (error) {
         failureError = error;
       } finally {
@@ -1514,9 +1521,9 @@
       if (confirmedCurrent !== null) {
         // Task definitely succeeded: mark new choice locally immediately, show green toast,
         // and separately run canvas refresh (any refresh failure reports amber warning, not switch failure).
-        const nextNodes = new Map(layout.nodes);
-        const currentGroup = layout.nodes.get(groupName);
+        const currentGroup = layout?.nodes.get(groupName);
         if (currentGroup) {
+          const nextNodes = new Map(layout.nodes);
           const updatedGroup = {...currentGroup, current: confirmedCurrent};
           nextNodes.set(groupName, updatedGroup);
           const nextData = {
@@ -1529,7 +1536,7 @@
           applyIncrementalUpdate(nextData, nextNodes);
         }
         updateAllSelectorDisabled();
-        updateSingleRow(layout.nodes.get(groupName), choiceName);
+        if (currentGroup) updateSingleRow(currentGroup, choiceName);
         if (switchingEdge) updateHighlights({edgesToUpdate: [switchingEdge]});
         setToast('success', `已切换 ${groupName} → ${confirmedCurrent}`, {autoHideMs: 3000, kind: 'switch-success'});
         onSwitched(targetId);
