@@ -472,11 +472,10 @@ func (r *Runner) executeSelectorSwitch(ctx context.Context, job protocol.Job) (E
 		return Execution{Success: false, ErrorCategory: category, ErrorMessage: message,
 			Result: protocol.ProbeResult{SelectorSwitch: &protocol.SelectorSwitchResult{}}}, nil
 	}
-	selectors, orderSource, discoverErr := client.discoverOrdered(ctx)
+	snapshot, discoverErr := client.discoverOrdered(ctx, r.outboundGraphSupported.Load())
 	if discoverErr == nil {
-		snapshot := protocol.OutboundSnapshot{Available: true, OrderSource: orderSource, Selectors: selectors}
-		if r.interactiveControlSupported.Load() {
-			snapshot.Status = protocol.OutboundStatusConnected
+		if !r.interactiveControlSupported.Load() {
+			snapshot.Status = ""
 		}
 		if publishErr := r.postOutboundSnapshot(ctx, snapshot); publishErr != nil && ctx.Err() == nil {
 			r.logger.Warn("publish post-switch outbound snapshot failed; discovery will retry", "error", publishErr)

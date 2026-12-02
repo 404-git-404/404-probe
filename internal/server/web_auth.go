@@ -219,6 +219,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("GET /api/v1/web/agents/{agent_id}/security-baseline", a.requireWebSession(http.HandlerFunc(a.handleSecurityBaseline), true))
 	mux.Handle("PUT /api/v1/web/agents/{agent_id}/security-baseline-acknowledgement", a.requireWebMutation(http.HandlerFunc(a.handleSecurityBaselineAcknowledgement)))
 	mux.Handle("GET /api/v1/web/agents/{agent_id}/singbox-structure", a.requireWebSession(http.HandlerFunc(a.handleSingboxStructure), true))
+	mux.Handle("GET /api/v1/web/agents/{agent_id}/outbound-graph", a.requireWebSession(http.HandlerFunc(a.handleOutboundGraph), true))
 	mux.Handle("/api/v1/web/agents/{agent_id}", a.requireWebSession(http.HandlerFunc(a.handleWebAgentMethodNotAllowed), true))
 	mux.Handle("GET /api/v1/web/schedules", a.requireWebSession(http.HandlerFunc(a.handleGetWebSchedules), true))
 	mux.Handle("/api/v1/web/schedules", a.requireWebSession(http.HandlerFunc(a.handleWebScheduleCollectionMethodNotAllowed), true))

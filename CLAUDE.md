@@ -4,13 +4,13 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 
 ## 分工与节奏
 
-- v1.5.1 从 tag `v1.5.0`（`577943834`）开出 `dev/v1.5.1`，起点 schema 50，只支持从 v1.5.0 升级。修复版，范围见 `release-records/v1.5.1/v151-CX-S1-任务书.md`，完成后一起发布。期间只为安全问题、数据丢失或正式环境不可用发小版本。正式环境出问题时尽快发布修复版。
-- 施工方：Codex（gpt-6.2-sol，high）使用 `codex/v151-<主题>` 和目录 `404-probe-codex`，负责本版全部施工（前后端和数据库迁移）。Gemini（Antigravity，Gemini 4 Neon，high）使用 `gemini/v151-<主题>` 和目录 `404-probe-gemini`，本版未参与。都只施工明确授权的任务。
-- Claude Code（Sonnet 5.5）负责评审、合并、测试机安装 / 升级 / 真机验证和发布，维护者已授权其执行，尽量自动化。评审通过后合到 `dev/v1.5.1`。中途可从开发分支构建候选给维护者试用。
-- 同时最多两个会话，通常一个施工和一个 Claude Code 评审或测试。Claude Code 可评审上一批，施工方可施工下一批。
+- v1.6.0 从 `origin/dev/v1.5.1` 开出 `dev/v1.6.0`，起点 schema 50，本版不加迁移，支持从 v1.5.1 和 v1.5.0 升级。范围仅为出站画布，设计见 `release-records/v1.6.0/v160-计划.md`。v1.5.1 正式发布后，由发布会话合入 tag `v1.5.1`。
+- 施工方：Codex（gpt-6.2-sol，high）使用 `codex/v160-<主题>` 和目录 `404-probe-codex`，负责 Agent 和后端。Antigravity（Gemini 4 Neon，high）使用 `gemini/v160-<主题>` 和目录 `404-probe-gemini`，负责前端。都只施工明确授权的任务。
+- Codex 负责本版的施工评审和合并，评审通过后合到 `dev/v1.6.0`。发布前的独立评审（B 段）由 Antigravity 负责，包含 S1 后端代码的独立评审。
+- 同时最多两个会话，通常一个施工和一个评审或测试。评审方可评审上一批，施工方可施工下一批。
 - 任务书写目标、范围和验收标准。自己的脚本或环境故障自行修复重跑。需要改变产品方向、触及正式环境或可能丢失数据时停下来问。
 - 评审只查实际问题。阻塞项附复现步骤或失败测试，最多一轮复审，剩余记录为遗留。补充说明、反向验证及变异测试仅在安全相关改动确有需要时做。
-- 报告写结论、改动、测试和遗留，记录本轮联网操作及临时环境变量名称和用途。会话和报告命名示例为 `v151-CX-S1`，报告存于 `D:/Claude-Github/release-records/v1.5.1/`。对维护者的回复最多五行，包含结论、需要其处理的事项及报告路径。
+- 报告写结论、改动、测试和遗留，记录本轮联网操作及临时环境变量名称和用途。会话和报告命名示例为 `v160-CX-S1`，报告存于 `D:/Claude-Github/release-records/v1.6.0/`。对维护者的回复最多五行，包含结论、需要其处理的事项及报告路径。
 
 ## 日常验证
 
@@ -23,13 +23,13 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 
 ## 发布
 
-1. Claude Code 从已验收的 `dev/v1.5.1` 准备候选。打开独立 Claude Code 会话做最终评审。v1.5.1 只在最后走一次完整发布。
+1. Codex 从已验收的 `dev/v1.6.0` 准备候选，在 A 段运行一次完整发布检查并推送开发分支。B 段由 Antigravity 独立评审，通过后由 Codex 继续发布和真机验证。
 2. 执行一条准备和验收命令，路径替换成实际仓库外的 ASCII 正斜杠路径。发布说明先准备好 UTF-8 LF 文件。
    ```powershell
-   python -B scripts/release.py all --version v1.5.1 --from-version v1.5.0 --out D:/release-v151 --notes D:/release-notes-v151.md
+   python -B scripts/release.py all --version v1.6.0 --from-version v1.5.1 --upgrade-floor v1.5.0 --out D:/Claude-Github/release-records/v1.6.0/tmp-rel/windows --notes D:/Claude-Github/release-records/v1.6.0/tmp-rel/RELEASE_NOTES_v1.6.0.md
    ```
-   命令在独立克隆产生候选提交、七件产物和 `results.md`。报告失败时按其提示单步重跑。正式发布以 Linux 全仓、相关 `-race` 和动态安装器测试的结果为准。Windows 可本地构建和验收通用步骤，Linux 夹具在 Linux 运行器上完成。详细选项见 `scripts/release.py --help`。
-3. 真机只验一次 v1.5.0 → v1.5.1 升级。用同一批产物，核对测试 Server 的迁移和数据、测试 Agent 的版本和状态，Agent 面板升级按 R05 做前后快照。数据库审计脚本先显式关闭 SQLite 连接。升级窗口由安装器保证，发布说明写明支持起点和手动替换二进制的限制。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
+   命令在独立克隆产生候选提交、七件产物和 `results.md`。按发布任务书在 Windows 和 WSL2 Debian 验证同一提交，两个平台都跑全仓 Go 和全仓 `-race`。动态安装器夹具在 Debian 运行，要求零跳过。报告失败时按其提示单步重跑。
+3. v1.6.0 支持从 v1.5.1 或 v1.5.0 升级，最低数据库 schema 为 50。C 段真机执行一次 v1.5.1 → v1.6.0 升级。用同一批产物，核对测试 Server 的数据库和数据、测试 Agent 的版本和状态，Agent 面板升级按 R05 做前后快照。数据库审计脚本先显式关闭 SQLite 连接。升级窗口由安装器保证，发布说明写明支持起点和手动替换二进制的限制。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
 4. 将验收通过的候选提交推到 `release/vX.Y.Z`，注释 tag 指向该提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要。确认测试 Agent 面板升级，再标 latest；失败恢复为草稿。最后更新发布文档、快进 `main` 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
 
 Web 升级按精确 tag 解析目标版本。目标 release 必须是已发布的正式版本，草稿和预发布均不可用。测试 Server 必须运行该 release 对应的提交。

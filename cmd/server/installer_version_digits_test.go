@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -11,7 +12,7 @@ func TestInstallerTwoDigitUpgradeAndNonUpgradePreserveInstallation(t *testing.T)
 	for _, row := range []struct {
 		from, to         string
 		success, changed bool
-	}{{"v1.5.0", "v1.5.1", true, true}, {"v1.5.1", "v1.5.0", false, false}, {"v1.5.1", "v1.5.1", true, false}} {
+	}{{"v1.5.1", "v1.6.0", true, true}, {"v1.5.0", "v1.6.0", true, true}, {"v1.6.0", "v1.5.1", false, false}, {"v1.6.0", "v1.6.0", true, false}} {
 		t.Run(row.from+"-"+row.to, func(t *testing.T) {
 			rootNative := t.TempDir()
 			root := shellTestPath(rootNative)
@@ -29,6 +30,8 @@ task_root='` + root + `'
 source "${task_root}/installer.sh"
 CURRENT='` + row.from + `'
 export PROBE_404_VERSION='` + row.to + `'
+expected_success='` + strconv.FormatBool(row.success) + `'
+expected_change='` + strconv.FormatBool(row.changed) + `'
 mkdir -p "$(dirname "$SERVER_BINARY")" "$(dirname "$INSTALL_HELPER")" "$(dirname "$SERVER_UNIT")" "$CONFIG_DIRECTORY" "$STATE_DIRECTORY"
 printf original-binary >"$SERVER_BINARY"; chmod 755 "$SERVER_BINARY"
 printf original-helper >"$INSTALL_HELPER"; chmod 755 "$INSTALL_HELPER"
@@ -88,9 +91,9 @@ status=0
 (upgrade_existing_server) || status=$?
 sha256sum -c "$task_root/update-check.sha256"
 [[ "$(command stat -c '%u:%g:%a:%i' "$update_check")" == "$update_check_before" ]]
-if [[ "$CURRENT" == v1.5.0 ]]; then
- [[ "$status" == 0 ]]
- grep -Fq '"version":"v1.5.1"' "$SERVER_BINARY"
+if [[ "$expected_success" == true ]]; then [[ "$status" == 0 ]]; else [[ "$status" != 0 ]]; fi
+if [[ "$expected_change" == true ]]; then
+ grep -Fq "\"version\":\"$PROBE_404_VERSION\"" "$SERVER_BINARY"
  [[ "$(cat "$SERVER_DATABASE")" == migrated ]]
  grep -Fq 'stop 404-probe-server.service' "$task_root/events"
  grep -Fq committed "$task_root/events"
@@ -98,7 +101,6 @@ if [[ "$CURRENT" == v1.5.0 ]]; then
 else
  sha256sum -c "$task_root/before"
  [[ ! -e "$task_root/events" ]]
- if [[ "$PROBE_404_VERSION" == v1.5.0 ]]; then [[ "$status" != 0 ]]; else [[ "$status" == 0 ]]; fi
 fi
 `
 			path := filepath.Join(rootNative, "digits.sh")
@@ -109,7 +111,7 @@ fi
 			if err != nil {
 				t.Fatalf("installer boundary: %v\n%s", err, output)
 			}
-			if row.to == "v1.5.0" && !strings.Contains(string(output), "refusing to downgrade Server") {
+			if !row.success && !strings.Contains(string(output), "refusing to downgrade Server") {
 				t.Fatalf("downgrade rejected for wrong reason: %s", output)
 			}
 		})

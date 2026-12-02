@@ -152,19 +152,24 @@ class Release:
     def prepare(self):
         ensure_clean(ROOT)
         version_key(self.args.version)
-        version_key(self.args.from_version)
+        base = self.args.from_version
+        floor = self.args.upgrade_floor or base
+        if version_key(floor) > version_key(base):
+            raise ValueError("--upgrade-floor must be at or before --from-version")
         if self.source.exists():
             self.release_head()
-            if (self.state["version"], self.state["base"]) != (self.args.version, self.args.from_version):
+            existing = self.state["version"], self.state["base"], self.state.get("upgrade_floor", self.state["base"])
+            if existing != (self.args.version, base, floor):
                 raise ValueError("Existing candidate uses a different version or upgrade origin; choose another --out")
             return "通过"
 
-        base = self.args.from_version
-        expected = json.loads((ROOT / "scripts/r31-versions.json").read_text())["versions"][base]["commit"]
-        if git(ROOT, "rev-parse", f"refs/tags/{base}^{{commit}}") != expected:
-            raise ValueError(f"Local tag {base} differs from the R31 registry")
-        if subprocess.run(["git", "merge-base", "--is-ancestor", expected, "HEAD"], cwd=ROOT).returncode:
-            raise ValueError(f"HEAD does not descend from {base}")
+        versions = json.loads((ROOT / "scripts/r31-versions.json").read_text())["versions"]
+        for origin in dict.fromkeys((base, floor)):
+            expected = versions[origin]["commit"]
+            if git(ROOT, "rev-parse", f"refs/tags/{origin}^{{commit}}") != expected:
+                raise ValueError(f"Local tag {origin} differs from the R31 registry")
+            if subprocess.run(["git", "merge-base", "--is-ancestor", expected, "HEAD"], cwd=ROOT).returncode:
+                raise ValueError(f"HEAD does not descend from {origin}")
         notes = self.args.notes.read_bytes().decode("utf-8") if self.args.notes else None
         name, email = git(ROOT, "var", "GIT_AUTHOR_IDENT").split(" <")[0], git(ROOT, "config", "user.email")
         with tempfile.TemporaryDirectory(prefix="prepare-", dir=self.out) as temp:
@@ -173,14 +178,14 @@ class Release:
                       str(ROOT), str(clone)], cwd=ROOT)
             self.run(["git", "config", "core.autocrlf", "false"], cwd=clone)
             self.run(["git", "switch", "--detach", git(ROOT, "rev-parse", "HEAD")], cwd=clone)
-            prepare(clone, self.args.version, base, notes)
+            prepare(clone, self.args.version, base, notes, upgrade_floor=floor)
             self.run(["git", "add", "-A"], cwd=clone)
             self.run(["git", "diff", "--cached", "--check"], cwd=clone)
             self.run(["git", "-c", f"user.name={name}", "-c", f"user.email={email}", "commit",
                       "-m", f"chore(release): prepare {self.args.version}"], cwd=clone)
             commit = git(clone, "rev-parse", "HEAD")
             clone.rename(self.source)
-        self.state.update(version=self.args.version, base=base, commit=commit)
+        self.state.update(version=self.args.version, base=base, upgrade_floor=floor, commit=commit)
         return "通过"
 
     def build(self):
@@ -341,6 +346,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--version")
     parser.add_argument("--from-version")
+    parser.add_argument("--upgrade-floor", help="Oldest accepted upgrade version (defaults to --from-version)")
     parser.add_argument("--notes", type=Path, help="Approved release notes in UTF-8 LF")
     parser.add_argument("--go", help="Pinned Go entry point")
     parser.add_argument("--bash", help="Bash executable (Git Bash on Windows)")
@@ -378,6 +384,7 @@ def main():
                 if args.notes:
                     command.extend(["--notes", linux_path(args.notes)])
                 for flag, value in (("--version", args.version), ("--from-version", args.from_version),
+                                    ("--upgrade-floor", args.upgrade_floor),
                                     ("--go", args.go), ("--bash", args.bash)):
                     if value:
                         command.extend([flag, value])

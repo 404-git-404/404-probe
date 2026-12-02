@@ -77,6 +77,14 @@
       ],
       "removed_tables": [],
       "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0"]
+    },
+    "v1.5.1": {
+      "commit": "3f1ed181adb88733e97e71b8e9a5c03277234957",
+      "schema": 50,
+      "previous_version": "v1.5.0",
+      "added_tables": [],
+      "removed_tables": [],
+      "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0", "v1.5.1"]
     }
   }
 }

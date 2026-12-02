@@ -3,11 +3,53 @@ package storage
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"404-probe/internal/protocol"
 )
+
+func TestOutboundGraphSnapshotRoundTrip(t *testing.T) {
+	store, agentID, _ := testStore(t, ":memory:")
+	defer store.Close()
+	ctx := t.Context()
+	now := time.Unix(200, 0)
+	zero := 0
+	graph := &protocol.OutboundGraph{Nodes: []protocol.OutboundNode{
+		{Name: "test-auto", Type: "urltest", Current: "test-b", Choices: []string{"test-b", "test-a"}},
+		{Name: "test-a", Type: "vless"}, {Name: "test-b", Type: "direct", DelayMS: &zero},
+	}}
+	for _, update := range []protocol.OutboundSnapshot{
+		{Available: true, Graph: graph},
+		{Available: true, GraphOmitted: protocol.OutboundGraphTooMany},
+		{Available: false},
+	} {
+		if err := store.SaveOutboundSnapshot(ctx, agentID, update, now); err != nil {
+			t.Fatal(err)
+		}
+		got, configured, err := store.GetOutboundGraphSnapshot(ctx, agentID)
+		if err != nil || !configured || got.Available != update.Available || got.GraphOmitted != update.GraphOmitted || !reflect.DeepEqual(got.Graph, update.Graph) {
+			t.Fatalf("round trip = %+v, configured=%t, err=%v", got, configured, err)
+		}
+		legacy, _, err := store.GetOutboundSnapshot(ctx, agentID)
+		if err != nil || legacy.Graph != nil || legacy.GraphOmitted != "" {
+			t.Fatalf("selector read = %+v, err=%v", legacy, err)
+		}
+	}
+	for _, oldPayload := range []string{
+		`[{"name":"test-select","current":"test-direct","choices":["test-direct"]}]`,
+		`{"order_source":"name","selectors":[{"name":"test-select","current":"test-direct","choices":["test-direct"]}]}`,
+	} {
+		if _, err := store.db.ExecContext(ctx, `UPDATE agent_outbound_snapshots SET available=1, payload_json=? WHERE agent_id=?`, oldPayload, agentID); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := store.GetOutboundGraphSnapshot(ctx, agentID)
+		if err != nil || got.Graph != nil || got.GraphOmitted != "" || len(got.Selectors) != 1 || got.Selectors[0].Name != "test-select" {
+			t.Fatalf("legacy read = %+v, err=%v", got, err)
+		}
+	}
+}
 
 func TestOutboundSnapshotLatestSuccessAndUnavailableState(t *testing.T) {
 	store, agentID, _ := testStore(t, ":memory:")

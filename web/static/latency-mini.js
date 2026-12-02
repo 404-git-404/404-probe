@@ -22,7 +22,8 @@
     const fail=()=>{throw Error('RTT 历史契约不匹配，未采用');};
     if(!h||!h.target||identity(h.target)!==identity(t)||h.view!=='1day'||h.resolution_ms!==MINUTE||!integer(h.now)||!integer(h.window_start)||
       h.window_start!==Math.floor(h.now/MINUTE)*MINUTE-1439*MINUTE||h.algorithm!=='weighted-grid-rtt-adjacent-v3'||h.histogram_version!==1||h.grid_ms!==.25||h.percentile_max_error_ms!==.125||!Array.isArray(h.groups))fail();
-    const g=h.groups.find(g=>g.semantics==='staged_probe_v2'&&g.metric===metric(t));
+    const tcpGroup=t.protocol==='tcp'&&h.groups.find(g=>g.semantics==='tcp_connect_timeout_v1'&&g.metric==='pure_connect');
+    const g=tcpGroup||h.groups.find(g=>g.semantics==='staged_probe_v2'&&g.metric===metric(t));
     if(!g)return {now:h.now,points:[],supported:false};
     if(!Array.isArray(g.points)||g.points.length!==1440)fail();
     const points=g.points.map((p,i)=>{
@@ -31,11 +32,13 @@
         !(p.p50_5m_ms===null||finite(p.p50_5m_ms)&&p.p50_5m_ms>=0)||!(p.p50_ms===null||finite(p.p50_ms)&&p.p50_ms>=0)||!(p.p95_ms===null||finite(p.p95_ms)&&p.p95_ms>=0)||!['complete','partial','no_data'].includes(p.completeness)||!['known_gap','unverified'].includes(p.execution_coverage))fail();
       const mixed=p.count>0&&(p.config_revision_min!==p.config_revision_max||p.slot_revision_min!==p.slot_revision_max||p.slot_revision_min!==t.slot_revision);
       const reason=p.execution_coverage==='known_gap'?'缺测/未执行':mixed?'配置/槽位边界':!p.valid_rtts?'无有效 RTT':p.completeness==='no_data'?'无观测':'';
-      // Partial ICMP uses ONLY actually replied Echo RTTs. No loss-to-RTT conversion.
-      const partial=t.protocol==='tcp'&&p.execution_coverage==='known_gap'&&!mixed&&p.valid_rtts>0&&p.count>0&&end>start&&p.completeness!=='no_data'&&finite(p.p50_5m_ms);
-      const value=(!reason||partial)&&p.count>0&&end>start&&finite(p.p50_5m_ms)?p.p50_5m_ms:null;
+      // Timeouts count as loss. Only observed RTTs can contribute a plotted value.
+      const estimate=p.p50_5m_ms??(tcpGroup?p.p50_ms:null);
+      const partial=t.protocol==='tcp'&&p.execution_coverage==='known_gap'&&!mixed&&p.valid_rtts>0&&p.count>0&&end>start&&p.completeness!=='no_data'&&finite(estimate);
+      const value=(!reason||partial)&&p.count>0&&end>start&&finite(estimate)?estimate:null;
       const shown=value===null&&!reason&&p.valid_rtts>0&&p.count>0?'5 分钟窗口内有效 RTT 不足 3 个':reason;
-      return {start,end,value,p50:finite(p.p50_ms)?p.p50_ms:null,p95:finite(p.p95_ms)?p.p95_ms:null,reason:shown,...(t.protocol==='tcp'?{partial}:{}),valid:p.valid_rtts,count:p.count,notExecuted:p.not_executed,sent:p.sent,received:p.received,
+      return {start,end,value,p50:finite(p.p50_ms)?p.p50_ms:null,p95:finite(p.p95_ms)?p.p95_ms:null,reason:shown,
+        ...(t.protocol==='tcp'?{partial,minuteFallback:value!==null&&p.p50_5m_ms===null}:{}),valid:p.valid_rtts,count:p.count,notExecuted:p.not_executed,sent:p.sent,received:p.received,
         completeness:p.completeness,provisional:!!p.provisional,config:[p.config_revision_min,p.config_revision_max],slot:[p.slot_revision_min,p.slot_revision_max],categories:p.categories||{}};
     });
     return {now:h.now,points,supported:true};
@@ -46,11 +49,11 @@
   // Headline number: the 5-minute rolling P50 of the latest completed minute; null (name only) when that minute has none.
   function recent(data){
     const last=(data?.points||[]).filter(p=>p.end-p.start===MINUTE).at(-1);
-    return last&&last.value!==null&&!last.partial?last.value:null;
+    return last&&last.value!==null&&!last.partial&&!last.minuteFallback?last.value:null;
   }
   const plain=v=>String(Number(v.toFixed(3)));
   const ms=v=>v===null?'—':plain(v)+'ms';
-  const figures=p=>`5 分钟 P50 ${ms(p.value)} · 本分钟 P50 ${ms(p.p50)} · P95 ${ms(p.p95)}`;
+  const figures=p=>`5 分钟 P50 ${ms(p.minuteFallback?null:p.value)} · 本分钟 P50 ${ms(p.p50)} · P95 ${ms(p.p95)}`+(p.minuteFallback?' · 曲线采用本分钟 P50':'');
   // Worst colour wins where runs of different lanes overlap.
   function mergeRuns(runs){
     const edges=[...new Set(runs.flatMap(r=>[r.start,r.end]))].sort((a,b)=>a-b),out=[];
@@ -89,7 +92,7 @@
       const parts=[`${stamp(Math.floor(epoch/MINUTE)*MINUTE)} · 5 分钟滑动 P50 / 本分钟 P50、P95`];
       for(const t of selected(c)){
         const entry=c.cache.get(t.id),p=entry?.data?.points.find(p=>epoch>=p.start&&epoch<Math.max(p.start+1,p.end));
-        const text=p?(p.value===null?p.reason||'无有效 RTT':figures(p)+(p.value>CEIL?' · 超出刻度':'')+(p.partial?' · 该分钟覆盖不完整':'')):entry?.error||(!t.id?'没有匹配目标':!entry?.data?.supported?'无 staged_probe_v2 历史':'此时间无桶');
+        const text=p?(p.value===null?p.reason||'无有效 RTT':figures(p)+(p.value>CEIL?' · 超出刻度':'')+(p.partial?' · 该分钟覆盖不完整':'')):entry?.error||(!t.id?'没有匹配目标':!entry?.data?.supported?(t.protocol==='tcp'?'无匹配的 RTT 历史':'无 staged_probe_v2 历史'):'此时间无桶');
         parts.push(`${label(c,t.slot)}：${text}${t.status==='paused'?' · 检测暂停':''}`);
       }
       return parts.join('\n');
@@ -102,7 +105,15 @@
     function render(c){
       const {start,end}=view(c),rect=c.plot.getBoundingClientRect(),w=rect.width;if(!w)return;
       const h=rect.height,ph=h-2,values=[],rows=[],left=32;
-      for(const t of selected(c)){const entry=c.cache.get(t.id),points=(entry?.data?.points||[]).filter(p=>p.start>=start&&p.start<=end);rows.push({t,entry,points});for(const p of points)if(p.value!==null)values.push(p.value);}
+      let minuteFallback=false;
+      for(const t of selected(c)){
+        const entry=c.cache.get(t.id),points=(entry?.data?.points||[]).filter(p=>p.start>=start&&p.start<=end);
+        rows.push({t,entry,points});
+        for(const point of points)if(point.value!==null){
+          values.push(point.value);
+          minuteFallback||=point.minuteFallback===true;
+        }
+      }
       const pw=Math.max(1,w-left),x=v=>left+(v-start)/(end-start)*pw,y=v=>ph-ratio(v)*(ph-4)-1,topY=y(CEIL),mw=pw/((end-start)/MINUTE),ns='http://www.w3.org/2000/svg';
       const svg=doc.createElementNS(ns,'svg');svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.setAttribute('aria-hidden','true');
       const add=(tag,attrs,text)=>{const n=doc.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,String(v));if(text!=null)n.textContent=text;svg.append(n);return n;};
@@ -138,7 +149,7 @@
       c.plot.replaceChildren(svg);
       c.plot.dataset.scale='fixed-sqrt';c.plot.dataset.start=String(start);c.plot.dataset.end=String(end);c.plot.dataset.pointCount=String(values.length);c.plot.dataset.axisLeft=String(left);
       c.plot.title='';
-      c.plot.setAttribute('aria-label',`${stamp(start)} — ${stamp(end)} · 5 分钟滑动 P50（每分钟一个点）；固定平方根刻度 0–1000ms，超过 1000ms 用顶边虚线表示；左右方向键逐分钟查看${message?' · '+message:''}`);
+      c.plot.setAttribute('aria-label',`${stamp(start)} — ${stamp(end)} · 5 分钟滑动 P50（每分钟一个点）；固定平方根刻度 0–1000ms，超过 1000ms 用顶边虚线表示；左右方向键逐分钟查看${minuteFallback?'；5 分钟样本不足的 TCP 点采用本分钟 P50':''}${message?' · '+message:''}`);
       const caption=`${rangeText(start,end)} · ${c.follow?'跟随现在':'历史位置'}`;
       c.slider.element.title=`近 24 小时，拖动两端选择范围（当前：${caption}）；P50 线，固定平方根刻度 0–1000 ms`;
       c.node.dataset.protocol=c.protocol;
