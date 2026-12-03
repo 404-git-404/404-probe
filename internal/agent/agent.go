@@ -775,6 +775,8 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		return protocol.ReportResponse{}, fmt.Errorf("server returned %s: %s", resp.Status, strings.TrimSpace(string(limited)))
 	}
 	var wire struct {
+		SystemUpdateRequest  *protocol.SystemUpdateRequest  `json:"system_update_request"`
+		SystemUpdateAck      string                         `json:"system_update_ack"`
 		HardwareRequested    bool                           `json:"hardware_requested"`
 		BenchmarkEnabled     *bool                          `json:"benchmark_enabled"`
 		BenchmarkRequest     *protocol.BenchmarkRequest     `json:"benchmark_request"`
@@ -794,6 +796,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		return protocol.ReportResponse{}, errors.New("decode server response: accepted field is required")
 	}
 	response = protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
+	response.SystemUpdateRequest, response.SystemUpdateAck = wire.SystemUpdateRequest, wire.SystemUpdateAck
 	response.HardwareRequested = wire.HardwareRequested
 	response.BenchmarkEnabled, response.BenchmarkRequest, response.BenchmarkAck = wire.BenchmarkEnabled, wire.BenchmarkRequest, wire.BenchmarkAck
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {
