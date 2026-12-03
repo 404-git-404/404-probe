@@ -134,6 +134,11 @@
   color: var(--color-text);
   box-shadow: 0 12px 32px var(--color-overlay-03);
 }
+.score-popup-list-side {
+  box-sizing: border-box;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+}
 .score-breakdown {
   box-sizing: border-box;
   display: grid;

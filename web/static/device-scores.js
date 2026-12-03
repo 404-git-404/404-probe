@@ -73,7 +73,7 @@
     return node;
   }
 
-  function breakdown(doc, model, type, layout, onOpen){
+  function breakdown(doc, model, type, layout){
     const network = type === 'network';
     const score = model?.[type];
     const box = element(doc,layout==='detail'?'section':'div','score-breakdown');
@@ -138,7 +138,7 @@
       link.type = 'button';
       link.addEventListener('click', () => {
         const trigger = active;
-        const handler = onOpen || attached.get(trigger)?.open;
+        const handler = attached.get(trigger)?.open;
         hide();
         if (trigger && typeof handler === 'function') {
           handler(trigger);
@@ -179,11 +179,16 @@
     if (popup) popup.hidden = true;
   }
 
+  function hideInactivePopup() {
+    if (active && (!active.isConnected || active.closest('[hidden]'))) hide();
+  }
+
   function scheduleHide(node = active) {
+    if (!active || node !== active) return;
     cancelHide();
     hideTimer = setTimeout(() => {
       hideTimer = null;
-      if (!active || (node && active !== node)) return;
+      if (active !== node) return;
       if (pointerOnTrigger || pointerOnPopup || isFocusWithinActive()) return;
       hide();
     }, HIDE_DELAY_MS);
@@ -280,7 +285,17 @@
   function positionPopup(node) {
     if (!popup || popup.hidden || !node || !node.isConnected) return;
     const anchor = node.getBoundingClientRect();
-    const { width, height } = popup.getBoundingClientRect();
+    const { width } = popup.getBoundingClientRect();
+    const openToLeft = node.classList.contains('score-stamp-list') && anchor.left >= width + 16;
+    popup.classList.toggle('score-popup-list-side', openToLeft);
+    const { height } = popup.getBoundingClientRect();
+    if (openToLeft) {
+      const centeredTop = anchor.top + (anchor.height - height) / 2;
+      const top = Math.max(8, Math.min(centeredTop, root.innerHeight - height - 8));
+      popup.style.left = anchor.left - width - 6 + 'px';
+      popup.style.top = top + 'px';
+      return;
+    }
     const left = Math.max(8, Math.min(anchor.right - width, root.innerWidth - width - 8));
     const top = anchor.bottom + height + 8 <= root.innerHeight
       ? anchor.bottom + 6
@@ -300,11 +315,9 @@
     const prevOnPopup = refreshing ? pointerOnPopup : false;
     if (!refreshing) {
       hide();
-    } else {
-      cancelHide();
     }
     ensurePopup(doc);
-    popup.replaceChildren(breakdown(doc, current.model, current.type, 'tip', current.open));
+    popup.replaceChildren(breakdown(doc, current.model, current.type, 'tip'));
     popup.hidden = false;
     positionPopup(node);
     active = node;
@@ -446,7 +459,8 @@
     }
   }
 
-  root.addEventListener?.('scroll',()=>{
+  root.addEventListener?.('scroll',event=>{
+    if (event.target === popup) return;
     const now = root.performance ? root.performance.now() : Date.now();
     if (active && popup && !popup.hidden && isFocusWithinActive() && now - shownAt < 120) {
       positionPopup(active);
@@ -471,6 +485,6 @@
   });
   root.addEventListener?.('resize',hide);
   root.addEventListener?.('pagehide',()=>{request?.abort();hide();});
-  root.DeviceScores = {stamp,isHighValue,valueMedalTip,networkBadge,forAgent,refresh,setOverflow,unobserve:node=>overflowObserver?.unobserve(node),version:()=>computedAt,
+  root.DeviceScores = {stamp,isHighValue,valueMedalTip,networkBadge,forAgent,refresh,setOverflow,hideInactivePopup,unobserve:node=>overflowObserver?.unobserve(node),version:()=>computedAt,
     details:(doc,model)=>breakdown(doc,model,'overall','detail')};
 })(globalThis);

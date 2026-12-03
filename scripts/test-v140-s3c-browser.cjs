@@ -235,12 +235,31 @@ test('v1.7.0 score popup supports hover stay, 200ms close delay, clickable detai
     await popup.waitFor({state: 'visible'});
     assert.equal(await popup.getAttribute('role'), 'dialog');
     assert.equal(await firstStamp.getAttribute('aria-describedby'), null);
+    assert.equal(await firstStamp.getAttribute('aria-haspopup'), 'dialog');
     assert.equal(await firstStamp.getAttribute('aria-controls'), 'device-score-tooltip');
     assert.equal(await firstStamp.getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.getByRole('dialog', {name: '综合评分 SSS', exact: true}).count(), 1);
     assert.equal(await linkBtn.count(), 1);
     assert.equal((await linkBtn.textContent()).trim(), '点击查看详情');
 
     const tipBox = await popup.boundingBox();
+    if (view === 'list') {
+      const {anchor, tip, badges, viewportHeight} = await popup.evaluate((el, anchorSelector) => ({
+        anchor: document.querySelector(anchorSelector).getBoundingClientRect().toJSON(),
+        tip: el.getBoundingClientRect().toJSON(),
+        badges: [...document.querySelectorAll(`.score-stamp-list:not(${anchorSelector})`)]
+          .map(badge => badge.getBoundingClientRect().toJSON()),
+        viewportHeight: innerHeight,
+      }), firstStampSel);
+      for (const badge of badges) {
+        const overlaps = tip.left < badge.right && tip.right > badge.left && tip.top < badge.bottom && tip.bottom > badge.top;
+        assert.equal(overlaps, false, 'list popup must leave every other badge in its column unobstructed');
+      }
+      assert.equal(anchor.left - tip.right, 6, 'list popup must be 6px to the left of its badge');
+      const centeredTop = anchor.top + (anchor.height - tip.height) / 2;
+      const expectedTop = Math.max(8, Math.min(centeredTop, viewportHeight - tip.height - 8));
+      assert.ok(Math.abs(tip.top - expectedTop) < 1, 'list popup must be vertically centered or clamped');
+    }
     // Move through the 6px gap in multiple steps onto the popup body
     await page.mouse.move(tipBox.x + tipBox.width / 2, tipBox.y + tipBox.height / 2, {steps: 6});
     await page.waitForTimeout(300);
@@ -251,6 +270,8 @@ test('v1.7.0 score popup supports hover stay, 200ms close delay, clickable detai
       const linkBox = await linkBtn.boundingBox();
       await page.mouse.move(linkBox.x + linkBox.width / 2, linkBox.y + linkBox.height / 2);
       await captureV170(page, `${theme}-02-score-tooltip-hover`);
+    } else {
+      await captureV170(page, `review-${theme}-list-score-tooltip-hover`);
     }
 
     // 2. Leave popup and return within 150ms -> close cancelled, popup stays open
@@ -270,8 +291,15 @@ test('v1.7.0 score popup supports hover stay, 200ms close delay, clickable detai
 
     // 4. Move to another stamp -> immediately switches popup content
     const secondBox = await secondStamp.boundingBox();
-    await page.mouse.move(secondBox.x + secondBox.width / 2, secondBox.y + secondBox.height / 2);
-    await popup.getByText(secondHeading, {exact: true}).waitFor();
+    let secondX = secondBox.x + secondBox.width / 2;
+    if (view === 'list') {
+      secondX = stampBox.x + stampBox.width / 2;
+      assert.ok(secondX > secondBox.x && secondX < secondBox.x + secondBox.width, 'adjacent list badges must share a vertical mouse path');
+      const rowIds = await page.locator('.score-stamp-list').evaluateAll(nodes => nodes.slice(0, 2).map(node => node.dataset.tier));
+      assert.deepEqual(rowIds, ['SSS', 'SS'], 'the test must move directly from the first list row to the second');
+    }
+    await page.mouse.move(secondX, secondBox.y + secondBox.height / 2, {steps: 5});
+    assert.equal(await popup.getByText(secondHeading, {exact: true}).isVisible(), true, 'moving to the next badge must switch the popup immediately');
     assert.equal(await firstStamp.getAttribute('aria-expanded'), 'false');
     assert.equal(await secondStamp.getAttribute('aria-expanded'), 'true');
 
@@ -385,8 +413,8 @@ test('v1.7.0 score popup supports hover stay, 200ms close delay, clickable detai
         view: 'list',
         theme,
         firstStampSel: '.score-stamp-list[data-tier="SSS"]',
-        secondStampSel: '.score-stamp-list[data-tier="D"]',
-        secondHeading: '综合评分 D',
+        secondStampSel: '.score-stamp-list[data-tier="SS"]',
+        secondHeading: '综合评分 SS',
         expectedFirstName: 'Synthetic-001',
       });
 
@@ -395,6 +423,90 @@ test('v1.7.0 score popup supports hover stay, 200ms close delay, clickable detai
       await context.close();
     }
   }
+});
+
+test('switching views closes a score popup while the pointer stays on it', async t => {
+  const {chromium} = require(process.env.M02_PLAYWRIGHT);
+  const browser = await chromium.launch({headless: true, executablePath: process.env.M02_CHROMIUM});
+  const fixture = await scoreFleet(8);
+  t.after(async () => { await browser.close(); fixture.close(); });
+  const {page, errors} = await open(browser, fixture);
+  const popup = page.locator('#device-score-tooltip');
+  const badges = {
+    cards: page.locator('.score-stamp-card[data-tier="SSS"]'),
+    list: page.locator('.score-stamp-list[data-tier="SSS"]'),
+  };
+
+  for (let repeat = 0; repeat < 3; repeat++) {
+    for (const [from, to] of [['cards', 'list'], ['list', 'cards']]) {
+      const switchView = page.locator(`[data-view=${to}]`);
+      await switchView.focus();
+      await page.waitForFunction(() => !document.documentElement.classList.contains('score-scrolling'));
+      await badges[from].hover();
+      await popup.hover();
+      await page.keyboard.press('Space');
+      await badges[to].waitFor();
+      assert.equal(await popup.isVisible(), false, `switching from ${from} to ${to} must dismiss its score popup`);
+    }
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('list popup fits the viewport edges, falls back below, and keeps its close delay during a score refresh', async t => {
+  const {chromium} = require(process.env.M02_PLAYWRIGHT);
+  const browser = await chromium.launch({headless: true, executablePath: process.env.M02_CHROMIUM});
+  const fixture = await scoreFleet(8);
+  t.after(async () => { await browser.close(); fixture.close(); });
+  const {page, errors} = await open(browser, fixture);
+  await page.locator('.score-stamp-card[data-tier="SSS"]').waitFor();
+  await page.evaluate(id => {
+    const model = DeviceScores.forAgent({agent_id: id});
+    const stamp = DeviceScores.stamp(document, 'list', () => {});
+    stamp.update(model);
+    stamp.button.id = 'edge-case-score-badge';
+    Object.assign(stamp.slot.style, {position: 'fixed', zIndex: '10001'});
+    document.body.append(stamp.slot);
+    stamp.button.refreshScore = () => stamp.update({...model});
+  }, ID(0));
+
+  const stamp = page.locator('#edge-case-score-badge');
+  const popup = page.locator('#device-score-tooltip');
+  const {height} = page.viewportSize();
+  async function openAt(left, top) {
+    await page.mouse.move(4, 4);
+    await popup.waitFor({state: 'hidden'});
+    await stamp.evaluate((button, coords) => Object.assign(button.parentElement.style, coords), {left: left + 'px', top: top + 'px'});
+    await stamp.hover();
+    await popup.waitFor({state: 'visible'});
+    return {anchor: await stamp.boundingBox(), tip: await popup.boundingBox()};
+  }
+
+  const topEdge = await openAt(1000, 8);
+  assert.equal(topEdge.tip.y, 8);
+  const bottomEdge = await openAt(1000, height - 44);
+  assert.ok(Math.abs(bottomEdge.tip.y + bottomEdge.tip.height - (height - 8)) < 1);
+
+  const fallback = await openAt(240, 220);
+  assert.equal(fallback.tip.y, fallback.anchor.y + fallback.anchor.height + 6);
+  await page.mouse.move(4, 4);
+  assert.equal(await popup.isVisible(), true);
+  await stamp.evaluate(button => button.refreshScore());
+  await popup.waitFor({state: 'hidden', timeout: 1000});
+
+  const fallbackAbove = await openAt(240, height - 44);
+  assert.equal(fallbackAbove.tip.y + fallbackAbove.tip.height, fallbackAbove.anchor.y - 6);
+
+  await page.setViewportSize({width: 1600, height: 180});
+  const shortViewport = await openAt(1000, 24);
+  assert.equal(shortViewport.tip.y, 8);
+  assert.ok(shortViewport.tip.y + shortViewport.tip.height <= 172);
+  assert.equal(await popup.evaluate(el => el.scrollHeight > el.clientHeight), true);
+  await popup.evaluate(el => new Promise(resolve => {
+    el.addEventListener('scroll', resolve, {once: true});
+    el.scrollTop = 32;
+  }));
+  assert.equal(await popup.isVisible(), true);
+  assert.deepEqual(errors, []);
 });
 
 test('S3-C compares 200-device card scrolling against S3-B',{skip:!baselineDir&&'Optional S3-B comparison assets unavailable (S3C_BASELINE_STATIC)'},async t=>{
