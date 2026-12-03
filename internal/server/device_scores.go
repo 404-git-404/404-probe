@@ -361,6 +361,10 @@ func (a *App) calculateDeviceScores(ctx context.Context, now time.Time) (*device
 	if err != nil {
 		return nil, err
 	}
+	benchmarks, err := a.store.ReadDeviceScoreBenchmarks(ctx, now)
+	if err != nil {
+		return nil, err
+	}
 	snapshot := &deviceScoreSnapshot{ComputedAt: now.UnixMilli(), Items: make(map[string]deviceScore, len(data.Records))}
 	for _, record := range data.Records {
 		agent := record.Snapshot.Agent
@@ -369,12 +373,20 @@ func (a *App) calculateDeviceScores(ctx context.Context, now time.Time) (*device
 		}
 		var inputs storage.DeviceScoreInputs
 		if agent.DisabledAt == nil {
+			benchmark, exists := benchmarks[agent.ID]
+			if !exists {
+				continue
+			}
 			inputs, err = a.store.ReadDeviceScoreInputs(ctx, agent.ID, now)
 			if errors.Is(err, storage.ErrAgentNotFound) {
 				continue
 			}
 			if err != nil {
 				return nil, err
+			}
+			inputs.BenchmarkDisabled, inputs.Benchmarks = !benchmark.Enabled, benchmark.History
+			if state := record.Snapshot.State; state != nil {
+				inputs.RAMTotal = state.RAMTotal
 			}
 		}
 		snapshot.Items[agent.ID] = scoreOverall(agent, inputs, now)

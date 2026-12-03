@@ -3,7 +3,9 @@ package protocol
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDiskMediaSequentialMedianIsOptionalAndPositive(t *testing.T) {
@@ -16,6 +18,122 @@ func TestDiskMediaSequentialMedianIsOptionalAndPositive(t *testing.T) {
 		probe.SeqMedianUS = &invalid
 		if ValidateDiskMedia([]DiskMediaProbe{probe}) == nil {
 			t.Fatalf("accepted invalid sequential median %v", invalid)
+		}
+	}
+}
+
+func TestDiskUsageRejectsInvalidReports(t *testing.T) {
+	valid := DiskUsage{Mount: "/data", Source: "/dev/vda1", Device: "vda", FS: "ext4", Model: "fixture", Total: 100, Used: 50}
+	if err := validateDisks([]DiskUsage{valid}); err != nil {
+		t.Fatal(err)
+	}
+	many := make([]DiskUsage, MaxReportedDisks+1)
+	for i := range many {
+		many[i] = valid
+	}
+	if err := validateDisks(many); err == nil {
+		t.Fatal("accepted more than 16 disks")
+	}
+	for name, mutate := range map[string]func(*DiskUsage){
+		"relative mount": func(d *DiskUsage) { d.Mount = "data" },
+		"empty mount":    func(d *DiskUsage) { d.Mount = "" },
+		"long mount":     func(d *DiskUsage) { d.Mount = "/" + strings.Repeat("m", 4096) },
+		"long source":    func(d *DiskUsage) { d.Source = strings.Repeat("s", 4097) },
+		"long device":    func(d *DiskUsage) { d.Device = strings.Repeat("d", 129) },
+		"long fs":        func(d *DiskUsage) { d.FS = strings.Repeat("f", 129) },
+		"long model":     func(d *DiskUsage) { d.Model = strings.Repeat("m", 129) },
+		"zero total":     func(d *DiskUsage) { d.Total, d.Used = 0, 0 },
+		"excess used":    func(d *DiskUsage) { d.Used = d.Total + 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			disk := valid
+			mutate(&disk)
+			if err := validateDisks([]DiskUsage{disk}); err == nil {
+				t.Fatalf("accepted %+v", disk)
+			}
+		})
+	}
+}
+
+func TestHardwareReportRejectsInvalidDigestAndPayload(t *testing.T) {
+	valid := HardwareInfo{CPUModel: "fixture", CPUCores: 2, CPUFlags: []string{"aes"}}
+	if err := (HardwareReport{Digest: valid.Digest(), Payload: &valid}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, digest := range []string{"invalid", strings.Repeat("A", 64), strings.Repeat("g", 64), strings.Repeat("f", 64)} {
+		if err := (HardwareReport{Digest: digest, Payload: &valid}).Validate(); err == nil {
+			t.Fatalf("accepted digest %q", digest)
+		}
+	}
+	for name, mutate := range map[string]func(*HardwareInfo){
+		"long model":     func(h *HardwareInfo) { h.CPUModel = strings.Repeat("m", 129) },
+		"long vendor":    func(h *HardwareInfo) { h.Vendor = strings.Repeat("v", 129) },
+		"long product":   func(h *HardwareInfo) { h.Product = strings.Repeat("p", 129) },
+		"unknown flag":   func(h *HardwareInfo) { h.CPUFlags = []string{"ssse3"} },
+		"duplicate flag": func(h *HardwareInfo) { h.CPUFlags = []string{"aes", "aes"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			info := valid
+			mutate(&info)
+			if err := (HardwareReport{Digest: info.Digest(), Payload: &info}).Validate(); err == nil {
+				t.Fatalf("accepted %+v", info)
+			}
+		})
+	}
+}
+
+func TestBenchmarkResultRejectsInvalidMetricsAndMetadata(t *testing.T) {
+	now := time.Now()
+	metric := 1.0
+	valid := BenchmarkResult{RunID: "run", Trigger: "manual", MeasuredAt: now.UnixMilli(), DurationMS: 20_000, CPUSingle: &metric}
+	if err := valid.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, -1} {
+		result := valid
+		for _, metric := range []**float64{&result.CPUSingle, &result.CPUMulti, &result.MemGBPS, &result.DiskRandReadUS, &result.DiskRandWriteUS, &result.DiskSeqReadMBPS, &result.DiskSeqWriteMBPS} {
+			previous := *metric
+			*metric = &invalid
+			if err := result.Validate(); err == nil {
+				t.Errorf("accepted metric %v in %+v", invalid, result)
+			}
+			*metric = previous
+		}
+	}
+	for name, mutate := range map[string]func(*BenchmarkResult){
+		"negative duration": func(r *BenchmarkResult) { r.DurationMS = -1 },
+		"excess duration":   func(r *BenchmarkResult) { r.DurationMS = 20_001 },
+		"unknown trigger":   func(r *BenchmarkResult) { r.Trigger = "other" },
+		"excess skips": func(r *BenchmarkResult) {
+			r.Skipped = make([]string, 17)
+			for i := range r.Skipped {
+				r.Skipped[i] = "skip"
+			}
+		},
+		"zero timestamp":     func(r *BenchmarkResult) { r.MeasuredAt = 0 },
+		"negative timestamp": func(r *BenchmarkResult) { r.MeasuredAt = -1 },
+		"future timestamp":   func(r *BenchmarkResult) { r.MeasuredAt = now.Add(24*time.Hour + time.Minute).UnixMilli() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := valid
+			mutate(&result)
+			if err := result.Validate(); err == nil {
+				t.Fatalf("accepted %+v", result)
+			}
+		})
+	}
+}
+
+func TestMeasurementTimestampsAllowAtMostOneDayOfClockSkew(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		at   int64
+		want bool
+	}{{0, false}, {-1, false}, {now.Add(24 * time.Hour).UnixMilli(), true}, {now.Add(25 * time.Hour).UnixMilli(), false}} {
+		disk := DiskMediaProbe{Device: "vda", MedianUS: 1000, Samples: 1, MeasuredAt: tc.at}
+		bench := BenchmarkResult{RunID: "run", Trigger: "schedule", MeasuredAt: tc.at}
+		if (ValidateDiskMedia([]DiskMediaProbe{disk}) == nil) != tc.want || (bench.Validate() == nil) != tc.want {
+			t.Fatalf("timestamp %d, expected valid=%t", tc.at, tc.want)
 		}
 	}
 }

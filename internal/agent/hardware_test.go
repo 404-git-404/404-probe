@@ -2,12 +2,80 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"404-probe/internal/protocol"
 )
+
+func TestBenchmarkStartupRemovesTemporaryFilesAndKeepsState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "benchmark.json")
+	state := benchmarkReports{path: path, state: benchmarkState{LastRun: time.Now().Round(0)}}
+	if err := state.save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{".benchmark-stale", ".benchmark-state-stale", "other"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".benchmark-directory"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	runner := Runner{config: Config{StatePath: filepath.Join(dir, "agent.epoch")}}
+	runner.openBenchmarkState()
+	if !runner.benchmark.state.LastRun.Equal(state.state.LastRun) {
+		t.Fatalf("loaded state = %+v", runner.benchmark.state)
+	}
+	for _, name := range []string{".benchmark-stale", ".benchmark-state-stale"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale file %q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"benchmark.json", ".benchmark-directory", "other"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("kept path %q: %v", name, err)
+		}
+	}
+}
+
+func TestBenchmarkProcessDeadlineKillsAndReapsChild(t *testing.T) {
+	const readyEnv = "PROBE_404_TEST_BENCHMARK_CHILD_READY"
+	if path := os.Getenv(readyEnv); path != "" {
+		if err := os.WriteFile(path, []byte("started"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		return
+	}
+	path := filepath.Join(t.TempDir(), "started")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBenchmarkProcessDeadlineKillsAndReapsChild$")
+	cmd.Env = append(os.Environ(), readyEnv+"="+path)
+	select {
+	case result := <-startBenchmarkCommand(cmd):
+		var exit *exec.ExitError
+		if _, err := os.Stat(path); err != nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) || !errors.As(result.err, &exit) || cmd.ProcessState == nil || cmd.ProcessState.Success() {
+			t.Fatalf("ready=%v context=%v child=%v wait=%v output=%q", err, ctx.Err(), cmd.ProcessState, result.err, result.output)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("benchmark child was not reaped after the deadline")
+	}
+}
+
+func TestBenchmarkManualLoadUsesCurrentLoadBeforeIdleWindow(t *testing.T) {
+	now := time.Now()
+	reports := benchmarkReports{cores: 2, samples: []cpuObservation{{now.Add(-time.Second), 99}, {now, 99}}}
+	if reports.idle(now, 1.39) || reports.highLoad(1.39) || !reports.highLoad(1.4) {
+		t.Fatal("manual high-load flag must use the current load boundary even before five minutes of samples")
+	}
+}
 
 func TestHardwareDigestResendsFullDocumentOnChangeOrRequest(t *testing.T) {
 	now := time.Unix(2_000_000_000, 0)

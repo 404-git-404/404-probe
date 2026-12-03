@@ -322,10 +322,8 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if accepted {
-		if systemSupported && report.SystemChecks != nil {
-			checks := *report.SystemChecks
+		if checks := state.SystemChecks; checks != nil {
 			checks.SecurityBaseline, checks.SingboxStructure = nil, nil
-			state.SystemChecks = &checks
 			state.SystemChecksAt = received.UnixMilli()
 			if !state.SystemChecks.ClockMeasured {
 				state.SystemChecks.TimeOffsetMS = received.Sub(time.UnixMilli(report.CollectedAt)).Milliseconds()

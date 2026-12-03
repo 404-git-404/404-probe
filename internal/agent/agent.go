@@ -301,6 +301,7 @@ func (r *Runner) Run(parent context.Context) error {
 }
 
 func (r *Runner) run(ctx, parent context.Context) error {
+	r.openBenchmarkState()
 	if r.diskHealth != nil {
 		go r.diskHealth.Run(ctx)
 	}
@@ -639,6 +640,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	r.observeQualityReport(measurement.NetworkQuality, response)
 	r.reportNetworkCounters = response.Capabilities.NetworkCountersReport
 	r.reportHostHealth = response.Capabilities.HostHealthReport
+	wasHardwareSupported := r.hardware.supported
 	r.hardware.accepted(measurement.Hardware, response, time.Now())
 	r.observeBenchmark(ctx, measurement, response, time.Now())
 	r.systemSettings = response.SystemCheckSettings
@@ -649,7 +651,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.lastSystemSample = systemSample
 		r.inventoryReports.accepted(measurement.SystemChecks, time.Now())
 	}
-	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) {
+	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported {
 		r.lastSystemSample = nil // Resend even if the collector's next sample is not ready yet.
 	}
 	r.managementAPISupported.Store(response.Capabilities.ManagementReport)

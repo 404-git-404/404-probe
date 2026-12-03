@@ -4,6 +4,7 @@ package benchmark
 
 import (
 	"context"
+	"io/fs"
 
 	"404-probe/internal/protocol"
 )
@@ -16,3 +17,5 @@ func measure(_ context.Context, _ string, result protocol.BenchmarkResult) proto
 }
 
 func VisibleCores() int { return 1 }
+
+func ownsBenchmarkTemporaryFile(fs.FileInfo) bool { return true }

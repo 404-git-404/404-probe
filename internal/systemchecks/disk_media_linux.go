@@ -3,6 +3,7 @@ package systemchecks
 import (
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func mediaDevices(sysPath string) ([]mediaDevice, error) {
 			continue
 		}
 		path := filepath.Join(sysPath, name)
-		if _, err := os.Stat(filepath.Join(path, "device")); err != nil {
+		if info, err := os.Stat(filepath.Join(path, "device")); err != nil || !info.IsDir() {
 			continue
 		}
 		rawSectors, _ := os.ReadFile(filepath.Join(path, "size"))
@@ -60,6 +61,40 @@ func mediaDevices(sysPath string) ([]mediaDevice, error) {
 }
 
 func measureDiskMedia(ctx context.Context, device mediaDevice, now time.Time) protocol.DiskMediaProbe {
+	return measureDiskMediaWithReader(ctx, device, now, openDiskMediaDevice)
+}
+
+type diskMediaReader interface {
+	io.ReaderAt
+	io.Closer
+}
+
+type diskMediaFD int
+
+func (fd diskMediaFD) ReadAt(buf []byte, offset int64) (int, error) {
+	return unix.Pread(int(fd), buf, offset)
+}
+
+func (fd diskMediaFD) Close() error { return unix.Close(int(fd)) }
+
+func openDiskMediaDevice(name string) (diskMediaReader, error) {
+	path := filepath.Join("/dev", name)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	var st unix.Stat_t
+	if err = unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFBLK {
+		_ = unix.Close(fd)
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("disk media probe requires a block device")
+	}
+	return diskMediaFD(fd), nil
+}
+
+func measureDiskMediaWithReader(ctx context.Context, device mediaDevice, now time.Time, open func(string) (diskMediaReader, error)) protocol.DiskMediaProbe {
 	ctx, cancel := context.WithTimeout(ctx, diskMediaTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
@@ -70,22 +105,18 @@ func measureDiskMedia(ctx context.Context, device mediaDevice, now time.Time) pr
 	output := make(chan sample, diskMediaFarReads+diskMediaSeqReads)
 	go func() {
 		defer close(output)
-		fd, err := unix.Open(filepath.Join("/dev", device.name), unix.O_RDONLY|unix.O_DIRECT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		reader, err := open(device.name)
 		if err != nil {
 			return
 		}
-		defer unix.Close(fd)
-		var st unix.Stat_t
-		if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFBLK {
-			return
-		}
+		defer reader.Close()
 		buf := blockio.Aligned(blockio.Alignment)
 		for i, offset := range diskMediaOffsets(device.blocks) {
 			if ctx.Err() != nil {
 				return
 			}
 			start := time.Now()
-			n, err := unix.Pread(fd, buf, offset)
+			n, err := reader.ReadAt(buf, offset)
 			finished := time.Now()
 			if err != nil || n != len(buf) || finished.After(deadline) || ctx.Err() != nil {
 				return

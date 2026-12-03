@@ -81,6 +81,9 @@ func measureDisk(ctx context.Context, dir string, result *protocol.BenchmarkResu
 }
 
 func openDiskTest(dir string) (*os.File, *os.File, error) {
+	if err := CleanupTemporaryFiles(dir, false); err != nil {
+		return nil, nil, err
+	}
 	var stat unix.Statfs_t
 	if err := unix.Statfs(dir, &stat); err != nil {
 		return nil, nil, err
@@ -91,7 +94,7 @@ func openDiskTest(dir string) (*os.File, *os.File, error) {
 	if stat.Type == unix.TMPFS_MAGIC || stat.Type == unix.RAMFS_MAGIC {
 		return nil, nil, unix.EOPNOTSUPP
 	}
-	tmp, err := os.CreateTemp(dir, ".benchmark-*")
+	tmp, err := os.CreateTemp(dir, diskTemporaryPrefix+"*")
 	if err != nil {
 		return nil, nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +12,31 @@ import (
 	"404-probe/internal/protocol"
 	"golang.org/x/sys/unix"
 )
+
+func TestDiskBenchmarkRemovesOnlyStaleDiskFilesBeforeMeasurement(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{".benchmark-stale", ".benchmark-state-pending", "benchmark.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, ".benchmark-link")
+	if err := os.Symlink("benchmark.json", link); err != nil {
+		t.Fatal(err)
+	}
+	if f, syncFile, err := openDiskTest(dir); err == nil {
+		f.Close()
+		syncFile.Close()
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".benchmark-stale")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old disk scratch file: %v", err)
+	}
+	for _, name := range []string{".benchmark-state-pending", ".benchmark-link", "benchmark.json"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("kept path %q: %v", name, err)
+		}
+	}
+}
 
 type cancelAfterFirstCopy struct {
 	context.Context

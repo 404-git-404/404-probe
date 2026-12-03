@@ -7,12 +7,123 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"404-probe/internal/protocol"
 	"404-probe/internal/storage"
 )
+
+func TestBenchmarkWebAuthenticationErrorsAndConcurrentLimit(t *testing.T) {
+	a, store, id, token := testApp(t)
+	t.Cleanup(func() { a.Shutdown(); store.Close() })
+	path := webAgentPathPrefix + id
+	missing := webAgentPathPrefix + strings.Repeat("f", 32)
+	for _, tc := range []struct {
+		name, method, route, body string
+		authenticated, csrf       bool
+		want                      int
+	}{
+		{"anonymous request", "POST", path + "/benchmark", `{}`, false, false, http.StatusUnauthorized},
+		{"anonymous method fallback", "GET", path + "/benchmark", "", false, false, http.StatusUnauthorized},
+		{"authenticated method fallback", "GET", path + "/benchmark", "", true, false, http.StatusMethodNotAllowed},
+		{"missing request", "POST", missing + "/benchmark", `{}`, true, true, http.StatusNotFound},
+		{"anonymous switch", "PUT", path + "/checks/benchmark", `{"enabled":false}`, false, false, http.StatusUnauthorized},
+		{"switch without CSRF", "PUT", path + "/checks/benchmark", `{"enabled":false}`, true, false, http.StatusForbidden},
+		{"missing switch", "PUT", missing + "/checks/benchmark", `{"enabled":false}`, true, true, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := organizationHTTP(t, a, tc.method, tc.route, tc.body, tc.authenticated, tc.csrf)
+			if w.Code != tc.want || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+				t.Fatalf("status=%d cache-control=%q body=%s", w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+			}
+			if tc.want == http.StatusMethodNotAllowed && w.Header().Get("Allow") != http.MethodPost {
+				t.Fatalf("Allow = %q", w.Header().Get("Allow"))
+			}
+		})
+	}
+	hardware := protocol.HardwareInfo{CPUModel: "fixture", CPUCores: 2}
+	report := reportFor(id, 1)
+	report.Hardware = &protocol.HardwareReport{Digest: hardware.Digest(), Payload: &hardware}
+	if w := postReport(t, a, token, report); w.Code != http.StatusOK {
+		t.Fatalf("report: %d %s", w.Code, w.Body.String())
+	}
+	request := httptest.NewRequest(http.MethodPost, path+"/benchmark", nil)
+	session := addTestWebSession(t, a, request)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Origin", "https://probe.test")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Set("X-CSRF-Token", session.csrfToken)
+	handler := a.Handler()
+	responses := make(chan *httptest.ResponseRecorder, 10)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			<-start
+			r := httptest.NewRequest(http.MethodPost, request.URL.String(), strings.NewReader(`{}`))
+			r.Host, r.Header = request.Host, request.Header.Clone()
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			responses <- w
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(responses)
+	var accepted, limited int
+	for w := range responses {
+		switch w.Code {
+		case http.StatusAccepted:
+			accepted++
+		case http.StatusTooManyRequests:
+			limited++
+		default:
+			t.Fatalf("unexpected response %d: %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"next_manual_at":`) {
+			t.Fatalf("response lacks next_manual_at: %s", w.Body.String())
+		}
+	}
+	if accepted != 1 || limited != 9 {
+		t.Fatalf("concurrent results: %d accepted, %d limited", accepted, limited)
+	}
+	if changed, err := store.DisableAgent(t.Context(), id, a.now()); err != nil || !changed {
+		t.Fatalf("pause: %t %v", changed, err)
+	}
+	if w := organizationHTTP(t, a, "POST", path+"/benchmark", `{}`, true, true); w.Code != http.StatusConflict {
+		t.Fatalf("paused request: %d %s", w.Code, w.Body.String())
+	}
+	if changed, err := store.RevokeAgent(t.Context(), id, a.now()); err != nil || !changed {
+		t.Fatalf("revoke: %t %v", changed, err)
+	}
+	if w := organizationHTTP(t, a, "POST", path+"/benchmark", `{}`, true, true); w.Code != http.StatusNotFound {
+		t.Fatalf("revoked request: %d %s", w.Code, w.Body.String())
+	}
+	if w := organizationHTTP(t, a, "PUT", path+"/checks/benchmark", `{"enabled":false}`, true, true); w.Code != http.StatusNotFound {
+		t.Fatalf("revoked switch: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestBenchmarkFailedSampleDoesNotMarkCompleteMedianPartial(t *testing.T) {
+	now := time.Now()
+	value := 1000.0
+	complete := protocol.BenchmarkResult{MeasuredAt: now.Add(-time.Minute).UnixMilli(), CPUSingle: &value, CPUMulti: &value,
+		MemGBPS: &value, DiskRandReadUS: &value, DiskRandWriteUS: &value, DiskSeqReadMBPS: &value, DiskSeqWriteMBPS: &value}
+	older := complete
+	older.MeasuredAt--
+	failed := protocol.BenchmarkResult{MeasuredAt: now.UnixMilli(), Skipped: []string{"timeout"}}
+	history := []protocol.BenchmarkResult{failed, complete, older}
+	ram := uint64(2 << 30)
+	if performance, partial := benchmarkPerformance(history, ram, now); performance == nil || partial {
+		t.Fatalf("performance=%v partial=%t", performance, partial)
+	}
+	view := newWebHardware(nil, storage.AgentBenchmarks{Enabled: true, History: history}, &storage.State{RAMTotal: ram}, now)
+	if view.Benchmark.State != "failed" || view.Benchmark.Performance == nil || view.Benchmark.Partial {
+		t.Fatalf("benchmark=%+v", view.Benchmark)
+	}
+}
 
 func TestDiskMediaClassificationAndUsageAlert(t *testing.T) {
 	for _, tc := range []struct {
@@ -127,11 +238,12 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 	disks := []protocol.DiskUsage{{Mount: "/", Source: "/dev/vda1", Device: "vda", FS: "ext4", Total: 20 << 30, Used: 7 << 30},
 		{Mount: "/data", Source: "/dev/vdb1", Device: "vdb", FS: "xfs", Total: 10 << 30, Used: 9 << 30}}
 	seqMedian := 110.0
+	future := now.Add(2 * time.Minute).UnixMilli()
 	if hint := send(func(r *protocol.Report) {
 		r.Hardware = &protocol.HardwareReport{Payload: &info, Digest: info.Digest()}
 		r.Disks = disks
 		r.SystemChecks = &protocol.SystemChecks{Supported: true, RootStatus: protocol.CheckOK, Virtualization: "kvm",
-			DiskMedia: []protocol.DiskMediaProbe{{Device: "vda", MedianUS: 180, SeqMedianUS: &seqMedian, Samples: 64, MeasuredAt: now.UnixMilli()}}}
+			DiskMedia: []protocol.DiskMediaProbe{{Device: "vda", MedianUS: 180, SeqMedianUS: &seqMedian, Samples: 64, MeasuredAt: future}}}
 	}); hint.HardwareRequested || hint.BenchmarkEnabled == nil || !*hint.BenchmarkEnabled {
 		t.Fatalf("full hardware not accepted: %+v", hint)
 	}
@@ -157,7 +269,7 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 	runID := queued.BenchmarkRequest.Nonce
 	ack := send(func(r *protocol.Report) {
 		r.Disks, r.RAMTotal = disks, 2<<30
-		r.Benchmark = &protocol.BenchmarkResult{RunID: runID, MeasuredAt: now.UnixMilli(), DurationMS: 9700, Trigger: "manual",
+		r.Benchmark = &protocol.BenchmarkResult{RunID: runID, MeasuredAt: future, DurationMS: 9700, Trigger: "manual",
 			CPUSingle: &single, CPUMulti: &multi, MemGBPS: &mem, DiskRandReadUS: &readLatency, DiskRandWriteUS: &writeLatency,
 			DiskSeqReadMBPS: &seqRead, DiskSeqWriteMBPS: &seqWrite, Skipped: []string{}}
 	})
@@ -174,6 +286,20 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 	}
 	if latency := view.Hardware.Disks[0].Media.SeqMedianUS; latency == nil || *latency != seqMedian {
 		t.Fatalf("sequential median missing from detail: %s", detail.Body.String())
+	}
+	mediaTime := view.Hardware.Disks[0].Media.MeasuredAt
+	if view.SystemChecks == nil || len(view.SystemChecks.DiskMedia) != 1 || view.SystemChecks.DiskMedia[0].MeasuredAt != mediaTime || mediaTime >= future {
+		t.Fatalf("disk media timestamp was not clamped consistently: %s", detail.Body.String())
+	}
+	if view.LastSeen == nil || view.Hardware.Benchmark.Latest.MeasuredAt != *view.LastSeen || view.Hardware.Benchmark.History[0].MeasuredAt != *view.LastSeen || *view.LastSeen >= future {
+		t.Fatalf("benchmark timestamp did not match receipt: %s", detail.Body.String())
+	}
+	scores, err := a.calculateDeviceScores(t.Context(), a.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parts := scores.Items[id].Overall.Parts; len(parts) != 3 || parts[2].PerformanceState != "ok" || parts[2].Performance == nil {
+		t.Fatalf("the freshly received benchmark did not contribute to scores: %+v", parts)
 	}
 	dashboard := organizationHTTP(t, a, "GET", "/api/v1/web/dashboard", "", true, false)
 	var cards dashboardResponse

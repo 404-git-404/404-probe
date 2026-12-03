@@ -121,7 +121,9 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 	if benchmarks.Enabled {
 		var partial bool
 		benchmark.Performance, partial = benchmarkPerformance(benchmark.History, ramTotal, now)
-		benchmark.Partial = benchmark.Partial || partial
+		if benchmark.Performance != nil {
+			benchmark.Partial = partial
+		}
 	} else {
 		benchmark.State = "disabled"
 	}
@@ -130,6 +132,15 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 	}
 	view.Benchmark = benchmark
 	return view
+}
+
+func (a *App) handleBenchmarkMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	if !validWebPublicEgressPath(r, r.PathValue("agent_id"), "/benchmark") {
+		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid agent ID")
+		return
+	}
+	w.Header().Set("Allow", http.MethodPost)
+	writeJobError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method must be POST")
 }
 
 const diskUsageAlertThreshold = 90

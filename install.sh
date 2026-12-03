@@ -752,7 +752,8 @@ openrc_uninstall() {
     rm -f -- "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" "${CONFIG_DIRECTORY}/control.token" "${CONFIG_DIRECTORY}/web-password.hash"
     remove_update_check_cache
   else
-    rm -f -- "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${SELECTOR_ORDER_FILE}"
+    rm -f -- "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/benchmark.json" "${SELECTOR_ORDER_FILE}"
+    remove_benchmark_temporary_files "${STATE_DIRECTORY}"
     remove_disk_probe_file
   fi
   rmdir --ignore-fail-on-non-empty "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}" "/run/404-probe-${role}-openrc" /var/log/404-probe 2>/dev/null || true
@@ -775,7 +776,7 @@ openrc_validate_agent_install() {
 }
 
 render_platform_functions() {
-  declare -f detect_install_platform require_openrc_tools reject_openrc_deferred reject_deferred_command_on_host openrc_unit business_unit openrc_wrapper openrc_role_residue openrc_regular_or_absent openrc_safe_parents openrc_origin_valid load_openrc_env openrc_business_pids openrc_wait openrc_stop openrc_uninstall openrc_validate_agent_install render_openrc_service agent_residue_exists
+  declare -f detect_install_platform require_openrc_tools reject_openrc_deferred reject_deferred_command_on_host openrc_unit business_unit openrc_wrapper openrc_role_residue openrc_regular_or_absent openrc_safe_parents openrc_origin_valid load_openrc_env openrc_business_pids openrc_wait openrc_stop openrc_uninstall openrc_validate_agent_install render_openrc_service agent_residue_exists remove_benchmark_temporary_files
 }
 
 require_root_linux_systemd() {
@@ -1257,6 +1258,13 @@ uninstall_root_collector() {
   if [[ -d "${state}" ]]; then rmdir --ignore-fail-on-non-empty -- "${state}"; fi
 }
 
+remove_benchmark_temporary_files() {
+  local dir="$1" file
+  for file in "${dir}/.benchmark-"*; do
+    if [[ -f "${file}" && ! -L "${file}" ]]; then rm -f -- "${file}"; fi
+  done
+}
+
 uninstall_local_agent() {
   [[ $# -le 1 ]] || die "usage: 404-probe-install uninstall local-agent [--confirm-delete-data]"
   [[ "${INSTALL_INIT:-systemd}" == systemd ]] || die "local Agent requires Debian systemd"
@@ -1273,6 +1281,7 @@ uninstall_local_agent() {
   rm -f -- "${LOCAL_AGENT_UNIT}" "${LOCAL_AGENT_BINARY}" "${LOCAL_AGENT_CONFIG}/agent.env" \
     "${LOCAL_AGENT_STATE}/agent.epoch" "${LOCAL_AGENT_STATE}/agent.epoch.lock" "${LOCAL_AGENT_STATE}/security-acks.json" \
     "${LOCAL_AGENT_STATE}/root-collector-request.json" "${LOCAL_AGENT_STATE}/benchmark.json" "${LOCAL_AGENT_STATE}/.disk-probe"
+  remove_benchmark_temporary_files "${LOCAL_AGENT_STATE}"
   local path
   for path in "${LOCAL_AGENT_CONFIG}" "${LOCAL_AGENT_STATE}"; do
     if [[ -d "${path}" ]]; then rmdir --ignore-fail-on-non-empty -- "${path}"; fi
@@ -1802,6 +1811,7 @@ uninstall() {
   rm -f -- "${binary_path}"
   if [[ "${role}" == "agent" ]]; then
     rm -f -- "${STATE_DIRECTORY}/root-collector-request.json" "${STATE_DIRECTORY}/benchmark.json"
+    remove_benchmark_temporary_files "${STATE_DIRECTORY}"
     rm -f -- "${CONFIG_DIRECTORY}/agent.env" "${CONFIG_DIRECTORY}/sandbox.conf" \
       "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/agent.security-acks.json" "${SELECTOR_ORDER_FILE}" \
 	  "${AGENT_UPDATER_UNIT}" "${AGENT_UPDATER_SOCKET}" \
@@ -3535,6 +3545,7 @@ uninstall_role() {
   rm -f -- "${binary_path}"
   if [[ "${role}" == "agent" ]]; then
     rm -f -- "${STATE_DIRECTORY}/root-collector-request.json" "${STATE_DIRECTORY}/benchmark.json"
+    remove_benchmark_temporary_files "${STATE_DIRECTORY}"
     rm -f -- "${CONFIG_DIRECTORY}/agent.env" "${CONFIG_DIRECTORY}/sandbox.conf" \
       "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/agent.security-acks.json" \
       "${AGENT_UPDATER_UNIT}" "${AGENT_UPDATER_SOCKET}" \

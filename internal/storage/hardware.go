@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"404-probe/internal/benchmark"
@@ -31,6 +32,18 @@ type AgentBenchmarks struct {
 	Enabled      bool
 	NextManualAt int64
 	History      []protocol.BenchmarkResult
+}
+
+func systemChecksAtReceipt(checks *protocol.SystemChecks, received time.Time) *protocol.SystemChecks {
+	if checks == nil {
+		return nil
+	}
+	copy := *checks
+	copy.DiskMedia = slices.Clone(checks.DiskMedia)
+	for i := range copy.DiskMedia {
+		copy.DiskMedia[i].MeasuredAt = min(copy.DiskMedia[i].MeasuredAt, received.UnixMilli())
+	}
+	return &copy
 }
 
 func saveHardwareTx(ctx context.Context, tx *sql.Tx, report protocol.Report, received time.Time) (bool, error) {
@@ -71,16 +84,18 @@ func saveHardwareTx(ctx context.Context, tx *sql.Tx, report protocol.Report, rec
 	return resend, nil
 }
 
-func saveBenchmarkTx(ctx context.Context, tx *sql.Tx, id string, result *protocol.BenchmarkResult) error {
+func saveBenchmarkTx(ctx context.Context, tx *sql.Tx, id string, result *protocol.BenchmarkResult, received time.Time) error {
 	if result == nil {
 		return nil
 	}
-	payload, err := json.Marshal(result)
+	saved := *result
+	saved.MeasuredAt = min(saved.MeasuredAt, received.UnixMilli())
+	payload, err := json.Marshal(saved)
 	if err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO agent_benchmarks(agent_id,run_id,measured_at,payload_json) VALUES(?,?,?,?)
-		ON CONFLICT(agent_id,run_id) DO NOTHING`, id, result.RunID, result.MeasuredAt, string(payload)); err != nil {
+		ON CONFLICT(agent_id,run_id) DO NOTHING`, id, saved.RunID, saved.MeasuredAt, string(payload)); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM agent_benchmarks WHERE id IN (
@@ -153,6 +168,10 @@ func (s *Store) RequestBenchmark(ctx context.Context, id string, now time.Time) 
 	}
 	defer tx.Rollback()
 	if err := requireActiveAgentTx(ctx, tx, id); err != nil {
+		// Paused and revoked Agents have their own errors wrapping ErrUnauthorized.
+		if err == ErrUnauthorized {
+			return 0, ErrAgentNotFound
+		}
 		return 0, err
 	}
 	var enabled, supported bool

@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"404-probe/internal/benchmark"
+	"404-probe/internal/hosthealth"
 	"404-probe/internal/protocol"
 )
 
@@ -44,12 +46,22 @@ type benchmarkReports struct {
 	cores   int
 }
 
-func (b *benchmarkReports) open(path string) {
+func (b *benchmarkReports) open(path string) error {
 	b.path, b.cores = path, benchmark.VisibleCores()
+	cleanupErr := benchmark.CleanupTemporaryFiles(filepath.Dir(path), true)
 	if raw, err := os.ReadFile(path); err == nil && len(raw) <= 8192 {
 		var state benchmarkState
 		if json.Unmarshal(raw, &state) == nil && (state.Pending == nil || state.Pending.Validate() == nil) {
 			b.state = state
+		}
+	}
+	return cleanupErr
+}
+
+func (r *Runner) openBenchmarkState() {
+	if r.config.StatePath != "" && r.benchmark.path == "" {
+		if err := r.benchmark.open(filepath.Join(filepath.Dir(r.config.StatePath), "benchmark.json")); err != nil {
+			r.logger.Warn("clean benchmark temporary files", "error", err)
 		}
 	}
 }
@@ -59,7 +71,7 @@ func (b *benchmarkReports) save() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(b.path), ".benchmark-state-*")
+	tmp, err := os.CreateTemp(filepath.Dir(b.path), benchmark.StateTemporaryPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -94,7 +106,7 @@ func (b *benchmarkReports) observeCPU(now time.Time, percent float64) {
 
 func (b *benchmarkReports) idle(now time.Time, load float64) bool {
 	cutoff := now.Add(-benchmarkIdleWindow)
-	if load >= 0.7*float64(b.cores) || len(b.samples) < 2 || b.samples[0].at.After(cutoff) {
+	if b.highLoad(load) || len(b.samples) < 2 || b.samples[0].at.After(cutoff) {
 		return false
 	}
 	var total float64
@@ -107,6 +119,8 @@ func (b *benchmarkReports) idle(now time.Time, load float64) bool {
 	}
 	return total/benchmarkIdleWindow.Seconds() < 50
 }
+
+func (b benchmarkReports) highLoad(load float64) bool { return load >= 0.7*float64(b.cores) }
 
 func (s *benchmarkState) scheduled(now time.Time, idle bool, jitter func() time.Duration) (run, highLoad, changed bool) {
 	if s.ScheduledFor.IsZero() {
@@ -157,9 +171,7 @@ func (r *Runner) observeBenchmark(ctx context.Context, report protocol.Report, r
 		return
 	}
 	b := &r.benchmark
-	if b.path == "" {
-		b.open(filepath.Join(filepath.Dir(r.config.StatePath), "benchmark.json"))
-	}
+	r.openBenchmarkState()
 	b.observeCPU(now, report.CPUPercent)
 	if pending := b.pending(); pending != nil && pending.RunID == response.BenchmarkAck {
 		b.state.Pending = nil
@@ -181,7 +193,7 @@ func (r *Runner) observeBenchmark(ctx context.Context, report protocol.Report, r
 	if manual {
 		trigger, runID = "manual", response.BenchmarkRequest.Nonce
 		next.LastManual, next.ManualNonce = now, runID
-		highLoad = !idle && len(b.samples) > 1
+		highLoad = b.highLoad(report.Load1)
 	}
 	if manual || due {
 		next.LastRun, next.ScheduledFor, next.RetryAt = now, now.Add(benchmarkCadence+benchmarkJitter()), time.Time{}
@@ -216,7 +228,8 @@ func executeBenchmark(ctx context.Context, dir, trigger, runID string, highLoad 
 			if ctx.Err() != nil {
 				reason = "timeout"
 			}
-			result = protocol.BenchmarkResult{MeasuredAt: started.UnixMilli(), DurationMS: min(time.Since(started), benchmark.HardLimit).Milliseconds(), Skipped: []string{reason}}
+			result = protocol.BenchmarkResult{MeasuredAt: started.UnixMilli(), DurationMS: min(time.Since(started), benchmark.HardLimit).Milliseconds(),
+				Skipped: []string{reason}, Container: hosthealth.InContainer()}
 		}
 	}
 	if runID == "" && result.RunID == "" {
@@ -239,15 +252,7 @@ func runBenchmarkProcess(ctx context.Context, dir string) (protocol.BenchmarkRes
 	}
 	cmd := exec.CommandContext(ctx, binary, "bench", "--json")
 	cmd.Env = append(os.Environ(), "PROBE_404_BENCHMARK_STATE_DIR="+dir)
-	type outcome struct {
-		output []byte
-		err    error
-	}
-	completed := make(chan outcome, 1)
-	go func() {
-		output, err := cmd.Output()
-		completed <- outcome{output, err}
-	}()
+	completed := startBenchmarkCommand(cmd)
 	// The process is canceled via CommandContext. A blocked kernel I/O may
 	// delay reaping it, so waiting for that must not delay the Agent's result.
 	select {
@@ -260,4 +265,23 @@ func runBenchmarkProcess(ctx context.Context, dir string) (protocol.BenchmarkRes
 	case <-ctx.Done():
 		return result, ctx.Err()
 	}
+}
+
+type benchmarkCommandOutcome struct {
+	output []byte
+	err    error
+}
+
+func startBenchmarkCommand(cmd *exec.Cmd) <-chan benchmarkCommandOutcome {
+	cmd.SysProcAttr = benchmarkSysProcAttr()
+	completed := make(chan benchmarkCommandOutcome, 1)
+	go func() {
+		// On Linux the child is tied to the thread which starts it. Keep
+		// that thread alive until the command has been reaped.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		output, err := cmd.Output()
+		completed <- benchmarkCommandOutcome{output, err}
+	}()
+	return completed
 }

@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 )
 
 const MaxReportedDisks = 16
@@ -91,7 +92,7 @@ func ValidateDiskMedia(probes []DiskMediaProbe) error {
 		return errors.New("too many disk media probes")
 	}
 	for _, probe := range probes {
-		if !validID(probe.Device, 128) || strings.Contains(probe.Device, "/") || !positiveMetric(probe.MedianUS) || probe.Samples < 1 || probe.Samples > 64 || probe.MeasuredAt <= 0 {
+		if !validID(probe.Device, 128) || strings.Contains(probe.Device, "/") || !positiveMetric(probe.MedianUS) || probe.Samples < 1 || probe.Samples > 64 || !validReportTimestamp(probe.MeasuredAt) {
 			return errors.New("invalid disk media probe")
 		}
 		if probe.SeqMedianUS != nil && !positiveMetric(*probe.SeqMedianUS) {
@@ -119,7 +120,7 @@ type BenchmarkResult struct {
 }
 
 func (b BenchmarkResult) Validate() error {
-	if !validID(b.RunID, 128) || b.MeasuredAt <= 0 || b.DurationMS < 0 || b.DurationMS > 20_000 || (b.Trigger != "schedule" && b.Trigger != "manual") || len(b.Skipped) > 16 {
+	if !validID(b.RunID, 128) || !validReportTimestamp(b.MeasuredAt) || b.DurationMS < 0 || b.DurationMS > 20_000 || (b.Trigger != "schedule" && b.Trigger != "manual") || len(b.Skipped) > 16 {
 		return errors.New("invalid benchmark result")
 	}
 	for _, value := range []*float64{b.CPUSingle, b.CPUMulti, b.MemGBPS, b.DiskRandReadUS, b.DiskRandWriteUS, b.DiskSeqReadMBPS, b.DiskSeqWriteMBPS} {
@@ -136,6 +137,10 @@ func (b BenchmarkResult) Validate() error {
 }
 
 func positiveMetric(value float64) bool { return value > 0 && !math.IsInf(value, 0) }
+
+func validReportTimestamp(ms int64) bool {
+	return ms > 0 && ms <= time.Now().Add(24*time.Hour).UnixMilli()
+}
 
 type BenchmarkRequest struct {
 	Nonce string `json:"nonce"`

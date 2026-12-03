@@ -107,8 +107,8 @@ func benchmarkPerformance(history []protocol.BenchmarkResult, ramTotal uint64, n
 		score, _, missing := singleBenchmarkScore(result, ramTotal)
 		if score != nil {
 			scores = append(scores, *score)
+			partial = partial || missing
 		}
-		partial = partial || missing
 		if considered == 3 {
 			break
 		}

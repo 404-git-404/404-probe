@@ -116,7 +116,7 @@ func (r Report) Validate() error {
 	if r.CPUCores > 4096 {
 		return errors.New("cpu_cores is outside the supported range")
 	}
-	if r.CollectedAt <= 0 || time.UnixMilli(r.CollectedAt).After(time.Now().Add(24*time.Hour)) {
+	if !validReportTimestamp(r.CollectedAt) {
 		return errors.New("collected_at is invalid")
 	}
 	if r.SystemChecks != nil {

@@ -2,12 +2,70 @@ package systemchecks
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"404-probe/internal/blockio"
 	"404-probe/internal/protocol"
 )
+
+type blockedMediaReader struct {
+	reads   int
+	release <-chan struct{}
+}
+
+func (r *blockedMediaReader) ReadAt(buf []byte, _ int64) (int, error) {
+	r.reads++
+	if r.reads == 3 {
+		<-r.release
+	}
+	return len(buf), nil
+}
+
+func (*blockedMediaReader) Close() error { return nil }
+
+func TestDiskMediaDeadlineKeepsCompletedReads(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	started := time.Now()
+	finished := make(chan protocol.DiskMediaProbe, 1)
+	go func() {
+		finished <- measureDiskMediaWithReader(t.Context(), mediaDevice{"fake", 1024}, started, func(string) (diskMediaReader, error) {
+			return &blockedMediaReader{release: release}, nil
+		})
+	}()
+	select {
+	case got := <-finished:
+		if elapsed := time.Since(started); diskMediaTimeout != 1500*time.Millisecond || elapsed < diskMediaTimeout || got.Samples != 2 || got.MedianUS <= 0 || got.SeqMedianUS != nil {
+			t.Fatalf("elapsed=%v probe=%+v", elapsed, got)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("blocked read prevented the per-disk deadline from returning")
+	}
+}
+
+func TestMediaDevicesFiltersPseudoAndVirtualDisks(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"loop0", "ram0", "sr0", "zram0", "dm-0", "vda", "nvme0n1"} {
+		path := filepath.Join(dir, name)
+		if name != "dm-0" {
+			path = filepath.Join(path, "device")
+		}
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, "size"), []byte("8192\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := mediaDevices(dir)
+	if want := []mediaDevice{{"nvme0n1", 1024}, {"vda", 1024}}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("devices=%v err=%v, want %v", got, err, want)
+	}
+}
 
 func TestDiskMediaCacheRefreshAndNewDevice(t *testing.T) {
 	now := time.Unix(2_000_000_000, 0)

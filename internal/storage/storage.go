@@ -1475,11 +1475,13 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	if benchmarkEnabled && benchmarkNonce.Valid && (r.Benchmark == nil || r.Benchmark.RunID != benchmarkNonce.String || r.Benchmark.Trigger != "manual") {
 		state.BenchmarkRequest = &protocol.BenchmarkRequest{Nonce: benchmarkNonce.String}
 	}
+	r.SystemChecks = systemChecksAtReceipt(r.SystemChecks, received)
+	state.SystemChecks = r.SystemChecks
 	state.HardwareRequested, err = saveHardwareTx(ctx, tx, r, received)
 	if err != nil {
 		return State{}, false, "", err
 	}
-	if err := saveBenchmarkTx(ctx, tx, authenticatedID, r.Benchmark); err != nil {
+	if err := saveBenchmarkTx(ctx, tx, authenticatedID, r.Benchmark, received); err != nil {
 		return State{}, false, "", err
 	}
 	// Public egress is opt-in per Agent. While it is off, whatever a v1.0.3 Agent still attaches is
