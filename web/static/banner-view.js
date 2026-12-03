@@ -48,6 +48,7 @@
   }
   metrics[2].diskTone=diskTone;
   metrics[2].startupDiskFailure=!!a.startup_disk_failure;
+  metrics[2].diskCount=Number.isInteger(a.disk_count)&&a.disk_count>=2?a.disk_count:0;
   const p=a.plan,t=a.dashboard_traffic||{},trafficOld=t.stale||t.quota_state==='expired'||(p?.traffic_mode&&!t.known),used=p?.usage_bytes,quota=p?.quota_bytes;
   let traffic={text:'无流量套餐',fill:0,tone:'unknown'};
   if(p?.traffic_mode&&quota==null){
@@ -131,8 +132,8 @@
   function bar(disk=false){
    const box=el('div','banner-metric'),track=el('div','banner-track'),fill=el('i'),label=el('small');track.append(fill);box.append(track,label);
    if(!disk)return {box,fill,label};
-   const value=el('span'),badge=el('span','banner-disk-status');label.append(value,badge);
-   return {box,fill,label:value,badge};
+   const value=el('span'),count=el('span','banner-disk-count'),badge=el('span','banner-disk-status');count.hidden=true;label.append(value,count,badge);
+   return {box,fill,label:value,count,badge};
   }
   function row(a){
    const node=el('div','banner-row banner-columns');node.dataset.agentId=a.agent_id;node.setAttribute('role','row');
@@ -159,7 +160,9 @@
     if(statusRow)statusRow.update(v.statusItems);
     if(flag.dataset.code!==v.country||flag.dataset.source!==v.countrySource){flag.dataset.code=v.country;flag.dataset.source=v.countrySource;flag.replaceChildren(root.countryMark(v.country,v.countrySource));}dot.dataset.state=v.lifecycle;dot.title=C.statusHint(agent);if(system.dataset.os!==v.os){system.dataset.os=v.os;system.replaceChildren(root.systemLogo(v.os));}system.title=v.os;
     const setBar=(m,v)=>{m.box.dataset.tone=v.tone;m.fill.style.width=v.fill+'%';text(m.label,v.text);};metrics.forEach((m,i)=>setBar(m,v.metrics[i]));text(tx,v.tx);text(rx,v.rx);setBar(traffic,v.traffic);text(delay,v.latency.text);cells[7].title=v.latency.title;cells[7].dataset.state=v.latency.state;
-    const {diskTone,startupDiskFailure}=v.metrics[2];metrics[2].badge.dataset.tone=diskTone;
+    const {diskTone,startupDiskFailure,diskCount}=v.metrics[2];metrics[2].badge.dataset.tone=diskTone;
+    const diskCountText=diskCount>=2?` · ${diskCount} 块`:'';
+    text(metrics[2].count,diskCountText);metrics[2].count.hidden=!diskCountText;
     text(metrics[2].badge,startupDiskFailure?M.STARTUP_DISK_FAILURE_LABEL:diskTone==='crit'?' · 异常':diskTone==='warn'?' · 曾出错':'');
     cells[4].classList.toggle('startup-disk-failure',startupDiskFailure);
     traffic.box.title=v.traffic.title||'';flag.hidden=v.countryHidden;youtube.hidden=v.youtube.hidden;

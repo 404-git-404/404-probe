@@ -2,7 +2,7 @@
   'use strict';
   const gradeNames = new Set(['SSS','SS','S','A','B','C','D']);
   const partNames = {
-    network:'网络', uptime:'在线率', resources:'资源余量',
+    network:'网络', uptime:'在线率', resources:'资源',
     availability:'可用性', latency:'延迟', stability:'稳定性', evening:'晚高峰', alerts:'告警',
   };
   const reasons = {
@@ -121,6 +121,19 @@
       }
       if(part.key==='uptime' && model.online_percent!=null){
         content.append(element(doc,'div','score-note','近 7 天在线率 '+format(model.online_percent)+'%'));
+      }
+      if(part.key==='resources' && typeof part.score==='number' && typeof part.headroom==='number'){
+        let resNote = '';
+        if(typeof part.performance==='number'){
+          resNote = '性能 '+format(part.performance)+' · 余量 '+format(part.headroom);
+        }else if(part.performance_state==='disabled'){
+          resNote = '性能未测（已关闭）· 余量 '+format(part.headroom);
+        }else if(part.performance_state==='pending'){
+          resNote = '性能待测 · 余量 '+format(part.headroom);
+        }
+        if(resNote){
+          content.append(element(doc,'div','score-note score-resource-note',resNote));
+        }
       }
     }
     if(!network && score?.parts?.some(part => part.score==null) && shown(score)){

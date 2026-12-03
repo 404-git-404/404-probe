@@ -133,6 +133,7 @@ body #dashboard-main{position:relative;width:100%;max-width:none;margin:0;min-wi
 .dashboard-card-grid>.agent-card:is(:hover,:focus-within){content-visibility:visible}
 .status-row{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:nowrap;height:22px;min-height:22px;min-width:0;overflow:hidden}
 .dashboard-card-tags{margin:2px 0 6px;z-index:3}
+.c7.state-offline .dashboard-card-tags:not([data-empty=true]){z-index:8}
 .status-row-side{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}
 .status-row-tags{flex:1 1 0;justify-content:flex-start;overflow:hidden}
 .value-medal{flex:none;display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;cursor:help;user-select:none}
