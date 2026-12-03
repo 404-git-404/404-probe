@@ -22,7 +22,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const mebibyte = 1 << 20
+const (
+	mebibyte       = 1 << 20
+	flateChunkSize = 64 << 10
+	sortChunkSize  = 65_536
+	matrixSide     = 64
+	memoryCopySize = 4 * mebibyte
+)
 
 var errBenchmarkPriority = errors.New("benchmark priority could not be set")
 
@@ -114,7 +120,7 @@ func cpuScore(ctx context.Context, workers int, priorityFailed *atomic.Bool) *fl
 		until = time.Now().Add(time.Second)
 		close(start)
 		done.Wait()
-		if priorityFailed.Load() || count.Load() == 0 || ctx.Err() != nil {
+		if count.Load() == 0 || ctx.Err() != nil {
 			return nil
 		}
 		logTotal += math.Log(float64(count.Load()))
@@ -125,7 +131,7 @@ func cpuScore(ctx context.Context, workers int, priorityFailed *atomic.Bool) *fl
 
 func flateWork() func() {
 	const alphabet = " aaaabbccdddeeeeeffgghhhiiiijkllmmnnnnoooopqrrrrsssstttttuuuvvwwxyyz\n"
-	text := make([]byte, mebibyte)
+	text := make([]byte, flateChunkSize)
 	rng := randomData()
 	for i := range text {
 		text[i] = alphabet[rng.IntN(len(alphabet))]
@@ -139,7 +145,7 @@ func flateWork() func() {
 }
 
 func sortWork() func() {
-	values := make([]int, 1_000_000)
+	values := make([]int, sortChunkSize)
 	return func() {
 		rng := randomData()
 		for i := range values {
@@ -150,8 +156,7 @@ func sortWork() func() {
 }
 
 func matrixWork() func() {
-	const n = 128
-	var a, b, product [n][n]float64
+	var a, b, product [matrixSide][matrixSide]float64
 	rng := randomData()
 	for i := range a {
 		for j := range a[i] {
@@ -171,23 +176,40 @@ func matrixWork() func() {
 	}
 }
 
+func memoryBuffers(size int) (src, dst []byte) {
+	src, dst = make([]byte, size), make([]byte, size)
+	pageSize := os.Getpagesize()
+	for i := 0; i < size; i += pageSize {
+		src[i], dst[i] = 1, 1
+	}
+	return src, dst
+}
+
 func memorySpeed(ctx context.Context, size int) *float64 {
-	src, dst := make([]byte, size), make([]byte, size)
-	for i := 0; i < len(src); i += 4096 {
-		src[i] = 1
-	}
+	src, dst := memoryBuffers(size)
 	started := time.Now()
-	until := started.Add(time.Second)
-	var bytes uint64
-	for ctx.Err() == nil && time.Now().Before(until) {
-		bytes += uint64(copy(dst, src))
-	}
+	bytes := memoryCopyWindow(ctx, src, dst, started.Add(time.Second))
+	elapsed := time.Since(started)
 	runtime.KeepAlive(dst)
-	if bytes == 0 || ctx.Err() != nil {
+	if bytes == 0 {
 		return nil
 	}
-	speed := float64(bytes) / time.Since(started).Seconds() / 1e9
+	speed := float64(bytes) / elapsed.Seconds() / 1e9
 	return &speed
+}
+
+func memoryCopyWindow(ctx context.Context, src, dst []byte, until time.Time) uint64 {
+	var bytes uint64
+	var offset int
+	for ctx.Err() == nil && time.Now().Before(until) {
+		end := min(offset+memoryCopySize, len(src))
+		bytes += uint64(copy(dst[offset:end], src[offset:end]))
+		offset = end
+		if offset == len(src) {
+			offset = 0
+		}
+	}
+	return bytes
 }
 
 func readValue(path string) string {

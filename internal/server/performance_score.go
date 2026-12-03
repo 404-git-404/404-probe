@@ -11,12 +11,12 @@ import (
 
 // Five idle WSL2 Debian measurements on the i5-14600K, rounded to two significant figures.
 const (
-	cpuSingleFull     = 510
+	cpuSingleFull     = 11_000
 	cpuSingleZero     = cpuSingleFull / 10
 	cpuMultiFull      = cpuSingleFull * 8
 	cpuMultiZero      = cpuSingleZero
-	memSpeedFull      = 11
-	memSpeedZero      = 1
+	memSpeedFull      = 9.5
+	memSpeedZero      = memSpeedFull / 10
 	memSizeFull       = 16 << 30
 	memSizeZero       = 512 << 20
 	diskRandReadFull  = 100

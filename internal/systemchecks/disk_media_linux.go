@@ -15,8 +15,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const diskMediaFile = "disk-media.json"
-const diskMediaInterval = 7 * 24 * time.Hour
+const (
+	diskMediaFile         = "disk-media.json"
+	diskMediaInterval     = 7 * 24 * time.Hour
+	diskMediaCacheVersion = 1
+	diskMediaTimeout      = 1500 * time.Millisecond
+	diskMediaFarReads     = 64
+	diskMediaSeqReads     = 32
+)
 
 type mediaDevice struct {
 	name   string
@@ -24,6 +30,7 @@ type mediaDevice struct {
 }
 
 type diskMediaCacheEntry struct {
+	Version     int                     `json:"version"`
 	AttemptedAt int64                   `json:"attempted_at"`
 	Probe       protocol.DiskMediaProbe `json:"probe"`
 }
@@ -53,9 +60,14 @@ func mediaDevices(sysPath string) ([]mediaDevice, error) {
 }
 
 func measureDiskMedia(ctx context.Context, device mediaDevice, now time.Time) protocol.DiskMediaProbe {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, diskMediaTimeout)
 	defer cancel()
-	output := make(chan time.Duration, 64)
+	deadline, _ := ctx.Deadline()
+	type sample struct {
+		duration   time.Duration
+		sequential bool
+	}
+	output := make(chan sample, diskMediaFarReads+diskMediaSeqReads)
 	go func() {
 		defer close(output)
 		fd, err := unix.Open(filepath.Join("/dev", device.name), unix.O_RDONLY|unix.O_DIRECT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
@@ -68,43 +80,74 @@ func measureDiskMedia(ctx context.Context, device mediaDevice, now time.Time) pr
 			return
 		}
 		buf := blockio.Aligned(blockio.Alignment)
-		for range cap(output) {
+		for i, offset := range diskMediaOffsets(device.blocks) {
 			if ctx.Err() != nil {
 				return
 			}
-			offset := rand.Int64N(device.blocks) * blockio.Alignment
 			start := time.Now()
 			n, err := unix.Pread(fd, buf, offset)
-			if err != nil || n != len(buf) || ctx.Err() != nil {
+			finished := time.Now()
+			if err != nil || n != len(buf) || finished.After(deadline) || ctx.Err() != nil {
 				return
 			}
-			output <- time.Since(start)
+			output <- sample{finished.Sub(start), i >= diskMediaFarReads}
 		}
 	}()
-	var samples []time.Duration
+	var far, sequential []time.Duration
+	add := func(s sample) {
+		if s.sequential {
+			sequential = append(sequential, s.duration)
+		} else {
+			far = append(far, s.duration)
+		}
+	}
 	for {
 		select {
-		case duration, ok := <-output:
+		case s, ok := <-output:
 			if !ok {
-				return diskMediaResult(device.name, now, samples)
+				return diskMediaResult(device.name, now, far, sequential)
 			}
-			samples = append(samples, duration)
+			add(s)
 		case <-ctx.Done():
-			return diskMediaResult(device.name, now, samples)
+			for len(output) != 0 {
+				add(<-output)
+			}
+			return diskMediaResult(device.name, now, far, sequential)
 		}
 	}
 }
 
-func diskMediaResult(device string, now time.Time, samples []time.Duration) protocol.DiskMediaProbe {
-	return protocol.DiskMediaProbe{Device: device, MedianUS: blockio.MedianMicroseconds(samples), Samples: len(samples), MeasuredAt: now.UnixMilli()}
+func diskMediaOffsets(blocks int64) []int64 {
+	if blocks <= 0 {
+		return nil
+	}
+	seqCount := min(diskMediaSeqReads, blocks)
+	offsets := make([]int64, 0, diskMediaFarReads+int(seqCount))
+	for range diskMediaFarReads {
+		offsets = append(offsets, rand.Int64N(blocks)*blockio.Alignment)
+	}
+	start := rand.Int64N(blocks - seqCount + 1)
+	for i := range seqCount {
+		offsets = append(offsets, (start+i)*blockio.Alignment)
+	}
+	return offsets
+}
+
+func diskMediaResult(device string, now time.Time, far, sequential []time.Duration) protocol.DiskMediaProbe {
+	result := protocol.DiskMediaProbe{Device: device, MedianUS: blockio.MedianMicroseconds(far), Samples: len(far), MeasuredAt: now.UnixMilli()}
+	if len(sequential) != 0 {
+		median := blockio.MedianMicroseconds(sequential)
+		result.SeqMedianUS = &median
+	}
+	return result
 }
 
 func refreshDiskMedia(ctx context.Context, devices []mediaDevice, cached map[string]diskMediaCacheEntry, now time.Time, measure func(context.Context, mediaDevice, time.Time) protocol.DiskMediaProbe) map[string]diskMediaCacheEntry {
 	updated := make(map[string]diskMediaCacheEntry, len(devices))
 	for _, device := range devices {
 		entry := cached[device.name]
-		if ctx.Err() == nil && (entry.AttemptedAt <= 0 || now.Sub(time.UnixMilli(entry.AttemptedAt)) >= diskMediaInterval) {
-			entry = diskMediaCacheEntry{now.UnixMilli(), measure(ctx, device, now)}
+		if ctx.Err() == nil && (entry.Version != diskMediaCacheVersion || entry.AttemptedAt <= 0 || now.Sub(time.UnixMilli(entry.AttemptedAt)) >= diskMediaInterval) {
+			entry = diskMediaCacheEntry{Version: diskMediaCacheVersion, AttemptedAt: now.UnixMilli(), Probe: measure(ctx, device, now)}
 		}
 		if entry.AttemptedAt > 0 {
 			updated[device.name] = entry

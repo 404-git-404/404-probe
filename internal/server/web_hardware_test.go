@@ -16,11 +16,19 @@ import (
 
 func TestDiskMediaClassificationAndUsageAlert(t *testing.T) {
 	for _, tc := range []struct {
-		value float64
-		kind  string
-	}{{999, "ssd"}, {1000, "ssd"}, {1000.001, "unknown"}, {2999, "unknown"}, {3000, "hdd"}, {3001, "hdd"}} {
-		if kind := mediaKind(tc.value); kind != tc.kind {
-			t.Fatalf("%v us: %s, want %s", tc.value, kind, tc.kind)
+		far, sequential float64
+		kind            string
+	}{
+		{9000, 500, "hdd"}, {5300, 5000, "unknown"}, {8000, 6000, "unknown"}, {300, 0, "ssd"},
+		{1000, 0, "ssd"}, {1000.001, 1, "unknown"}, {5999, 500, "unknown"},
+		{6000, 1500, "hdd"}, {6000, 1500.001, "unknown"}, {9000, 0, "unknown"},
+	} {
+		var sequential *float64
+		if tc.sequential > 0 {
+			sequential = &tc.sequential
+		}
+		if kind := mediaKind(tc.far, sequential); kind != tc.kind {
+			t.Fatalf("far %v us, sequential %v us: %s, want %s", tc.far, tc.sequential, kind, tc.kind)
 		}
 	}
 	state := storage.State{DiskPercent: 52.5, Disks: []protocol.DiskUsage{{Mount: "/", Total: 100, Used: 10}, {Mount: "/data", Total: 100, Used: 95}}}
@@ -118,11 +126,12 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 	}
 	disks := []protocol.DiskUsage{{Mount: "/", Source: "/dev/vda1", Device: "vda", FS: "ext4", Total: 20 << 30, Used: 7 << 30},
 		{Mount: "/data", Source: "/dev/vdb1", Device: "vdb", FS: "xfs", Total: 10 << 30, Used: 9 << 30}}
+	seqMedian := 110.0
 	if hint := send(func(r *protocol.Report) {
 		r.Hardware = &protocol.HardwareReport{Payload: &info, Digest: info.Digest()}
 		r.Disks = disks
 		r.SystemChecks = &protocol.SystemChecks{Supported: true, RootStatus: protocol.CheckOK, Virtualization: "kvm",
-			DiskMedia: []protocol.DiskMediaProbe{{Device: "vda", MedianUS: 180, Samples: 64, MeasuredAt: now.UnixMilli()}}}
+			DiskMedia: []protocol.DiskMediaProbe{{Device: "vda", MedianUS: 180, SeqMedianUS: &seqMedian, Samples: 64, MeasuredAt: now.UnixMilli()}}}
 	}); hint.HardwareRequested || hint.BenchmarkEnabled == nil || !*hint.BenchmarkEnabled {
 		t.Fatalf("full hardware not accepted: %+v", hint)
 	}
@@ -162,6 +171,9 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 	}
 	if len(view.Hardware.Disks) != 2 || view.Hardware.Disks[0].Media == nil || view.Hardware.Disks[0].Media.Kind != "ssd" || view.Hardware.Disks[1].Media != nil || view.State.DiskUsageAlert == nil || !strings.Contains(view.State.DiskUsageAlert.Text, "/data") {
 		t.Fatalf("missing disk and media detail: %s", detail.Body.String())
+	}
+	if latency := view.Hardware.Disks[0].Media.SeqMedianUS; latency == nil || *latency != seqMedian {
+		t.Fatalf("sequential median missing from detail: %s", detail.Body.String())
 	}
 	dashboard := organizationHTTP(t, a, "GET", "/api/v1/web/dashboard", "", true, false)
 	var cards dashboardResponse

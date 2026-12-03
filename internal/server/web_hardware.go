@@ -13,9 +13,10 @@ import (
 )
 
 type webDiskMedia struct {
-	Kind       string  `json:"kind"`
-	MedianUS   float64 `json:"median_us"`
-	MeasuredAt int64   `json:"measured_at"`
+	Kind        string   `json:"kind"`
+	MedianUS    float64  `json:"median_us"`
+	SeqMedianUS *float64 `json:"seq_median_us"`
+	MeasuredAt  int64    `json:"measured_at"`
 }
 
 type webHardwareDisk struct {
@@ -53,11 +54,11 @@ type webHardware struct {
 	Benchmark      *webBenchmark     `json:"benchmark"`
 }
 
-func mediaKind(medianUS float64) string {
+func mediaKind(medianUS float64, seqMedianUS *float64) string {
 	switch {
 	case medianUS <= 1000:
 		return "ssd"
-	case medianUS >= 3000:
+	case medianUS >= 6000 && seqMedianUS != nil && *seqMedianUS > 0 && medianUS / *seqMedianUS >= 4:
 		return "hdd"
 	default:
 		return "unknown"
@@ -98,7 +99,8 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 	for _, d := range disks {
 		disk := webHardwareDisk{Mount: d.Mount, FS: hardwareString(d.FS), Total: d.Total, Used: d.Used, Model: hardwareString(d.Model), Device: hardwareString(d.Device)}
 		if probe, ok := media[d.Device]; ok {
-			disk.Media = &webDiskMedia{Kind: mediaKind(probe.MedianUS), MedianUS: probe.MedianUS, MeasuredAt: probe.MeasuredAt}
+			disk.Media = &webDiskMedia{Kind: mediaKind(probe.MedianUS, probe.SeqMedianUS), MedianUS: probe.MedianUS,
+				SeqMedianUS: probe.SeqMedianUS, MeasuredAt: probe.MeasuredAt}
 		}
 		view.Disks = append(view.Disks, disk)
 	}

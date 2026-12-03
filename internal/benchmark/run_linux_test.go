@@ -3,6 +3,7 @@ package benchmark
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,44 @@ import (
 	"404-probe/internal/protocol"
 	"golang.org/x/sys/unix"
 )
+
+type cancelAfterFirstCopy struct {
+	context.Context
+	checked bool
+}
+
+func (c *cancelAfterFirstCopy) Err() error {
+	if c.checked {
+		return context.Canceled
+	}
+	c.checked = true
+	return nil
+}
+
+func TestBenchmarkMemoryWarmsBothBuffersAndCountsPartialPass(t *testing.T) {
+	src, dst := memoryBuffers(5 * mebibyte)
+	for i := 0; i < len(src); i += os.Getpagesize() {
+		if src[i] == 0 || dst[i] == 0 {
+			t.Fatalf("untouched source or destination page at %d", i)
+		}
+	}
+	src[0], src[memoryCopySize] = 2, 2
+	ctx := &cancelAfterFirstCopy{Context: context.Background()}
+	if bytes := memoryCopyWindow(ctx, src, dst, time.Now().Add(time.Second)); bytes != memoryCopySize || dst[0] != 2 || dst[memoryCopySize] != 1 {
+		t.Fatalf("partial pass copied %d bytes, destination markers %d / %d", bytes, dst[0], dst[memoryCopySize])
+	}
+}
+
+func BenchmarkCPUWorkChunks(b *testing.B) {
+	for name, prepare := range map[string]func() func(){"flate": flateWork, "sort": sortWork, "matrix": matrixWork} {
+		b.Run(name, func(b *testing.B) {
+			work := prepare()
+			for b.Loop() {
+				work()
+			}
+		})
+	}
+}
 
 func TestBenchmarkLowMemAvailableAndBufferLimit(t *testing.T) {
 	var result protocol.BenchmarkResult

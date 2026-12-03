@@ -23,10 +23,11 @@ type DiskUsage struct {
 }
 
 type DiskMediaProbe struct {
-	Device     string  `json:"device"`
-	MedianUS   float64 `json:"median_us"`
-	Samples    int     `json:"samples"`
-	MeasuredAt int64   `json:"measured_at"`
+	Device      string   `json:"device"`
+	MedianUS    float64  `json:"median_us"`
+	SeqMedianUS *float64 `json:"seq_median_us"`
+	Samples     int      `json:"samples"`
+	MeasuredAt  int64    `json:"measured_at"`
 }
 
 type HardwareInfo struct {
@@ -92,6 +93,9 @@ func ValidateDiskMedia(probes []DiskMediaProbe) error {
 	for _, probe := range probes {
 		if !validID(probe.Device, 128) || strings.Contains(probe.Device, "/") || !positiveMetric(probe.MedianUS) || probe.Samples < 1 || probe.Samples > 64 || probe.MeasuredAt <= 0 {
 			return errors.New("invalid disk media probe")
+		}
+		if probe.SeqMedianUS != nil && !positiveMetric(*probe.SeqMedianUS) {
+			return errors.New("invalid sequential disk media latency")
 		}
 	}
 	return nil
