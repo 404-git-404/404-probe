@@ -193,6 +193,22 @@
         reason: SC?.describeBaselineError(agent.security_baseline.reason) || '采集出错',
       });
     }
+    const lostDays = !agent?.revoked && !agent?.disabled_at && typeof agent?.lost_contact_days === 'number' && Number.isFinite(agent.lost_contact_days) && agent.lost_contact_days >= 1
+      ? Math.floor(agent.lost_contact_days)
+      : null;
+    if (lostDays != null) {
+      faults.push({
+        kind: 'lost_contact',
+        attentionKind: 'lost_contact',
+        label: `失联 ${lostDays} 天`,
+        tone: 'danger',
+        days: lostDays,
+        agentId,
+        agentName,
+        items: [],
+        reason: `设备已离线 ${lostDays} 天`,
+      });
+    }
     if (M) {
       const networkWarn = warnings ? !!warnings.network : !!M.flags(agent, server, now).network;
       if (networkWarn) {
@@ -356,7 +372,14 @@
     popover.append(head);
 
     let updateContent = null;
-    if (fault.kind === 'network') {
+    if (fault.kind === 'lost_contact') {
+      const body = el(doc, 'div', 'fault-network-body');
+      body.append(
+        el(doc, 'p', 'fault-network-desc', `这台机器已连续离线 ${fault.days} 天，且未暂停或撤销。`),
+        el(doc, 'p', 'fault-remediation-note', '请检查机器连接状态；如果已不再使用，可在“详情 → 管理”中撤销或彻底删除。')
+      );
+      popover.append(body);
+    } else if (fault.kind === 'network') {
       const body = el(doc, 'div', 'fault-network-body');
       body.append(el(doc, 'p', 'fault-network-desc', NETWORK_DESC));
       const jump = el(doc, 'button', 'fault-network-action', '查看网络状态');

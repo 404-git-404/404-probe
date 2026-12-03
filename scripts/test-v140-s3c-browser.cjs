@@ -134,7 +134,7 @@ test('S3-C displays all score tiers, breakdowns and touch navigation',async t=>{
       assert.equal(await top.getAttribute('aria-controls'),'device-score-tooltip');
       assert.equal(await top.getAttribute('aria-expanded'),'true');
       assert.match(await tooltip.textContent(),/可用性.*晚高峰.*告警.*近 7 天在线率.*性价比 第 1 \/ 6 名.*点击查看详情/);
-      assert.deepEqual(await tooltip.locator('.score-part-label').allTextContents(),['网络','在线率','资源余量']);
+      assert.deepEqual(await tooltip.locator('.score-part-label').allTextContents(),['网络','在线率','资源']);
       if (theme==='light') await captureTooltip(tooltip, '01-score-ranked');
       await capture(page,theme+'-hover');
       await top.click();
@@ -158,7 +158,7 @@ test('S3-C displays all score tiers, breakdowns and touch navigation',async t=>{
       await page.mouse.move(0,0);
       await newStamp.hover();
       await tooltip.getByText('未计入 · 没有启用并在卡片显示的线路', {exact:true}).waitFor();
-      assert.deepEqual(await tooltip.locator('.score-part-label').allTextContents(),['网络','在线率','资源余量']);
+      assert.deepEqual(await tooltip.locator('.score-part-label').allTextContents(),['网络','在线率','资源']);
       if (theme==='light') await captureTooltip(tooltip, '03-score-new-no-network');
       await page.locator('[data-view=list]').click();
       const listStamp=page.locator('.score-stamp-list[data-tier="SSS"]');

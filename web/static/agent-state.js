@@ -93,6 +93,7 @@
     plan: 'plan', outbounds: 'outbounds', upgrade: 'upgrade', google_status: 'google', youtube_check_enabled: 'google',
     public_egress_check: 'egress', detail_public_egress: 'egress', disk_fault_acknowledged_at: 'disk', startup_disk_failure: 'disk',
     system_check_settings:'system_settings',system_checks:'system_checks',debian_stable_major:'system_checks',security_baseline:'security_baseline',
+    hardware:'hardware',system_update:'system_update',disk_count:'summary',lost_contact_days:'summary',
     security: 'security', management: 'management', traffic: 'traffic', removal: 'removal',
     group_id:'organization', tag_ids:'organization', organization_revision:'organization',
     renewal:'plan', dashboard_traffic:'plan', search_fields:'summary', masked_ips:'summary', masked_egress:'summary', dashboard_loaded:'summary', dashboard_received_at:'summary', network:'summary', network_slots:'summary',
@@ -151,6 +152,8 @@
             next.state={...current.state,...value,public_egress};
           }else if(key==='state'&&value===null&&current.state){
             next.state={...current.state,stale:true};
+          }else if(key==='system_update'&&value&&current.system_update&&!Object.hasOwn(value,'history')&&Object.hasOwn(current.system_update,'history')){
+            next.system_update={...current.system_update,...value};
           }else next[key] = value;
           groups.add(group);
         }
@@ -172,7 +175,7 @@
       const e = entry(id), token = {id, entry: e, lifetime: e.lifetime, start: e.revision, context,
         versions: new Map(e.versions), reads: new Map(), groups};
       // Per-resource latest invocation; an upgrade read cannot invalidate detail fields.
-      const all = groups || ['runtime','name','lifecycle','country','plan','outbounds','google','egress','disk','security','system_checks','system_settings','security_baseline','management','traffic','removal','organization','summary'];
+      const all = groups || ['runtime','name','lifecycle','country','plan','outbounds','google','egress','disk','security','system_checks','system_settings','security_baseline','hardware','system_update','management','traffic','removal','organization','summary'];
       for (const group of all) {
         const next = (e.reads.get(group) || 0) + 1;
         e.reads.set(group, next); token.reads.set(group, next);

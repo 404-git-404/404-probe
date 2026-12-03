@@ -39,18 +39,24 @@
   const osName=el('span'),osFailure=el('span','disk-os-failed');values.os.append(osName,osFailure);
   const agentGroup=section('Agent',groups),checks=section('检测与统计',groups),danger=section('危险操作',management);danger.n.classList.add('details-danger');
   function row(box,title,key,control){const n=el('div','details-action-row'),left=el('div');left.append(el('strong','',title));value(key,left).className='details-note';n.append(left);if(control)n.append(control);box.n.append(n);return n;}
-  function checkSwitch(row,title,check,field,group){
+  function checkSwitch(row,title,check,field,group,options={}){
    const head=row.firstElementChild,label=el('label','pe-switch'),input=el('input'),feedback=el('span','details-note');
    input.type='checkbox';input.dataset.focusKey='detail-'+check+'-switch';
    feedback.setAttribute('aria-live','polite');
    label.append(input,el('span','',title));head.firstElementChild.replaceWith(label);head.append(feedback);
    let saving=false;
-   function update(a){input.checked=a[field]!==false;input.disabled=saving||!canEditAgentControl(a,group);}
+   function update(a){
+    const checked=options.read?options.read(a):a[field]!==false;
+    const extraDisabled=options.disabled?options.disabled(a):false;
+    input.checked=Boolean(checked);
+    input.disabled=saving||extraDisabled||!canEditAgentControl(a,group);
+   }
    input.addEventListener('change',async()=>{
     const agent=current;
+    const wasFocused=doc.activeElement===input;
     saving=true;input.disabled=true;text(feedback,'');
     try{text(feedback,await setDetailCheck(agent,check,input.checked));}
-    finally{saving=false;update(current);}
+    finally{saving=false;update(current);if(wasFocused&&!input.disabled&&doc.activeElement===doc.body)input.focus({preventScroll:true});}
    });
    return update;
   }
@@ -60,7 +66,17 @@
   const catalog=root.Management.countries();select.append(Object.assign(el('option','','使用自动识别'),{value:''}));for(const c of catalog)select.append(Object.assign(el('option','',c.zh+' '+c.code),{value:c.code}));
   select.addEventListener('change',()=>saveCountry(current,select.value));region.append(select,country);
   const updateCountrySwitch=checkSwitch(row(agentGroup,'出口地区','countryManage',region),'出口地区','country','country_lookup_enabled','country');
-  const iprow=row(checks,'公网 IP 检测','egress',egress.controls),switchLabel=egress.controls.querySelector('.pe-switch');if(switchLabel){switchLabel.querySelector('span').textContent=' 公网 IP 检测';iprow.children[0].querySelector('strong').hidden=true;iprow.children[0].prepend(switchLabel);}row(checks,'设备累计流量','since',actions.reset);checks.n.append(actions.resetFeedback);
+  const iprow=row(checks,'公网 IP 检测','egress',egress.controls),switchLabel=egress.controls.querySelector('.pe-switch');if(switchLabel){switchLabel.querySelector('span').textContent=' 公网 IP 检测';iprow.children[0].querySelector('strong').hidden=true;iprow.children[0].prepend(switchLabel);}
+  const benchmarkRow=row(checks,'性能测试','benchmark');benchmarkRow.classList.add('details-switch-only');benchmarkRow.dataset.checkRow='benchmark';
+  const updateBenchmarkSwitch=checkSwitch(benchmarkRow,'性能测试','benchmark','benchmark_enabled','management',{
+   read:a=>(a?.management?.benchmark_enabled??a?.hardware?.benchmark?.enabled)!==false,
+  });
+  const sysUpdateRow=row(checks,'允许面板安装系统更新','systemUpdate');sysUpdateRow.classList.add('details-switch-only');sysUpdateRow.dataset.checkRow='system-update';
+  const updateSystemUpdateSwitch=checkSwitch(sysUpdateRow,'允许面板安装系统更新','system-update','system_update_allowed','system_update',{
+   read:a=>Boolean(a?.system_update?.capability==='available'&&a?.system_update?.allowed===true),
+   disabled:a=>a?.system_update?.capability!=='available',
+  });
+  row(checks,'设备累计流量','since',actions.reset);checks.n.append(actions.resetFeedback);
   const youtubeControls=el('div','details-region');
   const youtubeSelect=el('select');youtubeSelect.setAttribute('aria-label','YouTube 手动地区');youtubeSelect.dataset.focusKey='detail-youtube-region';
   youtubeSelect.append(Object.assign(el('option','','自动（按检测结果）'),{value:''}));
@@ -183,6 +199,21 @@
     }
    }
    set('seen',a.last_seen?time(a.last_seen)+':'+String(new Date(a.last_seen).getSeconds()).padStart(2,'0'):'未知');values.config.title=values.config.textContent;values.sample.title=s.collected_at?new Date(s.collected_at).toLocaleString():'';values.since.title=a.traffic?.started_at?new Date(a.traffic.started_at).toLocaleString():'';values.since.title+='；只改变累计显示，不改历史或套餐周期用量';values.seen.title=a.last_seen?new Date(a.last_seen).toLocaleString():'';set('sample','随上报自动更新 · 最近采样 '+time(s.collected_at));set('egress',a.public_egress_check?.next_check_at?'下次 '+time(a.public_egress_check.next_check_at):'按服务端计划检测');
+   const hasBenchmark=Boolean(a.hardware||(a.management&&Object.hasOwn(a.management,'benchmark_enabled')));
+   benchmarkRow.hidden=!hasBenchmark;
+   if(hasBenchmark){
+    set('benchmark','每 7 天在低负载时自动测试 CPU、内存与磁盘性能，用于计算资源评分。');
+    updateBenchmarkSwitch(a);
+   }
+   const suCap=a.system_update?.capability;
+   const showSysUpdate=Boolean(a.system_update&&suCap&&suCap!=='unsupported');
+   sysUpdateRow.hidden=!showSysUpdate;
+   if(showSysUpdate){
+    set('systemUpdate',suCap==='needs_setup'
+     ?'需先在机器上以 root 运行 404-probe-install setup-root-collector 开启 root 采集。'
+     :'允许在当前 Debian 大版本内通过面板安装安全与常规软件包更新（不会自动重启）。');
+    updateSystemUpdateSwitch(a);
+   }
    set('since',a.traffic?.started_at?'从 '+time(a.traffic.started_at,true)+' 起 · 重新开始不影响套餐用量':'重新开始不影响套餐用量');set('pause',a.disabled_at?'已暂停，可以恢复监控':'不再接收数据，可随时恢复');set('revoke','撤销只会让面板不再接收这台机器的数据，保留历史记录。要在机器上彻底卸载，请在那台机器上运行：sudo 404-probe-install uninstall agent');values.revoke.title='运行卸载命令时需确认删除机器上的托管数据';
    const deleteBlocked=a.online||Boolean(a.disabled_at&&a.delete_blocked_online);
    deleteControl.hidden=Boolean(a.revoked);
@@ -212,7 +243,8 @@
   function create({document:doc=root.document,state=root.AgentState,agents,coordinator,fetcher=(...args)=>root.fetch(...args),
     unauthorized=()=>root.location.assign('/login'),Plot=root.uPlot,Resize=root.ResizeObserver,
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
-    acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null}={}) {
+    acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
+    requestBenchmark=null,openSystemUpdate=null,canWrite=()=>false}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
     let query={hours:1},data=null,error='',metric='traffic',plot=null,resize=null,tap=null,plots=[],selected=0,savedCustom=['',''];
@@ -222,7 +254,7 @@
     const heading=el('div','details-heading');header.append(heading);heading.append(title,machine);
     const tablist=el('div','details-tabs');tablist.setAttribute('role','tablist');tablist.setAttribute('aria-label','设备详情类别');
     const body=el('div','details-body');
-    for(const [key,label]of [['overview','概览'],['resources','资源'],['system','系统'],['security','安全'],['management','管理']]){
+    for(const [key,label]of [['overview','概览'],['resources','资源'],['system','系统'],['hardware','硬件'],['security','安全'],['management','管理']]){
       const b=button(label,()=>activate(key));b.id='details-tab-'+key;b.setAttribute('role','tab');b.setAttribute('aria-controls','details-pane-'+key);tabs[key]=b;tablist.append(b);
       const pane=el('section','details-pane');pane.id='details-pane-'+key;pane.setAttribute('role','tabpanel');pane.setAttribute('aria-labelledby',b.id);panes[key]=pane;body.append(pane);
       b.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const keys=Object.keys(tabs),i=keys.indexOf(key),next=e.key==='Home'?0:e.key==='End'?keys.length-1:(i+(e.key==='ArrowRight'?1:keys.length-1))%keys.length;activate(keys[next]);tabs[keys[next]].focus();});
@@ -243,11 +275,19 @@
     function active(key,id=current){return !dead&&dialog.open&&!doc.hidden&&tab===key&&current===id&&agents.has(id);}
     function destroyPlot(){resize?.disconnect();resize=null;for(const p of plots)p.destroy();plots=[];plot=null;chart.replaceChildren();output.textContent='';}
     function release(){serial++;loading=false;coordinator.release(owner);destroyPlot();}
+    const hardwarePanel=root.HardwarePanel?.create({
+      document:doc,
+      serverNow,
+      onOpenManagement:()=>activate('management'),
+      onRequestBenchmark:id=>requestBenchmark?requestBenchmark(id):Promise.resolve({ok:false}),
+      canWrite,
+    });
+    if(hardwarePanel)panes.hardware.append(hardwarePanel.node);
     const baselineCache=new Map(),inventoryOpenState=new Set();
     let pendingScrollTo='';
     body.addEventListener('wheel',()=>{pendingScrollTo='';},{passive:true});
     body.addEventListener('pointerdown',()=>{pendingScrollTo='';});
-    function leave(){if(tab==='resources'){pending=loading;release();}pendingScrollTo='';}
+    function leave(){if(tab==='resources'){pending=loading;release();}if(tab==='system')root.SystemChecks?.clearSystemTimers?.();if(tab==='hardware')hardwarePanel?.destroy();pendingScrollTo='';}
     let titleIdentity = null, securityIdentity = null, systemIdentity = null;
     function updateTitle(){const agent=agents.get(current),s=agent?.state||{};machine.replaceChildren();const mark=identity(agent);if(mark)machine.append(mark);
       const group=el('div','details-identity'),line=el('div','details-title-line'),name=el('strong','',agent?.name||s.hostname||'未命名设备');
@@ -261,14 +301,16 @@
       group.append(line,info);machine.append(group);title.hidden=true;
     }
     function renderOverview(){const node=overview(agents.get(current));if(node&&node.parentNode!==panes.overview)panes.overview.replaceChildren(node);}
-    function update(agent){if(!dialog.open||agent?.agent_id!==current)return;updateTitle();if(tab==='overview')renderOverview();if(tab==='management')renderManagement();if(tab==='resources')renderResourceFacts();if(tab==='security')renderSecurity();if(tab==='system')renderSystem();}
+    function renderHardware(){hardwarePanel?.update(agents.get(current));}
+    function update(agent){if(!dialog.open||agent?.agent_id!==current)return;updateTitle();if(tab==='overview')renderOverview();if(tab==='management')renderManagement();if(tab==='resources')renderResourceFacts();if(tab==='security')renderSecurity();if(tab==='system')renderSystem();if(tab==='hardware')renderHardware();}
     function renderManagement(){const pane=panes.management,focused=pane.contains(doc.activeElement)?doc.activeElement?.dataset?.focusKey:null;
       const node=management(agents.get(current));if(node){node.hidden=false;if(node.parentNode!==pane)pane.replaceChildren(node);if(focused)pane.querySelector(`[data-focus-key="${focused}"]`)?.focus({preventScroll:true});}}
     const shortTime=(v,seconds=false)=>{if(!v)return '未知';const d=new Date(v),p=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+(seconds?':'+p(d.getSeconds()):'');};
-    function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.system_checks,agent?.system_attention,agent?.security_baseline,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
+    function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.disabled_at,agent?.system_checks,agent?.system_attention,agent?.security_baseline,agent?.system_update,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
       if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;
       panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{
         acknowledgeSecurityBaseline,baselineFeedback:feedback,readSecurityBaseline,baselineCache,inventoryOpenState,
+        serverNow,onOpenManagement:()=>activate('management'),onOpenSystemUpdate:(a,trigger)=>openSystemUpdate?.(a,trigger),
       }));
       if(pendingScrollTo){const target=pendingScrollTo;root.requestAnimationFrame?.(()=>{if(dialog.open&&tab==='system')panes.system.querySelector(target)?.scrollIntoView({block:'start'});});}}
     function renderSecurity(){const agent=agents.get(current),security=agent?.security,pane=panes.security,signature=JSON.stringify([current,security,agent?.online,agent?.system_checks?.fail2ban]);if(signature===securityIdentity)return;securityIdentity=signature;pane.replaceChildren();if(root.SystemChecks)pane.append(root.SystemChecks.fail2banPane(doc,agent));
@@ -290,7 +332,7 @@
     function activate(key,scrollTo=''){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}pendingScrollTo=scrollTo;tab=key;
       for(const [name,pane]of Object.entries(panes)){pane.hidden=name!==tab;tabs[name].setAttribute('aria-selected',String(name===tab));tabs[name].tabIndex=name===tab?0:-1;}
       if(!dialog.open)return;
-      if(tab==='overview'){renderOverview();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='management'){renderManagement();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='security'){renderSecurity();hydrate(current);}else if(tab==='system'){renderSystem();hydrate(current);}
+      if(tab==='overview'){renderOverview();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='management'){renderManagement();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='security'){renderSecurity();hydrate(current);}else if(tab==='system'){renderSystem();hydrate(current);}else if(tab==='hardware'){renderHardware();hydrate(current);}
       else if(tab==='resources'){pending=false;renderResourceFacts();renderPlot();request();}
 
     }
@@ -303,7 +345,7 @@
       if(scrollTo){root.requestAnimationFrame?.(()=>{if(dialog.open&&tab===key)panes[key]?.querySelector(scrollTo)?.scrollIntoView({block:'start'});});}
       if(opening)tabs[tab].focus({preventScroll:true});
     }
-    function close({restoreFocus=true}={}){if(!opened)return;opened=false;conceal();leave();release();inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
+    function close({restoreFocus=true}={}){if(!opened)return;opened=false;conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
       if(!shell&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}
       if(!shell&&scroll)root.scrollTo?.(...scroll);}
     function apply(next){release();query=next;data=null;error='';pending=false;renderPlot();request();}
