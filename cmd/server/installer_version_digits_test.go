@@ -22,12 +22,12 @@ func TestInstallerTwoDigitUpgradeAndNonUpgradePreserveInstallation(t *testing.T)
 			// The test owns confirmation. The actual transaction and version gate
 			// remain intact; its terminal is a private file, never the host tty.
 			source = strings.ReplaceAll(source, "/dev/tty", root+"/tty")
-			if err := os.WriteFile(filepath.Join(rootNative, "installer.sh"), []byte(source), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(rootNative, "installer-fixture-go-installer.sh"), []byte(source), 0600); err != nil {
 				t.Fatal(err)
 			}
 			harness := `set -Eeuo pipefail
 task_root='` + root + `'
-source "${task_root}/installer.sh"
+source "${task_root}/installer-fixture-go-installer.sh"
 CURRENT='` + row.from + `'
 export PROBE_404_VERSION='` + row.to + `'
 expected_success='` + strconv.FormatBool(row.success) + `'
@@ -103,7 +103,7 @@ else
  [[ ! -e "$task_root/events" ]]
 fi
 `
-			path := filepath.Join(rootNative, "digits.sh")
+			path := filepath.Join(rootNative, "installer-fixture-go-digits.sh")
 			if err := os.WriteFile(path, []byte(harness), 0600); err != nil {
 				t.Fatal(err)
 			}
