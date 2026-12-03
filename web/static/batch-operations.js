@@ -11,6 +11,7 @@
     server_local: 'Server 本机（随 Server 一起升级）',
     up_to_date: '已是最新',
     unsupported: '不支持自助升级',
+    upgrading: '单台升级进行中',
   };
 
   const SYSTEM_UPDATE_CONFLICT_ERRORS = {

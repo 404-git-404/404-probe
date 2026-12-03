@@ -127,6 +127,10 @@ ReadWritePaths=/etc/systemd/system
 }
 
 func installSystemUpdateUnits(ctx context.Context, dir string, local bool, systemctl func(context.Context, ...string) error) error {
+	return installSystemUpdateUnitsWithOwner(ctx, dir, local, 0, 0, (*os.File).Chown, systemctl)
+}
+
+func installSystemUpdateUnitsWithOwner(ctx context.Context, dir string, local bool, uid, gid uint32, chown func(*os.File, int, int) error, systemctl func(context.Context, ...string) error) error {
 	_, root := systemUpdateDirectories(local)
 	timer := filepath.Join(dir, filepath.Base(root)+".timer")
 	info, err := os.Lstat(timer)
@@ -163,11 +167,11 @@ func installSystemUpdateUnits(ctx context.Context, dir string, local bool, syste
 			return err
 		}
 		stat := info.Sys().(*syscall.Stat_t)
-		changed[i] = !bytes.Equal(data, []byte(contents[i])) || info.Mode().Perm() != 0644 || stat.Uid != 0 || stat.Gid != 0
+		changed[i] = !bytes.Equal(data, []byte(contents[i])) || info.Mode().Perm() != 0644 || stat.Uid != uid || stat.Gid != gid
 	}
 	for i, unit := range names {
 		if changed[i] {
-			if err := writeSystemUpdateUnit(dir, unit, contents[i]); err != nil {
+			if err := writeSystemUpdateUnitWithChown(dir, unit, contents[i], int(uid), int(gid), chown); err != nil {
 				return err
 			}
 		}
@@ -188,13 +192,17 @@ func installSystemUpdateUnits(ctx context.Context, dir string, local bool, syste
 }
 
 func writeSystemUpdateUnit(dir, name, content string) error {
+	return writeSystemUpdateUnitWithChown(dir, name, content, 0, 0, (*os.File).Chown)
+}
+
+func writeSystemUpdateUnitWithChown(dir, name, content string, uid, gid int, chown func(*os.File, int, int) error) error {
 	f, err := os.CreateTemp(dir, ".404-probe-system-update-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
 	_, writeErr := f.WriteString(content)
-	if err := errors.Join(writeErr, f.Chown(0, 0), f.Chmod(0644), f.Close()); err != nil {
+	if err := errors.Join(writeErr, chown(f, uid, gid), f.Chmod(0644), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), filepath.Join(dir, name))

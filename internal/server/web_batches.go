@@ -28,6 +28,33 @@ type upgradePreview struct {
 	Items         []upgradePreviewItem `json:"items"`
 }
 
+const (
+	defaultBatchUpgradeTimeout      = 15 * time.Minute
+	defaultBatchSystemUpdateTimeout = storage.SystemUpdateTimeout
+	defaultBatchPollInterval        = time.Second
+)
+
+func (a *App) upgradeBatchTimeout() time.Duration {
+	if a.batchUpgradeTimeout > 0 {
+		return a.batchUpgradeTimeout
+	}
+	return defaultBatchUpgradeTimeout
+}
+
+func (a *App) systemUpdateBatchTimeout() time.Duration {
+	if a.batchSystemUpdateTimeout > 0 {
+		return a.batchSystemUpdateTimeout
+	}
+	return defaultBatchSystemUpdateTimeout
+}
+
+func (a *App) pollIntervalForBatch() time.Duration {
+	if a.batchPollInterval > 0 {
+		return a.batchPollInterval
+	}
+	return defaultBatchPollInterval
+}
+
 func (a *App) upgradeAllPreview(ctx context.Context) (upgradePreview, error) {
 	target := a.serverUpgradeTarget()
 	preview := upgradePreview{TargetVersion: target.Version, Items: []upgradePreviewItem{}}
@@ -39,13 +66,17 @@ func (a *App) upgradeAllPreview(ctx context.Context) (upgradePreview, error) {
 	if err != nil {
 		return preview, err
 	}
+	upgrading, err := a.store.ActiveUpgradeAgents(ctx)
+	if err != nil {
+		return preview, err
+	}
 	for _, row := range data.Records {
 		record := row.Snapshot
 		item := upgradePreviewItem{AgentID: record.Agent.ID, Name: record.Agent.Name, Action: "upgrade"}
 		if record.State != nil {
 			item.CurrentVersion = record.State.AgentVersion
 		}
-		if reason := a.upgradeAllSkipReason(record, target, local); reason != "" {
+		if reason := a.upgradeAllSkipReason(record, target, local, upgrading[record.Agent.ID]); reason != "" {
 			item.Action, item.SkipReason = "skip", &reason
 		}
 		preview.Items = append(preview.Items, item)
@@ -53,7 +84,7 @@ func (a *App) upgradeAllPreview(ctx context.Context) (upgradePreview, error) {
 	return preview, nil
 }
 
-func (a *App) upgradeAllSkipReason(record storage.AgentSnapshot, target upgradeTarget, local string) string {
+func (a *App) upgradeAllSkipReason(record storage.AgentSnapshot, target upgradeTarget, local string, upgrading bool) string {
 	switch {
 	case record.Agent.DisabledAt != nil:
 		return "paused"
@@ -69,6 +100,9 @@ func (a *App) upgradeAllSkipReason(record storage.AgentSnapshot, target upgradeT
 	}
 	if !a.buildInfo.UpgradeEligible() || !releasemetadata.IsCommit(a.buildInfo.Commit) || !a.compatibleAgentTarget(target, record).Supported {
 		return "unsupported"
+	}
+	if upgrading {
+		return "upgrading"
 	}
 	return ""
 }
@@ -175,11 +209,14 @@ func (a *App) runBatchUpgrade(ctx context.Context, id string) (string, *string) 
 		case "upgrade_not_available":
 			reason := "up_to_date"
 			return "skipped", &reason
+		case "operation_conflict":
+			reason := "upgrading"
+			return "skipped", &reason
 		default:
 			return "failed", &failure.code
 		}
 	}
-	return pollBatchOperation(ctx, func() (string, *string) {
+	return pollBatchOperation(ctx, a.now, a.upgradeBatchTimeout(), a.pollIntervalForBatch(), func() (string, *string) {
 		updated, err := a.store.GetUpgrade(ctx, operation.OperationID)
 		if errors.Is(err, storage.ErrUpgradeNotFound) {
 			reason := "agent_not_found"
@@ -212,7 +249,7 @@ func (a *App) runBatchSystemUpdate(ctx context.Context, id string) (string, *str
 		}
 		return "failed", &reason
 	}
-	return pollBatchOperation(ctx, func() (string, *string) {
+	return pollBatchOperation(ctx, a.now, a.systemUpdateBatchTimeout(), a.pollIntervalForBatch(), func() (string, *string) {
 		updated, err := a.store.SystemUpdate(ctx, operation, a.now())
 		if errors.Is(err, sql.ErrNoRows) {
 			reason := "agent_not_found"
@@ -228,16 +265,29 @@ func (a *App) runBatchSystemUpdate(ctx context.Context, id string) (string, *str
 	})
 }
 
-func pollBatchOperation(ctx context.Context, check func() (string, *string)) (string, *string) {
-	tick := time.NewTicker(time.Second)
+func pollBatchOperation(ctx context.Context, now func() time.Time, timeout, interval time.Duration, check func() (string, *string)) (string, *string) {
+	deadline := now().Add(timeout)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		if status, reason := check(); status != "" {
 			return status, reason
 		}
+		if !now().Before(deadline) {
+			reason := "timeout"
+			return "failed", &reason
+		}
 		select {
 		case <-ctx.Done():
 			return "canceled", nil
+		case <-timer.C:
+			if status, reason := check(); status != "" {
+				return status, reason
+			}
+			reason := "timeout"
+			return "failed", &reason
 		case <-tick.C:
 		}
 	}

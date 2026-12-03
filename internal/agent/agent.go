@@ -647,6 +647,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	r.reportNetworkCounters = response.Capabilities.NetworkCountersReport
 	r.reportHostHealth = response.Capabilities.HostHealthReport
 	wasHardwareSupported := r.hardware.supported
+	wasSystemUpdateSupported := r.systemUpdates.supported
 	r.hardware.accepted(measurement.Hardware, response, time.Now())
 	r.observeBenchmark(ctx, measurement, response, time.Now())
 	r.observeSystemUpdate(measurement, response)
@@ -658,7 +659,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.lastSystemSample = systemSample
 		r.inventoryReports.accepted(measurement.SystemChecks, time.Now())
 	}
-	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported {
+	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported || wasSystemUpdateSupported != r.systemUpdates.supported {
 		r.lastSystemSample = nil // Resend even if the collector's next sample is not ready yet.
 	}
 	r.managementAPISupported.Store(response.Capabilities.ManagementReport)

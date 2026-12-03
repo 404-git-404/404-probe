@@ -273,15 +273,17 @@ func pathExists(path string) bool {
 	return err == nil
 }
 
+const maxUpdateLogBuffer = protocol.MaxUpdateLogBytes + utf8.UTFMax
+
 type updateLog struct{ data []byte }
 
 func (l *updateLog) Write(p []byte) (int, error) {
 	n := len(p)
-	if n >= protocol.MaxUpdateLogBytes {
-		l.data = append(l.data[:0], p[n-protocol.MaxUpdateLogBytes:]...)
+	if n >= maxUpdateLogBuffer {
+		l.data = append(l.data[:0], p[n-maxUpdateLogBuffer:]...)
 		return n, nil
 	}
-	if excess := len(l.data) + n - protocol.MaxUpdateLogBytes; excess > 0 {
+	if excess := len(l.data) + n - maxUpdateLogBuffer; excess > 0 {
 		l.data = l.data[:copy(l.data, l.data[excess:])]
 	}
 	l.data = append(l.data, p...)
@@ -289,14 +291,13 @@ func (l *updateLog) Write(p []byte) (int, error) {
 }
 
 func truncateUpdateLog(data []byte) string {
-	data = bytes.ToValidUTF8(data, []byte("?"))
 	if len(data) > protocol.MaxUpdateLogBytes {
 		data = data[len(data)-protocol.MaxUpdateLogBytes:]
-		for len(data) > 0 && !utf8.RuneStart(data[0]) {
-			data = data[1:]
-		}
 	}
-	return string(data)
+	for len(data) > 0 && !utf8.RuneStart(data[0]) {
+		data = data[1:]
+	}
+	return string(bytes.ToValidUTF8(data, []byte("?")))
 }
 
 type updateSimulation struct {

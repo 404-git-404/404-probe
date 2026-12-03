@@ -61,3 +61,47 @@ func TestSystemUpdateReportResponseQueuesRequestAndAcknowledgesResult(t *testing
 		t.Fatal("Agent did not retain the acknowledgement")
 	}
 }
+
+func TestSystemUpdateCapabilityFlipClearsCachedSystemSample(t *testing.T) {
+	replies := make(chan protocol.ReportResponse, 2)
+	settings := &protocol.SystemCheckSettings{}
+	replies <- protocol.ReportResponse{Accepted: true, SystemCheckSettings: settings, Capabilities: protocol.ReportCapabilities{SystemUpdate: false}}
+	replies <- protocol.ReportResponse{Accepted: true, SystemCheckSettings: settings, Capabilities: protocol.ReportCapabilities{SystemUpdate: true}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := <-replies
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	runner, err := New(Config{ServerURL: server.URL, AllowInsecureHTTP: true, AgentID: "agent", Token: "fixture",
+		Interval: time.Second, Timeout: time.Second, StatePath: filepath.Join(dir, "epoch")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seq uint64
+	if ok, err := runner.sendReport(t.Context(), &seq); err != nil || !ok {
+		t.Fatalf("first report: ok=%v err=%v", ok, err)
+	}
+	// Let the initial asynchronous system-check collection finish before
+	// verifying the capability-flip cache invalidation and cleaning TempDir.
+	var sample *protocol.SystemChecks
+	for deadline := time.Now().Add(5 * time.Second); sample == nil; time.Sleep(5 * time.Millisecond) {
+		sample = runner.systemCollector.Snapshot(t.Context(), *settings, dir, systemchecks.DefaultRootState, "127.0.0.1")
+		if time.Now().After(deadline) {
+			t.Fatal("initial system check snapshot did not finish")
+		}
+	}
+	runner.lastSystemSample = sample
+	if ok, err := runner.sendReport(t.Context(), &seq); err != nil || !ok {
+		t.Fatalf("second report: ok=%v err=%v", ok, err)
+	}
+	if !runner.systemUpdates.supported {
+		t.Fatal("system update capability was not enabled")
+	}
+	if runner.lastSystemSample != nil {
+		t.Fatal("cached system sample was not cleared when system update capability flipped")
+	}
+}

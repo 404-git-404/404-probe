@@ -26,6 +26,9 @@ import (
 
 type App struct {
 	batches                       batchQueue
+	batchUpgradeTimeout           time.Duration
+	batchSystemUpdateTimeout      time.Duration
+	batchPollInterval             time.Duration
 	store                         *storage.Store
 	debianStable                  debianStable
 	offlineTimeout                time.Duration

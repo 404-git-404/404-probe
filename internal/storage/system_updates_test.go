@@ -3,6 +3,7 @@ package storage
 import (
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,5 +91,96 @@ func TestSystemUpdateReportLifecycleTimeoutAndRetention(t *testing.T) {
 		if entry.OperationID == first {
 			t.Fatal("oldest result was retained")
 		}
+	}
+}
+
+func TestSystemUpdateRestartPreservationAndDowngradeReset(t *testing.T) {
+	s, id, _ := testStore(t, filepath.Join(t.TempDir(), "restart.db"))
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	var seq uint64
+	send := func(version, capability string, checks *protocol.SystemChecks) {
+		t.Helper()
+		seq++
+		now = now.Add(time.Second)
+		report := validReport(id, 1, "session", "boot", seq, 100, 200)
+		report.AgentVersion = version
+		report.SystemUpdate = capability
+		report.SystemChecks = checks
+		if _, accepted, reason, err := s.ProcessReport(ctx, id, report, now); err != nil || !accepted {
+			t.Fatalf("report %d: accepted=%v reason=%q err=%v", seq, accepted, reason, err)
+		}
+	}
+	checks := &protocol.SystemChecks{
+		Supported: true, DebianMajor: 13, RootStatus: protocol.CheckOK,
+		Packages: protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 2, Security: 1, Names: []string{"openssl", "libssl3"}},
+		Fail2ban: protocol.Fail2banCheck{Status: protocol.CheckNotInstalled},
+		ServiceStatus: protocol.CheckOK, NTPStatus: protocol.CheckOK, RebootStatus: protocol.CheckOK,
+	}
+	send("v1.7.0", protocol.SystemUpdateAvailable, checks)
+	// Same-version report with empty capability (before capability negotiation finishes) keeps capability & packages.
+	send("v1.7.0", "", nil)
+	snap, err := s.GetAgentSnapshot(ctx, id, now, time.Minute)
+	if err != nil || snap.State == nil || snap.State.SystemUpdate.Capability != protocol.SystemUpdateAvailable ||
+		snap.State.SystemUpdate.Packages == nil || len(snap.State.SystemUpdate.Packages.Names) != 2 {
+		t.Fatalf("same-version empty capability lost state: %+v err=%v", snap.State, err)
+	}
+	// First packet after Agent restart omits AgentVersion and SystemUpdate: still preserves state.
+	send("", "", nil)
+	snap, err = s.GetAgentSnapshot(ctx, id, now, time.Minute)
+	if err != nil || snap.State == nil || snap.State.SystemUpdate.Capability != protocol.SystemUpdateAvailable ||
+		snap.State.SystemUpdate.Packages == nil || len(snap.State.SystemUpdate.Packages.Names) != 2 {
+		t.Fatalf("restart first packet lost state: %+v err=%v", snap.State, err)
+	}
+	// Restore version and capability, then downgrade to v1.6.1 (no SystemUpdate): capability resets to empty (unsupported).
+	send("v1.7.0", protocol.SystemUpdateAvailable, nil)
+	send("v1.6.1", "", nil)
+	snap, err = s.GetAgentSnapshot(ctx, id, now, time.Minute)
+	if err != nil || snap.State == nil || snap.State.SystemUpdate.Capability != "" || snap.State.SystemUpdate.Packages != nil {
+		t.Fatalf("downgraded Agent retained system update capability: %+v err=%v", snap.State, err)
+	}
+}
+
+func TestRequestSystemUpdateConcurrentMutualExclusion(t *testing.T) {
+	s, id, _ := testStore(t, filepath.Join(t.TempDir(), "concurrent.db"))
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	report := validReport(id, 1, "session", "boot", 1, 100, 200)
+	report.SystemUpdate = protocol.SystemUpdateAvailable
+	if _, accepted, reason, err := s.ProcessReport(ctx, id, report, now); err != nil || !accepted {
+		t.Fatalf("report: accepted=%v reason=%q err=%v", accepted, reason, err)
+	}
+	if err := s.SetSystemUpdateAllowed(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	succeeded, busy := 0, 0
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := s.RequestSystemUpdate(ctx, id, now, time.Minute)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				succeeded++
+			case errors.Is(err, SystemUpdateConflict("busy")):
+				busy++
+			default:
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if succeeded != 1 || busy != workers-1 {
+		t.Fatalf("concurrent requests: succeeded=%d busy=%d", succeeded, busy)
 	}
 }

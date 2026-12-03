@@ -1480,12 +1480,14 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	}
 	r.SystemChecks = systemChecksAtReceipt(r.SystemChecks, received)
 	state.SystemChecks = r.SystemChecks
-	state.SystemUpdate.Capability = r.SystemUpdate
 	if r.SystemUpdate != "" {
+		state.SystemUpdate.Capability = r.SystemUpdate
 		state.SystemUpdate.Packages = previous.SystemUpdate.Packages
 		if r.SystemChecks != nil {
 			state.SystemUpdate.Packages = &r.SystemChecks.Packages
 		}
+	} else if exists && (r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion) {
+		state.SystemUpdate = previous.SystemUpdate
 	}
 	if systemUpdateAllowed || r.SystemUpdateResult != nil {
 		if err := updateSystemUpdateReport(ctx, tx, &state, r, received, systemUpdateAllowed); err != nil {
