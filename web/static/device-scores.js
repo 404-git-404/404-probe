@@ -17,9 +17,13 @@
   };
   const paused = {overall:{reason:'paused'},network:{reason:'paused'}};
   const refreshInterval = 10 * 60 * 1000;
+  const HIDE_DELAY_MS = 200;
   let items = {}, computedAt = 0, nextRead = 0, request;
   const attached = new WeakMap();
-  let active, popup;
+  let active, popup, hideTimer = null;
+  let pointerOnTrigger = false, pointerOnPopup = false;
+  let suppressFocusShow = null;
+  let shownAt = 0;
   let scrollIdle;
   const overflowObserver = root.IntersectionObserver && new root.IntersectionObserver(entries=>{
     for(const entry of entries){
@@ -69,7 +73,7 @@
     return node;
   }
 
-  function breakdown(doc, model, type, layout){
+  function breakdown(doc, model, type, layout, onOpen){
     const network = type === 'network';
     const score = model?.[type];
     const box = element(doc,layout==='detail'?'section':'div','score-breakdown');
@@ -78,7 +82,9 @@
     const content = element(doc,'div','score-breakdown-body');
     const header = element(doc,layout==='detail'?'h3':'div','score-breakdown-heading');
     const heading = (network?'网络评分':'综合评分')+(shown(score)?' '+score.grade:'');
-    header.append(element(doc,'strong','',heading),
+    const headingTitle = element(doc,'strong','',heading);
+    if(layout==='tip') headingTitle.id = 'device-score-tooltip-title';
+    header.append(headingTitle,
       element(doc,'span','score-total',shown(score)?format(score.score)+' / 100':'数据不足'));
     content.append(header);
     if(!shown(score)){
@@ -127,69 +133,260 @@
       content.append(element(doc,'div','score-note',text));
     }
     if(layout==='tip' && !network){
-      content.append(element(doc,'div','score-tip-action','点击查看详情'));
+      const actionRow = element(doc, 'div', 'score-tip-action');
+      const link = element(doc, 'button', 'score-tip-link', '点击查看详情');
+      link.type = 'button';
+      link.addEventListener('click', () => {
+        const trigger = active;
+        const handler = onOpen || attached.get(trigger)?.open;
+        hide();
+        if (trigger && typeof handler === 'function') {
+          handler(trigger);
+        }
+      });
+      actionRow.append(link);
+      content.append(actionRow);
     }
     box.append(figure,content);
     return box;
   }
 
-  function hide(){
-    active?.removeAttribute('aria-describedby');
-    active = null;
-    if(popup) popup.hidden = true;
-  }
-
-  function show(node){
-    if(!node.isConnected) return;
-    hide();
-    const doc = node.ownerDocument;
-    const current = attached.get(node);
-    if(!current) return;
-    if(!popup || popup.ownerDocument!==doc){
-      popup = element(doc,'div','score-popup');
-      popup.id = 'device-score-tooltip';
-      popup.setAttribute('role','tooltip');
-      doc.body.append(popup);
+  function cancelHide() {
+    if (hideTimer != null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
     }
-    popup.replaceChildren(breakdown(doc,current.model,current.type,'tip'));
-    popup.hidden = false;
-    const anchor = node.getBoundingClientRect();
-    const {width,height} = popup.getBoundingClientRect();
-    const left = Math.max(8,Math.min(anchor.right-width,root.innerWidth-width-8));
-    const top = anchor.bottom+height+8<=root.innerHeight ? anchor.bottom+6 : Math.max(8,anchor.top-height-6);
-    popup.style.left = left+'px';
-    popup.style.top = top+'px';
-    active = node;
-    node.setAttribute('aria-describedby',popup.id);
   }
 
-  function attachTip(node){
-    node.addEventListener('pointerenter',event=>{
-      if(event.pointerType!=='touch' && root.matchMedia('(hover:hover)').matches) show(node);
+  function isFocusWithinActive() {
+    if (!active) return false;
+    const doc = active.ownerDocument;
+    const focused = doc.activeElement;
+    if (focused === active && active.matches(':focus-visible')) return true;
+    if (popup && !popup.hidden && popup.contains(focused)) return true;
+    return false;
+  }
+
+  function hide() {
+    cancelHide();
+    pointerOnTrigger = false;
+    pointerOnPopup = false;
+    if (active) {
+      active.removeAttribute('aria-controls');
+      active.setAttribute('aria-expanded', 'false');
+      active = null;
+    }
+    if (popup) popup.hidden = true;
+  }
+
+  function scheduleHide(node = active) {
+    cancelHide();
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
+      if (!active || (node && active !== node)) return;
+      if (pointerOnTrigger || pointerOnPopup || isFocusWithinActive()) return;
+      hide();
+    }, HIDE_DELAY_MS);
+  }
+
+  function closeAndRestoreFocus() {
+    const trigger = active;
+    hide();
+    if (trigger && trigger.isConnected) {
+      suppressFocusShow = trigger;
+      trigger.focus();
+      suppressFocusShow = null;
+    }
+  }
+
+  function findNextTabbable(trigger) {
+    const doc = trigger.ownerDocument;
+    const selector = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+    const candidates = [...doc.querySelectorAll(selector)].filter(el => {
+      if (el === trigger) return true;
+      if (popup && popup.contains(el)) return false;
+      if (el.closest('[hidden],[inert]')) return false;
+      const style = root.getComputedStyle?.(el);
+      if (style && (style.visibility === 'hidden' || style.display === 'none')) return false;
+      return el.getClientRects().length > 0;
     });
-    node.addEventListener('pointerleave',()=>{if(active===node && !node.matches(':focus-visible')) hide();});
-    node.addEventListener('focus',()=>{if(node.matches(':focus-visible')) show(node);});
-    node.addEventListener('blur',()=>{if(active===node) hide();});
-    node.addEventListener('keydown',event=>{
-      if(event.key==='Escape' && active===node){
-        hide();
-        event.stopPropagation();
+    const index = candidates.indexOf(trigger);
+    if (index < 0 || index + 1 >= candidates.length) return null;
+    return candidates[index + 1];
+  }
+
+  function ensurePopup(doc) {
+    if (popup && popup.ownerDocument === doc) return;
+    popup = element(doc, 'div', 'score-popup');
+    popup.id = 'device-score-tooltip';
+    popup.setAttribute('role', 'dialog');
+    popup.setAttribute('aria-labelledby', 'device-score-tooltip-title');
+    popup.hidden = true;
+    popup.addEventListener('pointerenter', event => {
+      if (event.pointerType === 'touch') return;
+      pointerOnPopup = true;
+      cancelHide();
+    });
+    popup.addEventListener('pointerleave', event => {
+      if (event.pointerType === 'touch') return;
+      pointerOnPopup = false;
+      if (!pointerOnTrigger && !isFocusWithinActive()) {
+        scheduleHide();
       }
     });
-    node.addEventListener('click',hide);
+    popup.addEventListener('focusin', () => {
+      cancelHide();
+    });
+    popup.addEventListener('focusout', event => {
+      const next = event.relatedTarget;
+      if (next && (next === active || popup.contains(next))) return;
+      if (!pointerOnTrigger && !pointerOnPopup) {
+        hide();
+      }
+    });
+    popup.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeAndRestoreFocus();
+        return;
+      }
+      if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (event.shiftKey) {
+          if (active && active.isConnected) {
+            event.preventDefault();
+            active.focus();
+          }
+          return;
+        }
+        const trigger = active;
+        hide();
+        if (trigger && trigger.isConnected) {
+          const next = findNextTabbable(trigger);
+          if (next) {
+            event.preventDefault();
+            next.focus();
+          } else {
+            suppressFocusShow = trigger;
+            trigger.focus();
+            suppressFocusShow = null;
+          }
+        }
+      }
+    });
+    doc.body.append(popup);
+  }
+
+  function positionPopup(node) {
+    if (!popup || popup.hidden || !node || !node.isConnected) return;
+    const anchor = node.getBoundingClientRect();
+    const { width, height } = popup.getBoundingClientRect();
+    const left = Math.max(8, Math.min(anchor.right - width, root.innerWidth - width - 8));
+    const top = anchor.bottom + height + 8 <= root.innerHeight
+      ? anchor.bottom + 6
+      : Math.max(8, anchor.top - height - 6);
+    popup.style.left = left + 'px';
+    popup.style.top = top + 'px';
+  }
+
+  function show(node) {
+    if (!node.isConnected) return;
+    const doc = node.ownerDocument;
+    const current = attached.get(node);
+    if (!current) return;
+    const refreshing = active === node && popup && !popup.hidden;
+    const wasFocusInPopup = refreshing && popup.contains(doc.activeElement);
+    const prevOnTrigger = refreshing ? pointerOnTrigger : false;
+    const prevOnPopup = refreshing ? pointerOnPopup : false;
+    if (!refreshing) {
+      hide();
+    } else {
+      cancelHide();
+    }
+    ensurePopup(doc);
+    popup.replaceChildren(breakdown(doc, current.model, current.type, 'tip', current.open));
+    popup.hidden = false;
+    positionPopup(node);
+    active = node;
+    shownAt = root.performance ? root.performance.now() : Date.now();
+    pointerOnTrigger = prevOnTrigger;
+    pointerOnPopup = prevOnPopup;
+    node.setAttribute('aria-controls', popup.id);
+    node.setAttribute('aria-expanded', 'true');
+    if (wasFocusInPopup) {
+      popup.querySelector('.score-tip-link')?.focus();
+    }
+  }
+
+  function attachTip(node) {
+    node.setAttribute('aria-haspopup', 'dialog');
+    node.setAttribute('aria-expanded', 'false');
+    node.addEventListener('pointerenter', event => {
+      if (event.pointerType === 'touch' || !root.matchMedia('(hover:hover)').matches) return;
+      cancelHide();
+      if (active === node && popup && !popup.hidden) {
+        pointerOnTrigger = true;
+        return;
+      }
+      show(node);
+      pointerOnTrigger = true;
+    });
+    node.addEventListener('pointerleave', event => {
+      if (event.pointerType === 'touch') return;
+      if (active !== node) return;
+      pointerOnTrigger = false;
+      if (!pointerOnPopup && !isFocusWithinActive()) {
+        scheduleHide(node);
+      }
+    });
+    node.addEventListener('focus', () => {
+      if (suppressFocusShow === node) {
+        suppressFocusShow = null;
+        return;
+      }
+      if (active === node && popup && !popup.hidden) {
+        cancelHide();
+        return;
+      }
+      if (node.matches(':focus-visible')) show(node);
+    });
+    node.addEventListener('blur', event => {
+      if (active !== node) return;
+      const next = event.relatedTarget;
+      if (next && popup && popup.contains(next)) return;
+      if (!pointerOnTrigger && !pointerOnPopup) {
+        hide();
+      }
+    });
+    node.addEventListener('keydown', event => {
+      if (active !== node || !popup || popup.hidden) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeAndRestoreFocus();
+        return;
+      }
+      if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        const actionBtn = popup.querySelector('.score-tip-link');
+        if (actionBtn) {
+          event.preventDefault();
+          actionBtn.focus();
+        }
+      }
+    });
+    node.addEventListener('click', hide);
   }
 
   function stamp(doc, size, open){
     const slot = element(doc,'span','score-slot score-slot-'+size);
     const button = element(doc,'button','score-stamp score-stamp-'+size);
     button.type = 'button';
-    button.setAttribute('aria-haspopup','dialog');
     attachTip(button);
     button.addEventListener('click',()=>open(button));
     slot.append(button);
     return {slot,button,update(model){
       if(attached.get(button)?.model===model && button.firstChild) return;
-      attached.set(button,{model,type:'overall'});
+      attached.set(button,{model,type:'overall',open});
       const score = model?.overall;
       const tier = shown(score)?score.grade:'';
       if(button.dataset.tier !== (tier||'none')){
@@ -204,7 +401,7 @@
   function networkBadge(node, model){
     if(attached.get(node)?.model===model && node.firstChild) return;
     if(!attached.has(node)) attachTip(node);
-    attached.set(node,{model,type:'network'});
+    attached.set(node,{model,type:'network',open:null});
     const score = model?.network;
     node.textContent = shown(score)?score.grade+' · '+format(score.score)+' 分':'数据不足';
     node.setAttribute('aria-label','网络评分 '+node.textContent);
@@ -250,12 +447,28 @@
   }
 
   root.addEventListener?.('scroll',()=>{
-    hide();
+    const now = root.performance ? root.performance.now() : Date.now();
+    if (active && popup && !popup.hidden && isFocusWithinActive() && now - shownAt < 120) {
+      positionPopup(active);
+    } else {
+      hide();
+    }
     const page=root.document.documentElement;
     if(!page.classList.contains('score-scrolling')) page.classList.add('score-scrolling');
     clearTimeout(scrollIdle);
     scrollIdle=setTimeout(()=>page.classList.remove('score-scrolling'),120);
   },{capture:true,passive:true});
+  root.addEventListener?.('keydown', event => {
+    if (event.key !== 'Escape' || !active || !popup || popup.hidden) return;
+    const doc = active.ownerDocument;
+    if (doc.activeElement === active || popup.contains(doc.activeElement)) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndRestoreFocus();
+    } else {
+      hide();
+    }
+  });
   root.addEventListener?.('resize',hide);
   root.addEventListener?.('pagehide',()=>{request?.abort();hide();});
   root.DeviceScores = {stamp,isHighValue,valueMedalTip,networkBadge,forAgent,refresh,setOverflow,unobserve:node=>overflowObserver?.unobserve(node),version:()=>computedAt,

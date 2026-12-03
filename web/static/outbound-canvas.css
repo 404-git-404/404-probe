@@ -45,8 +45,6 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-stage [hidden]{display:none!important}
 
 .ob-world{position:absolute;top:0;left:0;transform-origin:0 0;will-change:transform}
-.ob-col-headers{position:absolute;top:0;left:0;z-index:1;pointer-events:none}
-.ob-col-header{position:absolute;top:12px;font-size:.72rem;font-weight:600;letter-spacing:.04em;color:var(--color-text-muted);white-space:nowrap}
 .ob-edges{position:absolute;top:0;left:0;overflow:visible;pointer-events:none;z-index:2}
 .ob-nodes{position:relative;z-index:3}
 .ob-ghost-layer{position:absolute;top:0;left:0;z-index:25;pointer-events:none}
