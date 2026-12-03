@@ -16,3 +16,7 @@ func (*Collector) collect(context.Context, protocol.SystemCheckSettings, string,
 }
 
 func RunRoot(context.Context, bool) error { return errors.New("root collection requires Debian Linux") }
+
+func ProbeDiskMedia(context.Context) ([]protocol.DiskMediaProbe, error) {
+	return nil, errors.New("disk media probe requires root on Debian")
+}

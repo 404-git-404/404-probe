@@ -18,14 +18,15 @@ import (
 )
 
 type dashboardResources struct {
-	Known       bool     `json:"known"`
-	Stale       bool     `json:"stale"`
-	CPU         *float64 `json:"cpu_percent"`
-	RAM         *float64 `json:"ram_percent"`
-	Disk        *float64 `json:"disk_percent"`
-	CollectedAt int64    `json:"collected_at"`
-	ReceivedAt  int64    `json:"received_at"`
-	MaxAgeMS    int64    `json:"max_age_ms"`
+	DiskUsageAlert *diskUsageAlert `json:"disk_usage_alert"`
+	Known          bool            `json:"known"`
+	Stale          bool            `json:"stale"`
+	CPU            *float64        `json:"cpu_percent"`
+	RAM            *float64        `json:"ram_percent"`
+	Disk           *float64        `json:"disk_percent"`
+	CollectedAt    int64           `json:"collected_at"`
+	ReceivedAt     int64           `json:"received_at"`
+	MaxAgeMS       int64           `json:"max_age_ms"`
 }
 type dashboardRenewal struct {
 	Days     *int   `json:"days"`
@@ -53,6 +54,7 @@ type dashboardNetworkEntry struct {
 	Generation uint64
 }
 type dashboardSummary struct {
+	DiskCount    int                             `json:"disk_count"`
 	NetworkSlots [3]storage.DashboardNetworkSlot `json:"network_slots"`
 	webAgentSummaryView
 	storage.AgentControls
@@ -334,6 +336,11 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			copy.PublicEgress = storage.EgressState{}
 			v.State = newWebAgentStateView(copy, false, now)
 			v.State.Stale = stale
+			v.DiskCount = len(state.Disks)
+			if stale {
+				v.State.DiskUsageAlert = nil
+			}
+			v.Resources.DiskUsageAlert = v.State.DiskUsageAlert
 			v.State.HostHealth = newWebHostHealth(state.HostHealth, stale, now.UnixMilli())
 			v.MaskedEgress = map[string]dashboardMaskedEgress{}
 			for _, o := range []protocol.EgressObservation{state.PublicEgress.IPv4, state.PublicEgress.IPv6} {

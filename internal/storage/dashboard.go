@@ -209,12 +209,12 @@ func scanDashboardState(row dashboardScanner) (State, error) {
 	s := State{PublicEgress: blankEgressState()}
 	var epoch, sequence, uptime, cpuCores, ramUsed, ramTotal, swapUsed, swapTotal, diskUsed, diskTotal, rawRX, rawTX, rxTotal, txTotal, networkCountersVersion int64
 	var networkCountersJSON string
-	var rawHealth sql.NullString
+	var rawHealth, rawDisks sql.NullString
 	var upgradeCapable, upgradeV2 int
 	var cpuSteal, diskReadRate, diskWriteRate, diskBusy, rxRate, txRate sql.NullFloat64
 	var clockOffset sql.NullInt64
 	err := row.Scan(&s.AgentID,
-		&epoch, &s.SessionID, &sequence, &s.BootID, &s.Hostname, &s.OS, &s.Arch, &s.AgentVersion, &upgradeCapable, &upgradeV2, &uptime, &s.CPUPercent, &cpuCores, &s.Load1, &s.Load5, &s.Load15, &ramUsed, &ramTotal, &s.RAMPercent, &swapUsed, &swapTotal, &s.SwapPercent, &diskUsed, &diskTotal, &s.DiskPercent, &rawRX, &rawTX, &rxRate, &txRate, &rxTotal, &txTotal, &s.CollectedAt, &s.LastSeen, &cpuSteal, &diskReadRate, &diskWriteRate, &diskBusy, &s.CountryCode, &networkCountersVersion, &networkCountersJSON, &rawHealth, &clockOffset)
+		&epoch, &s.SessionID, &sequence, &s.BootID, &s.Hostname, &s.OS, &s.Arch, &s.AgentVersion, &upgradeCapable, &upgradeV2, &uptime, &s.CPUPercent, &cpuCores, &s.Load1, &s.Load5, &s.Load15, &ramUsed, &ramTotal, &s.RAMPercent, &swapUsed, &swapTotal, &s.SwapPercent, &diskUsed, &diskTotal, &s.DiskPercent, &rawRX, &rawTX, &rxRate, &txRate, &rxTotal, &txTotal, &s.CollectedAt, &s.LastSeen, &cpuSteal, &diskReadRate, &diskWriteRate, &diskBusy, &s.CountryCode, &networkCountersVersion, &networkCountersJSON, &rawHealth, &clockOffset, &rawDisks)
 	if err != nil {
 		return State{}, err
 	}
@@ -226,6 +226,11 @@ func scanDashboardState(row dashboardScanner) (State, error) {
 	s.HostHealth, err = decodeHostHealth(rawHealth)
 	if err != nil {
 		return State{}, err
+	}
+	if rawDisks.Valid {
+		if err := json.Unmarshal([]byte(rawDisks.String), &s.Disks); err != nil {
+			return State{}, err
+		}
 	}
 	s.AgentUpgradeCapable = upgradeCapable == 1
 	s.AgentUpgradeV2 = upgradeV2 == 1

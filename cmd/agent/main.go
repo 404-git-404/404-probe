@@ -17,6 +17,7 @@ import (
 
 	notices "404-probe"
 	"404-probe/internal/agent"
+	"404-probe/internal/benchmark"
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/geoip"
 	"404-probe/internal/platformsupport"
@@ -40,6 +41,33 @@ func main() {
 	if err := checkPlatformCommand(os.Args[1:], platformsupport.Host); err != nil {
 		slog.Error("unsupported Agent command", "error", err)
 		os.Exit(1)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "bench" || os.Args[1] == "disk-media-probe") {
+		if len(os.Args) != 3 || os.Args[2] != "--json" {
+			slog.Error("usage: 404-probe-agent bench --json or disk-media-probe --json")
+			os.Exit(2)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		var result any
+		var err error
+		if os.Args[1] == "bench" {
+			dir := os.Getenv("PROBE_404_BENCHMARK_STATE_DIR")
+			if dir == "" {
+				dir = os.TempDir()
+			}
+			result = benchmark.Run(ctx, dir, "manual", false)
+		} else {
+			result, err = systemchecks.ProbeDiskMedia(ctx)
+		}
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(result)
+		}
+		if err != nil {
+			slog.Error("hardware measurement failed", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "country-code" {
 		if err := runCountryCodeLookup(os.Args[2:], os.Stdout); err != nil {

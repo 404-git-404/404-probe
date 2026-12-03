@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"404-probe/internal/protocol"
@@ -26,13 +27,17 @@ type DeviceResourceAverage struct {
 }
 
 type DeviceScoreInputs struct {
-	Lines     []DeviceScoreLine
-	Resources *DeviceResourceAverage
-	Presence  PresenceHistory
+	Lines             []DeviceScoreLine
+	Resources         *DeviceResourceAverage
+	Presence          PresenceHistory
+	BenchmarkDisabled bool
+	Benchmarks        []protocol.BenchmarkResult
+	RAMTotal          uint64
 }
 
 // ReadDeviceScoreInputs keeps long history reads off the report writer. Each
 // device's transaction releases the shared history reader before the next one.
+// Benchmark inputs are loaded separately for the entire fleet.
 func (s *Store) ReadDeviceScoreInputs(ctx context.Context, id string, now time.Time) (DeviceScoreInputs, error) {
 	var out DeviceScoreInputs
 	end := now.Truncate(5 * time.Minute).UnixMilli()
@@ -64,6 +69,47 @@ func (s *Store) ReadDeviceScoreInputs(ctx context.Context, id string, now time.T
 	}
 	out.Presence, err = s.agentPresenceHistory(ctx, id, now.Add(-DeviceScoreWindow).UnixMilli(), now.UnixMilli(), now, true)
 	return out, err
+}
+
+// ReadDeviceScoreBenchmarks loads enabled states and up to three results per
+// active Agent in one query for the score refresh.
+func (s *Store) ReadDeviceScoreBenchmarks(ctx context.Context, now time.Time) (map[string]AgentBenchmarks, error) {
+	tx, err := s.beginNetworkStatusRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `WITH recent AS (
+		SELECT b.agent_id,b.payload_json,ROW_NUMBER() OVER (PARTITION BY b.agent_id ORDER BY b.measured_at DESC,b.id DESC) AS position
+		FROM agent_benchmarks b JOIN agents a ON a.id=b.agent_id
+		WHERE b.measured_at BETWEEN ? AND ? AND a.benchmark_enabled=1 AND a.revoked=0 AND a.disabled_at IS NULL
+	)
+	SELECT a.id,a.benchmark_enabled,r.payload_json FROM agents a LEFT JOIN recent r ON r.agent_id=a.id AND r.position<=3
+	WHERE a.revoked=0 AND a.disabled_at IS NULL ORDER BY a.id,r.position`, now.Add(-BenchmarkScoreWindow).UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]AgentBenchmarks)
+	for rows.Next() {
+		var id string
+		var enabled bool
+		var raw sql.NullString
+		if err := rows.Scan(&id, &enabled, &raw); err != nil {
+			return nil, err
+		}
+		entry := out[id]
+		entry.Enabled = enabled
+		if raw.Valid {
+			var result protocol.BenchmarkResult
+			if err := json.Unmarshal([]byte(raw.String), &result); err != nil {
+				return nil, err
+			}
+			entry.History = append(entry.History, result)
+		}
+		out[id] = entry
+	}
+	return out, rows.Err()
 }
 
 func preferredDeviceScoreLine(slot string, targets map[NetworkLine]*protocol.QualityTarget) (NetworkLine, bool) {

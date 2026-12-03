@@ -203,6 +203,8 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/public-egress", a.requireWebMutation(http.HandlerFunc(a.handleSetWebPublicEgress)))
 	mux.Handle("/api/v1/web/agents/{agent_id}/public-egress", a.requireWebSession(http.HandlerFunc(a.handleWebPublicEgressMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/public-egress/check", a.requireWebMutation(http.HandlerFunc(a.handleCreateWebPublicEgressCheck)))
+	mux.Handle("POST /api/v1/web/agents/{agent_id}/benchmark", a.requireWebMutation(http.HandlerFunc(a.handleRequestBenchmark)))
+	mux.Handle("/api/v1/web/agents/{agent_id}/benchmark", a.requireWebSession(http.HandlerFunc(a.handleBenchmarkMethodNotAllowed), true))
 	mux.Handle("/api/v1/web/agents/{agent_id}/public-egress/check", a.requireWebSession(http.HandlerFunc(a.handleWebPublicEgressMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/revoke", a.requireWebMutation(http.HandlerFunc(a.handleRevokeWebAgent)))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/delete", a.requireWebMutation(http.HandlerFunc(a.handleDeleteWebAgent)))
