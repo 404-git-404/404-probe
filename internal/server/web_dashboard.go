@@ -54,8 +54,10 @@ type dashboardNetworkEntry struct {
 	Generation uint64
 }
 type dashboardSummary struct {
-	DiskCount    int                             `json:"disk_count"`
-	NetworkSlots [3]storage.DashboardNetworkSlot `json:"network_slots"`
+	SystemUpdate    webSystemUpdateSummary          `json:"system_update"`
+	LostContactDays *int                            `json:"lost_contact_days"`
+	DiskCount       int                             `json:"disk_count"`
+	NetworkSlots    [3]storage.DashboardNetworkSlot `json:"network_slots"`
 	webAgentSummaryView
 	storage.AgentControls
 	StartupDiskFailure   bool                             `json:"startup_disk_failure"`
@@ -88,6 +90,18 @@ type dashboardMaskedEgress struct {
 	Reason      string                  `json:"reason"`
 	LastSuccess *protocol.EgressSuccess `json:"last_success,omitempty"`
 }
+
+func lostContactDays(record storage.AgentSnapshot, now time.Time) *int {
+	if record.Online || record.Agent.Revoked || record.Agent.DisabledAt != nil || record.State == nil || record.State.LastSeen <= 0 {
+		return nil
+	}
+	days := int((now.UnixMilli() - record.State.LastSeen) / (24 * time.Hour).Milliseconds())
+	if days < 30 {
+		return nil
+	}
+	return &days
+}
+
 type dashboardResponse struct {
 	Partial              bool                   `json:"partial"`
 	Total                int                    `json:"total"`
@@ -310,6 +324,8 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			v.Lifecycle = "offline"
 		}
 		v.Resources = dashboardResources{Stale: true, MaxAgeMS: a.offlineTimeout.Milliseconds()}
+		v.LostContactDays = lostContactDays(record, now)
+		v.SystemUpdate = newWebSystemUpdate(record.State, raw.SystemUpdateAllowed, raw.SystemUpdateRunning).webSystemUpdateSummary
 		v.NetworkSlots = raw.NetworkSlots
 		v.AccumulatedTraffic = raw.TrafficTotals
 		v.Outbounds = webOutboundsView{Selectors: []protocol.OutboundSelector{}}

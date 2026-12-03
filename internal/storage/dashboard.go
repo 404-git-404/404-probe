@@ -9,6 +9,8 @@ import (
 )
 
 type DashboardRecord struct {
+	SystemUpdateAllowed bool
+	SystemUpdateRunning bool
 	AgentControls
 	SystemCheckIgnores             SystemCheckIgnores
 	SecurityBaseline               SecurityBaselineSummary
@@ -223,8 +225,7 @@ func scanDashboardState(row dashboardScanner) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	s.HostHealth, err = decodeHostHealth(rawHealth)
-	if err != nil {
+	if err = decodeStoredHostState(rawHealth, &s); err != nil {
 		return State{}, err
 	}
 	if rawDisks.Valid {

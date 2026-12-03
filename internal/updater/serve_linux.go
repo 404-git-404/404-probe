@@ -21,6 +21,7 @@ import (
 
 	appbuildinfo "404-probe/internal/buildinfo"
 	"404-probe/internal/protocol"
+	"404-probe/internal/systemchecks"
 )
 
 func platformServe(ctx context.Context) error {
@@ -65,6 +66,13 @@ func platformServe(ctx context.Context) error {
 	if err := prepareAgentUpdaterRuntimeDirectory(uint32(gid)); err != nil {
 		return err
 	}
+	// The previous Updater reexecs the newly committed binary. Setup is
+	// independent of the completed upgrade and does not delay socket readiness.
+	go func() {
+		if err := systemchecks.StartSystemUpdateSetup(ctx, false, agentUpdaterSocketDirectory); err != nil {
+			slog.Warn("system update setup failed", "error", err)
+		}
+	}()
 	if err := removalLauncher.Prepare(); err != nil {
 		slog.Warn("remote Agent removal capability is unavailable", "error", err)
 	}

@@ -103,6 +103,9 @@ type State struct {
 	HardwareRequested      bool                               `json:"-"`
 	BenchmarkEnabled       bool                               `json:"-"`
 	BenchmarkRequest       *protocol.BenchmarkRequest         `json:"-"`
+	SystemUpdate           SystemUpdateMetadata               `json:"-"`
+	SystemUpdateRequest    *protocol.SystemUpdateRequest      `json:"-"`
+	SystemUpdateAck        string                             `json:"-"`
 	DiskReadRate           *float64                           `json:"disk_read_rate,omitempty"`
 	DiskWriteRate          *float64                           `json:"disk_write_rate,omitempty"`
 	DiskBusyPercent        *float64                           `json:"disk_busy_percent,omitempty"`
@@ -1419,11 +1422,11 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	var name string
 	var revoked int
 	var disabledAt sql.NullInt64
-	var benchmarkEnabled bool
+	var benchmarkEnabled, systemUpdateAllowed bool
 	var benchmarkNonce sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT a.name,a.revoked,a.disabled_at,a.benchmark_enabled,b.nonce
+	if err := tx.QueryRowContext(ctx, `SELECT a.name,a.revoked,a.disabled_at,a.benchmark_enabled,b.nonce,a.system_update_allowed
 		FROM agents a LEFT JOIN agent_benchmark_requests b ON b.agent_id=a.id WHERE a.id=?`, authenticatedID).
-		Scan(&name, &revoked, &disabledAt, &benchmarkEnabled, &benchmarkNonce); err != nil || revoked != 0 || disabledAt.Valid {
+		Scan(&name, &revoked, &disabledAt, &benchmarkEnabled, &benchmarkNonce, &systemUpdateAllowed); err != nil || revoked != 0 || disabledAt.Valid {
 		if err == nil {
 			if revoked != 0 {
 				err = ErrAgentRevoked
@@ -1477,6 +1480,18 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	}
 	r.SystemChecks = systemChecksAtReceipt(r.SystemChecks, received)
 	state.SystemChecks = r.SystemChecks
+	state.SystemUpdate.Capability = r.SystemUpdate
+	if r.SystemUpdate != "" {
+		state.SystemUpdate.Packages = previous.SystemUpdate.Packages
+		if r.SystemChecks != nil {
+			state.SystemUpdate.Packages = &r.SystemChecks.Packages
+		}
+	}
+	if systemUpdateAllowed || r.SystemUpdateResult != nil {
+		if err := updateSystemUpdateReport(ctx, tx, &state, r, received, systemUpdateAllowed); err != nil {
+			return State{}, false, "", err
+		}
+	}
 	state.HardwareRequested, err = saveHardwareTx(ctx, tx, r, received)
 	if err != nil {
 		return State{}, false, "", err
@@ -1705,8 +1720,7 @@ func readStateTx(ctx context.Context, tx *sql.Tx, id, name string) (State, bool,
 	if err != nil {
 		return State{}, false, err
 	}
-	s.HostHealth, err = decodeHostHealth(rawHealth)
-	if err != nil {
+	if err = decodeStoredHostState(rawHealth, &s); err != nil {
 		return State{}, false, err
 	}
 	s.AgentUpgradeCapable = upgradeCapable == 1
@@ -1794,8 +1808,8 @@ func writeStateTx(ctx context.Context, tx *sql.Tx, s State) error {
 		disksJSON = string(encoded)
 	}
 	var healthJSON any
-	if s.HostHealth != nil {
-		encoded, err := json.Marshal(s.HostHealth)
+	if s.HostHealth != nil || s.SystemUpdate.Capability != "" {
+		encoded, err := json.Marshal(storedHostState{s.HostHealth, s.SystemUpdate})
 		if err != nil {
 			return err
 		}

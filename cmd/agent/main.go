@@ -129,6 +129,34 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 {
+		command := os.Args[1]
+		var run func(context.Context, bool) error
+		switch command {
+		case "system-update", "local-system-update":
+			run = systemchecks.RunSystemUpdate
+		case "install-system-update-units", "install-local-system-update-units":
+			run = systemchecks.InstallSystemUpdateUnits
+		case "start-local-system-update-setup":
+			run = func(ctx context.Context, _ bool) error {
+				return systemchecks.StartSystemUpdateSetup(ctx, true, "/run/404-probe-local-system-update")
+			}
+		}
+		if run != nil {
+			if len(os.Args) != 2 {
+				slog.Error("system update command accepts no arguments")
+				os.Exit(2)
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			local := command == "local-system-update" || command == "install-local-system-update-units"
+			if err := run(ctx, local); err != nil {
+				slog.Error("system update command failed", "error", err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "root-collect" || os.Args[1] == "local-root-collect") {
 		if len(os.Args) != 2 {
 			slog.Error("root collector accepts no arguments")

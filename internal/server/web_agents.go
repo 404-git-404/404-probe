@@ -38,6 +38,7 @@ type webAgentSummaryView struct {
 }
 
 type webAgentDetailView struct {
+	SystemUpdate        webSystemUpdateDetail        `json:"system_update"`
 	Hardware            *webHardware                 `json:"hardware"`
 	DeleteBlockedOnline bool                         `json:"delete_blocked_online"`
 	SystemChecks        *protocol.SystemChecks       `json:"system_checks"`
@@ -300,6 +301,10 @@ func (a *App) webAgentDetail(ctx context.Context, agentID string) (webAgentDetai
 		return webAgentDetailView{}, err
 	}
 	view.ServerLocal = localID == agentID
+	view.SystemUpdate, err = a.readWebSystemUpdate(ctx, record, now)
+	if err != nil {
+		return webAgentDetailView{}, err
+	}
 	view.SystemCheckSettings, err = a.store.SystemCheckSettings(ctx, agentID)
 	if err != nil {
 		return webAgentDetailView{}, err
