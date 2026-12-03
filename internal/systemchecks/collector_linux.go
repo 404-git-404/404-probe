@@ -109,6 +109,7 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 	result.SecurityBaseline = &protocol.SecurityBaselineReport{Status: protocol.InventoryUnavailable, Reason: "root_collection_disabled"}
 	result.SingboxStructure = &protocol.SingboxStructureReport{Status: protocol.InventoryUnavailable, Reason: "root_collection_disabled"}
 	if _, err := os.Stat(rootDir); err == nil {
+		result.DiskMedia = readDiskMedia(rootDir)
 		readRootInventories(rootDir, &result)
 		if requestErr != nil {
 			result.RootStatus = protocol.CheckError

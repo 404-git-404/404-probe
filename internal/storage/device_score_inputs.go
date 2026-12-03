@@ -26,9 +26,12 @@ type DeviceResourceAverage struct {
 }
 
 type DeviceScoreInputs struct {
-	Lines     []DeviceScoreLine
-	Resources *DeviceResourceAverage
-	Presence  PresenceHistory
+	Lines             []DeviceScoreLine
+	Resources         *DeviceResourceAverage
+	Presence          PresenceHistory
+	BenchmarkDisabled bool
+	Benchmarks        []protocol.BenchmarkResult
+	RAMTotal          uint64
 }
 
 // ReadDeviceScoreInputs keeps long history reads off the report writer. Each
@@ -58,6 +61,20 @@ func (s *Store) ReadDeviceScoreInputs(ctx context.Context, id string, now time.T
 	}
 	if cpu.Valid && ram.Valid && disk.Valid {
 		out.Resources = &DeviceResourceAverage{cpu.Float64, ram.Float64, disk.Float64}
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT a.benchmark_enabled=0,COALESCE(s.ram_total,0)
+		FROM agents a LEFT JOIN agent_state s ON s.agent_id=a.id WHERE a.id=?`, id).
+		Scan(&out.BenchmarkDisabled, &out.RAMTotal); err != nil {
+		if err == sql.ErrNoRows {
+			err = ErrAgentNotFound
+		}
+		return out, err
+	}
+	if !out.BenchmarkDisabled {
+		out.Benchmarks, err = readBenchmarkHistory(ctx, tx, id, now.Add(-BenchmarkScoreWindow).UnixMilli(), now.UnixMilli(), 3)
+		if err != nil {
+			return out, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return out, err

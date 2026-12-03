@@ -1,0 +1,196 @@
+package server
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+
+	"404-probe/internal/protocol"
+	"404-probe/internal/storage"
+)
+
+type webDiskMedia struct {
+	Kind       string  `json:"kind"`
+	MedianUS   float64 `json:"median_us"`
+	MeasuredAt int64   `json:"measured_at"`
+}
+
+type webHardwareDisk struct {
+	Mount  string        `json:"mount"`
+	FS     *string       `json:"fs"`
+	Total  uint64        `json:"total"`
+	Used   uint64        `json:"used"`
+	Model  *string       `json:"model"`
+	Device *string       `json:"device"`
+	Media  *webDiskMedia `json:"media"`
+}
+
+type webBenchmark struct {
+	Enabled      bool                       `json:"enabled"`
+	State        string                     `json:"state"`
+	Container    *bool                      `json:"container"`
+	Latest       *protocol.BenchmarkResult  `json:"latest"`
+	History      []protocol.BenchmarkResult `json:"history"`
+	Subscores    *performanceSubscores      `json:"subscores"`
+	Performance  *float64                   `json:"performance"`
+	Partial      bool                       `json:"partial"`
+	NextManualAt *int64                     `json:"next_manual_at"`
+}
+
+type webHardware struct {
+	CPUModel       *string           `json:"cpu_model"`
+	CPUCores       *uint32           `json:"cpu_cores"`
+	CPUFlags       []string          `json:"cpu_flags"`
+	CPUHost        *bool             `json:"cpu_host"`
+	Vendor         *string           `json:"vendor"`
+	Product        *string           `json:"product"`
+	Virtualization *string           `json:"virtualization"`
+	CollectedAt    *int64            `json:"collected_at"`
+	Disks          []webHardwareDisk `json:"disks"`
+	Benchmark      *webBenchmark     `json:"benchmark"`
+}
+
+func mediaKind(medianUS float64) string {
+	switch {
+	case medianUS <= 1000:
+		return "ssd"
+	case medianUS >= 3000:
+		return "hdd"
+	default:
+		return "unknown"
+	}
+}
+
+func hardwareString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchmarks, state *storage.State, now time.Time) *webHardware {
+	var disks []protocol.DiskUsage
+	var ramTotal uint64
+	if state != nil {
+		disks, ramTotal = state.Disks, state.RAMTotal
+	}
+	if info == nil && len(disks) == 0 && len(benchmarks.History) == 0 {
+		return nil
+	}
+	view := &webHardware{}
+	benchmark := &webBenchmark{Enabled: benchmarks.Enabled, State: "pending", History: benchmarks.History}
+	media := make(map[string]protocol.DiskMediaProbe)
+	if info != nil {
+		view.CPUModel, view.CPUFlags, view.CPUHost = hardwareString(info.CPUModel), info.CPUFlags, &info.Container
+		if info.CPUCores != 0 {
+			view.CPUCores = &info.CPUCores
+		}
+		view.Vendor, view.Product = hardwareString(info.Vendor), hardwareString(info.Product)
+		view.Virtualization, view.CollectedAt = hardwareString(info.Virtualization), &info.UpdatedAt
+		benchmark.Container = &info.Container
+		for _, probe := range info.DiskMedia {
+			media[probe.Device] = probe
+		}
+	}
+	for _, d := range disks {
+		disk := webHardwareDisk{Mount: d.Mount, FS: hardwareString(d.FS), Total: d.Total, Used: d.Used, Model: hardwareString(d.Model), Device: hardwareString(d.Device)}
+		if probe, ok := media[d.Device]; ok {
+			disk.Media = &webDiskMedia{Kind: mediaKind(probe.MedianUS), MedianUS: probe.MedianUS, MeasuredAt: probe.MeasuredAt}
+		}
+		view.Disks = append(view.Disks, disk)
+	}
+	if len(benchmark.History) > 0 {
+		latest := &benchmark.History[0]
+		benchmark.Latest, benchmark.Container = latest, &latest.Container
+		latestScore, subscores, partial := singleBenchmarkScore(*latest, ramTotal)
+		benchmark.Subscores, benchmark.Partial = subscores, partial
+		switch {
+		case latestScore != nil:
+			benchmark.State = "ok"
+		case len(latest.Skipped) == 1 && latest.Skipped[0] == "unsupported":
+			benchmark.State = "unsupported"
+		default:
+			benchmark.State = "failed"
+		}
+	}
+	if benchmarks.Enabled {
+		var partial bool
+		benchmark.Performance, partial = benchmarkPerformance(benchmark.History, ramTotal, now)
+		benchmark.Partial = benchmark.Partial || partial
+	} else {
+		benchmark.State = "disabled"
+	}
+	if benchmarks.NextManualAt > 0 {
+		benchmark.NextManualAt = &benchmarks.NextManualAt
+	}
+	view.Benchmark = benchmark
+	return view
+}
+
+const diskUsageAlertThreshold = 90
+
+type diskUsageAlert struct {
+	Mount   *string `json:"mount"`
+	Percent float64 `json:"percent"`
+	Text    string  `json:"text"`
+}
+
+func currentDiskUsageAlert(state storage.State) *diskUsageAlert {
+	const text = "磁盘使用率过高"
+	if len(state.Disks) == 0 && state.DiskPercent >= diskUsageAlertThreshold {
+		return &diskUsageAlert{Percent: state.DiskPercent, Text: text}
+	}
+	var alert *diskUsageAlert
+	for _, d := range state.Disks {
+		if d.Total == 0 {
+			continue
+		}
+		percent := 100 * float64(d.Used) / float64(d.Total)
+		if percent >= diskUsageAlertThreshold && (alert == nil || percent > alert.Percent) {
+			alert = &diskUsageAlert{Percent: percent, Text: text}
+			if len(state.Disks) > 1 {
+				alert.Mount, alert.Text = &d.Mount, fmt.Sprintf("%s（%s）", text, d.Mount)
+			}
+		}
+	}
+	return alert
+}
+
+func (a *App) handleRequestBenchmark(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("agent_id")
+	if !validWebPublicEgressPath(r, id, "/benchmark") || r.URL.RawQuery != "" {
+		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid benchmark request")
+		return
+	}
+	body, err := readBoundedBody(w, r, 64)
+	if err != nil {
+		writeBodyError(w, err)
+		return
+	}
+	if body = bytes.TrimSpace(body); len(body) != 0 && (!hasJSONContentType(r) || body[0] != '{' || decodeStrictJSON(body, &struct{}{}) != nil) {
+		writeJobError(w, http.StatusBadRequest, "invalid_request", "benchmark request takes no parameters")
+		return
+	}
+	now := a.now()
+	next, err := a.store.RequestBenchmark(r.Context(), id, now)
+	switch {
+	case errors.Is(err, storage.ErrBenchmarkRateLimited):
+		w.Header().Set("Retry-After", strconv.FormatInt((next-now.UnixMilli()+999)/1000, 10))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]string{"code": "benchmark_rate_limited", "message": "benchmark can be requested once per hour"}, "next_manual_at": next})
+	case errors.Is(err, storage.ErrAgentNotFound), errors.Is(err, storage.ErrAgentRevoked):
+		writeJobError(w, http.StatusNotFound, "agent_not_found", "active Agent not found")
+	case errors.Is(err, storage.ErrBenchmarkDisabled), errors.Is(err, storage.ErrAgentDisabled):
+		writeJobError(w, http.StatusConflict, "benchmark_disabled", "benchmark is disabled")
+	case errors.Is(err, storage.ErrBenchmarkUnsupported):
+		writeJobError(w, http.StatusConflict, "benchmark_unsupported", "Agent does not support benchmarks")
+	case err != nil:
+		a.logger.Error("request benchmark", "agent_id", id, "error", err)
+		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not request benchmark")
+	default:
+		_ = a.publishAgentDetail(r.Context(), id)
+		writeJSON(w, http.StatusAccepted, map[string]int64{"next_manual_at": next})
+	}
+}

@@ -1253,7 +1253,7 @@ uninstall_root_collector() {
     systemctl disable "${name}.timer" >/dev/null 2>&1 || true
     rm -f -- "/etc/systemd/system/${name}.timer" "/etc/systemd/system/${name}.service"
   fi
-  rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}"/.system-checks-*
+  rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}/disk-media.json" "${state}"/.system-checks-*
   if [[ -d "${state}" ]]; then rmdir --ignore-fail-on-non-empty -- "${state}"; fi
 }
 
@@ -1272,7 +1272,7 @@ uninstall_local_agent() {
   fi
   rm -f -- "${LOCAL_AGENT_UNIT}" "${LOCAL_AGENT_BINARY}" "${LOCAL_AGENT_CONFIG}/agent.env" \
     "${LOCAL_AGENT_STATE}/agent.epoch" "${LOCAL_AGENT_STATE}/agent.epoch.lock" "${LOCAL_AGENT_STATE}/security-acks.json" \
-    "${LOCAL_AGENT_STATE}/root-collector-request.json" "${LOCAL_AGENT_STATE}/.disk-probe"
+    "${LOCAL_AGENT_STATE}/root-collector-request.json" "${LOCAL_AGENT_STATE}/benchmark.json" "${LOCAL_AGENT_STATE}/.disk-probe"
   local path
   for path in "${LOCAL_AGENT_CONFIG}" "${LOCAL_AGENT_STATE}"; do
     if [[ -d "${path}" ]]; then rmdir --ignore-fail-on-non-empty -- "${path}"; fi
@@ -1801,7 +1801,7 @@ uninstall() {
   rm -f -- "${unit_path}"
   rm -f -- "${binary_path}"
   if [[ "${role}" == "agent" ]]; then
-    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json"
+    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json" "${STATE_DIRECTORY}/benchmark.json"
     rm -f -- "${CONFIG_DIRECTORY}/agent.env" "${CONFIG_DIRECTORY}/sandbox.conf" \
       "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/agent.security-acks.json" "${SELECTOR_ORDER_FILE}" \
 	  "${AGENT_UPDATER_UNIT}" "${AGENT_UPDATER_SOCKET}" \
@@ -3534,7 +3534,7 @@ uninstall_role() {
   rm -f -- "${unit_path}"
   rm -f -- "${binary_path}"
   if [[ "${role}" == "agent" ]]; then
-    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json"
+    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json" "${STATE_DIRECTORY}/benchmark.json"
     rm -f -- "${CONFIG_DIRECTORY}/agent.env" "${CONFIG_DIRECTORY}/sandbox.conf" \
       "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/agent.security-acks.json" \
       "${AGENT_UPDATER_UNIT}" "${AGENT_UPDATER_SOCKET}" \

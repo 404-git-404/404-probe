@@ -222,6 +222,16 @@ func inContainer(root mount) bool {
 	return false
 }
 
+func InContainer() bool {
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return inContainer(mount{})
+	}
+	defer f.Close()
+	root, _, _ := parseMounts(f, "/")
+	return inContainer(root)
+}
+
 func inspectKernel(dir, mountinfo, sysfs string) kernelSample {
 	f, err := os.Open(mountinfo)
 	if err != nil {

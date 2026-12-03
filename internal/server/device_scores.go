@@ -18,6 +18,7 @@ const networkAvailabilityPart = 0
 const networkEveningPart = 3
 
 type scorePart struct {
+	*ResourceScore
 	Key             string   `json:"key"`
 	Score           *float64 `json:"score"`
 	Weight          int      `json:"weight"`
@@ -303,13 +304,27 @@ func (d *deviceScore) setValueRanking(value deviceValueScore) {
 	d.HighValue = value.score != nil && *value.score >= 80 && d.Overall.Score != nil && *d.Overall.Score >= 65
 }
 
-func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs) deviceScore {
+func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, asOf ...time.Time) deviceScore {
 	paused := agent.DisabledAt != nil
 	out := deviceScore{Network: scoreMachineNetwork(inputs.Lines, paused)}
 	parts := []scorePart{
 		{Key: "network", Weight: 50, Score: out.Network.Score, Reason: out.Network.Reason},
 		{Key: "uptime", Weight: 30, Reason: "no_presence"},
 		{Key: "resources", Weight: 20, Reason: "no_resources"},
+	}
+	resource := &ResourceScore{PerformanceState: "pending"}
+	parts[2].ResourceScore = resource
+	if inputs.BenchmarkDisabled {
+		resource.PerformanceState = "disabled"
+	} else if len(inputs.Benchmarks) > 0 && !paused {
+		now := time.Now()
+		if len(asOf) != 0 {
+			now = asOf[0]
+		}
+		resource.Performance, resource.Partial = benchmarkPerformance(inputs.Benchmarks, inputs.RAMTotal, now)
+		if resource.Performance != nil {
+			resource.PerformanceState = "ok"
+		}
 	}
 	reason := ""
 	switch {
@@ -324,7 +339,12 @@ func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs) deviceS
 		}
 		if r := inputs.Resources; r != nil {
 			headroom := max(0, min(100, 100-(0.4*r.CPU+0.4*r.RAM+0.2*r.Disk)))
-			parts[2].Score, parts[2].Reason = &headroom, ""
+			resource.Headroom = &headroom
+			score := headroom
+			if resource.Performance != nil {
+				score = 0.6**resource.Performance + 0.4*headroom
+			}
+			parts[2].Score, parts[2].Reason = &score, ""
 		}
 	}
 	if reason != "" {
@@ -357,7 +377,7 @@ func (a *App) calculateDeviceScores(ctx context.Context, now time.Time) (*device
 				return nil, err
 			}
 		}
-		snapshot.Items[agent.ID] = scoreOverall(agent, inputs)
+		snapshot.Items[agent.ID] = scoreOverall(agent, inputs, now)
 	}
 	for id, value := range scoreDeviceValues(data, snapshot.Items) {
 		device := snapshot.Items[id]

@@ -345,6 +345,14 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response := protocol.ReportResponse{Accepted: accepted, Reason: reason, Capabilities: protocol.ReportCapabilities{AgentVersionReport: true, LinuxMetricsReport: true, CountryCodeReport: true, AgentUpgrade: true, InteractiveControl: true, OutboundGraph: true, GoogleStatus: true, GoogleStatusChinaSignal: true, PublicEgressJob: true, PublicEgressSites: true, Security: true, ManagementReport: true, NetworkCountersReport: true, HostHealthReport: true}}
+	response.Capabilities.HardwareReport = true
+	if accepted {
+		response.HardwareRequested = state.HardwareRequested
+		response.BenchmarkEnabled, response.BenchmarkRequest = &state.BenchmarkEnabled, state.BenchmarkRequest
+		if report.Benchmark != nil {
+			response.BenchmarkAck = report.Benchmark.RunID
+		}
+	}
 	if request := state.RootInventoryRequest; accepted && (request.SecurityBaseline || request.SingboxStructure) {
 		response.RootInventoryRequest = &request
 	}

@@ -1,0 +1,164 @@
+package systemchecks
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"404-probe/internal/blockio"
+	"404-probe/internal/protocol"
+	"golang.org/x/sys/unix"
+)
+
+const diskMediaFile = "disk-media.json"
+const diskMediaInterval = 7 * 24 * time.Hour
+
+type mediaDevice struct {
+	name   string
+	blocks int64
+}
+
+type diskMediaCacheEntry struct {
+	AttemptedAt int64                   `json:"attempted_at"`
+	Probe       protocol.DiskMediaProbe `json:"probe"`
+}
+
+func mediaDevices(sysPath string) ([]mediaDevice, error) {
+	entries, err := os.ReadDir(sysPath)
+	if err != nil {
+		return nil, err
+	}
+	var devices []mediaDevice
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "loop") || strings.HasPrefix(name, "ram") || strings.HasPrefix(name, "sr") || strings.HasPrefix(name, "zram") {
+			continue
+		}
+		path := filepath.Join(sysPath, name)
+		if _, err := os.Stat(filepath.Join(path, "device")); err != nil {
+			continue
+		}
+		rawSectors, _ := os.ReadFile(filepath.Join(path, "size"))
+		sectors, err := strconv.ParseInt(strings.TrimSpace(string(rawSectors)), 10, 64)
+		if err == nil && sectors >= blockio.Alignment/512 {
+			devices = append(devices, mediaDevice{name, sectors / (blockio.Alignment / 512)})
+		}
+	}
+	return devices, nil
+}
+
+func measureDiskMedia(ctx context.Context, device mediaDevice, now time.Time) protocol.DiskMediaProbe {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	output := make(chan time.Duration, 64)
+	go func() {
+		defer close(output)
+		fd, err := unix.Open(filepath.Join("/dev", device.name), unix.O_RDONLY|unix.O_DIRECT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return
+		}
+		defer unix.Close(fd)
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFBLK {
+			return
+		}
+		buf := blockio.Aligned(blockio.Alignment)
+		for range cap(output) {
+			if ctx.Err() != nil {
+				return
+			}
+			offset := rand.Int64N(device.blocks) * blockio.Alignment
+			start := time.Now()
+			n, err := unix.Pread(fd, buf, offset)
+			if err != nil || n != len(buf) || ctx.Err() != nil {
+				return
+			}
+			output <- time.Since(start)
+		}
+	}()
+	var samples []time.Duration
+	for {
+		select {
+		case duration, ok := <-output:
+			if !ok {
+				return diskMediaResult(device.name, now, samples)
+			}
+			samples = append(samples, duration)
+		case <-ctx.Done():
+			return diskMediaResult(device.name, now, samples)
+		}
+	}
+}
+
+func diskMediaResult(device string, now time.Time, samples []time.Duration) protocol.DiskMediaProbe {
+	return protocol.DiskMediaProbe{Device: device, MedianUS: blockio.MedianMicroseconds(samples), Samples: len(samples), MeasuredAt: now.UnixMilli()}
+}
+
+func refreshDiskMedia(ctx context.Context, devices []mediaDevice, cached map[string]diskMediaCacheEntry, now time.Time, measure func(context.Context, mediaDevice, time.Time) protocol.DiskMediaProbe) map[string]diskMediaCacheEntry {
+	updated := make(map[string]diskMediaCacheEntry, len(devices))
+	for _, device := range devices {
+		entry := cached[device.name]
+		if ctx.Err() == nil && (entry.AttemptedAt <= 0 || now.Sub(time.UnixMilli(entry.AttemptedAt)) >= diskMediaInterval) {
+			entry = diskMediaCacheEntry{now.UnixMilli(), measure(ctx, device, now)}
+		}
+		if entry.AttemptedAt > 0 {
+			updated[device.name] = entry
+		}
+	}
+	return updated
+}
+
+func updateDiskMedia(ctx context.Context, state string, now time.Time) error {
+	devices, err := mediaDevices("/sys/block")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(state, diskMediaFile)
+	var existing map[string]diskMediaCacheEntry
+	_ = readJSON(path, maxRootExport, &existing)
+	updated := refreshDiskMedia(ctx, devices, existing, now, measureDiskMedia)
+	return writeJSON(path, updated, 0640)
+}
+
+func readDiskMedia(dir string) []protocol.DiskMediaProbe {
+	var cache map[string]diskMediaCacheEntry
+	if readJSON(filepath.Join(dir, diskMediaFile), maxRootExport, &cache) != nil {
+		return nil
+	}
+	var probes []protocol.DiskMediaProbe
+	for _, entry := range cache {
+		if entry.Probe.Samples > 0 {
+			probes = append(probes, entry.Probe)
+		}
+	}
+	if protocol.ValidateDiskMedia(probes) != nil {
+		return nil
+	}
+	return probes
+}
+
+func ProbeDiskMedia(ctx context.Context) ([]protocol.DiskMediaProbe, error) {
+	if os.Geteuid() != 0 || debianMajor() == 0 {
+		return nil, errors.New("disk media probe requires root on Debian")
+	}
+	devices, err := mediaDevices("/sys/block")
+	if err != nil {
+		return nil, err
+	}
+	results := make([]protocol.DiskMediaProbe, 0, len(devices))
+	for _, device := range devices {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		result := measureDiskMedia(ctx, device, time.Now())
+		if result.Samples != 0 {
+			results = append(results, result)
+		}
+	}
+	return results, nil
+}

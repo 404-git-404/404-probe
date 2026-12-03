@@ -37,7 +37,8 @@ func RunRoot(ctx context.Context, local bool) error {
 		singbox <- writeJSON(filepath.Join(root, singboxStructureFile), report, 0640)
 	}()
 	checksErr := runExistingRootChecks(ctx, state, root, now)
-	return errors.Join(checksErr, <-baseline, <-singbox)
+	mediaErr := updateDiskMedia(ctx, root, now)
+	return errors.Join(checksErr, mediaErr, <-baseline, <-singbox)
 }
 
 func runExistingRootChecks(ctx context.Context, state, root string, now time.Time) error {

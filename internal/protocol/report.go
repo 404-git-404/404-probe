@@ -15,6 +15,9 @@ const RootInventoryHeader = "X-404-Probe-Root-Inventory"
 const AgentPausedReportInterval = time.Minute
 
 type Report struct {
+	Disks            []DiskUsage          `json:"disks,omitempty"`
+	Hardware         *HardwareReport      `json:"hardware,omitempty"`
+	Benchmark        *BenchmarkResult     `json:"benchmark,omitempty"`
 	PublicEgress     *PublicEgress        `json:"public_egress,omitempty"`
 	NetworkQualityV2 *QualityCapabilities `json:"network_quality_v2,omitempty"`
 	NetworkQuality   bool                 `json:"network_quality,omitempty"`
@@ -83,6 +86,19 @@ type AgentManagementCapabilities struct {
 }
 
 func (r Report) Validate() error {
+	if err := validateDisks(r.Disks); err != nil {
+		return err
+	}
+	if r.Hardware != nil {
+		if err := r.Hardware.Validate(); err != nil {
+			return err
+		}
+	}
+	if r.Benchmark != nil {
+		if err := r.Benchmark.Validate(); err != nil {
+			return err
+		}
+	}
 	if !r.AgentUpdaterHealth.Valid() {
 		return errors.New("invalid updater health")
 	}
@@ -205,6 +221,10 @@ func validID(s string, max int) bool {
 func validText(s string, max int) bool { return validID(s, max) }
 
 type ReportResponse struct {
+	HardwareRequested    bool                  `json:"hardware_requested,omitempty"`
+	BenchmarkEnabled     *bool                 `json:"benchmark_enabled,omitempty"`
+	BenchmarkRequest     *BenchmarkRequest     `json:"benchmark_request,omitempty"`
+	BenchmarkAck         string                `json:"benchmark_ack,omitempty"`
 	RootInventoryRequest *RootInventoryRequest `json:"root_inventory_request,omitempty"`
 	SystemServerTime     int64                 `json:"system_server_time,omitempty"`
 	SystemCheckSettings  *SystemCheckSettings  `json:"system_check_settings,omitempty"`
@@ -215,6 +235,7 @@ type ReportResponse struct {
 }
 
 type ReportCapabilities struct {
+	HardwareReport        bool `json:"hardware_report,omitempty"`
 	RootInventory         bool `json:"root_inventory,omitempty"`
 	UpdaterHealthReport   bool `json:"updater_health_report,omitempty"`
 	PublicEgressReport    bool `json:"public_egress_report,omitempty"`

@@ -1,0 +1,186 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"404-probe/internal/protocol"
+	"404-probe/internal/storage"
+)
+
+func TestDiskMediaClassificationAndUsageAlert(t *testing.T) {
+	for _, tc := range []struct {
+		value float64
+		kind  string
+	}{{999, "ssd"}, {1000, "ssd"}, {1000.001, "unknown"}, {2999, "unknown"}, {3000, "hdd"}, {3001, "hdd"}} {
+		if kind := mediaKind(tc.value); kind != tc.kind {
+			t.Fatalf("%v us: %s, want %s", tc.value, kind, tc.kind)
+		}
+	}
+	state := storage.State{DiskPercent: 52.5, Disks: []protocol.DiskUsage{{Mount: "/", Total: 100, Used: 10}, {Mount: "/data", Total: 100, Used: 95}}}
+	if alert := currentDiskUsageAlert(state); alert == nil || alert.Mount == nil || *alert.Mount != "/data" || !strings.Contains(alert.Text, "/data") {
+		t.Fatalf("multi-disk alert: %+v", alert)
+	}
+	state.Disks = state.Disks[1:]
+	if alert := currentDiskUsageAlert(state); alert == nil || alert.Mount != nil || strings.Contains(alert.Text, "/data") {
+		t.Fatalf("single-disk alert: %+v", alert)
+	}
+}
+
+func TestBenchmarkPerformanceLogInterpolationAndMedian(t *testing.T) {
+	for _, tc := range []struct{ value, zero, full, want float64 }{
+		{10, 10, 1000, 0}, {100, 10, 1000, 50}, {1000, 10, 1000, 100}, {5, 10, 1000, 0}, {2000, 10, 1000, 100},
+		{10000, 10000, 100, 0}, {1000, 10000, 100, 50}, {100, 10000, 100, 100}, {30, 10000, 100, 100}, {20000, 10000, 100, 0},
+	} {
+		if got := logarithmicScore(tc.value, tc.zero, tc.full); math.Abs(got-tc.want) > 1e-9 {
+			t.Fatalf("interpolation %+v yielded %v", tc, got)
+		}
+	}
+	now := time.Unix(2_000_000_000, 0)
+	result := func(elapsed time.Duration, value float64) protocol.BenchmarkResult {
+		return protocol.BenchmarkResult{MeasuredAt: now.Add(-elapsed).UnixMilli(), CPUSingle: &value}
+	}
+	history := []protocol.BenchmarkResult{
+		result(time.Hour, cpuSingleFull), result(2*time.Hour, cpuSingleZero),
+		result(3*time.Hour, math.Sqrt(cpuSingleZero*cpuSingleFull)), result(4*time.Hour, cpuSingleFull),
+	}
+	if score, partial := benchmarkPerformance(history, 0, now); score == nil || math.Abs(*score-50) > 1e-9 || !partial {
+		t.Fatalf("median = %v, partial = %t", score, partial)
+	}
+	if score, _ := benchmarkPerformance([]protocol.BenchmarkResult{result(61*24*time.Hour, cpuSingleFull)}, 0, now); score != nil {
+		t.Fatal("included a result older than 60 days")
+	}
+	resources := &storage.DeviceResourceAverage{CPU: 50, RAM: 30, Disk: 25}
+	for _, disabled := range []bool{false, true} {
+		input := storage.DeviceScoreInputs{Resources: resources, BenchmarkDisabled: disabled}
+		part := scoreOverall(storage.Agent{}, input, now).Overall.Parts[2]
+		if part.Headroom == nil || part.Score == nil || *part.Score != *part.Headroom || part.Performance != nil || (part.PerformanceState == "disabled") != disabled {
+			t.Fatalf("resource fallback %+v %+v", part, part.ResourceScore)
+		}
+	}
+	input := storage.DeviceScoreInputs{Resources: resources, Benchmarks: history}
+	part := scoreOverall(storage.Agent{}, input, now).Overall.Parts[2]
+	if part.PerformanceState != "ok" || math.Abs(*part.Score-(0.6*50+0.4*(*part.Headroom))) > 1e-9 {
+		t.Fatalf("combined resources score %+v", part)
+	}
+}
+
+func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
+	a, store, id, token := testApp(t)
+	t.Cleanup(func() { a.Shutdown(); store.Close() })
+	now := a.now()
+	path := "/api/v1/web/agents/" + id
+	seq := uint64(0)
+	send := func(edit func(*protocol.Report)) protocol.ReportResponse {
+		t.Helper()
+		seq++
+		report := reportFor(id, seq)
+		report.CollectedAt = now.UnixMilli()
+		edit(&report)
+		if len(report.Disks) > 0 {
+			report.DiskUsed, report.DiskTotal = 0, 0
+			for _, disk := range report.Disks {
+				report.DiskUsed += disk.Used
+				report.DiskTotal += disk.Total
+			}
+			report.DiskPercent = 100 * float64(report.DiskUsed) / float64(report.DiskTotal)
+		}
+		body, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/report", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(protocol.SystemCheckHeader, "1")
+		w := httptest.NewRecorder()
+		a.Handler().ServeHTTP(w, req)
+		response := decodeReportResponse(t, w)
+		if w.Code != http.StatusOK || !response.Accepted || !response.Capabilities.HardwareReport {
+			t.Fatalf("report %d: %d %s", seq, w.Code, w.Body.String())
+		}
+		return response
+	}
+	send(func(r *protocol.Report) { r.AgentVersion = "v1.6.1" })
+	detail := organizationHTTP(t, a, "GET", path, "", true, false)
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"hardware":null`) {
+		t.Fatalf("legacy detail: %d %s", detail.Code, detail.Body.String())
+	}
+	info := protocol.HardwareInfo{CPUModel: "QEMU Virtual CPU", CPUCores: 2, CPUFlags: []string{"aes", "avx2"}, Vendor: "QEMU", Product: "Standard PC"}
+	if hint := send(func(r *protocol.Report) { r.Hardware = &protocol.HardwareReport{Digest: info.Digest()} }); !hint.HardwareRequested {
+		t.Fatal("Server did not request an unknown hardware digest")
+	}
+	disks := []protocol.DiskUsage{{Mount: "/", Source: "/dev/vda1", Device: "vda", FS: "ext4", Total: 20 << 30, Used: 7 << 30},
+		{Mount: "/data", Source: "/dev/vdb1", Device: "vdb", FS: "xfs", Total: 10 << 30, Used: 9 << 30}}
+	if hint := send(func(r *protocol.Report) {
+		r.Hardware = &protocol.HardwareReport{Payload: &info, Digest: info.Digest()}
+		r.Disks = disks
+		r.SystemChecks = &protocol.SystemChecks{Supported: true, RootStatus: protocol.CheckOK, Virtualization: "kvm",
+			DiskMedia: []protocol.DiskMediaProbe{{Device: "vda", MedianUS: 180, Samples: 64, MeasuredAt: now.UnixMilli()}}}
+	}); hint.HardwareRequested || hint.BenchmarkEnabled == nil || !*hint.BenchmarkEnabled {
+		t.Fatalf("full hardware not accepted: %+v", hint)
+	}
+	if next := organizationHTTP(t, a, "POST", path+"/benchmark", `{}`, true, false); next.Code != http.StatusForbidden {
+		t.Fatalf("benchmark CSRF: %d %s", next.Code, next.Body.String())
+	}
+	request := organizationHTTP(t, a, "POST", path+"/benchmark", `{}`, true, true)
+	if request.Code != http.StatusAccepted || !strings.Contains(request.Body.String(), `"next_manual_at":`) {
+		t.Fatalf("benchmark request: %d %s", request.Code, request.Body.String())
+	}
+	repeat := organizationHTTP(t, a, "POST", path+"/benchmark", `{}`, true, true)
+	if repeat.Code != http.StatusTooManyRequests || !strings.Contains(repeat.Body.String(), `"next_manual_at":`) {
+		t.Fatalf("benchmark rate limit: %d %s", repeat.Code, repeat.Body.String())
+	}
+	queued := send(func(r *protocol.Report) {
+		r.Hardware = &protocol.HardwareReport{Digest: info.Digest()}
+		r.Disks = disks
+	})
+	if queued.BenchmarkRequest == nil || queued.HardwareRequested {
+		t.Fatalf("queued request: %+v", queued)
+	}
+	single, multi, mem, readLatency, writeLatency, seqRead, seqWrite := 230.0, 450.0, 1.9, 450.0, 2800.0, 180.0, 45.0
+	runID := queued.BenchmarkRequest.Nonce
+	ack := send(func(r *protocol.Report) {
+		r.Disks, r.RAMTotal = disks, 2<<30
+		r.Benchmark = &protocol.BenchmarkResult{RunID: runID, MeasuredAt: now.UnixMilli(), DurationMS: 9700, Trigger: "manual",
+			CPUSingle: &single, CPUMulti: &multi, MemGBPS: &mem, DiskRandReadUS: &readLatency, DiskRandWriteUS: &writeLatency,
+			DiskSeqReadMBPS: &seqRead, DiskSeqWriteMBPS: &seqWrite, Skipped: []string{}}
+	})
+	if ack.BenchmarkAck != runID || ack.BenchmarkRequest != nil {
+		t.Fatalf("benchmark acknowledgement: %+v", ack)
+	}
+	detail = organizationHTTP(t, a, "GET", path, "", true, false)
+	var view webAgentDetailView
+	if detail.Code != http.StatusOK || json.Unmarshal(detail.Body.Bytes(), &view) != nil || view.Hardware == nil || view.Hardware.Benchmark.Performance == nil {
+		t.Fatalf("new detail: %d %s", detail.Code, detail.Body.String())
+	}
+	if len(view.Hardware.Disks) != 2 || view.Hardware.Disks[0].Media == nil || view.Hardware.Disks[0].Media.Kind != "ssd" || view.Hardware.Disks[1].Media != nil || view.State.DiskUsageAlert == nil || !strings.Contains(view.State.DiskUsageAlert.Text, "/data") {
+		t.Fatalf("missing disk and media detail: %s", detail.Body.String())
+	}
+	dashboard := organizationHTTP(t, a, "GET", "/api/v1/web/dashboard", "", true, false)
+	var cards dashboardResponse
+	if dashboard.Code != http.StatusOK || json.Unmarshal(dashboard.Body.Bytes(), &cards) != nil || len(cards.Items) != 1 || cards.Items[0].DiskCount != 2 || cards.Items[0].Resources.DiskUsageAlert == nil {
+		t.Fatalf("dashboard disks: %d %s", dashboard.Code, dashboard.Body.String())
+	}
+	t.Logf("detail JSON %s", strings.TrimSpace(detail.Body.String()))
+	if switched := organizationHTTP(t, a, "PUT", path+"/checks/benchmark", `{"enabled":false}`, true, true); switched.Code != http.StatusOK {
+		t.Fatalf("benchmark switch: %d %s", switched.Code, switched.Body.String())
+	}
+	if off := send(func(r *protocol.Report) {
+		r.Disks = disks
+		r.SystemChecks = &protocol.SystemChecks{Supported: true, RootStatus: protocol.CheckDisabled}
+	}); off.BenchmarkEnabled == nil || *off.BenchmarkEnabled {
+		t.Fatalf("benchmark switch not propagated: %+v", off)
+	}
+	detail = organizationHTTP(t, a, "GET", path, "", true, false)
+	view = webAgentDetailView{}
+	if detail.Code != http.StatusOK || json.Unmarshal(detail.Body.Bytes(), &view) != nil || view.Hardware == nil || view.Hardware.Disks[0].Media != nil || view.Hardware.Benchmark.State != "disabled" || view.Hardware.Benchmark.Performance != nil {
+		t.Fatalf("disabled root and benchmark detail: %s", detail.Body.String())
+	}
+}

@@ -30,7 +30,7 @@ func readWebAgentControl(w http.ResponseWriter, r *http.Request, id, path string
 
 func (a *App) handleSetWebAgentCheck(w http.ResponseWriter, r *http.Request) {
 	id, check := r.PathValue("agent_id"), storage.AgentCheck(r.PathValue("check"))
-	if check != storage.CountryLookupCheck && check != storage.YouTubeCheck {
+	if check != storage.CountryLookupCheck && check != storage.YouTubeCheck && check != storage.BenchmarkCheck {
 		writeJobError(w, http.StatusNotFound, "unknown_check", "unknown Agent check")
 		return
 	}
