@@ -1,13 +1,13 @@
 /* Upgrade-All dialog, shared batch progress component, and System Update UI styles. */
 .overview-subline {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: nowrap;
-  gap: .3rem;
+  position: relative;
 }
 
 .dashboard-panel .overview-upgrade-all {
-  margin-left: auto;
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  translate: 0 -50%;
   padding: .08rem .45rem;
   font-size: .7rem;
   line-height: 1.35;
@@ -17,7 +17,6 @@
   color: var(--color-accent-text);
   font-weight: 600;
   white-space: nowrap;
-  flex: none;
   font-variant-numeric: tabular-nums;
 }
 

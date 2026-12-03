@@ -253,7 +253,7 @@
     }
 
     function schedulePoll() {
-      if (!active || batch?.state !== 'running') return;
+      if (!active || (batch && batch.state !== 'running')) return;
       if (pollTimer != null) clearTimeout(pollTimer);
       pollTimer = setTimeout(() => {
         pollTimer = null;
@@ -262,8 +262,9 @@
     }
 
     async function pollOnce() {
-      if (!active) return;
-      pollController?.abort();
+      if (!active || pollController) return;
+      clearTimeout(pollTimer);
+      pollTimer = null;
       const controller = new AbortController();
       pollController = controller;
       try {
@@ -284,6 +285,8 @@
         errorBanner.textContent = '状态读取失败，正在重试…';
         errorBanner.hidden = false;
         schedulePoll();
+      } finally {
+        if (pollController === controller) pollController = null;
       }
     }
 
@@ -410,6 +413,7 @@
     stopBtn.addEventListener('click', async () => {
       stopBtn.disabled = true;
       await progress.cancel();
+      stopBtn.disabled = false;
     });
 
     function paintOverviewButton() {
@@ -529,7 +533,7 @@
           const nextBatch = res.body?.batch || (res.body?.state ? res.body : null);
           currentBatch = nextBatch;
           paintOverviewButton();
-          showProgressMode(nextBatch);
+          if (dialog.open) showProgressMode(nextBatch);
           return;
         }
         if (errBox) {
@@ -812,6 +816,7 @@
     batchStopBtn.addEventListener('click', async () => {
       batchStopBtn.disabled = true;
       await batchProgress.cancel();
+      batchStopBtn.disabled = false;
     });
 
     function isRowRunning(item) {
@@ -1082,7 +1087,7 @@
           currentBatch = nextBatch;
           selectedIds.clear();
           paintBatchStatusButton();
-          openBatchProgress(nextBatch);
+          if (batchDialog.open) openBatchProgress(nextBatch);
           return;
         }
         if (errBox) {

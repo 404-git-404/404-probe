@@ -287,7 +287,7 @@
     let pendingScrollTo='';
     body.addEventListener('wheel',()=>{pendingScrollTo='';},{passive:true});
     body.addEventListener('pointerdown',()=>{pendingScrollTo='';});
-    function leave(){if(tab==='resources'){pending=loading;release();}if(tab==='system')root.SystemChecks?.clearSystemTimers?.();if(tab==='hardware')hardwarePanel?.destroy();pendingScrollTo='';}
+    function leave(){if(tab==='resources'){pending=loading;release();}if(tab==='system'){root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;}if(tab==='hardware')hardwarePanel?.destroy();pendingScrollTo='';}
     let titleIdentity = null, securityIdentity = null, systemIdentity = null;
     function updateTitle(){const agent=agents.get(current),s=agent?.state||{};machine.replaceChildren();const mark=identity(agent);if(mark)machine.append(mark);
       const group=el('div','details-identity'),line=el('div','details-title-line'),name=el('strong','',agent?.name||s.hostname||'未命名设备');
