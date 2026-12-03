@@ -1,0 +1,405 @@
+/* Device Details -> Hardware tab styling using shared palette tokens. */
+.hw-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hw-info-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hw-fact {
+  align-items: baseline;
+}
+
+.hw-cpu-value {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hw-cpu-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.hw-cpu-model {
+  font-weight: 650;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.hw-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hw-flag-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.hw-table-scroll {
+  overflow-x: auto;
+}
+
+.hw-disks-table,
+.hw-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.hw-disks-table th,
+.hw-disks-table td,
+.hw-history-table th,
+.hw-history-table td {
+  padding: 7px 9px;
+  text-align: left;
+  border-bottom: 1px solid var(--color-line-soft);
+  vertical-align: middle;
+}
+
+.hw-disks-table th,
+.hw-history-table th {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.hw-disks-table tbody tr:last-child td,
+.hw-history-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.hw-disk-mount code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--color-text);
+}
+
+.hw-num,
+.hw-nowrap {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hw-disk-usage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 155px;
+}
+
+.hw-bar-track {
+  flex: 0 0 64px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-bar);
+  overflow: hidden;
+}
+
+.hw-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.hw-disk-usage-text {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--color-text);
+}
+
+.hw-disks-table tr[data-over-threshold="true"] .hw-bar-fill {
+  background: var(--color-danger);
+}
+
+.hw-disks-table tr[data-over-threshold="true"] .hw-disk-usage-text {
+  color: var(--color-danger-text);
+  font-weight: 700;
+}
+
+.hw-disk-model {
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+}
+
+.hw-disk-media {
+  white-space: nowrap;
+  color: var(--color-text);
+}
+
+.hw-disk-media.is-muted {
+  color: var(--color-text-muted);
+}
+
+.hw-bench-head {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.hw-bench-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hw-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.hw-badge-muted {
+  border: 1px solid var(--color-line);
+  background: var(--color-surface-hover);
+  color: var(--color-text-muted);
+}
+
+.hw-badge-warn {
+  border: 1px solid var(--color-warning-text);
+  background: var(--color-surface-11);
+  color: var(--color-warning-text);
+}
+
+.hw-bench-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hw-bench-feedback {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.hw-bench-feedback[data-tone="ok"] {
+  color: var(--color-accent-text);
+  font-weight: 600;
+}
+
+.hw-bench-feedback[data-tone="warn"] {
+  color: var(--color-warning-text);
+}
+
+.hw-bench-feedback[data-tone="error"] {
+  color: var(--color-danger-text);
+}
+
+.hw-retest-btn {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hw-bench-meta {
+  margin-top: -2px;
+}
+
+.hw-bench-body {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  padding-top: 6px;
+}
+
+.hw-bench-score-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-line-soft);
+  border-radius: 10px;
+  background: var(--color-surface-module);
+}
+
+.hw-score-big {
+  font-size: 38px;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+
+.hw-score-big.is-pending {
+  font-size: 28px;
+  color: var(--color-text-muted);
+}
+
+.hw-score-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.hw-score-formula {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+  width: 100%;
+}
+
+.hw-formula-calc {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.hw-bench-subscores {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hw-subscore-row {
+  display: grid;
+  grid-template-columns: 78px 118px minmax(80px, 1fr) 40px;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.hw-subscore-label {
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.hw-subscore-raw {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.hw-subscore-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-bar);
+  overflow: hidden;
+}
+
+.hw-subscore-track > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.hw-subscore-val {
+  text-align: right;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+
+.hw-subscore-skip {
+  grid-column: 2 / -1;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.hw-bench-pending,
+.hw-bench-empty {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 2px 4px;
+}
+
+.hw-bench-pending-note {
+  margin: 0;
+  flex: 1 1 240px;
+}
+
+.hw-bench-state-title {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--color-text-secondary);
+}
+
+.hw-bench-state-title.is-danger {
+  color: var(--color-danger-text);
+}
+
+#device-details .hw-link-btn {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--color-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-size: 13px;
+}
+
+#device-details .hw-link-btn:hover {
+  background: var(--color-surface-hover);
+}
+
+.hw-history {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-line-soft);
+}
+
+.hw-history > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  user-select: none;
+}
+
+.hw-history-table {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.hw-history-note {
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .hw-bench-body {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .hw-subscore-row {
+    grid-template-columns: 74px 104px minmax(60px, 1fr) 36px;
+    gap: 8px;
+  }
+}

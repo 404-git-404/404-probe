@@ -22,6 +22,8 @@
   <link rel="stylesheet" href="/dashboard-dialogs.css">
   <link rel="stylesheet" href="/banner.css">
   <link rel="stylesheet" href="/device-scores.css">
+  <link rel="stylesheet" href="/hardware-panel.css">
+  <link rel="stylesheet" href="/batch-operations.css">
 </head>
 <body>
   <div class="dashboard-app">
@@ -74,6 +76,7 @@
         <summary class="panel-row" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 2-.7 2.8-2 .9-2.5-1.4-2.5 4.3 2 2.1v2.6l-2 2.1 2.5 4.3 2.5-1.4 2 .9L10 22h4l.7-2.8 2-.9 2.5 1.4 2.5-4.3-2-2.1v-2.6l2-2.1-2.5-4.3-2.5 1.4-2-.9L14 2z"/></svg><span>设置</span></summary>
         <div class="panel-items">
           <button class="panel-item" data-settings="update" type="button">检查新版本</button>
+          <button class="panel-item" data-settings="system-updates" type="button" hidden>系统更新</button>
           <button class="panel-item" data-settings="password" type="button">修改密码</button>
           <button class="panel-item" data-settings="targets" type="button">网络目标</button>
           <button class="panel-item" data-settings="regions" type="button">YouTube 无广告地区名单</button>
@@ -89,7 +92,7 @@
       <section class="panel-overview" aria-label="总览">
         <small id="overview-scope">正在读取</small>
         <div class="overview-device"><strong id="overview-online">—</strong><span>在线</span></div>
-        <small><span id="overview-offline"></span> <button id="overview-upgrade" class="overview-link" type="button" disabled>待升级 0 台</button></small>
+        <small class="overview-subline"><span id="overview-offline"></span> <button id="overview-upgrade" class="overview-link" type="button" disabled>待升级 0 台</button><button id="overview-upgrade-all" class="overview-upgrade-all" type="button" hidden>全部升级</button></small>
         <button id="overview-health" class="overview-row panel-item" type="button" disabled><span class="overview-stat" id="overview-health-stat">等待读取</span></button>
         <button id="overview-renewal" class="overview-row panel-item" type="button" disabled><span class="overview-stat" id="overview-renewal-stat"><strong>—</strong> 台 7 天内续费</span></button>
         <div class="overview-expense">支出 <strong id="overview-money">—</strong><div id="overview-period" class="overview-period" role="group" aria-label="支出周期"><button type="button" data-period="monthly" aria-pressed="true">月</button><button type="button" data-period="yearly" aria-pressed="false">年</button></div><button id="overview-expense" class="overview-link" type="button">明细</button></div>
@@ -122,6 +125,7 @@
         <p class="settings-note">只读取版本号，不上传任何信息；关闭后不再访问。<span id="update-result"></span> <span id="update-saved" class="settings-good" role="status" hidden>✓ 已保存</span></p>
         <p id="update-check-error" class="settings-error" role="alert"></p>
       </section>
+      <section id="system-updates" hidden aria-labelledby="system-updates-title"></section>
       <section id="password" hidden aria-labelledby="password-title">
         <h2 id="password-title">修改密码</h2>
         <p>改好后，所有浏览器（包括这个）都会退出，要用新密码重新登录。</p>
@@ -408,6 +412,8 @@
   <script src="/card.js" defer></script>
   <script src="/resource-history.js" defer></script>
   <script src="/system-checks.js" defer></script>
+  <script src="/hardware-panel.js" defer></script>
+  <script src="/batch-operations.js" defer></script>
   <script src="/device-details.js" defer></script>
   <script src="/device-scores.js" defer></script>
   <script src="/plan-editor.js" defer></script>

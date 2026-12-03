@@ -84,7 +84,8 @@ dialog.selector-dialog{position:fixed;inset:0;margin:auto;width:380px;max-width:
 .c7 .c7-ring[data-tone=crit] .c7-ring-value{stroke:var(--c7-ring-crit)}
 .c7 .c7-ring[data-tone=unknown] .c7-ring-value{stroke:var(--color-clear)}
 .c7 .c7-ring-name{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--c7-text)}
-.c7 .c7-ring-pct{font-size:17px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--c7-pct-ok)}
+.c7 .c7-ring-pct{display:inline-flex;align-items:baseline;justify-content:center;gap:2px;max-width:100%;white-space:nowrap;font-size:17px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--c7-pct-ok)}
+.c7 .c7-disk-count{font-size:10.5px;font-weight:500;color:var(--c7-sub);white-space:nowrap}
 .c7 .c7-ring[data-tone=warn] .c7-ring-pct{color:var(--c7-pct-warn)}
 .c7 .c7-ring[data-tone=crit] .c7-ring-pct{color:var(--c7-pct-crit)}
 .c7 .c7-ring[data-tone=unknown] .c7-ring-pct,.c7 .c7-ring[data-old=true] .c7-ring-pct{color:var(--c7-sub)}

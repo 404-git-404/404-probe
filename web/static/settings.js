@@ -1199,6 +1199,20 @@
     if (dashboardUI.page() === 'targets') void loadTargets();
   });
 
+  const systemUpdatesSettings = globalThis.BatchOperations?.createSystemUpdatesSettings({
+    document,
+    section: get('system-updates'),
+    read: (path, signal) => AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: () => location.assign('/login')}),
+    csrf: () => csrf,
+    unauthorized: () => location.assign('/login'),
+    onOpenManagement: (agentId, trigger) => {
+      if (typeof deviceDetails !== 'undefined') deviceDetails.open(agentId, 'management', trigger);
+    },
+    onRefreshDashboard: () => {
+      if (typeof dashboardData !== 'undefined') void dashboardData.reload();
+    },
+  });
+
   let sessionReady, versionReady, regionsReady;
   function initialize(section) {
     if (!sessionReady) sessionReady = readSession().then(() => {
@@ -1215,6 +1229,9 @@
         showAbout(view);
       }, () => { updateError.textContent = '读取设置失败，仍可重新保存。'; });
       void Promise.all([sessionReady, versionReady]).then(() => { check.disabled = !csrf; });
+    }
+    if (section === 'system-updates') {
+      void Promise.resolve(sessionReady).catch(() => {}).then(() => systemUpdatesSettings?.load());
     }
     if (section === 'targets') {
       void loadTargets();
