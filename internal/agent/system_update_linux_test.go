@@ -85,11 +85,14 @@ func TestSystemUpdateCapabilityFlipClearsCachedSystemSample(t *testing.T) {
 	if ok, err := runner.sendReport(t.Context(), &seq); err != nil || !ok {
 		t.Fatalf("first report: ok=%v err=%v", ok, err)
 	}
-	// Let the initial asynchronous system-check collection finish before
-	// verifying the capability-flip cache invalidation and cleaning TempDir.
+	if runner.systemSettings == nil {
+		t.Fatal("first report did not negotiate system check settings")
+	}
+	// Warm the collector with the negotiated, normalized settings so the next
+	// report reuses the same sample and does not start another collection.
 	var sample *protocol.SystemChecks
 	for deadline := time.Now().Add(5 * time.Second); sample == nil; time.Sleep(5 * time.Millisecond) {
-		sample = runner.systemCollector.Snapshot(t.Context(), *settings, dir, systemchecks.DefaultRootState, "127.0.0.1")
+		sample = runner.systemCollector.Snapshot(t.Context(), *runner.systemSettings, dir, systemchecks.DefaultRootState, "127.0.0.1")
 		if time.Now().After(deadline) {
 			t.Fatal("initial system check snapshot did not finish")
 		}
