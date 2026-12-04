@@ -354,6 +354,7 @@ function createV170Fixture({initialUpgradeAllBatch = null, s2Enabled = true} = {
           {agent_id: ID(4), name: 'Paused-Node-05', current_version: 'v1.6.1', action: 'skip', skip_reason: 'paused'},
           {agent_id: ID(5), name: 'Latest-Node-06', current_version: 'v1.7.0', action: 'skip', skip_reason: 'up_to_date'},
           {agent_id: ID(6), name: 'Alpine-Node-07', current_version: 'v1.6.1', action: 'skip', skip_reason: 'unsupported'},
+          {agent_id: ID(7), name: 'Upgrading-Node-08', current_version: 'v1.6.1', action: 'skip', skip_reason: 'upgrading'},
         ],
       });
       return true;
@@ -897,7 +898,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await upDialog.locator('.batch-preview-list').waitFor();
         await upDialog.locator('.batch-skipped summary').click();
         const previewText = await upDialog.textContent();
-        for (const reason of ['离线', '已暂停', 'Server 本机（随 Server 一起升级）', '已是最新', '不支持自助升级']) {
+        for (const reason of ['离线', '已暂停', 'Server 本机（随 Server 一起升级）', '已是最新', '不支持自助升级', '单台升级进行中']) {
           assert.match(previewText, new RegExp(reason.replace(/[()（）]/g, '.')));
         }
         await capture(page, `${theme}-03-upgrade-all-preview`);

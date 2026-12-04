@@ -32,13 +32,14 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 		return nil, err
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT a.id,COALESCE(c.supported,0),COALESCE(j.pending,0),COALESCE(j.expired,0),COALESCE(y.region,''),`+agentControlColumns+`,
- (f.agent_id IS NOT NULL AND a.revoked=0 AND a.disabled_at IS NULL)
+ (f.agent_id IS NOT NULL AND a.revoked=0 AND a.disabled_at IS NULL),
+ a.system_update_allowed,EXISTS(SELECT 1 FROM agent_system_updates u WHERE u.agent_id=a.id AND u.state IN ('requested','running') AND u.requested_at>?)
  FROM agents a LEFT JOIN agent_google_status_capabilities c ON c.agent_id=a.id
  LEFT JOIN agent_youtube_region_manual y ON y.agent_id=a.id
  LEFT JOIN agent_startup_disk_failures f ON f.agent_id=a.id
  LEFT JOIN (SELECT agent_id,MAX(CASE WHEN status IN ('queued','leased') AND expires_at>? THEN 1 ELSE 0 END) pending,
  MAX(CASE WHEN status IN ('queued','leased','expired') AND expires_at<=? THEN expires_at ELSE 0 END) expired
- FROM probe_jobs WHERE probe_type='google_status' AND cancelled=0 GROUP BY agent_id) j ON j.agent_id=a.id`, now.UnixMilli(), now.UnixMilli())
+ FROM probe_jobs WHERE probe_type='google_status' AND cancelled=0 GROUP BY agent_id) j ON j.agent_id=a.id`, now.Add(-SystemUpdateTimeout).UnixMilli(), now.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -47,15 +48,16 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 		var supported, pending int
 		var expired int64
 		var controls AgentControls
-		var startupDiskFailure bool
+		var startupDiskFailure, updateAllowed, updateRunning bool
 		if err = rows.Scan(&id, &supported, &pending, &expired, &manualRegion,
-			&controls.CountryLookupEnabled, &controls.YouTubeCheckEnabled, &controls.DiskFaultAcknowledgedAt, &startupDiskFailure); err != nil {
+			&controls.CountryLookupEnabled, &controls.YouTubeCheckEnabled, &controls.DiskFaultAcknowledgedAt, &startupDiskFailure, &updateAllowed, &updateRunning); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		r := out[id]
 		r.AgentControls = controls
 		r.StartupDiskFailure = startupDiskFailure
+		r.SystemUpdateAllowed, r.SystemUpdateRunning = updateAllowed, updateRunning
 		r.GoogleSupported = supported == 1
 		r.YouTubeManualRegion = manualRegion
 		r.GooglePending = pending == 1

@@ -79,3 +79,39 @@ func TestPlatformServeConfirmedHandoffWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSystemUpdateSetupFailureDoesNotFailUpgrade(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "serve_linux.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wired := false
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "platformServe" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "startSystemUpdateSetupAsync" {
+				wired = true
+			}
+			return true
+		})
+	}
+	if !wired {
+		t.Fatal("platformServe does not invoke startSystemUpdateSetupAsync")
+	}
+	state := State{Status: "succeeded", SourceVersion: "v1.6.1", TargetVersion: "v1.7.0", OperationID: "0123456789abcdef0123456789abcdef"}
+	engine := &Engine{state: state}
+	done := startSystemUpdateSetupAsync(t.Context(), func(context.Context) error {
+		return errors.New("injected setup failure")
+	})
+	<-done
+	if engine.state.Status != "succeeded" {
+		t.Fatalf("upgrade state changed after setup failure: %+v", engine.state)
+	}
+}

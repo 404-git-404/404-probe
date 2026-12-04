@@ -15,12 +15,14 @@ const RootInventoryHeader = "X-404-Probe-Root-Inventory"
 const AgentPausedReportInterval = time.Minute
 
 type Report struct {
-	Disks            []DiskUsage          `json:"disks,omitempty"`
-	Hardware         *HardwareReport      `json:"hardware,omitempty"`
-	Benchmark        *BenchmarkResult     `json:"benchmark,omitempty"`
-	PublicEgress     *PublicEgress        `json:"public_egress,omitempty"`
-	NetworkQualityV2 *QualityCapabilities `json:"network_quality_v2,omitempty"`
-	NetworkQuality   bool                 `json:"network_quality,omitempty"`
+	SystemUpdate       string               `json:"system_update,omitempty"`
+	SystemUpdateResult *SystemUpdateResult  `json:"system_update_result,omitempty"`
+	Disks              []DiskUsage          `json:"disks,omitempty"`
+	Hardware           *HardwareReport      `json:"hardware,omitempty"`
+	Benchmark          *BenchmarkResult     `json:"benchmark,omitempty"`
+	PublicEgress       *PublicEgress        `json:"public_egress,omitempty"`
+	NetworkQualityV2   *QualityCapabilities `json:"network_quality_v2,omitempty"`
+	NetworkQuality     bool                 `json:"network_quality,omitempty"`
 	// QualityTargetsHeader is set by the Server from the X-404-Probe-Quality-Targets request header.
 	// It is never part of the wire format.
 	QualityTargetsHeader bool                         `json:"-"`
@@ -86,6 +88,16 @@ type AgentManagementCapabilities struct {
 }
 
 func (r Report) Validate() error {
+	switch r.SystemUpdate {
+	case "", SystemUpdateAvailable, SystemUpdateNeedsSetup, SystemUpdateUnsupported:
+	default:
+		return errors.New("invalid system update capability")
+	}
+	if r.SystemUpdateResult != nil {
+		if err := r.SystemUpdateResult.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := validateDisks(r.Disks); err != nil {
 		return err
 	}
@@ -221,6 +233,8 @@ func validID(s string, max int) bool {
 func validText(s string, max int) bool { return validID(s, max) }
 
 type ReportResponse struct {
+	SystemUpdateRequest  *SystemUpdateRequest  `json:"system_update_request,omitempty"`
+	SystemUpdateAck      string                `json:"system_update_ack,omitempty"`
 	HardwareRequested    bool                  `json:"hardware_requested,omitempty"`
 	BenchmarkEnabled     *bool                 `json:"benchmark_enabled,omitempty"`
 	BenchmarkRequest     *BenchmarkRequest     `json:"benchmark_request,omitempty"`
@@ -235,6 +249,7 @@ type ReportResponse struct {
 }
 
 type ReportCapabilities struct {
+	SystemUpdate          bool `json:"system_update,omitempty"`
 	HardwareReport        bool `json:"hardware_report,omitempty"`
 	RootInventory         bool `json:"root_inventory,omitempty"`
 	UpdaterHealthReport   bool `json:"updater_health_report,omitempty"`

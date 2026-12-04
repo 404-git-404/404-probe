@@ -1243,12 +1243,33 @@ EOF
   systemctl start "${name}.service" || die "root collector did not start; see its systemd journal"
   [[ "$(stat -c '%U:%G:%a' -- "${state}/checks.json")" == "root:${group}:640" ]] || die "root collector export permissions are incorrect"
   systemctl enable --now "${name}.timer"
+  local update_command=install-system-update-units
+  if [[ "${command}" == local-root-collect ]]; then update_command=install-local-system-update-units; fi
+  "${binary}" "${update_command}" || die "system update units could not be enabled"
   printf '404-probe root collector is enabled.\n'
 )
 
 uninstall_root_collector() {
   local state="$1" group="$2" name="${1##*/}"
+  local update=404-probe-system-update request_dir="${STATE_DIRECTORY}"
+  if [[ "${state}" == "${LOCAL_ROOT_STATE}" ]]; then
+    update=404-probe-local-system-update
+    request_dir="${LOCAL_AGENT_STATE}"
+  fi
   validate_local_agent_directory "${state}" "root:${group}:750"
+  if [[ -e "/etc/systemd/system/${update}.path" || -L "/etc/systemd/system/${update}.path" || -e "/etc/systemd/system/${update}.service" || -L "/etc/systemd/system/${update}.service" ]]; then
+    if [[ -f "/etc/systemd/system/${update}.path" && ! -L "/etc/systemd/system/${update}.path" ]]; then
+      systemctl stop "${update}.path" || die "could not stop system update path"
+      systemctl disable "${update}.path" >/dev/null 2>&1 || true
+    fi
+    if [[ -f "/etc/systemd/system/${update}.service" && ! -L "/etc/systemd/system/${update}.service" ]]; then
+      systemctl stop "${update}.service" || die "could not stop system update service"
+    fi
+    rm -f -- "/etc/systemd/system/${update}.path" "/etc/systemd/system/${update}.service" \
+      "/etc/systemd/system/multi-user.target.wants/${update}.path"
+  fi
+  rm -f -- "${request_dir}/system-update-request.json" "${request_dir}/system-update-disk-fault" \
+    "${state}/system-update-result.json" "${state}/system-update-attempt.json"
   if [[ -e "/etc/systemd/system/${name}.timer" || -e "/etc/systemd/system/${name}.service" ]]; then
     systemctl stop "${name}.timer" "${name}.service" || die "could not stop root collector"
     systemctl disable "${name}.timer" >/dev/null 2>&1 || true
@@ -4173,6 +4194,9 @@ EOF
     install_local_agent_upgrade "${local_candidate}" "${local_active}" || die "local Agent upgrade failed"
   fi
   clear_server_upgrade_state || die "could not durably commit Server upgrade state"
+  if [[ -n "${local_candidate}" && -f "/etc/systemd/system/404-probe-local-root-collector.timer" ]]; then
+    "${LOCAL_AGENT_BINARY}" start-local-system-update-setup || note "Local Agent system update unit setup failed. Run setup-root-collector --local-agent to retry."
+  fi
   if [[ -n "${local_candidate}" ]]; then rm -f -- "${local_candidate}"; fi
   rm -f -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_UPGRADE_HELPER_CANDIDATE}" || die "could not clear Server candidate staging"
   trap - EXIT HUP INT TERM
