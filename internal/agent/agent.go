@@ -109,6 +109,7 @@ func (c Config) Validate() error {
 }
 
 type Runner struct {
+	systemUpdates        systemUpdateReports
 	updaterHealthMu      sync.Mutex
 	updaterHealthCached  protocol.UpdaterHealth
 	updaterHealthExpires time.Time
@@ -135,6 +136,8 @@ type Runner struct {
 	reportManagementCapabilities bool
 	reportNetworkCounters        bool
 	reportHostHealth             bool
+	hardware                     hardwareReports
+	benchmark                    benchmarkReports
 	systemCollector              systemchecks.Collector
 	systemSettings               *protocol.SystemCheckSettings
 	lastSystemSample             *protocol.SystemChecks
@@ -266,7 +269,7 @@ func newRunner(config Config, logger *slog.Logger, executor Executor) (*Runner, 
 		logger = slog.Default()
 	}
 	return &Runner{
-		config: config, client: &http.Client{Timeout: config.Timeout}, logger: logger, epoch: epoch, sessionID: session,
+		config: config, client: &http.Client{Timeout: config.Timeout, Transport: newServerTransport(config.ServerURL, logger)}, logger: logger, epoch: epoch, sessionID: session,
 		collector: &collector.Collector{Includes: config.NetworkIncludes, Excludes: config.NetworkExcludes},
 		executor:  executor, interactiveControlReady: make(chan struct{}), securityReady: make(chan struct{}),
 		outboundHeartbeatInterval: outboundHeartbeatInterval,
@@ -299,6 +302,7 @@ func (r *Runner) Run(parent context.Context) error {
 }
 
 func (r *Runner) run(ctx, parent context.Context) error {
+	r.openBenchmarkState()
 	if r.diskHealth != nil {
 		go r.diskHealth.Run(ctx)
 	}
@@ -495,6 +499,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			CountryCodeLookup: true,
 		}
 	}
+	hardwareCores := measurement.CPUCores
 	if !r.reportNetworkCounters {
 		measurement.NetworkCounters = nil
 	}
@@ -530,6 +535,8 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	measurement.CollectedAt = time.Now().UnixMilli()
 	// The public IP check is a Server-dispatched job now: nothing about it is measured or attached here.
 	measurement.PublicEgress = nil
+	r.prepareHardware(&measurement, hardwareCores)
+	r.prepareSystemUpdate(&measurement)
 	measurement.SystemChecks = nil
 	var systemSample *protocol.SystemChecks
 	if r.systemSettings != nil {
@@ -542,6 +549,12 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		if systemSample != r.lastSystemSample {
 			if systemSample != nil {
 				copy := *systemSample
+				if !r.hardware.supported {
+					copy.DiskMedia = nil
+				}
+				if !r.systemUpdates.supported {
+					copy.Packages.Names = nil
+				}
 				r.inventoryReports.prepare(&copy, time.Now())
 				if r.systemClockOffset != nil {
 					copy.ClockMeasured = true
@@ -569,6 +582,8 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			}
 		}
 		measurement.SystemChecks = nil
+		measurement.Disks, measurement.Hardware, measurement.Benchmark = nil, nil, nil
+		measurement.SystemUpdate, measurement.SystemUpdateResult = "", nil
 		response, err = r.post(ctx, measurement) // Once only; the rejected report was not committed.
 	}
 	if err != nil {
@@ -631,6 +646,11 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	r.observeQualityReport(measurement.NetworkQuality, response)
 	r.reportNetworkCounters = response.Capabilities.NetworkCountersReport
 	r.reportHostHealth = response.Capabilities.HostHealthReport
+	wasHardwareSupported := r.hardware.supported
+	wasSystemUpdateSupported := r.systemUpdates.supported
+	r.hardware.accepted(measurement.Hardware, response, time.Now())
+	r.observeBenchmark(ctx, measurement, response, time.Now())
+	r.observeSystemUpdate(measurement, response)
 	r.systemSettings = response.SystemCheckSettings
 	if r.systemSettings == nil || r.inventoryReports.supported != response.Capabilities.RootInventory {
 		r.lastSystemSample = nil
@@ -639,7 +659,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.lastSystemSample = systemSample
 		r.inventoryReports.accepted(measurement.SystemChecks, time.Now())
 	}
-	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) {
+	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported || wasSystemUpdateSupported != r.systemUpdates.supported {
 		r.lastSystemSample = nil // Resend even if the collector's next sample is not ready yet.
 	}
 	r.managementAPISupported.Store(response.Capabilities.ManagementReport)
@@ -712,6 +732,9 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	req.Header.Set("Authorization", "Bearer "+r.config.Token)
 	req.Header.Set(protocol.QualityTCPLossHeader, protocol.QualityTCPLossSemantics)
 	req.Header.Set(protocol.SystemCheckHeader, "1")
+	if report.SystemUpdateResult != nil {
+		req.Header.Set(protocol.SystemUpdateHeader, "1")
+	}
 	if report.SystemChecks != nil && (report.SystemChecks.SecurityBaseline != nil || report.SystemChecks.SingboxStructure != nil) {
 		req.Header.Set(protocol.RootInventoryHeader, "1")
 	}
@@ -733,7 +756,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	if len(limited) > 32<<10 {
 		return protocol.ReportResponse{}, errors.New("server response is too large")
 	}
-	if resp.StatusCode == http.StatusBadRequest && (report.NetworkQualityV2 != nil || report.HostHealth != nil || report.SystemChecks != nil) {
+	if resp.StatusCode == http.StatusBadRequest && (report.NetworkQualityV2 != nil || report.HostHealth != nil || report.SystemChecks != nil || report.Disks != nil || report.Hardware != nil || report.Benchmark != nil || report.SystemUpdate != "" || report.SystemUpdateResult != nil) {
 		return protocol.ReportResponse{}, errReportExtensionsRejected
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -753,6 +776,12 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		return protocol.ReportResponse{}, fmt.Errorf("server returned %s: %s", resp.Status, strings.TrimSpace(string(limited)))
 	}
 	var wire struct {
+		SystemUpdateRequest  *protocol.SystemUpdateRequest  `json:"system_update_request"`
+		SystemUpdateAck      string                         `json:"system_update_ack"`
+		HardwareRequested    bool                           `json:"hardware_requested"`
+		BenchmarkEnabled     *bool                          `json:"benchmark_enabled"`
+		BenchmarkRequest     *protocol.BenchmarkRequest     `json:"benchmark_request"`
+		BenchmarkAck         string                         `json:"benchmark_ack"`
 		RootInventoryRequest *protocol.RootInventoryRequest `json:"root_inventory_request"`
 		SystemCheckSettings  *protocol.SystemCheckSettings  `json:"system_check_settings"`
 		SystemServerTime     int64                          `json:"system_server_time"`
@@ -768,6 +797,9 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		return protocol.ReportResponse{}, errors.New("decode server response: accepted field is required")
 	}
 	response = protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
+	response.SystemUpdateRequest, response.SystemUpdateAck = wire.SystemUpdateRequest, wire.SystemUpdateAck
+	response.HardwareRequested = wire.HardwareRequested
+	response.BenchmarkEnabled, response.BenchmarkRequest, response.BenchmarkAck = wire.BenchmarkEnabled, wire.BenchmarkRequest, wire.BenchmarkAck
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {
 		response.SystemCheckSettings = wire.SystemCheckSettings
 		if wire.SystemServerTime > 0 && roundTrip < 5*time.Second {

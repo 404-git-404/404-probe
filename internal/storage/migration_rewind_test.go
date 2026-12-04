@@ -53,6 +53,7 @@ func rewindNetworkStatusFixture(t *testing.T, db *sql.DB) {
 
 func rewindNetworkTargetsAndSkinsFixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	rewindHardwareFixture(t, db)
 	if _, err := db.Exec(`DROP INDEX IF EXISTS idx_quality_slot_library;
 		DROP TABLE IF EXISTS agent_security_baselines;
 		DROP TABLE IF EXISTS agent_singbox_structures;
@@ -66,6 +67,20 @@ func rewindNetworkTargetsAndSkinsFixture(t *testing.T, db *sql.DB) {
 	if _, err := db.Exec(`DROP TABLE IF EXISTS network_target_library`); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func rewindHardwareFixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`DROP TABLE IF EXISTS agent_hardware;
+		DROP TABLE IF EXISTS agent_benchmarks;
+		DROP TABLE IF EXISTS agent_benchmark_requests;
+		DROP TABLE IF EXISTS agent_system_updates;
+		DELETE FROM schema_migrations WHERE version=51`); err != nil {
+		t.Fatal(err)
+	}
+	dropColumnIfPresent(t, db, "agent_state", "disks_json")
+	dropColumnIfPresent(t, db, "agents", "benchmark_enabled")
+	dropColumnIfPresent(t, db, "agents", "system_update_allowed")
 }
 
 func rewindSystemCheckIgnoresFixture(t *testing.T, db *sql.DB) {

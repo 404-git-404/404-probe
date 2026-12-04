@@ -193,7 +193,8 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("GET /api/v1/web/agents/{agent_id}/upgrade", a.requireWebSession(http.HandlerFunc(a.handleGetWebUpgrade), true))
 	mux.Handle("GET /api/v1/web/agents/{agent_id}/upgrade-targets", a.requireWebSession(http.HandlerFunc(a.handleWebUpgradeTargets), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/google-status", a.requireWebMutation(http.HandlerFunc(a.handleCreateWebGoogleStatus)))
-	mux.Handle("PUT /api/v1/web/agents/{agent_id}/checks/{check}", a.requireWebMutation(http.HandlerFunc(a.handleSetWebAgentCheck)))
+	a.registerWebBatchRoute(mux, "/api/v1/web/agents/{agent_id}/checks/{check}", nil, a.handleSetWebAgentCheck, http.MethodPut)
+	a.registerBatchRoutes(mux)
 	mux.Handle("PUT /api/v1/web/agents/{agent_id}/disk-fault-acknowledgement", a.requireWebMutation(http.HandlerFunc(a.handleAcknowledgeWebDiskFault)))
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		mux.Handle(method+" /api/v1/web/agents/{agent_id}/youtube-region", a.requireWebMutation(http.HandlerFunc(a.handleWebYouTubeRegion)))
@@ -203,6 +204,8 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/public-egress", a.requireWebMutation(http.HandlerFunc(a.handleSetWebPublicEgress)))
 	mux.Handle("/api/v1/web/agents/{agent_id}/public-egress", a.requireWebSession(http.HandlerFunc(a.handleWebPublicEgressMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/public-egress/check", a.requireWebMutation(http.HandlerFunc(a.handleCreateWebPublicEgressCheck)))
+	mux.Handle("POST /api/v1/web/agents/{agent_id}/benchmark", a.requireWebMutation(http.HandlerFunc(a.handleRequestBenchmark)))
+	mux.Handle("/api/v1/web/agents/{agent_id}/benchmark", a.requireWebSession(http.HandlerFunc(a.handleBenchmarkMethodNotAllowed), true))
 	mux.Handle("/api/v1/web/agents/{agent_id}/public-egress/check", a.requireWebSession(http.HandlerFunc(a.handleWebPublicEgressMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/revoke", a.requireWebMutation(http.HandlerFunc(a.handleRevokeWebAgent)))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/delete", a.requireWebMutation(http.HandlerFunc(a.handleDeleteWebAgent)))

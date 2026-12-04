@@ -384,8 +384,8 @@ func TestStaticAssetsStartupOnlyAndPerAppIsolation(t *testing.T) {
 		}
 	}
 	t.Logf("startup directory: legacy=%d immutable=%d page aliases=%d retained bytes=%d", len(b.legacy), len(b.immutable), len(b.pages), retained)
-	// Device scores add three assets, R45 adds the backup settings controller, S2 adds status-row.js, and v1.6.0 adds outbound-canvas.js/css.
-	if len(b.legacy) != 352 || retained > 3<<20+256<<10 {
+	// Device scores add three assets, R45 adds the backup settings controller, S2 adds status-row.js, v1.6.0 adds outbound-canvas.js/css, and v1.7.0 adds hardware-panel.js/css and batch-operations.js/css (cap 4 MiB).
+	if len(b.legacy) != 356 || retained > 4<<20 {
 		t.Fatal("unexpected resource footprint")
 	}
 }

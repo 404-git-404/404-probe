@@ -108,13 +108,15 @@ type Fail2banCheck struct {
 }
 
 type PackageCheck struct {
-	Status     string `json:"status"`
-	Upgradable int    `json:"upgradable"`
-	Security   int    `json:"security"`
+	Names      []string `json:"names,omitempty"`
+	Status     string   `json:"status"`
+	Upgradable int      `json:"upgradable"`
+	Security   int      `json:"security"`
 }
 
 type SystemChecks struct {
-	Supported bool `json:"supported"`
+	DiskMedia []DiskMediaProbe `json:"disk_media,omitempty"`
+	Supported bool             `json:"supported"`
 	CertificateScan
 	ServiceStatus    string                  `json:"service_status,omitempty"`
 	Services         []WatchedService        `json:"services,omitempty"`
@@ -144,6 +146,12 @@ const MaxRebootPackages = 20
 const MaxRebootPackageBytes = 128
 
 func (s SystemChecks) Validate() error {
+	if !validPackageNames(s.Packages.Names, MaxUpgradableNames) || len(s.Packages.Names) > s.Packages.Upgradable {
+		return errors.New("invalid upgradable package names")
+	}
+	if err := ValidateDiskMedia(s.DiskMedia); err != nil {
+		return err
+	}
 	if s.SecurityBaseline != nil {
 		if err := s.SecurityBaseline.Validate(); err != nil {
 			return err

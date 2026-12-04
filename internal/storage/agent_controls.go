@@ -56,6 +56,7 @@ type AgentCheck string
 const (
 	CountryLookupCheck AgentCheck = "country"
 	YouTubeCheck       AgentCheck = "youtube"
+	BenchmarkCheck     AgentCheck = "benchmark"
 )
 
 func (s *Store) SetAgentCheckEnabled(ctx context.Context, id string, check AgentCheck, enabled bool) error {
@@ -69,6 +70,9 @@ func (s *Store) SetAgentCheckEnabled(ctx context.Context, id string, check Agent
 		// Preserve cancelled jobs in history without turning them into an expired observation.
 		cancel = `UPDATE probe_jobs SET status='expired',cancelled=1,lease_token=NULL,lease_epoch=NULL,lease_session_id=NULL,
 			leased_at=NULL,lease_until=NULL WHERE agent_id=? AND probe_type='google_status' AND status IN ('queued','leased')`
+	case BenchmarkCheck:
+		column = "benchmark_enabled"
+		cancel = `UPDATE agent_benchmark_requests SET nonce=NULL WHERE agent_id=?`
 	default:
 		return errors.New("invalid Agent check")
 	}

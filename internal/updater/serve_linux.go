@@ -21,6 +21,7 @@ import (
 
 	appbuildinfo "404-probe/internal/buildinfo"
 	"404-probe/internal/protocol"
+	"404-probe/internal/systemchecks"
 )
 
 func platformServe(ctx context.Context) error {
@@ -65,6 +66,11 @@ func platformServe(ctx context.Context) error {
 	if err := prepareAgentUpdaterRuntimeDirectory(uint32(gid)); err != nil {
 		return err
 	}
+	// The previous Updater reexecs the newly committed binary. Setup is
+	// independent of the completed upgrade and does not delay socket readiness.
+	startSystemUpdateSetupAsync(ctx, func(ctx context.Context) error {
+		return systemchecks.StartSystemUpdateSetup(ctx, false, agentUpdaterSocketDirectory)
+	})
 	if err := removalLauncher.Prepare(); err != nil {
 		slog.Warn("remote Agent removal capability is unavailable", "error", err)
 	}
@@ -96,6 +102,19 @@ func platformServe(ctx context.Context) error {
 		}
 		go handleConnection(connection, engine, uint32(uid), manager)
 	}
+}
+
+// startSystemUpdateSetupAsync runs unit setup without blocking socket readiness
+// or failing a completed Agent upgrade when setup errors.
+func startSystemUpdateSetupAsync(ctx context.Context, setup func(context.Context) error) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := setup(ctx); err != nil {
+			slog.Warn("system update setup failed", "error", err)
+		}
+	}()
+	return done
 }
 
 // Preserve shutdown priority; only a committed/rolled-back transaction hands

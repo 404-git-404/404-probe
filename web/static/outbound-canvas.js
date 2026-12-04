@@ -5,7 +5,7 @@
  const LAYOUT_KEY_PREFIX='probe.outboundCanvas.layout.';
  const TOUR_DONE_KEY='probe.outboundCanvas.tourDone';
  const LAYOUT_SCHEMA_VERSION=2;
- const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,NODE_GAP=16,PAD_X=32,PAD_Y=40,PAN_MARGIN=200;
+ const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
  const MIN_ZOOM=0.5,MAX_ZOOM=2.0,ZOOM_STEP=0.1,DRAG_THRESHOLD=4;
  const DEFAULT_REFRESH_MS=30000,DEFAULT_SWITCH_BUDGET_MS=30000,DEFAULT_SWITCH_POLL_MS=250;
 
@@ -49,7 +49,7 @@
    allNodes.set(n.name,n);orderedNodes.push(n);
   }
   const allGroups=orderedNodes.filter(isGroupNode);
-  if(!allGroups.length)return {hasGroups:false,allNodes,nodes:new Map(),columns:[],colLabels:[],columnOf:new Map(),exitCol:-1,backEdges:new Set(),edges:[],topOrder:[]};
+  if(!allGroups.length)return {hasGroups:false,allNodes,nodes:new Map(),columns:[],columnOf:new Map(),exitCol:-1,backEdges:new Set(),edges:[],topOrder:[]};
 
   const referenced=new Set();
   for(const g of allGroups)for(const c of g.choices||[])if(allNodes.has(c))referenced.add(c);
@@ -130,7 +130,6 @@
    exitCol=maxGroupCol+1;columns.push(visibleExits);
    for(const ex of visibleExits)colOf.set(ex.name,exitCol);
   }
-  const colLabels=columns.map((_,c)=>c===0?'顶级分组':c===exitCol?'最终出口':`子分组 · 第 ${c} 层`);
   const visibleNodes=new Map();
   for(const col of columns)for(const n of col)visibleNodes.set(n.name,n);
 
@@ -150,7 +149,7 @@
     if(typeof g.current==='string'&&g.current&&visibleNodes.has(g.current))pushEdge(g.current,true);
    }
   }
-  return {hasGroups:true,allNodes,nodes:visibleNodes,columns,colLabels,columnOf:colOf,exitCol,backEdges,edges,topOrder:columns[0].map(n=>n.name)};
+  return {hasGroups:true,allNodes,nodes:visibleNodes,columns,columnOf:colOf,exitCol,backEdges,edges,topOrder:columns[0].map(n=>n.name)};
  }
 
  function sameTopology(prev,nextGraph){
@@ -331,10 +330,10 @@
   const bodyGrid=el('div','ob-body'),stageWrap=el('div','ob-stage-wrap');
   const stage=el('div','ob-stage');stage.setAttribute('role','region');stage.setAttribute('aria-label','出站拓扑画布');
 
-  const world=el('div','ob-world'),colHeadersLayer=el('div','ob-col-headers');colHeadersLayer.setAttribute('aria-hidden','true');
+  const world=el('div','ob-world');
   const edgesSvg=svgEl('svg',{class:'ob-edges','aria-hidden':'true'});
   const nodesLayer=el('div','ob-nodes'),ghostLayer=el('div','ob-ghost-layer');ghostLayer.setAttribute('aria-hidden','true');
-  world.append(colHeadersLayer,edgesSvg,nodesLayer,ghostLayer);
+  world.append(edgesSvg,nodesLayer,ghostLayer);
 
   const stateBox=el('div','ob-state-box');stateBox.setAttribute('role','status');stateBox.hidden=true;
   const toastEl=el('div','ob-toast');toastEl.setAttribute('role','status');toastEl.setAttribute('aria-live','polite');toastEl.hidden=true;
@@ -496,7 +495,7 @@
    const p=el('p','ob-state-text',message);
    if(retry){const b=el('button','ob-btn','重试');b.type='button';b.addEventListener('click',()=>void load(true));stateBox.replaceChildren(p,b);}
    else stateBox.replaceChildren(p);
-   colHeadersLayer.replaceChildren();nodesLayer.replaceChildren();edgesSvg.replaceChildren();clearGhost();clearCaches();
+   nodesLayer.replaceChildren();edgesSvg.replaceChildren();clearGhost();clearCaches();
   }
 
   function computeSelectedPath(){
@@ -727,12 +726,6 @@
    else for(const k of [...savedPositions.keys()])if(!allValid.has(k))savedPositions.delete(k);
    clearCaches();
 
-   const colFrag=doc.createDocumentFragment();
-   for(let c=0;c<layout.colLabels.length;c++){
-    const lbl=el('span','ob-col-header',layout.colLabels[c]);lbl.dataset.col=String(c);lbl.style.left=`${PAD_X+c*COL_STEP}px`;colFrag.append(lbl);
-   }
-   colHeadersLayer.replaceChildren(colFrag);
-
    const nodesFrag=doc.createDocumentFragment();
    for(let c=0;c<layout.columns.length;c++){
     for(const node of layout.columns[c]){
@@ -950,7 +943,7 @@
    if(!token){setToast('error','切换失败：等待安全会话（已保持原出站）',{kind:'switch-error'});return false;}
 
    const targetId=activeId,wasVisible=layout.nodes.has(choiceName);
-   const ghostPos=dropPos?{x:Math.max(8,Math.round(dropPos.x-GROUP_WIDTH/2)),y:Math.max(28,Math.round(dropPos.y-22))}:null;
+   const ghostPos=dropPos?{x:Math.max(8,Math.round(dropPos.x-GROUP_WIDTH/2)),y:Math.max(8,Math.round(dropPos.y-22))}:null;
    const controller=new AbortController(),op={group:groupName,choice:choiceName,drop:dropPos,ghostPos,wasVisible,controller};
    switching=op;
    setToast('info',`正在切换 ${groupName} → ${choiceName}…`,{kind:'switching'});

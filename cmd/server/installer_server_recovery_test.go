@@ -76,7 +76,7 @@ func TestInstallerM12RecoveryPreservesPendingUntilHealthy(t *testing.T) {
 	}
 	rootNative := t.TempDir()
 	root := shellTestPath(rootNative)
-	functions := filepath.Join(rootNative, "recovery.sh")
+	functions := filepath.Join(rootNative, "installer-fixture-go-recovery.sh")
 	if err := os.WriteFile(functions, []byte(s[start:start+end]), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ sha256sum -c "$task_root/update-check.sha256"
 [[ "$(stat -c '%u:%g:%a:%i' "$update_check")" == "$update_check_before" ]]
 printf 'PASS: four state combinations, failed recovery pending, retry, full sidecar verification\n'
 `
-	path := filepath.Join(rootNative, "harness.sh")
+	path := filepath.Join(rootNative, "installer-fixture-go-harness.sh")
 	if err := os.WriteFile(path, []byte(harness), 0600); err != nil {
 		t.Fatal(err)
 	}

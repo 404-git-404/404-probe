@@ -1,0 +1,265 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"404-probe/internal/auth"
+	"404-probe/internal/protocol"
+)
+
+const SystemUpdateTimeout = 35 * time.Minute
+
+const systemUpdateColumns = `operation_id,state,requested_at,started_at,finished_at,
+	COALESCE(upgraded_count,0),COALESCE(packages_json,'[]'),COALESCE(reboot_required,0),COALESCE(log_tail,''),error_code`
+
+type SystemUpdateStatus struct {
+	protocol.SystemUpdateResult
+	RequestedAt int64 `json:"requested_at"`
+}
+
+func (s SystemUpdateStatus) Active() bool { return s.State == "requested" || s.State == "running" }
+
+type SystemUpdateMetadata struct {
+	Capability string                 `json:"system_update_capability,omitempty"`
+	Packages   *protocol.PackageCheck `json:"system_update_packages,omitempty"`
+}
+
+type storedHostState struct {
+	*HostHealthState
+	SystemUpdateMetadata
+}
+
+func decodeStoredHostState(raw sql.NullString, state *State) error {
+	if !raw.Valid {
+		return nil
+	}
+	var saved storedHostState
+	if err := json.Unmarshal([]byte(raw.String), &saved); err != nil {
+		return err
+	}
+	state.HostHealth, state.SystemUpdate = saved.HostHealthState, saved.SystemUpdateMetadata
+	return nil
+}
+
+type SystemUpdateConflict string
+
+func (c SystemUpdateConflict) Error() string { return string(c) }
+
+func (s *Store) SetSystemUpdateAllowed(ctx context.Context, id string, allowed bool) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE agents SET system_update_allowed=? WHERE id=? AND revoked=0`, allowed, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		if err != nil {
+			return err
+		}
+		return ErrAgentNotFound
+	}
+	return nil
+}
+
+func (s *Store) RequestSystemUpdate(ctx context.Context, id string, now time.Time, offlineTimeout time.Duration) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var revoked, paused, allowed bool
+	var lastSeen sql.NullInt64
+	var capability string
+	err = tx.QueryRowContext(ctx, `SELECT a.revoked,a.disabled_at IS NOT NULL,a.system_update_allowed,st.last_seen,
+		COALESCE(json_extract(st.host_health_json,'$.system_update_capability'),'')
+		FROM agents a LEFT JOIN agent_state st ON st.agent_id=a.id WHERE a.id=?`, id).
+		Scan(&revoked, &paused, &allowed, &lastSeen, &capability)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrAgentNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case revoked:
+		return "", ErrAgentNotFound
+	case paused:
+		return "", SystemUpdateConflict("paused")
+	case !lastSeen.Valid || lastSeen.Int64 <= 0 || lastSeen.Int64 < now.Add(-offlineTimeout).UnixMilli():
+		return "", SystemUpdateConflict("offline")
+	case !allowed:
+		return "", SystemUpdateConflict("not_allowed")
+	case capability != protocol.SystemUpdateAvailable:
+		return "", SystemUpdateConflict("not_available")
+	}
+	nowMS := now.UnixMilli()
+	if err := expireSystemUpdates(ctx, tx, now, id); err != nil {
+		return "", err
+	}
+	var busy bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_system_updates WHERE agent_id=? AND state IN ('requested','running'))`, id).Scan(&busy); err != nil {
+		return "", err
+	}
+	if busy {
+		return "", SystemUpdateConflict("busy")
+	}
+	operation, err := auth.NewID()
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_system_updates(agent_id,operation_id,state,requested_at) VALUES(?,?,'requested',?)`, id, operation, nowMS); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_system_updates WHERE agent_id=? AND id NOT IN
+		(SELECT id FROM agent_system_updates WHERE agent_id=? ORDER BY requested_at DESC,id DESC LIMIT 5)`, id, id); err != nil {
+		return "", err
+	}
+	return operation, tx.Commit()
+}
+
+type systemUpdateExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func expireSystemUpdates(ctx context.Context, db systemUpdateExecer, now time.Time, id string) error {
+	query := `UPDATE agent_system_updates SET state='unknown',error_code='timeout',finished_at=requested_at+?
+		WHERE state IN ('requested','running') AND requested_at<=?`
+	args := []any{SystemUpdateTimeout.Milliseconds(), now.Add(-SystemUpdateTimeout).UnixMilli()}
+	if id != "" {
+		query += " AND agent_id=?"
+		args = append(args, id)
+	}
+	_, err := db.ExecContext(ctx, query, args...)
+	return err
+}
+
+func (s *Store) ExpireSystemUpdates(ctx context.Context, now time.Time) error {
+	return expireSystemUpdates(ctx, s.db, now, "")
+}
+
+func updateSystemUpdateReport(ctx context.Context, tx *sql.Tx, state *State, report protocol.Report, now time.Time, allowed bool) error {
+	id := state.AgentID
+	if err := expireSystemUpdates(ctx, tx, now, id); err != nil {
+		return err
+	}
+	if r := report.SystemUpdateResult; r != nil {
+		if r.State == "running" {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_system_updates SET state='running',started_at=? WHERE agent_id=? AND operation_id=? AND state='requested'`, r.StartedAt, id, r.OperationID); err != nil {
+				return err
+			}
+		} else {
+			packages, err := json.Marshal(r.Packages)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_system_updates SET state=?,started_at=?,finished_at=?,upgraded_count=?,
+				packages_json=?,reboot_required=?,log_tail=?,error_code=? WHERE agent_id=? AND operation_id=? AND state IN ('requested','running')`,
+				r.State, r.StartedAt, r.FinishedAt, r.UpgradedCount, string(packages), r.RebootRequired, r.LogTail, r.ErrorCode, id, r.OperationID); err != nil {
+				return err
+			}
+			// A stale or already committed result is safe for the Agent to forget.
+			state.SystemUpdateAck = r.OperationID
+		}
+	}
+	if !allowed || report.SystemUpdate != protocol.SystemUpdateAvailable {
+		return nil
+	}
+	var request protocol.SystemUpdateRequest
+	err := tx.QueryRowContext(ctx, `SELECT operation_id,requested_at FROM agent_system_updates WHERE agent_id=? AND state='requested' LIMIT 1`, id).
+		Scan(&request.OperationID, &request.RequestedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		state.SystemUpdateRequest = &request
+	}
+	return err
+}
+
+func scanSystemUpdate(row dashboardScanner) (SystemUpdateStatus, error) {
+	var update SystemUpdateStatus
+	var packages string
+	err := row.Scan(&update.OperationID, &update.State, &update.RequestedAt, &update.StartedAt, &update.FinishedAt,
+		&update.UpgradedCount, &packages, &update.RebootRequired, &update.LogTail, &update.ErrorCode)
+	if err != nil {
+		return update, err
+	}
+	if err := json.Unmarshal([]byte(packages), &update.Packages); err != nil {
+		return update, err
+	}
+	if update.Packages == nil {
+		update.Packages = []string{}
+	}
+	return update, nil
+}
+
+func (s *Store) SystemUpdate(ctx context.Context, operation string, now time.Time) (SystemUpdateStatus, error) {
+	update, err := scanSystemUpdate(s.db.QueryRowContext(ctx, `SELECT `+systemUpdateColumns+` FROM agent_system_updates WHERE operation_id=?`, operation))
+	return systemUpdateAt(update, now), err
+}
+
+func systemUpdateAt(update SystemUpdateStatus, now time.Time) SystemUpdateStatus {
+	deadline := update.RequestedAt + SystemUpdateTimeout.Milliseconds()
+	if update.Active() && now.UnixMilli() >= deadline {
+		timeout := "timeout"
+		update.State, update.ErrorCode, update.FinishedAt = "unknown", &timeout, &deadline
+	}
+	return update
+}
+
+func (s *Store) ReadSystemUpdateHistory(ctx context.Context, id string, now time.Time) (bool, []SystemUpdateStatus, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, nil, err
+	}
+	defer tx.Rollback()
+	var allowed bool
+	if err := tx.QueryRowContext(ctx, `SELECT system_update_allowed FROM agents WHERE id=?`, id).Scan(&allowed); err != nil {
+		return false, nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+systemUpdateColumns+` FROM agent_system_updates WHERE agent_id=? ORDER BY requested_at DESC,id DESC LIMIT 5`, id)
+	if err != nil {
+		return false, nil, err
+	}
+	defer rows.Close()
+	history := []SystemUpdateStatus{}
+	for rows.Next() {
+		update, err := scanSystemUpdate(rows)
+		if err != nil {
+			return false, nil, err
+		}
+		history = append(history, systemUpdateAt(update, now))
+	}
+	return allowed, history, rows.Err()
+}
+
+func (s *Store) LatestSystemUpdates(ctx context.Context, now time.Time) (map[string]*SystemUpdateStatus, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT agent_id,`+systemUpdateColumns+` FROM (
+		SELECT u.*,ROW_NUMBER() OVER (PARTITION BY u.agent_id ORDER BY u.requested_at DESC,u.id DESC) AS rank
+		FROM agent_system_updates u JOIN agents a ON a.id=u.agent_id WHERE a.revoked=0
+	) WHERE rank=1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	last := make(map[string]*SystemUpdateStatus)
+	for rows.Next() {
+		var id, packages string
+		var update SystemUpdateStatus
+		if err := rows.Scan(&id, &update.OperationID, &update.State, &update.RequestedAt, &update.StartedAt,
+			&update.FinishedAt, &update.UpgradedCount, &packages, &update.RebootRequired, &update.LogTail, &update.ErrorCode); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(packages), &update.Packages); err != nil {
+			return nil, err
+		}
+		if update.Packages == nil {
+			update.Packages = []string{}
+		}
+		view := systemUpdateAt(update, now)
+		last[id] = &view
+	}
+	return last, rows.Err()
+}

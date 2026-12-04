@@ -17,6 +17,7 @@ import (
 
 	notices "404-probe"
 	"404-probe/internal/agent"
+	"404-probe/internal/benchmark"
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/geoip"
 	"404-probe/internal/platformsupport"
@@ -40,6 +41,33 @@ func main() {
 	if err := checkPlatformCommand(os.Args[1:], platformsupport.Host); err != nil {
 		slog.Error("unsupported Agent command", "error", err)
 		os.Exit(1)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "bench" || os.Args[1] == "disk-media-probe") {
+		if len(os.Args) != 3 || os.Args[2] != "--json" {
+			slog.Error("usage: 404-probe-agent bench --json or disk-media-probe --json")
+			os.Exit(2)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		var result any
+		var err error
+		if os.Args[1] == "bench" {
+			dir := os.Getenv("PROBE_404_BENCHMARK_STATE_DIR")
+			if dir == "" {
+				dir = os.TempDir()
+			}
+			result = benchmark.Run(ctx, dir, "manual", false)
+		} else {
+			result, err = systemchecks.ProbeDiskMedia(ctx)
+		}
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(result)
+		}
+		if err != nil {
+			slog.Error("hardware measurement failed", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "country-code" {
 		if err := runCountryCodeLookup(os.Args[2:], os.Stdout); err != nil {
@@ -100,6 +128,34 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+	if len(os.Args) > 1 {
+		command := os.Args[1]
+		var run func(context.Context, bool) error
+		switch command {
+		case "system-update", "local-system-update":
+			run = systemchecks.RunSystemUpdate
+		case "install-system-update-units", "install-local-system-update-units":
+			run = systemchecks.InstallSystemUpdateUnits
+		case "start-local-system-update-setup":
+			run = func(ctx context.Context, _ bool) error {
+				return systemchecks.StartSystemUpdateSetup(ctx, true, "/run/404-probe-local-system-update")
+			}
+		}
+		if run != nil {
+			if len(os.Args) != 2 {
+				slog.Error("system update command accepts no arguments")
+				os.Exit(2)
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			local := command == "local-system-update" || command == "install-local-system-update-units"
+			if err := run(ctx, local); err != nil {
+				slog.Error("system update command failed", "error", err)
+				os.Exit(1)
+			}
+			return
+		}
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "root-collect" || os.Args[1] == "local-root-collect") {
 		if len(os.Args) != 2 {

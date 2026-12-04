@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -95,72 +96,75 @@ func (a *App) handleCreateWebUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "select a fixed compatible release and explicitly confirm pre-release (Beta/RC)")
 		return
 	}
-	record, err := a.store.GetAgentSnapshot(r.Context(), agentID, a.now(), a.offlineTimeout)
-	if err != nil {
-		if errors.Is(err, storage.ErrAgentNotFound) {
-			writeJobError(w, http.StatusNotFound, "agent_not_found", "agent not found")
-		} else {
-			writeJobError(w, http.StatusInternalServerError, "internal_error", "could not inspect Agent")
-		}
-		return
-	}
-	if record.Agent.Revoked {
-		writeJobError(w, http.StatusConflict, "agent_revoked", "revoked Agent cannot be upgraded")
-		return
-	}
-	record = a.withUpdaterHealth(record)
-	if record.State != nil && record.State.AgentUpdaterHealth.ReasonCode() != "" {
-		writeJobError(w, http.StatusConflict, record.State.AgentUpdaterHealth.ReasonCode(), "Agent updater health check failed; preserve configuration and inspect the local updater")
-		return
-	}
-	if record.Agent.DisabledAt != nil {
-		writeJobError(w, http.StatusConflict, "agent_paused", "resume the Agent before upgrading")
-		return
-	}
-	if !record.Online {
-		writeJobError(w, http.StatusConflict, "agent_offline", "offline Agent cannot be upgraded")
-		return
-	}
-	if record.State == nil || !record.State.AgentUpgradeCapable {
-		writeJobError(w, http.StatusConflict, "bootstrap_required", "Updater unavailable; preserve identity and configuration and inspect the local updater")
-		return
-	}
-	if !releasemetadata.IsCommit(a.buildInfo.Commit) || (!a.buildInfo.UpgradeEligible() && !(a.buildInfo.ExplicitUpgradeEligible() && input.Channel == "beta" && input.ConfirmBeta)) {
-		writeJobError(w, http.StatusConflict, "server_build_ineligible", "remote upgrade is unavailable on this Server build")
-		return
-	}
-	target := a.serverUpgradeTarget()
-	if input.Channel != "" && (input.TargetVersion != target.Version || input.Channel != target.Channel) {
-		writeJobError(w, http.StatusBadRequest, "invalid_request", "升级目标必须与 Server 的版本和提交相同")
-		return
-	}
-	if comparison, ok := buildinfo.CompareReleaseVersions(record.State.AgentVersion, target.Version); !ok || comparison >= 0 {
-		writeJobError(w, http.StatusConflict, "upgrade_not_available", "a newer eligible Agent version is not available")
-		return
-	}
-	available := a.compatibleAgentTarget(target, record)
-	if !available.Supported {
-		writeJobError(w, 409, "bootstrap_required", available.Reason)
-		return
-	}
-	operationID, err := auth.NewID()
-	if err != nil {
-		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not create upgrade")
-		return
-	}
-	created := a.now().UnixMilli()
-	operation, err := a.store.CreateUpgrade(r.Context(), storage.UpgradeOperation{OperationID: operationID, AgentID: agentID,
-		FromVersion: record.State.AgentVersion, TargetVersion: target.Version, CreatedAt: created, Channel: target.Channel, RequiredProtocol: target.RequiredProtocol, TargetCommit: protocolCommit(target), ServerVersion: protocolServerVersion(target, a.buildInfo.Version), BetaConfirmed: target.Channel == "beta" && input.ConfirmBeta})
-	if err != nil {
-		if errors.Is(err, storage.ErrUpgradeConflict) {
-			writeJobError(w, http.StatusConflict, "operation_conflict", "Agent already has an active upgrade")
-		} else {
-			a.logger.Error("create Agent upgrade", "agent_id", agentID, "error", err)
-			writeJobError(w, http.StatusInternalServerError, "internal_error", "could not create upgrade")
-		}
+	operation, failure := a.createWebUpgrade(r.Context(), agentID, input)
+	if failure != nil {
+		writeJobError(w, failure.status, failure.code, failure.message)
 		return
 	}
 	writeJSON(w, http.StatusCreated, newWebUpgradeView(operation))
+}
+
+type webUpgradeFailure struct {
+	status        int
+	code, message string
+}
+
+func (a *App) createWebUpgrade(ctx context.Context, agentID string, input webUpgradeInput) (storage.UpgradeOperation, *webUpgradeFailure) {
+	reject := func(status int, code, message string) (storage.UpgradeOperation, *webUpgradeFailure) {
+		return storage.UpgradeOperation{}, &webUpgradeFailure{status, code, message}
+	}
+	record, err := a.store.GetAgentSnapshot(ctx, agentID, a.now(), a.offlineTimeout)
+	if err != nil {
+		if errors.Is(err, storage.ErrAgentNotFound) {
+			return reject(http.StatusNotFound, "agent_not_found", "agent not found")
+		}
+		return reject(http.StatusInternalServerError, "internal_error", "could not inspect Agent")
+	}
+	if record.Agent.Revoked {
+		return reject(http.StatusConflict, "agent_revoked", "revoked Agent cannot be upgraded")
+	}
+	record = a.withUpdaterHealth(record)
+	if record.State != nil && record.State.AgentUpdaterHealth.ReasonCode() != "" {
+		return reject(http.StatusConflict, record.State.AgentUpdaterHealth.ReasonCode(), "Agent updater health check failed; preserve configuration and inspect the local updater")
+	}
+	if record.Agent.DisabledAt != nil {
+		return reject(http.StatusConflict, "agent_paused", "resume the Agent before upgrading")
+	}
+	if !record.Online {
+		return reject(http.StatusConflict, "agent_offline", "offline Agent cannot be upgraded")
+	}
+	if record.State == nil || !record.State.AgentUpgradeCapable {
+		return reject(http.StatusConflict, "bootstrap_required", "Updater unavailable; preserve identity and configuration and inspect the local updater")
+	}
+	if !releasemetadata.IsCommit(a.buildInfo.Commit) || (!a.buildInfo.UpgradeEligible() && !(a.buildInfo.ExplicitUpgradeEligible() && input.Channel == "beta" && input.ConfirmBeta)) {
+		return reject(http.StatusConflict, "server_build_ineligible", "remote upgrade is unavailable on this Server build")
+	}
+	target := a.serverUpgradeTarget()
+	if input.Channel != "" && (input.TargetVersion != target.Version || input.Channel != target.Channel) {
+		return reject(http.StatusBadRequest, "invalid_request", "升级目标必须与 Server 的版本和提交相同")
+	}
+	if comparison, ok := buildinfo.CompareReleaseVersions(record.State.AgentVersion, target.Version); !ok || comparison >= 0 {
+		return reject(http.StatusConflict, "upgrade_not_available", "a newer eligible Agent version is not available")
+	}
+	available := a.compatibleAgentTarget(target, record)
+	if !available.Supported {
+		return reject(http.StatusConflict, "bootstrap_required", available.Reason)
+	}
+	operationID, err := auth.NewID()
+	if err != nil {
+		return reject(http.StatusInternalServerError, "internal_error", "could not create upgrade")
+	}
+	created := a.now().UnixMilli()
+	operation, err := a.store.CreateUpgrade(ctx, storage.UpgradeOperation{OperationID: operationID, AgentID: agentID,
+		FromVersion: record.State.AgentVersion, TargetVersion: target.Version, CreatedAt: created, Channel: target.Channel, RequiredProtocol: target.RequiredProtocol, TargetCommit: protocolCommit(target), ServerVersion: protocolServerVersion(target, a.buildInfo.Version), BetaConfirmed: target.Channel == "beta" && input.ConfirmBeta})
+	if err != nil {
+		if errors.Is(err, storage.ErrUpgradeConflict) {
+			return reject(http.StatusConflict, "operation_conflict", "Agent already has an active upgrade")
+		}
+		a.logger.Error("create Agent upgrade", "agent_id", agentID, "error", err)
+		return reject(http.StatusInternalServerError, "internal_error", "could not create upgrade")
+	}
+	return operation, nil
 }
 
 func (a *App) handleGetWebUpgrade(w http.ResponseWriter, r *http.Request) {

@@ -100,6 +100,23 @@ func (s *Store) GetActiveUpgrade(ctx context.Context, agentID string) (*UpgradeO
 	return readUpgrade(s.db.QueryRowContext(ctx, `SELECT operation_id,agent_id,from_version,target_version,status,failure_code,failure_message,created_at,started_at,finished_at,updated_at,channel,required_protocol,target_commit,server_version,beta_confirmed FROM agent_upgrade_operations WHERE agent_id=? AND status IN ('requested','claimed','downloading','verifying','staging','installing','restarting','health_check') ORDER BY created_at DESC LIMIT 1`, agentID))
 }
 
+func (s *Store) ActiveUpgradeAgents(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT agent_id FROM agent_upgrade_operations WHERE status IN ('requested','claimed','downloading','verifying','staging','installing','restarting','health_check')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	active := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		active[id] = true
+	}
+	return active, rows.Err()
+}
+
 func (s *Store) GetLatestUpgrade(ctx context.Context, agentID string) (*UpgradeOperation, error) {
 	return readUpgrade(s.db.QueryRowContext(ctx, `SELECT operation_id,agent_id,from_version,target_version,status,failure_code,failure_message,created_at,started_at,finished_at,updated_at,channel,required_protocol,target_commit,server_version,beta_confirmed FROM agent_upgrade_operations WHERE agent_id=? ORDER BY created_at DESC LIMIT 1`, agentID))
 }

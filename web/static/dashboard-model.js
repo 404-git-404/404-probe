@@ -80,6 +80,7 @@
  function renewal(agent){return agent.renewal||{};}
  const KNOWN_SYSTEM_KINDS=new Set(['certificate','service','service_restart','time','dns']);
  function securityBaselineChanged(a){return !a?.revoked&&!a?.disabled_at&&a?.security_baseline?.status==='changed';}
+ function lostContactDays(a){return !a?.revoked&&!a?.disabled_at&&typeof a?.lost_contact_days==='number'&&Number.isFinite(a.lost_contact_days)&&a.lost_contact_days>=1?Math.floor(a.lost_contact_days):null;}
  function systemBadges(a, includeServer=true){
   const badges=[];
   if(includeServer&&a.server_local)badges.push(['Server','server']);
@@ -113,13 +114,14 @@
   const fresh=!!r?.known&&!r.stale&&(!r.max_age_ms||!r.collected_at||now-r.collected_at<=r.max_age_ms);
   const networkFresh=a.dashboard_received_at?now-a.dashboard_received_at<=NETWORK_SUMMARY_FRESH_MS:!n?.expires_at||now<=n.expires_at;
   const networkKnown=!!n?.known&&typeof n.active==='boolean'&&(!n.monitored||networkFresh);
-  const resource=fresh&&[r.cpu_percent,r.ram_percent,r.disk_percent].some(v=>typeof v==='number'&&Number.isFinite(v)&&v>=90);
+  const resource=fresh&&(!!diskUsageAlert(a,now)||[r.cpu_percent,r.ram_percent,r.disk_percent].some(v=>typeof v==='number'&&Number.isFinite(v)&&v>=90));
   const traffic=t.quota_state==='current'&&typeof p?.quota_bytes==='number'&&p.quota_bytes>0&&typeof p?.usage_bytes==='number'&&p.usage_bytes/p.quota_bytes>=.8;
   const network=networkKnown&&n.active===true;
   const disk=diskTone(a,now)==='crit';
+  const lostContact=lostContactDays(a)!=null;
   const order=State.compareStableVersions(a.version,server?.version);
   const nonformal=order===null&&/^v\d+\.\d+\.\d+-(?:beta|rc)\.[1-9]\d*$/.test(a.version||'')&&State.compareReleaseVersions(a.version,a.version)===0;
-  return {offline:lifecycle(a)==='offline',disk,network,resources:resource,traffic,renewal:renewal(a,now).type==='due_soon',health:disk||network||resource||traffic||systemBadges(a,false).length>0,upgrade:order===-1,versionNonformal:nonformal,versionUnknown:order===null&&!nonformal,insufficient:!!(!fresh||!networkKnown||(p?.traffic_mode&&(!t.known||t.stale||t.quota_state==='expired')))};
+  return {offline:lifecycle(a)==='offline',disk,network,resources:resource,traffic,lostContact,renewal:renewal(a,now).type==='due_soon',health:disk||network||resource||traffic||lostContact||systemBadges(a,false).length>0,upgrade:order===-1,versionNonformal:nonformal,versionUnknown:order===null&&!nonformal,insufficient:!!(!fresh||!networkKnown||(p?.traffic_mode&&(!t.known||t.stale||t.quota_state==='expired')))};
  }
  function aggregate(agents,server,now=Date.now()){
   const s={registered:0,online:0,offline:0,paused:0,unknown:0,health:0,insufficient:0,upgrade:0,versionUnknown:0,versionNonformal:0,renewal:0,overdue:0,renewalInvalid:0,nearest:null,quick:Object.fromEntries(Object.keys(QUICK).map(k=>[k,0]))};
@@ -145,6 +147,9 @@
  const collator=new Intl.Collator('zh-CN');
  const byName=(a,b)=>collator.compare(a.name||'',b.name||'')||a.agent_id.localeCompare(b.agent_id);
  function resourcesOld(a,now=Date.now()){const r=a.resources;return !r?.known||r.stale||!!(r.max_age_ms&&r.collected_at&&now-r.collected_at>r.max_age_ms)||lifecycle(a)!=='online';}
+ function diskUsageAlert(a,now=Date.now()){
+  return resourcesOld(a,now)?null:a.resources.disk_usage_alert?.text||null;
+ }
  // Same monthly USD basis as estimateExpenses; keep decimal ordering exact.
  function monthlyUSD(plan,rates=[]){
   if(!plan)return null;
@@ -207,5 +212,5 @@
   }
   return {list,sections,segmented,youtubeFreeCount,summary:aggregate(agents,server,now)};
  }
- const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,diskTone,diskFaults,diskHints,diskTime,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,diskTone,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);

@@ -38,6 +38,8 @@ type webAgentSummaryView struct {
 }
 
 type webAgentDetailView struct {
+	SystemUpdate        webSystemUpdateDetail        `json:"system_update"`
+	Hardware            *webHardware                 `json:"hardware"`
 	DeleteBlockedOnline bool                         `json:"delete_blocked_online"`
 	SystemChecks        *protocol.SystemChecks       `json:"system_checks"`
 	SystemCheckSettings protocol.SystemCheckSettings `json:"system_check_settings"`
@@ -61,8 +63,9 @@ type webAgentDetailView struct {
 }
 
 type webManagementView struct {
-	RemoteRemoval     bool `json:"remote_removal"`
-	CountryCodeLookup bool `json:"country_code_lookup"`
+	BenchmarkEnabled  *bool `json:"benchmark_enabled"`
+	RemoteRemoval     bool  `json:"remote_removal"`
+	CountryCodeLookup bool  `json:"country_code_lookup"`
 }
 
 // A local audit that found no sing-box log entries at all means sing-box is probably not installed or not
@@ -109,6 +112,7 @@ type webOutboundsView struct {
 }
 
 type webAgentStateView struct {
+	DiskUsageAlert       *diskUsageAlert `json:"disk_usage_alert"`
 	PublicEgress         webPublicEgress `json:"public_egress"`
 	Stale                bool            `json:"stale"`
 	Hostname             string          `json:"hostname"`
@@ -297,6 +301,10 @@ func (a *App) webAgentDetail(ctx context.Context, agentID string) (webAgentDetai
 		return webAgentDetailView{}, err
 	}
 	view.ServerLocal = localID == agentID
+	view.SystemUpdate, err = a.readWebSystemUpdate(ctx, record, now)
+	if err != nil {
+		return webAgentDetailView{}, err
+	}
 	view.SystemCheckSettings, err = a.store.SystemCheckSettings(ctx, agentID)
 	if err != nil {
 		return webAgentDetailView{}, err
@@ -324,6 +332,14 @@ func (a *App) webAgentDetail(ctx context.Context, agentID string) (webAgentDetai
 		return webAgentDetailView{}, err
 	}
 	view.Management = webManagementView{RemoteRemoval: management.RemoteRemoval, CountryCodeLookup: management.CountryCodeLookup}
+	hardware, benchmarks, err := a.store.ReadAgentHardware(ctx, agentID, now)
+	if err != nil {
+		return webAgentDetailView{}, err
+	}
+	view.Hardware = newWebHardware(hardware, benchmarks, record.State, now)
+	if view.Hardware != nil {
+		view.Management.BenchmarkEnabled = &benchmarks.Enabled
+	}
 	countryLookup, countryLookupExists, err := a.store.GetAgentCountryCodeLookup(ctx, agentID)
 	if err != nil {
 		return webAgentDetailView{}, err
@@ -621,6 +637,8 @@ func newWebAgentStateView(state storage.State, stale bool, asOf ...time.Time) *w
 		view.DiskReadRate = nil
 		view.DiskWriteRate = nil
 		view.DiskBusyPercent = nil
+	} else {
+		view.DiskUsageAlert = currentDiskUsageAlert(state)
 	}
 	return view
 }

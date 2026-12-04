@@ -50,10 +50,6 @@ case "$1" in
  bootstrap) bootstrap_latest_installer ;;
 esac
 `
-	path := filepath.Join(t.TempDir(), "channels.sh")
-	if err := os.WriteFile(path, []byte(harness), 0600); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name, pinned, latest, action, left, right, want string
 		failure                                         bool
@@ -68,6 +64,10 @@ esac
 		{name: "beta downgrade ordering", action: "compare", left: "v1.0.1-beta.2", right: "v1.0.1-beta.1", want: "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "installer-fixture-go-channels.sh")
+			if err := os.WriteFile(path, []byte(harness), 0600); err != nil {
+				t.Fatal(err)
+			}
 			cmd := installerFixtureCommand(t, bash, shellTestPath(path), tc.action, tc.left, tc.right)
 			cmd.Env = append(os.Environ(), "PROBE_404_VERSION="+tc.pinned, "FIXTURE_LATEST="+tc.latest)
 			got, err := cmd.CombinedOutput()

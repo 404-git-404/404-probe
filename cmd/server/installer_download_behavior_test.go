@@ -39,7 +39,7 @@ func TestInstallerDownloadResumesAcrossOfficialAPIAssetFallback(t *testing.T) {
 	functionSource := script[start : start+end]
 	rootNative := t.TempDir()
 	root := shellTestPath(rootNative)
-	functionPath := filepath.Join(rootNative, "download-functions.sh")
+	functionPath := filepath.Join(rootNative, "installer-fixture-go-download-functions.sh")
 	if err := os.WriteFile(functionPath, []byte(functionSource), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ DOWNLOAD_RETRY_MAX_SECONDS=1
 if download_release_asset v1.2.3 asset "${task_root}/asset"; then exit 1; fi
 [[ ! -e "${task_root}/asset.partial" && ! -e "${task_root}/unexpected-api" ]]
 `
-	harnessPath := filepath.Join(rootNative, "download.sh")
+	harnessPath := filepath.Join(rootNative, "installer-fixture-go-download.sh")
 	if err := os.WriteFile(harnessPath, []byte(harness), 0700); err != nil {
 		t.Fatal(err)
 	}

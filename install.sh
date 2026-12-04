@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 readonly REPOSITORY="404-git-404/404-probe"
-readonly DEFAULT_VERSION="v1.6.1"
+readonly DEFAULT_VERSION="v1.7.0"
 readonly INSTALL_HELPER="/usr/local/sbin/404-probe-install"
 readonly SERVER_BINARY="/usr/local/bin/404-probe-server"
 readonly AGENT_BINARY="/usr/local/bin/404-probe-agent"
@@ -752,7 +752,8 @@ openrc_uninstall() {
     rm -f -- "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" "${CONFIG_DIRECTORY}/control.token" "${CONFIG_DIRECTORY}/web-password.hash"
     remove_update_check_cache
   else
-    rm -f -- "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${SELECTOR_ORDER_FILE}"
+    rm -f -- "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/benchmark.json" "${SELECTOR_ORDER_FILE}"
+    remove_benchmark_temporary_files "${STATE_DIRECTORY}"
     remove_disk_probe_file
   fi
   rmdir --ignore-fail-on-non-empty "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}" "/run/404-probe-${role}-openrc" /var/log/404-probe 2>/dev/null || true
@@ -775,7 +776,7 @@ openrc_validate_agent_install() {
 }
 
 render_platform_functions() {
-  declare -f detect_install_platform require_openrc_tools reject_openrc_deferred reject_deferred_command_on_host openrc_unit business_unit openrc_wrapper openrc_role_residue openrc_regular_or_absent openrc_safe_parents openrc_origin_valid load_openrc_env openrc_business_pids openrc_wait openrc_stop openrc_uninstall openrc_validate_agent_install render_openrc_service agent_residue_exists
+  declare -f detect_install_platform require_openrc_tools reject_openrc_deferred reject_deferred_command_on_host openrc_unit business_unit openrc_wrapper openrc_role_residue openrc_regular_or_absent openrc_safe_parents openrc_origin_valid load_openrc_env openrc_business_pids openrc_wait openrc_stop openrc_uninstall openrc_validate_agent_install render_openrc_service agent_residue_exists remove_benchmark_temporary_files
 }
 
 require_root_linux_systemd() {
@@ -1242,19 +1243,47 @@ EOF
   systemctl start "${name}.service" || die "root collector did not start; see its systemd journal"
   [[ "$(stat -c '%U:%G:%a' -- "${state}/checks.json")" == "root:${group}:640" ]] || die "root collector export permissions are incorrect"
   systemctl enable --now "${name}.timer"
+  local update_command=install-system-update-units
+  if [[ "${command}" == local-root-collect ]]; then update_command=install-local-system-update-units; fi
+  "${binary}" "${update_command}" || die "system update units could not be enabled"
   printf '404-probe root collector is enabled.\n'
 )
 
 uninstall_root_collector() {
   local state="$1" group="$2" name="${1##*/}"
+  local update=404-probe-system-update request_dir="${STATE_DIRECTORY}"
+  if [[ "${state}" == "${LOCAL_ROOT_STATE}" ]]; then
+    update=404-probe-local-system-update
+    request_dir="${LOCAL_AGENT_STATE}"
+  fi
   validate_local_agent_directory "${state}" "root:${group}:750"
+  if [[ -e "/etc/systemd/system/${update}.path" || -L "/etc/systemd/system/${update}.path" || -e "/etc/systemd/system/${update}.service" || -L "/etc/systemd/system/${update}.service" ]]; then
+    if [[ -f "/etc/systemd/system/${update}.path" && ! -L "/etc/systemd/system/${update}.path" ]]; then
+      systemctl stop "${update}.path" || die "could not stop system update path"
+      systemctl disable "${update}.path" >/dev/null 2>&1 || true
+    fi
+    if [[ -f "/etc/systemd/system/${update}.service" && ! -L "/etc/systemd/system/${update}.service" ]]; then
+      systemctl stop "${update}.service" || die "could not stop system update service"
+    fi
+    rm -f -- "/etc/systemd/system/${update}.path" "/etc/systemd/system/${update}.service" \
+      "/etc/systemd/system/multi-user.target.wants/${update}.path"
+  fi
+  rm -f -- "${request_dir}/system-update-request.json" "${request_dir}/system-update-disk-fault" \
+    "${state}/system-update-result.json" "${state}/system-update-attempt.json"
   if [[ -e "/etc/systemd/system/${name}.timer" || -e "/etc/systemd/system/${name}.service" ]]; then
     systemctl stop "${name}.timer" "${name}.service" || die "could not stop root collector"
     systemctl disable "${name}.timer" >/dev/null 2>&1 || true
     rm -f -- "/etc/systemd/system/${name}.timer" "/etc/systemd/system/${name}.service"
   fi
-  rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}"/.system-checks-*
+  rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}/disk-media.json" "${state}"/.system-checks-*
   if [[ -d "${state}" ]]; then rmdir --ignore-fail-on-non-empty -- "${state}"; fi
+}
+
+remove_benchmark_temporary_files() {
+  local dir="$1" file
+  for file in "${dir}/.benchmark-"*; do
+    if [[ -f "${file}" && ! -L "${file}" ]]; then rm -f -- "${file}"; fi
+  done
 }
 
 uninstall_local_agent() {
@@ -1272,7 +1301,8 @@ uninstall_local_agent() {
   fi
   rm -f -- "${LOCAL_AGENT_UNIT}" "${LOCAL_AGENT_BINARY}" "${LOCAL_AGENT_CONFIG}/agent.env" \
     "${LOCAL_AGENT_STATE}/agent.epoch" "${LOCAL_AGENT_STATE}/agent.epoch.lock" "${LOCAL_AGENT_STATE}/security-acks.json" \
-    "${LOCAL_AGENT_STATE}/root-collector-request.json" "${LOCAL_AGENT_STATE}/.disk-probe"
+    "${LOCAL_AGENT_STATE}/root-collector-request.json" "${LOCAL_AGENT_STATE}/benchmark.json" "${LOCAL_AGENT_STATE}/.disk-probe"
+  remove_benchmark_temporary_files "${LOCAL_AGENT_STATE}"
   local path
   for path in "${LOCAL_AGENT_CONFIG}" "${LOCAL_AGENT_STATE}"; do
     if [[ -d "${path}" ]]; then rmdir --ignore-fail-on-non-empty -- "${path}"; fi
@@ -1801,7 +1831,8 @@ uninstall() {
   rm -f -- "${unit_path}"
   rm -f -- "${binary_path}"
   if [[ "${role}" == "agent" ]]; then
-    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json"
+    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json" "${STATE_DIRECTORY}/benchmark.json"
+    remove_benchmark_temporary_files "${STATE_DIRECTORY}"
     rm -f -- "${CONFIG_DIRECTORY}/agent.env" "${CONFIG_DIRECTORY}/sandbox.conf" \
       "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/agent.security-acks.json" "${SELECTOR_ORDER_FILE}" \
 	  "${AGENT_UPDATER_UNIT}" "${AGENT_UPDATER_SOCKET}" \
@@ -3534,7 +3565,8 @@ uninstall_role() {
   rm -f -- "${unit_path}"
   rm -f -- "${binary_path}"
   if [[ "${role}" == "agent" ]]; then
-    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json"
+    rm -f -- "${STATE_DIRECTORY}/root-collector-request.json" "${STATE_DIRECTORY}/benchmark.json"
+    remove_benchmark_temporary_files "${STATE_DIRECTORY}"
     rm -f -- "${CONFIG_DIRECTORY}/agent.env" "${CONFIG_DIRECTORY}/sandbox.conf" \
       "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/agent.security-acks.json" \
       "${AGENT_UPDATER_UNIT}" "${AGENT_UPDATER_SOCKET}" \
@@ -3644,20 +3676,20 @@ identify_installed_server_version() {
   if version_json="$("${SERVER_BINARY}" version --json 2>/dev/null)"; then
     version="$(json_string_field "${version_json}" version)"
     release_version "${version}" && [[ "${version_json}" == *'"dirty":false'* ]] \
-      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.5.0 (PROBE_404_VERSION=v1.5.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
     printf '%s\n' "${version}"
     return
   fi
-  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.5.0 (PROBE_404_VERSION=v1.5.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 # Update before each release according to the supported upgrade window.
 require_supported_server_version() {
   local comparison
-  comparison="$(compare_versions "$1" v1.5.0)" \
-    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.5.0 (PROBE_404_VERSION=v1.5.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  comparison="$(compare_versions "$1" v1.6.0)" \
+    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
   [[ "${comparison}" != -1 ]] \
-    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.5.0 (PROBE_404_VERSION=v1.5.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 write_server_upgrade_state() {
@@ -4162,6 +4194,9 @@ EOF
     install_local_agent_upgrade "${local_candidate}" "${local_active}" || die "local Agent upgrade failed"
   fi
   clear_server_upgrade_state || die "could not durably commit Server upgrade state"
+  if [[ -n "${local_candidate}" && -f "/etc/systemd/system/404-probe-local-root-collector.timer" ]]; then
+    "${LOCAL_AGENT_BINARY}" start-local-system-update-setup || note "Local Agent system update unit setup failed. Run setup-root-collector --local-agent to retry."
+  fi
   if [[ -n "${local_candidate}" ]]; then rm -f -- "${local_candidate}"; fi
   rm -f -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_UPGRADE_HELPER_CANDIDATE}" || die "could not clear Server candidate staging"
   trap - EXIT HUP INT TERM

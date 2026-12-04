@@ -1,0 +1,466 @@
+/* Upgrade-All dialog, shared batch progress component, and System Update UI styles. */
+.overview-subline {
+  position: relative;
+}
+
+.dashboard-panel .overview-upgrade-all {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  translate: 0 -50%;
+  padding: .08rem .45rem;
+  font-size: .7rem;
+  line-height: 1.35;
+  border: 1px solid var(--color-accent);
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-panel .overview-upgrade-all:hover,
+.dashboard-panel .overview-upgrade-all:focus-visible {
+  background: var(--color-accent);
+  color: var(--color-text-02);
+}
+
+.batch-dialog-content,
+.su-confirm-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 160px;
+}
+
+.batch-section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--color-text);
+}
+
+.batch-preview-list,
+.batch-item-list,
+.batch-skip-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-line-soft);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--color-surface-module);
+}
+
+.batch-preview-row,
+.batch-item-row,
+.batch-skip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--color-line-soft);
+  font-size: 13px;
+}
+
+.batch-preview-row:first-child,
+.batch-item-row:first-child,
+.batch-skip-row:first-child {
+  border-top: 0;
+}
+
+.batch-item-name {
+  font-weight: 600;
+  color: var(--color-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.batch-version-arrow {
+  flex: none;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.batch-skipped {
+  margin-top: 4px;
+}
+
+.batch-skipped > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  margin-bottom: 8px;
+  user-select: none;
+}
+
+.batch-skip-reason {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.batch-progress-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.batch-progress-summary {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.batch-progress-summary[data-state="stopped"] {
+  color: var(--color-danger-text);
+}
+
+.batch-progress-summary[data-state="canceled"] {
+  color: var(--color-warning-text);
+}
+
+.batch-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-bar);
+  overflow: hidden;
+}
+
+.batch-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+  transition: width .2s ease;
+}
+
+.batch-progress-track[data-state="stopped"] .batch-progress-fill {
+  background: var(--color-danger);
+}
+
+.batch-progress-track[data-state="canceled"] .batch-progress-fill {
+  background: var(--color-status-02);
+}
+
+.batch-item-status {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.batch-item-status[data-tone="muted"] {
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.batch-item-status[data-tone="accent"] {
+  color: var(--color-accent-text);
+}
+
+.batch-item-status[data-tone="ok"] {
+  color: var(--color-success);
+}
+
+.batch-item-status[data-tone="danger"] {
+  color: var(--color-danger-text);
+}
+
+/* System Update confirm & detail panel styles */
+.su-pkg-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 9px 10px;
+  border: 1px solid var(--color-line-soft);
+  border-radius: 9px;
+  background: var(--color-surface-module);
+}
+
+.su-pkg-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-card);
+  color: var(--color-text);
+  font: 12px/1.35 ui-monospace, Consolas, monospace;
+}
+
+.su-pkg-more {
+  align-self: center;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  padding: 0 4px;
+}
+
+.su-confirm-notes {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.su-detail-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.su-muted-inline {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.su-running-inline {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--color-accent-text);
+  font-variant-numeric: tabular-nums;
+}
+
+#device-details .su-link-btn {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: var(--color-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-size: 13px;
+}
+
+#device-details .su-install-btn {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-text-02);
+  padding: 4px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  height: auto;
+}
+
+#device-details .su-install-btn:not(:disabled):hover,
+#device-details .su-install-btn:not(:disabled):focus-visible {
+  background: var(--color-accent);
+  color: var(--color-text-02);
+  filter: brightness(1.06);
+}
+
+.su-last-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}
+
+.su-last-result[data-state="failed"] {
+  color: var(--color-danger-text);
+}
+
+.su-last-result[data-state="unknown"] {
+  color: var(--color-warning-text);
+}
+
+.su-log-details {
+  border-top: 1px solid var(--color-line-soft);
+  padding-top: 7px;
+}
+
+.su-log-details > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+
+.su-log-tail {
+  margin: 7px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--color-line-soft);
+  border-radius: 8px;
+  background: var(--color-page);
+  color: var(--color-text);
+  font: 11.5px/1.45 ui-monospace, Consolas, monospace;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Settings -> System Updates page */
+.su-settings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .75rem;
+  flex-wrap: wrap;
+}
+
+.su-settings-head-main {
+  min-width: 0;
+  flex: 1 1 18rem;
+}
+
+.su-settings-head-main p {
+  margin: .25rem 0 0;
+}
+
+.su-settings-head-actions {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex: none;
+}
+
+.su-settings-head-actions button {
+  padding: .4rem .75rem;
+  border: 1px solid var(--color-line-strong);
+  border-radius: .48rem;
+  background: var(--color-card);
+  color: var(--color-text);
+  font: inherit;
+  font-size: .85rem;
+  cursor: pointer;
+}
+
+.su-settings-head-actions .su-batch-status-btn {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  font-weight: 650;
+}
+
+.su-all-updated-banner {
+  margin-top: .85rem;
+  padding: .65rem .85rem;
+  border: 1px solid var(--color-success);
+  border-radius: .5rem;
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  font-size: .88rem;
+  font-weight: 600;
+}
+
+.su-col-check {
+  width: 2rem;
+  text-align: center;
+}
+
+.su-name-wrap,
+.su-last-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.su-device-name {
+  font-weight: 600;
+}
+
+.su-sec-count {
+  font-size: .8rem;
+  color: var(--color-warning-text);
+  font-weight: 600;
+}
+
+.su-status-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--color-line-soft);
+  background: var(--color-surface-module);
+  color: var(--color-text-muted);
+}
+
+.su-status-badge[data-tone="ok"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+.su-status-badge[data-tone="accent"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+.su-last-text[data-tone="ok"] {
+  color: var(--color-success);
+}
+
+.su-last-text[data-tone="danger"] {
+  color: var(--color-danger-text);
+}
+
+.su-last-text[data-tone="warn"] {
+  color: var(--color-warning-text);
+}
+
+.su-last-text[data-tone="accent"] {
+  color: var(--color-accent-text);
+}
+
+.su-action-bar {
+  margin-top: .9rem;
+  padding-top: .8rem;
+  border-top: 1px solid var(--color-line-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.su-selection-summary {
+  font-size: .88rem;
+  font-weight: 600;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.su-batch-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.su-batch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-line-soft);
+  border-radius: 9px;
+  background: var(--color-surface-module);
+}
+
+.su-batch-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}

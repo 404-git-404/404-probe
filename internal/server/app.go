@@ -25,6 +25,10 @@ import (
 )
 
 type App struct {
+	batches                       batchQueue
+	batchUpgradeTimeout           time.Duration
+	batchSystemUpdateTimeout      time.Duration
+	batchPollInterval             time.Duration
 	store                         *storage.Store
 	debianStable                  debianStable
 	offlineTimeout                time.Duration
@@ -268,6 +272,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 			reportLimit = protocol.MaxInventoryReportBytes
 		}
 	}
+	if r.Header.Get(protocol.SystemUpdateHeader) == "1" {
+		reportLimit += protocol.MaxUpdateReportExtra
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, reportLimit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -322,10 +329,8 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if accepted {
-		if systemSupported && report.SystemChecks != nil {
-			checks := *report.SystemChecks
+		if checks := state.SystemChecks; checks != nil {
 			checks.SecurityBaseline, checks.SingboxStructure = nil, nil
-			state.SystemChecks = &checks
 			state.SystemChecksAt = received.UnixMilli()
 			if !state.SystemChecks.ClockMeasured {
 				state.SystemChecks.TimeOffsetMS = received.Sub(time.UnixMilli(report.CollectedAt)).Milliseconds()
@@ -345,6 +350,16 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response := protocol.ReportResponse{Accepted: accepted, Reason: reason, Capabilities: protocol.ReportCapabilities{AgentVersionReport: true, LinuxMetricsReport: true, CountryCodeReport: true, AgentUpgrade: true, InteractiveControl: true, OutboundGraph: true, GoogleStatus: true, GoogleStatusChinaSignal: true, PublicEgressJob: true, PublicEgressSites: true, Security: true, ManagementReport: true, NetworkCountersReport: true, HostHealthReport: true}}
+	response.Capabilities.HardwareReport = true
+	response.Capabilities.SystemUpdate = true
+	if accepted {
+		response.SystemUpdateRequest, response.SystemUpdateAck = state.SystemUpdateRequest, state.SystemUpdateAck
+		response.HardwareRequested = state.HardwareRequested
+		response.BenchmarkEnabled, response.BenchmarkRequest = &state.BenchmarkEnabled, state.BenchmarkRequest
+		if report.Benchmark != nil {
+			response.BenchmarkAck = report.Benchmark.RunID
+		}
+	}
 	if request := state.RootInventoryRequest; accepted && (request.SecurityBaseline || request.SingboxStructure) {
 		response.RootInventoryRequest = &request
 	}
@@ -885,6 +900,9 @@ func (a *App) CleanupLoop() {
 		case <-walHealthTicker.C:
 			a.checkWALHealth()
 		case <-qualityTicker.C:
+			if err := a.store.ExpireSystemUpdates(a.shutdown, a.now()); err != nil && a.shutdown.Err() == nil {
+				a.logger.Warn("expire system updates", "error", err)
+			}
 			a.cleanupQuality()
 		case <-networkStatusTicker.C:
 			a.sweepNetworkStatus()

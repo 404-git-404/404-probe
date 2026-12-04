@@ -15,9 +15,14 @@ const RootInventoryHeader = "X-404-Probe-Root-Inventory"
 const AgentPausedReportInterval = time.Minute
 
 type Report struct {
-	PublicEgress     *PublicEgress        `json:"public_egress,omitempty"`
-	NetworkQualityV2 *QualityCapabilities `json:"network_quality_v2,omitempty"`
-	NetworkQuality   bool                 `json:"network_quality,omitempty"`
+	SystemUpdate       string               `json:"system_update,omitempty"`
+	SystemUpdateResult *SystemUpdateResult  `json:"system_update_result,omitempty"`
+	Disks              []DiskUsage          `json:"disks,omitempty"`
+	Hardware           *HardwareReport      `json:"hardware,omitempty"`
+	Benchmark          *BenchmarkResult     `json:"benchmark,omitempty"`
+	PublicEgress       *PublicEgress        `json:"public_egress,omitempty"`
+	NetworkQualityV2   *QualityCapabilities `json:"network_quality_v2,omitempty"`
+	NetworkQuality     bool                 `json:"network_quality,omitempty"`
 	// QualityTargetsHeader is set by the Server from the X-404-Probe-Quality-Targets request header.
 	// It is never part of the wire format.
 	QualityTargetsHeader bool                         `json:"-"`
@@ -83,6 +88,29 @@ type AgentManagementCapabilities struct {
 }
 
 func (r Report) Validate() error {
+	switch r.SystemUpdate {
+	case "", SystemUpdateAvailable, SystemUpdateNeedsSetup, SystemUpdateUnsupported:
+	default:
+		return errors.New("invalid system update capability")
+	}
+	if r.SystemUpdateResult != nil {
+		if err := r.SystemUpdateResult.Validate(); err != nil {
+			return err
+		}
+	}
+	if err := validateDisks(r.Disks); err != nil {
+		return err
+	}
+	if r.Hardware != nil {
+		if err := r.Hardware.Validate(); err != nil {
+			return err
+		}
+	}
+	if r.Benchmark != nil {
+		if err := r.Benchmark.Validate(); err != nil {
+			return err
+		}
+	}
 	if !r.AgentUpdaterHealth.Valid() {
 		return errors.New("invalid updater health")
 	}
@@ -100,7 +128,7 @@ func (r Report) Validate() error {
 	if r.CPUCores > 4096 {
 		return errors.New("cpu_cores is outside the supported range")
 	}
-	if r.CollectedAt <= 0 || time.UnixMilli(r.CollectedAt).After(time.Now().Add(24*time.Hour)) {
+	if !validReportTimestamp(r.CollectedAt) {
 		return errors.New("collected_at is invalid")
 	}
 	if r.SystemChecks != nil {
@@ -205,6 +233,12 @@ func validID(s string, max int) bool {
 func validText(s string, max int) bool { return validID(s, max) }
 
 type ReportResponse struct {
+	SystemUpdateRequest  *SystemUpdateRequest  `json:"system_update_request,omitempty"`
+	SystemUpdateAck      string                `json:"system_update_ack,omitempty"`
+	HardwareRequested    bool                  `json:"hardware_requested,omitempty"`
+	BenchmarkEnabled     *bool                 `json:"benchmark_enabled,omitempty"`
+	BenchmarkRequest     *BenchmarkRequest     `json:"benchmark_request,omitempty"`
+	BenchmarkAck         string                `json:"benchmark_ack,omitempty"`
 	RootInventoryRequest *RootInventoryRequest `json:"root_inventory_request,omitempty"`
 	SystemServerTime     int64                 `json:"system_server_time,omitempty"`
 	SystemCheckSettings  *SystemCheckSettings  `json:"system_check_settings,omitempty"`
@@ -215,6 +249,8 @@ type ReportResponse struct {
 }
 
 type ReportCapabilities struct {
+	SystemUpdate          bool `json:"system_update,omitempty"`
+	HardwareReport        bool `json:"hardware_report,omitempty"`
 	RootInventory         bool `json:"root_inventory,omitempty"`
 	UpdaterHealthReport   bool `json:"updater_health_report,omitempty"`
 	PublicEgressReport    bool `json:"public_egress_report,omitempty"`

@@ -23,7 +23,7 @@ func installerRootCollectorPrelude(t *testing.T, source string) string {
 			prelude.WriteString(line + "\n")
 		}
 	}
-	for _, name := range []string{"validate_local_agent_directory", "uninstall_root_collector"} {
+	for _, name := range []string{"validate_local_agent_directory", "uninstall_root_collector", "remove_benchmark_temporary_files"} {
 		signature := "\n" + name + "() {\n"
 		_, rest, found := strings.Cut(source, signature)
 		body, _, closed := strings.Cut(rest, "\n}\n")
@@ -56,14 +56,14 @@ func TestInstallerServerUpdateCheckCleanup(t *testing.T) {
 			if role == "generated-helper" {
 				source = installerGeneratedUninstallSource(t, source)
 			}
-			path := filepath.Join(rootNative, "installer-source.sh")
+			path := filepath.Join(rootNative, "installer-fixture-go-installer-source.sh")
 			if err := os.WriteFile(path, []byte(installerFixtureSource(source, root)), 0600); err != nil {
 				t.Fatal(err)
 			}
 			harness := `set -Eeuo pipefail
 task_root='` + root + `'
 mode='` + role + `'
-source "$task_root/installer-source.sh"
+source "$task_root/installer-fixture-go-installer-source.sh"
 require_root_linux_systemd() { :; }
 validate_service_user() { :; }
 validate_removable_service_user() { :; }
@@ -229,7 +229,7 @@ for layout in clean unknown legacy directories symlinks; do
   [[ ! -e "$STATE_DIRECTORY" && ! -e "$task_root/account" && ! -e "$task_root/group" ]]
 done
 `
-			harnessPath := filepath.Join(rootNative, "update-check-cleanup.sh")
+			harnessPath := filepath.Join(rootNative, "installer-fixture-go-update-check-cleanup.sh")
 			if err := os.WriteFile(harnessPath, []byte(harness), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -250,14 +250,14 @@ func TestK1DiskProbeLeftover(t *testing.T) {
 				if entry == "generated-helper" {
 					source = installerGeneratedUninstallSource(t, source)
 				}
-				if err := os.WriteFile(filepath.Join(rootNative, "source.sh"), []byte(installerFixtureSource(source, root)), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(rootNative, "installer-fixture-go-source.sh"), []byte(installerFixtureSource(source, root)), 0600); err != nil {
 					t.Fatal(err)
 				}
 				harness := `set -Eeuo pipefail
 task_root='` + root + `'
 entry='` + entry + `'
 layout='` + layout + `'
-source "$task_root/source.sh"
+source "$task_root/installer-fixture-go-source.sh"
 require_root_linux_systemd() { :; }
 validate_service_user() { :; }
 validate_removable_service_user() { :; }
@@ -266,8 +266,10 @@ openrc_stop() { :; }
 openrc_safe_parents() { :; }
 mountpoint() { return 1; }
 stat() {
-  # The default namespace hides passwd, so stat cannot resolve UID 0.
-  if [[ "$1" == -c && "$2" == %U && "$(command stat -c %u -- "${*: -1}")" == 0 ]]; then
+  local path="${*: -1}"
+  # Model managed ownership for the two directories created by this test.
+  # The default namespace hides passwd and the test can run as an ordinary user.
+  if [[ "$1" == -c && "$2" == %U && ( "$path" == "$CONFIG_DIRECTORY" || "$path" == "$STATE_DIRECTORY" ) && "$(command stat -c %u -- "$path")" == "$EUID" ]]; then
     printf 'root\n'
   else
     command stat "$@"
@@ -345,7 +347,7 @@ else
   [[ ! -e "$task_root/account" && ! -e "$task_root/group" ]]
 fi
 `
-				harnessPath := filepath.Join(rootNative, "disk-probe-cleanup.sh")
+				harnessPath := filepath.Join(rootNative, "installer-fixture-go-disk-probe-cleanup.sh")
 				if err := os.WriteFile(harnessPath, []byte(harness), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -397,7 +399,7 @@ func runInstallerAgentUninstallFixture(t *testing.T, early bool) {
 	functionSource = strings.ReplaceAll(functionSource, `"/usr/local/bin/.404-probe-agent.candidate"`, `"${TEST_AGENT_CANDIDATE}"`)
 	functionSource = strings.ReplaceAll(functionSource, `"/usr/local/bin/.404-probe-agent.previous"`, `"${TEST_AGENT_PREVIOUS}"`)
 	functionSource = installerFixtureSource(installerRootCollectorPrelude(t, script)+functionSource, root)
-	functionPath := filepath.Join(rootNative, "uninstall-function.sh")
+	functionPath := filepath.Join(rootNative, "installer-fixture-go-uninstall-function.sh")
 	if err := os.WriteFile(functionPath, []byte(functionSource), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +473,7 @@ uninstall_role agent --confirm-delete-data
 [[ ! -e "${AGENT_UPDATER_STATE}" && ! -e "${SECURITY_STATE_DIRECTORY}" && ! -e "${AGENT_REMOVAL_FINALIZER_UNIT}" ]]
 [[ ! -e "${task_root}/unexpected" && ! -e "${task_root}/system/run/404-probe" ]]
 `
-	harnessPath := filepath.Join(rootNative, "uninstall.sh")
+	harnessPath := filepath.Join(rootNative, "installer-fixture-go-uninstall.sh")
 	if err := os.WriteFile(harnessPath, []byte(harness), 0700); err != nil {
 		t.Fatal(err)
 	}

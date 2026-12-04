@@ -17,6 +17,7 @@ const OutboundCanvas = require('../web/static/outbound-canvas.js');
 const {launch, open, ID} = require('./lib/v11-panel-fixture.cjs');
 
 const screensDir = process.env.V161_GM_S1_SCREENS || '';
+const v170ScreensDir = process.env.V170_GM_S1_SCREENS || '';
 const exampleSkinPath = path.join(__dirname, '..', 'internal/server/skin_example.json');
 const styleCssPath = path.join(__dirname, '..', 'web/static/style.css');
 
@@ -24,14 +25,18 @@ let browser;
 before(async () => { browser = await launch(); });
 after(async () => { await browser?.close(); });
 
-async function capture(page, name, locator = null) {
-  if (!screensDir) return;
-  fs.mkdirSync(screensDir, {recursive: true});
+async function captureTo(dir, page, name, locator = null) {
+  if (!dir) return;
+  fs.mkdirSync(dir, {recursive: true});
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  const outPath = path.join(screensDir, name + '.png');
+  const outPath = path.join(dir, name + '.png');
   if (locator) await locator.screenshot({path: outPath, animations: 'disabled'});
   else await page.screenshot({path: outPath, animations: 'disabled'});
+}
+
+async function capture(page, name, locator = null) {
+  return captureTo(screensDir, page, name, locator);
 }
 
 function skinCssFromJSON(skin) {
@@ -106,12 +111,12 @@ function makeRichGraph(now) {
 // 1. Unit tests: dynamic visibility, auto-collapse, shared child/exit retention,
 //    multi-depth longest-path layering, cycle safety, v:2/v:1 storage, CSS tokens
 // ---------------------------------------------------------------------------
-test('unit: visibility rules, auto-collapse, shared retention, column labels, cycle safety, v2/v1 storage, and CSS tokens', () => {
+test('unit: visibility rules, auto-collapse, shared retention, no column labels, cycle safety, v2/v1 storage, and CSS tokens', () => {
   const rich = makeRichGraph(Date.now());
   const layout = OutboundCanvas.computeLayout(rich.graph);
   assert.equal(layout.hasGroups, true);
   assert.equal(layout.columns.length, 3);
-  assert.deepEqual(layout.colLabels, ['顶级分组', '子分组 · 第 1 层', '最终出口']);
+  assert.equal('colLabels' in layout, false);
   assert.deepEqual(layout.columns[0].map(n => n.name), ['Streaming', 'Proxy']);
   // Active child groups Auto-HK & Manual-JP are visible; unused Backup-Sub is hidden.
   assert.deepEqual(layout.columns[1].map(n => n.name), ['Auto-HK', 'Manual-JP']);
@@ -156,7 +161,7 @@ test('unit: visibility rules, auto-collapse, shared retention, column labels, cy
       {name: 'exit-1', type: 'vless', delay_ms: 25},
     ],
   });
-  assert.deepEqual(multiDepth.colLabels, ['顶级分组', '子分组 · 第 1 层', '子分组 · 第 2 层', '最终出口']);
+  assert.equal('colLabels' in multiDepth, false);
   assert.equal(multiDepth.columnOf.get('Root'), 0);
   assert.equal(multiDepth.columnOf.get('Mid'), 1);
   assert.equal(multiDepth.columnOf.get('Deep'), 2);
@@ -445,6 +450,8 @@ for (const theme of ['dark', 'light']) {
       // --- Verify default rendered canvas ---
       const defaultFacts = await page.evaluate(() => ({
         colHeaders: [...document.querySelectorAll('.ob-col-header')].map(el => el.textContent),
+        colHeadersLayers: document.querySelectorAll('.ob-col-headers').length,
+        topYs: [...document.querySelectorAll('.ob-node[data-col="0"]')].map(el => parseFloat(el.style.top)),
         nodes: [...document.querySelectorAll('.ob-node')].map(el => ({
           name: el.dataset.nodeName,
           type: el.dataset.nodeType,
@@ -456,7 +463,9 @@ for (const theme of ['dark', 'light']) {
         })),
         legendText: document.querySelector('.ob-legend-list')?.textContent || '',
       }));
-      assert.deepEqual(defaultFacts.colHeaders, ['顶级分组', '子分组 · 第 1 层', '最终出口']);
+      assert.equal(defaultFacts.colHeaders.length, 0, 'canvas must not render .ob-col-header elements');
+      assert.equal(defaultFacts.colHeadersLayers, 0, 'canvas must not render .ob-col-headers layer');
+      assert.equal(defaultFacts.topYs[0], 16, 'auto-layout nodes should start at top PAD_Y=16 without header space');
       const byName = Object.fromEntries(defaultFacts.nodes.map(n => [n.name, n]));
       assert.equal(byName['Streaming'].outPorts, 1);
       assert.equal(byName['Streaming'].rows, 0, 'selector must not list direct exit rows inside node');
@@ -469,6 +478,7 @@ for (const theme of ['dark', 'light']) {
       assert.ok(defaultFacts.legendText.includes('输出插槽（拖线切换）'));
 
       await capture(page, `${theme}-01-default`);
+      await captureTo(v170ScreensDir, page, `${theme}-01-canvas-default`);
 
       // --- Selection & candidate lines (only visible exits) ---
       await page.locator('.ob-node[data-node-name="Streaming"] .ob-node-head').click();
@@ -1199,6 +1209,54 @@ test('browser: v1 layout reads y with auto x, v2 persists __proto__/constructor 
     assert.deepEqual(f.errors, []);
   } finally {
     await f.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7b. v:2 saved layout positions stay unchanged after removing column headers
+// ---------------------------------------------------------------------------
+test('browser: pre-existing v:2 saved layout restores exact node coordinates without shifting', async () => {
+  const s = await openScenario({width: 1440, height: 900, theme: 'dark', tourDone: true});
+  const {page} = s;
+  try {
+    const layoutKey = `${OutboundCanvas.LAYOUT_KEY_PREFIX}${ID(0)}`;
+    const savedV2 = {
+      v: 2,
+      positions: [
+        ['Streaming', 48, 40],
+        ['Manual-JP', 375, 224],
+        ['direct', 690, 152],
+      ],
+    };
+    await page.evaluate(({k, v}) => localStorage.setItem(k, JSON.stringify(v)), {k: layoutKey, v: savedV2});
+
+    await page.locator('#dashboard-outbounds').click();
+    await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(0)}"]`).click();
+    await page.locator('#outbound-canvas-page .ob-node').first().waitFor({state: 'visible'});
+
+    const facts = await page.evaluate(() => {
+      const posOf = name => {
+        const el = document.querySelector(`.ob-node[data-node-name="${name}"]`);
+        return el ? {x: parseFloat(el.style.left), y: parseFloat(el.style.top)} : null;
+      };
+      return {
+        colHeaderCount: document.querySelectorAll('.ob-col-header').length,
+        streaming: posOf('Streaming'),
+        manualJp: posOf('Manual-JP'),
+        direct: posOf('direct'),
+        autoHk: posOf('Auto-HK'),
+      };
+    });
+
+    assert.equal(facts.colHeaderCount, 0);
+    assert.deepEqual(facts.streaming, {x: 48, y: 40});
+    assert.deepEqual(facts.manualJp, {x: 375, y: 224});
+    assert.deepEqual(facts.direct, {x: 690, y: 152});
+    // Unpinned nodes in column 1 still auto-place cleanly without crashing
+    assert.ok(facts.autoHk && Number.isFinite(facts.autoHk.y));
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
   }
 });
 

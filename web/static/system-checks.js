@@ -5,6 +5,21 @@
   const day = 86400000;
   const setup = '404-probe-install setup-root-collector';
   const copyTimers = new WeakMap();
+  let runningUpdateTimer = null;
+
+  function clearSystemTimers() {
+    if (runningUpdateTimer != null) {
+      clearInterval(runningUpdateTimer);
+      runningUpdateTimer = null;
+    }
+  }
+
+  function formatElapsedMinSec(startedAt, nowMs) {
+    const totalSeconds = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
   const BASELINE_DISABLED_REASONS = new Set([
     '', 'disabled', 'not_enabled', 'not_collected',
     'root_collection_disabled', 'root_disabled', 'unsupported',
@@ -544,6 +559,7 @@
   }
 
   function systemPane(doc, agent, now, hydrate, options = {}) {
+    clearSystemTimers();
     const frame = doc.createDocumentFragment();
     const checks = agent?.online ? agent.system_checks : null;
     const unsupported = checks && !checks.supported;
@@ -738,13 +754,112 @@
       }
     }
 
-    const packages = section('系统更新', false, pill(doc, '仅显示'));
-    if (supportNote) note(packages, supportNote);
-    else {
-      const p = checks.packages;
-      fact(packages, '待更新软件包', p?.status === 'ok' ? p.upgradable + ' 个（其中安全更新 ' + p.security + ' 个）' : reason(p?.status));
-      const stable = agent.debian_stable_major, major = checks.debian_major;
-      if (major) fact(packages, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
+    const su = agent?.system_update;
+    if (su === undefined) {
+      const packages = section('系统更新', false, pill(doc, '仅显示'));
+      if (supportNote) note(packages, supportNote);
+      else {
+        const p = checks.packages;
+        fact(packages, '待更新软件包', p?.status === 'ok' ? p.upgradable + ' 个（其中安全更新 ' + p.security + ' 个）' : reason(p?.status));
+        const stable = agent.debian_stable_major, major = checks.debian_major;
+        if (major) fact(packages, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
+      }
+    } else if (su && su.capability !== 'unsupported') {
+      const history = Array.isArray(su.history) ? su.history : [];
+      const latest = history[0] || null;
+      const isRunning = Boolean(su.running || latest?.state === 'running' || latest?.state === 'requested');
+      const headerBadge = isRunning ? pill(doc, '更新中', 'server') : null;
+      const packages = section('系统更新', false, headerBadge);
+      packages.dataset.section = 'system-update';
+      packages.dataset.capability = su.capability || '';
+
+      const upgradable = typeof su.upgradable === 'number'
+        ? su.upgradable
+        : (checks?.packages?.status === 'ok' ? checks.packages.upgradable : null);
+      const security = typeof su.security === 'number'
+        ? su.security
+        : (checks?.packages?.status === 'ok' ? checks.packages.security : 0);
+      if (upgradable != null) {
+        fact(packages, '待更新软件包', `${upgradable} 个（其中安全更新 ${security} 个）`);
+      } else if (checks?.packages) {
+        fact(packages, '待更新软件包', reason(checks.packages.status));
+      }
+
+      const actionRow = element(doc, 'div', 'details-fact su-action-fact');
+      actionRow.append(element(doc, 'span', 'details-label', '更新状态'));
+      const actionContent = element(doc, 'div', 'su-detail-row');
+
+      if (isRunning) {
+        const startedAt = (latest?.started_at > 0 ? latest.started_at : latest?.requested_at) || now;
+        const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
+        const runSpan = element(doc, 'span', 'su-running-inline', `更新中 · 已用 ${formatElapsedMinSec(startedAt, getNow())}`);
+        actionContent.append(runSpan);
+        runningUpdateTimer = setInterval(() => {
+          if (!runSpan.isConnected) {
+            clearSystemTimers();
+            return;
+          }
+          runSpan.textContent = `更新中 · 已用 ${formatElapsedMinSec(startedAt, getNow())}`;
+        }, 1000);
+      } else if (su.capability === 'needs_setup') {
+        const setupBox = element(doc, 'div', 'sb-setup-row');
+        setupBox.append(element(doc, 'span', 'details-note', '需先在机器上以 root 运行：'));
+        const cmdRow = element(doc, 'div', 'sb-cmd-row');
+        const cmdCode = element(doc, 'code', '', setup);
+        const copyBtn = element(doc, 'button', 'sb-cmd-copy', '复制');
+        copyBtn.type = 'button';
+        copyBtn.setAttribute('aria-label', '复制命令 ' + setup);
+        copyBtn.addEventListener('click', () => copyCommandWithFeedback(doc, copyBtn, setup));
+        cmdRow.append(cmdCode, copyBtn);
+        setupBox.append(cmdRow);
+        actionContent.append(setupBox);
+      } else if (!su.allowed) {
+        const muted = element(doc, 'span', 'su-muted-inline', '未允许 · ');
+        const openMgmt = element(doc, 'button', 'su-link-btn', '去管理打开');
+        openMgmt.type = 'button';
+        openMgmt.addEventListener('click', () => options.onOpenManagement?.());
+        actionContent.append(muted, openMgmt);
+      } else {
+        const installBtn = element(doc, 'button', 'su-install-btn primary-action', '安装更新');
+        installBtn.type = 'button';
+        installBtn.dataset.focusKey = 'system-update-install';
+        installBtn.addEventListener('click', () => options.onOpenSystemUpdate?.(agent, installBtn));
+        actionContent.append(installBtn);
+      }
+      actionRow.append(actionContent);
+      packages.append(actionRow);
+
+      if (latest && latest.state !== 'running' && latest.state !== 'requested') {
+        const resultRow = element(doc, 'div', 'su-last-result');
+        resultRow.dataset.state = latest.state || '';
+        const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
+        if (latest.state === 'unknown') {
+          resultRow.append(element(doc, 'span', '', '结果未知（超过 35 分钟没有回报）'));
+        } else if (latest.state === 'succeeded') {
+          resultRow.append(element(doc, 'span', '', `上次结果：成功（升级 ${latest.upgraded_count ?? 0} 个）· ${formatBaselineTime(latest.finished_at || latest.started_at)}`));
+        } else if (latest.state === 'failed') {
+          resultRow.append(element(doc, 'span', '', `上次结果：失败（${errText(latest.error_code)}）· ${formatBaselineTime(latest.finished_at || latest.started_at)}`));
+        }
+        if (latest.reboot_required) {
+          resultRow.append(pill(doc, '需要重启', 'warning'));
+        }
+        packages.append(resultRow);
+
+        if (typeof latest.log_tail === 'string' && latest.log_tail.length > 0) {
+          const logDetails = element(doc, 'details', 'su-log-details');
+          logDetails.append(element(doc, 'summary', '', '查看上次输出'));
+          const pre = element(doc, 'pre', 'su-log-tail');
+          const truncate = root.BatchOperations?.truncateLogTail || (s => s);
+          pre.append(element(doc, 'code', '', truncate(latest.log_tail)));
+          logDetails.append(pre);
+          packages.append(logDetails);
+        }
+      }
+
+      const stable = agent.debian_stable_major, major = checks?.debian_major;
+      if (major) {
+        fact(packages, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
+      }
     }
 
     const reboot = section('需要重启', false, pill(doc, '仅显示'));
@@ -860,7 +975,7 @@
   }
 
   const api = {
-    badges, systemPane, fail2banPane, settingsEditor, virtualization,
+    badges, systemPane, fail2banPane, settingsEditor, virtualization, clearSystemTimers,
     shortFingerprint, shortSHA256, isDisabledBaselineReason, describeBaselineError, formatBaselineTime,
     baselineChangeTone, formatBaselineChange, renderBaselineChange, baselineHoverLines,
     renderBaselineInventory, renderSecurityBaselineSection,

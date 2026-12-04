@@ -15,7 +15,6 @@ import (
 
 	"404-probe/internal/protocol"
 	"github.com/shirou/gopsutil/v4/cpu"
-	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
@@ -36,31 +35,7 @@ type Collector struct {
 	diskstatPath string
 	sysBlockPath string
 	now          func() time.Time
-	rootUsage    atomic.Pointer[disk.UsageStat]
-}
-
-// RunDiskUsage isolates statfs from live CPU, memory, and network sampling. A
-// stuck call occupies this worker only and never starts a second statfs call.
-func (c *Collector) RunDiskUsage(ctx context.Context, interval time.Duration, firstSample chan<- struct{}) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-		root, err := disk.UsageWithContext(probe, "/")
-		if err == nil && probe.Err() == nil {
-			c.rootUsage.Store(root)
-		}
-		cancel()
-		if firstSample != nil {
-			close(firstSample)
-			firstSample = nil
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	diskUsage    atomic.Pointer[diskSample]
 }
 
 func (c *Collector) Collect(ctx context.Context) (protocol.Report, error) {
@@ -84,9 +59,9 @@ func (c *Collector) Collect(ctx context.Context) (protocol.Report, error) {
 	if err != nil {
 		return protocol.Report{}, fmt.Errorf("swap: %w", err)
 	}
-	root := c.rootUsage.Load()
-	if root == nil {
-		root = &disk.UsageStat{}
+	disks := c.diskUsage.Load()
+	if disks == nil {
+		disks = &diskSample{}
 	}
 	percent, err := cpu.PercentWithContext(ctx, 0, false)
 	if err != nil || len(percent) == 0 {
@@ -119,7 +94,7 @@ func (c *Collector) Collect(ctx context.Context) (protocol.Report, error) {
 		CPUPercent: percent[0], CPUCores: uint32(cores), Load1: loads.Load1, Load5: loads.Load5, Load15: loads.Load15,
 		RAMUsed: vm.Used, RAMTotal: vm.Total, RAMPercent: vm.UsedPercent,
 		SwapUsed: swap.Used, SwapTotal: swap.Total, SwapPercent: swap.UsedPercent,
-		DiskUsed: root.Used, DiskTotal: root.Total, DiskPercent: root.UsedPercent,
+		DiskUsed: disks.used, DiskTotal: disks.total, DiskPercent: disks.percent, Disks: disks.disks,
 		CPUStealPercent: linux.cpuStealPercent, DiskReadRate: linux.diskReadRate,
 		DiskWriteRate: linux.diskWriteRate, DiskBusyPercent: linux.diskBusyPercent,
 		RXBytes: rx, TXBytes: tx, NetworkCounters: networkCounters,
