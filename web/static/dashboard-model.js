@@ -114,7 +114,7 @@
   const fresh=!!r?.known&&!r.stale&&(!r.max_age_ms||!r.collected_at||now-r.collected_at<=r.max_age_ms);
   const networkFresh=a.dashboard_received_at?now-a.dashboard_received_at<=NETWORK_SUMMARY_FRESH_MS:!n?.expires_at||now<=n.expires_at;
   const networkKnown=!!n?.known&&typeof n.active==='boolean'&&(!n.monitored||networkFresh);
-  const resource=fresh&&[r.cpu_percent,r.ram_percent,r.disk_percent].some(v=>typeof v==='number'&&Number.isFinite(v)&&v>=90);
+  const resource=fresh&&(!!diskUsageAlert(a,now)||[r.cpu_percent,r.ram_percent,r.disk_percent].some(v=>typeof v==='number'&&Number.isFinite(v)&&v>=90));
   const traffic=t.quota_state==='current'&&typeof p?.quota_bytes==='number'&&p.quota_bytes>0&&typeof p?.usage_bytes==='number'&&p.usage_bytes/p.quota_bytes>=.8;
   const network=networkKnown&&n.active===true;
   const disk=diskTone(a,now)==='crit';
@@ -147,6 +147,9 @@
  const collator=new Intl.Collator('zh-CN');
  const byName=(a,b)=>collator.compare(a.name||'',b.name||'')||a.agent_id.localeCompare(b.agent_id);
  function resourcesOld(a,now=Date.now()){const r=a.resources;return !r?.known||r.stale||!!(r.max_age_ms&&r.collected_at&&now-r.collected_at>r.max_age_ms)||lifecycle(a)!=='online';}
+ function diskUsageAlert(a,now=Date.now()){
+  return resourcesOld(a,now)?null:a.resources.disk_usage_alert?.text||null;
+ }
  // Same monthly USD basis as estimateExpenses; keep decimal ordering exact.
  function monthlyUSD(plan,rates=[]){
   if(!plan)return null;
@@ -209,5 +212,5 @@
   }
   return {list,sections,segmented,youtubeFreeCount,summary:aggregate(agents,server,now)};
  }
- const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,diskTone,diskFaults,diskHints,diskTime,lostContactDays,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,diskTone,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);

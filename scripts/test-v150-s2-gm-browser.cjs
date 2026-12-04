@@ -155,6 +155,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       );
       assert.deepEqual(menuItems, [
         {key: 'update', text: '检查新版本'},
+        {key: 'system-updates', text: '系统更新'},
         {key: 'password', text: '修改密码'},
         {key: 'targets', text: '网络目标'},
         {key: 'regions', text: 'YouTube 无广告地区名单'},

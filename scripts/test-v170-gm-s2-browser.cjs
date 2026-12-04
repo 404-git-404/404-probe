@@ -506,6 +506,8 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
       Object.assign(items[0], {
         name: '01-Tokyo-Core', country_code: 'JP', online: true, disabled_at: null, version: 'v1.6.1',
         disk_count: 4, lost_contact_days: null,
+        resources: {...items[0].resources, disk_percent: 37,
+          disk_usage_alert: {mount: '/data', percent: 93, text: '磁盘使用率过高 · /data'}},
         system_update: {capability: 'available', allowed: true, upgradable: 12, running: false},
       });
       Object.assign(items[1], {
@@ -703,10 +705,12 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         const row1 = page.locator(`.banner-row[data-agent-id="${ID(1)}"]`);
         const row4 = page.locator(`.banner-row[data-agent-id="${ID(4)}"]`);
         assert.equal(await row0.locator('.banner-disk-count:not([hidden])').textContent(), ' · 4 块');
+        assert.match(await row0.locator('.banner-disk-status').getAttribute('aria-label'), /\/data/);
         assert.equal(await row1.locator('.banner-disk-count:not([hidden])').count(), 0);
         assert.match(await row4.locator('.status-fault[data-fault-kind="lost_contact"]').textContent(), /失联 35 天/);
         await page.locator('[data-view="cards"]').click();
         await page.waitForFunction(() => !renderFrame);
+        assert.match(await card0.locator('.dashboard-disk-warning:not([hidden])').textContent(), /磁盘使用率过高.*\/data/);
 
         // ---- 2. Hardware tab (图 1 + pending + container + disabled + failed + 202/429) ----
         await card0.locator('.score-stamp-card').click();

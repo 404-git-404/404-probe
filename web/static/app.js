@@ -1619,7 +1619,10 @@ function createAgentCard(initialAgent) {
       const label=agent.startup_disk_failure?DashboardModel.STARTUP_DISK_FAILURE_LABEL:
         tone==='crit'?`⚠ 磁盘异常${reason?' · '+reason:''}`:tone==='warn'?`⚠ 磁盘曾出错 · ${DashboardModel.diskTime(health.last_fault_at)}`:'';
       const error=diskAckError(agent);
-      setCardText(diskLabel,label+(tone==='warn'&&error?' · '+error:''));diskBadge.dataset.tone=tone;diskBadge.hidden=!tone;
+      const capacityAlert=DashboardModel.diskUsageAlert(agent);
+      const faultText=label+(tone==='warn'&&error?' · '+error:'');
+      setCardText(diskLabel,[faultText,capacityAlert].filter(Boolean).join(' · '));
+      diskBadge.dataset.tone=tone||(capacityAlert?'warn':'');diskBadge.hidden=!tone&&!capacityAlert;
       diskBadge.classList.toggle('startup-disk-failure',!!agent.startup_disk_failure);
       diskAck.hidden=tone!=='warn';diskAck.disabled=!canEditAgentControl(agent,'disk');
       systemFailure.hidden=!health?.os_read_failed;
