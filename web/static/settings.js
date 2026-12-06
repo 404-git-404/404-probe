@@ -1231,7 +1231,9 @@
       void Promise.all([sessionReady, versionReady]).then(() => { check.disabled = !csrf; });
     }
     if (section === 'system-updates') {
-      void Promise.resolve(sessionReady).catch(() => {}).then(() => systemUpdatesSettings?.load());
+      void Promise.resolve(sessionReady).catch(() => {}).then(() => {
+        if (dashboardUI.page() === 'system-updates') void systemUpdatesSettings?.load();
+      });
     }
     if (section === 'targets') {
       void loadTargets();
@@ -1251,6 +1253,10 @@
   }
 
   document.addEventListener('dashboard:settings', event => initialize(event.detail));
+  document.addEventListener('dashboard:page', event => {
+    if (event.detail !== 'system-updates') systemUpdatesSettings?.close();
+  });
+  window.addEventListener('pagehide', () => systemUpdatesSettings?.close());
   ProbeBackupSettings.attach({request, session: () => sessionReady || readSession(), page: dashboardUI.page, backupAvailable: dashboardUI.backupAvailable});
   const section = dashboardUI.page();
   if (section !== 'devices' && section !== 'network') initialize(section);

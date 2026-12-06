@@ -5,13 +5,25 @@
   const day = 86400000;
   const setup = '404-probe-install setup-root-collector';
   const copyTimers = new WeakMap();
+  const systemUpdateCooldowns = new Map();
   let runningUpdateTimer = null;
+  let cooldownUpdateTimer = null;
 
   function clearSystemTimers() {
     if (runningUpdateTimer != null) {
       clearInterval(runningUpdateTimer);
       runningUpdateTimer = null;
     }
+    if (cooldownUpdateTimer != null) {
+      clearInterval(cooldownUpdateTimer);
+      cooldownUpdateTimer = null;
+    }
+  }
+
+  function recordSystemUpdateCooldown(agentId, nextAllowedAt) {
+    if (!agentId || typeof nextAllowedAt !== 'number' || !Number.isFinite(nextAllowedAt) || nextAllowedAt <= 0) return;
+    const prev = systemUpdateCooldowns.get(agentId) || 0;
+    if (nextAllowedAt > prev) systemUpdateCooldowns.set(agentId, nextAllowedAt);
   }
 
   function formatElapsedMinSec(startedAt, nowMs) {
@@ -19,6 +31,27 @@
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
     return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  function formatRemainingMinSec(ms) {
+    const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  function formatMMDDHHMM(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function heldBackTooltip(names) {
+    const note = '这些包需要删除或替换其他软件包才能升级，自动更新不会处理';
+    const list = Array.isArray(names) ? names.filter(Boolean) : [];
+    return list.length ? `${list.join('、')}\n${note}` : note;
   }
   const BASELINE_DISABLED_REASONS = new Set([
     '', 'disabled', 'not_enabled', 'not_collected',
@@ -398,7 +431,7 @@
       box.append(statusRow);
     } else if (status === 'changed') {
       const countText = element(doc, 'span', 'sb-status-changed', `有 ${changeCount} 项变化`);
-      const ackBtn = element(doc, 'button', 'sb-ack-btn primary-action', '知道了');
+      const ackBtn = element(doc, 'button', 'sb-ack-btn', '知道了');
       ackBtn.type = 'button';
       ackBtn.dataset.focusKey = 'security-baseline-ack';
       const feedback = element(doc, 'span', 'sb-ack-feedback', options.baselineFeedback || '');
@@ -461,6 +494,7 @@
         setupRow.append(element(doc, 'span', 'details-note', '在这台机器上以 root 运行：'));
         const cmdRow = element(doc, 'div', 'sb-cmd-row');
         const cmdCode = element(doc, 'code', '', setup);
+        cmdCode.dataset.root = 'true';
         const copyBtn = element(doc, 'button', 'sb-cmd-copy', '复制');
         copyBtn.type = 'button';
         copyBtn.setAttribute('aria-label', '复制命令 ' + setup);
@@ -779,19 +813,28 @@
       const security = typeof su.security === 'number'
         ? su.security
         : (checks?.packages?.status === 'ok' ? checks.packages.security : 0);
+      const listsUpdatedText = su.lists_updated_at ? ` · 软件源更新于 ${formatMMDDHHMM(su.lists_updated_at)}` : '';
       if (upgradable != null) {
-        fact(packages, '待更新软件包', `${upgradable} 个（其中安全更新 ${security} 个）`);
+        fact(packages, '待更新软件包', `${upgradable} 个（其中安全更新 ${security} 个）${listsUpdatedText}`);
       } else if (checks?.packages) {
-        fact(packages, '待更新软件包', reason(checks.packages.status));
+        fact(packages, '待更新软件包', `${reason(checks.packages.status)}${listsUpdatedText}`);
+      }
+      if (typeof su.held_back === 'number' && su.held_back > 0) {
+        const heldRow = element(doc, 'div', 'details-fact su-held-back-fact');
+        heldRow.append(element(doc, 'span', 'details-label', ''));
+        const heldText = element(doc, 'span', 'su-held-back-text', `另有 ${su.held_back} 个需要手动处理`);
+        heldText.title = heldBackTooltip(su.held_back_names);
+        heldRow.append(heldText);
+        packages.append(heldRow);
       }
 
       const actionRow = element(doc, 'div', 'details-fact su-action-fact');
       actionRow.append(element(doc, 'span', 'details-label', '更新状态'));
       const actionContent = element(doc, 'div', 'su-detail-row');
+      const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
 
       if (isRunning) {
         const startedAt = (latest?.started_at > 0 ? latest.started_at : latest?.requested_at) || now;
-        const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
         const runSpan = element(doc, 'span', 'su-running-inline', `更新中 · 已用 ${formatElapsedMinSec(startedAt, getNow())}`);
         actionContent.append(runSpan);
         runningUpdateTimer = setInterval(() => {
@@ -806,6 +849,7 @@
         setupBox.append(element(doc, 'span', 'details-note', '需先在机器上以 root 运行：'));
         const cmdRow = element(doc, 'div', 'sb-cmd-row');
         const cmdCode = element(doc, 'code', '', setup);
+        cmdCode.dataset.root = 'true';
         const copyBtn = element(doc, 'button', 'sb-cmd-copy', '复制');
         copyBtn.type = 'button';
         copyBtn.setAttribute('aria-label', '复制命令 ' + setup);
@@ -823,7 +867,35 @@
         const installBtn = element(doc, 'button', 'su-install-btn primary-action', '安装更新');
         installBtn.type = 'button';
         installBtn.dataset.focusKey = 'system-update-install';
-        installBtn.addEventListener('click', () => options.onOpenSystemUpdate?.(agent, installBtn));
+        const nextAllowedAt = Math.max(
+          typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0,
+          systemUpdateCooldowns.get(agent.agent_id) || 0
+        );
+        const syncInstallBtn = () => {
+          const remaining = nextAllowedAt > 0 ? nextAllowedAt - getNow() : 0;
+          if (remaining > 0) {
+            installBtn.disabled = true;
+            installBtn.textContent = `${formatRemainingMinSec(remaining)} 后可再执行`;
+            return true;
+          }
+          installBtn.disabled = false;
+          installBtn.textContent = '安装更新';
+          return false;
+        };
+        if (syncInstallBtn()) {
+          cooldownUpdateTimer = setInterval(() => {
+            if (!installBtn.isConnected || !syncInstallBtn()) {
+              if (cooldownUpdateTimer != null) {
+                clearInterval(cooldownUpdateTimer);
+                cooldownUpdateTimer = null;
+              }
+            }
+          }, 1000);
+        }
+        installBtn.addEventListener('click', () => {
+          if (installBtn.disabled) return;
+          options.onOpenSystemUpdate?.(agent, installBtn);
+        });
         actionContent.append(installBtn);
       }
       actionRow.append(actionContent);
@@ -833,12 +905,15 @@
         const resultRow = element(doc, 'div', 'su-last-result');
         resultRow.dataset.state = latest.state || '';
         const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
+        const atStr = latest.finished_at || latest.started_at ? ` · ${formatBaselineTime(latest.finished_at || latest.started_at)}` : '';
         if (latest.state === 'unknown') {
           resultRow.append(element(doc, 'span', '', '结果未知（超过 35 分钟没有回报）'));
         } else if (latest.state === 'succeeded') {
-          resultRow.append(element(doc, 'span', '', `上次结果：成功（升级 ${latest.upgraded_count ?? 0} 个）· ${formatBaselineTime(latest.finished_at || latest.started_at)}`));
+          resultRow.append(element(doc, 'span', '', `上次结果：成功（升级 ${latest.upgraded_count ?? 0} 个）${atStr}`));
+        } else if (latest.state === 'skipped') {
+          resultRow.append(element(doc, 'span', '', `上次结果：已跳过（${errText(latest.error_code)}）${atStr}`));
         } else if (latest.state === 'failed') {
-          resultRow.append(element(doc, 'span', '', `上次结果：失败（${errText(latest.error_code)}）· ${formatBaselineTime(latest.finished_at || latest.started_at)}`));
+          resultRow.append(element(doc, 'span', '', `上次结果：失败（${errText(latest.error_code)}）${atStr}`));
         }
         if (latest.reboot_required) {
           resultRow.append(pill(doc, '需要重启', 'warning'));
@@ -976,6 +1051,7 @@
 
   const api = {
     badges, systemPane, fail2banPane, settingsEditor, virtualization, clearSystemTimers,
+    recordSystemUpdateCooldown, formatRemainingMinSec, formatMMDDHHMM, heldBackTooltip,
     shortFingerprint, shortSHA256, isDisabledBaselineReason, describeBaselineError, formatBaselineTime,
     baselineChangeTone, formatBaselineChange, renderBaselineChange, baselineHoverLines,
     renderBaselineInventory, renderSecurityBaselineSection,

@@ -89,11 +89,12 @@
   }
   const resource = key => ({
     name: 'name', revoked: 'lifecycle', disabled_at: 'lifecycle', created_at: 'lifecycle',
+    delete_mode: 'lifecycle', server_local: 'lifecycle', reattached_at: 'lifecycle',
     country_code: 'country', country_source: 'country', country_code_lookup_operation: 'country', country_lookup_enabled: 'country',
     plan: 'plan', outbounds: 'outbounds', upgrade: 'upgrade', google_status: 'google', youtube_check_enabled: 'google',
-    public_egress_check: 'egress', detail_public_egress: 'egress', disk_fault_acknowledged_at: 'disk', startup_disk_failure: 'disk',
+    public_egress_check: 'egress', detail_public_egress: 'egress', disk_fault_acknowledged_at: 'disk', startup_disk_failure: 'disk', disk_alert: 'disk',
     system_check_settings:'system_settings',system_checks:'system_checks',debian_stable_major:'system_checks',security_baseline:'security_baseline',
-    hardware:'hardware',system_update:'system_update',disk_count:'summary',lost_contact_days:'summary',
+    hardware:'hardware',system_update:'system_update',disk_count:'summary',unused_disk_count:'summary',lost_contact_days:'summary',
     security: 'security', management: 'management', traffic: 'traffic', removal: 'removal',
     group_id:'organization', tag_ids:'organization', organization_revision:'organization',
     renewal:'plan', dashboard_traffic:'plan', search_fields:'summary', masked_ips:'summary', masked_egress:'summary', dashboard_loaded:'summary', dashboard_received_at:'summary', network:'summary', network_slots:'summary',

@@ -272,11 +272,11 @@ for (const theme of ['dark', 'light']) {
         assert(Math.abs(rowHeights[i] - rowHeights[0]) < 1, `status row heights differ: ${rowHeights.join(', ')}`);
       }
 
-      // Network warning moved out of network module into status row as danger pill with ⚠ prefix.
+      // Network warning moved out of network module into status row as danger pill (dot rendered via CSS ::before).
       assert.equal(await cardOf(page, 2).locator('.network-quality .dashboard-network-warning').count(), 0);
       const netPill = cardOf(page, 2).locator('.dashboard-card-tags .dashboard-network-warning');
       assert.equal(await netPill.isVisible(), true);
-      assert.equal(await netPill.textContent(), '⚠ 网络异常');
+      assert.equal(await netPill.textContent(), '网络异常');
       assert.equal(await netPill.getAttribute('data-tone'), 'danger');
 
       // Shape distinction: tag = 4px radius, fault = full capsule; Server leftmost on tag side.
@@ -357,7 +357,7 @@ for (const theme of ['dark', 'light']) {
         await moreFaults.click();
         await popover.waitFor();
         const faultTexts = await popover.locator('.status-item').allTextContents();
-        assert(faultTexts.includes('⚠ 网络异常') && faultTexts.includes('⚠ 服务异常') && faultTexts.length === 5);
+        assert(faultTexts.includes('网络异常') && faultTexts.includes('服务异常') && faultTexts.length === 5);
         await page.keyboard.press('Escape');
         await popover.waitFor({state: 'detached'});
       }
@@ -446,7 +446,7 @@ for (const theme of ['dark', 'light']) {
         await listMoreFaults.click();
         await popover.waitFor();
         assert.equal(await page.locator('#device-details[open]').count(), 0);
-        assert((await popover.locator('.status-item').allTextContents()).includes('⚠ 网络异常'));
+        assert((await popover.locator('.status-item').allTextContents()).includes('网络异常'));
         await page.keyboard.press('Escape');
         await popover.waitFor({state: 'detached'});
       } else {

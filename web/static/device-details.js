@@ -14,7 +14,7 @@
   if(Object.hasOwn(upgradeFailureReasons,code))return upgradeFailureReasons[code];
   return `升级失败（原因代码：${Array.from(code).slice(0,64).join('')}）`;
  }
- function create({document:doc=root.document,actions,egress,country,edit,renew,saveCountry,canWrite,organization=()=>{},organizationText=()=>'',youtubeRegions=()=>[],saveYouTubeRegion=()=>'',canSaveYouTubeRegion=()=>false,youtubeError=()=>'',serverNow=()=>null,setDetailCheck=()=>'',canEditAgentControl=()=>false,acknowledgeDiskFault=()=>{},diskAckError=()=>'',deleteAgent=()=>{},canDeleteAgent=()=>false,deleteOnlineMessage=''}){
+ function create({document:doc=root.document,actions,egress,country,edit,renew,saveCountry,canWrite,organization=()=>{},organizationText=()=>'',youtubeRegions=()=>[],saveYouTubeRegion=()=>'',canSaveYouTubeRegion=()=>false,youtubeError=()=>'',serverNow=()=>null,setDetailCheck=()=>'',canEditAgentControl=()=>false,acknowledgeDiskFault=()=>{},diskAckError=()=>'',deleteAgent=()=>{},canDeleteAgent=()=>false,reattachAgent=()=>{},canReattachAgent=()=>false,deleteOnlineMessage=''}){
   const el=(t,c='',text)=>{const n=doc.createElement(t);n.className=c;if(text!=null)n.textContent=text;return n;};
   const overview=el('div','details-overview'),management=el('div','details-management'),metrics=el('div','details-metrics'),grid=el('div','details-grid'),groups=el('div','details-grid');
   overview.append(metrics,grid);management.append(groups);
@@ -37,7 +37,13 @@
   const diskLine=el('span','details-disk-line');diskLine.append(diskStatus,diskAck);
   values.diskHealth.className='details-disk-health';values.diskHealth.append(diskLine,diskMeta,diskFeedback);
   const osName=el('span'),osFailure=el('span','disk-os-failed');values.os.append(osName,osFailure);
-  const agentGroup=section('Agent',groups),checks=section('检测与统计',groups),danger=section('危险操作',management);danger.n.classList.add('details-danger');
+  const agentGroup=section('Agent',groups),checks=section('检测与统计',groups);
+  const reattachBox=el('section','details-box details-reattach');
+  const reattachButton=button('重新接入',n=>reattachAgent(current,n),'detail-reattach-agent');
+  reattachButton.className='reattach-agent-btn';
+  row({n:reattachBox},'重新接入（保留历史）','reattach',reattachButton);
+  management.append(reattachBox);
+  const danger=section('危险操作',management);danger.n.classList.add('details-danger');
   function row(box,title,key,control){const n=el('div','details-action-row'),left=el('div');left.append(el('strong','',title));value(key,left).className='details-note';n.append(left);if(control)n.append(control);box.n.append(n);return n;}
   function checkSwitch(row,title,check,field,group,options={}){
    const head=row.firstElementChild,label=el('label','pe-switch'),input=el('input'),feedback=el('span','details-note');
@@ -96,11 +102,16 @@
   youtubeControls.append(youtubeSelect,actions.google,youtubeFeedback);
   const updateYouTubeSwitch=checkSwitch(row(checks,'YouTube 检测','google',youtubeControls),'YouTube 检测','youtube','youtube_check_enabled','google');
   checks.n.append(actions.googleFeedback);
-  const revokeButtons=el('div','details-revoke-buttons'),deleteControl=el('span');
-  const deleteButton=button('彻底删除',()=>deleteAgent(current),'detail-delete-agent');
+  const deleteControl=el('span','details-delete-control');
+  const deleteButton=button('彻底删除',n=>deleteAgent(current,n),'detail-delete-agent');
   deleteButton.className='delete-agent';
-  deleteControl.append(deleteButton);revokeButtons.append(actions.remove,deleteControl);
-  row(danger,'暂停监控','pause',actions.pause);row(danger,'撤销 Agent','revoke',revokeButtons);
+  const deleteLocalNote=el('span','details-note details-server-local-note','这是 Server 本机的 Agent，不能删除');
+  deleteLocalNote.hidden=true;
+  deleteControl.append(deleteButton,deleteLocalNote);
+  row(danger,'暂停监控','pause',actions.pause);
+  row(danger,'撤销 Agent','revoke',actions.remove);
+  const deleteRow=row(danger,'删除设备','delete',deleteControl);
+  deleteRow.dataset.deleteRow='';
   const more=el('details','details-more'),summary=el('summary','','更多');more.append(summary,actions.history);management.append(more);
   const time=(v,dateOnly=false)=>{if(!v)return '未知';const d=new Date(v),pad=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+pad(d.getMonth()+1)+'-'+pad(d.getDate())+(dateOnly?'':' '+pad(d.getHours())+':'+pad(d.getMinutes()));};
   const bytes=(v,binary=false)=>v==null?'—':root.CardMetrics?.size?.(v,binary)||format(v,binary);
@@ -109,16 +120,25 @@
   const set=(key,text)=>{if(values[key].textContent!==text)values[key].textContent=text;};
   const text=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
   function updateDisk(a){
-   const model=root.DashboardModel,s=a.state||{},now=Date.now(),h=model?.diskReport(a,now),d=h?.disk,tone=model?.diskTone(a,now)||'';
+   const model=root.DashboardModel,s=a.state||{},now=Date.now(),h=model?.diskReport(a,now),d=h?.disk;
+   const alertState=model?.diskAlertState?model.diskAlertState(a,now):{active:[],last:null,iconTone:model?.diskTone(a,now)||''};
+   const tone=alertState.iconTone||'';
    const faults=tone==='crit'?model.diskFaults(d,{now}):[];
    const hints=(d?.reasons||[]).filter(r=>r!=='unwritable'||tone!=='crit').map(r=>model.diskHints[r]).filter(Boolean);
    let status=s.host_health?'检测数据已过期':s.hostname?'未检测（需升级 Agent）':'尚未检测',meta=[];
-   if(d){
+   if(alertState.active.length&&model?.diskEventHeadline){
+    status=alertState.active.map(ev=>model.diskEventBadgeLabel(ev,a,now)).join(' · ');
+    meta.push(model.diskEventHeadline(alertState.active[0],a,{active:true,now}));
+   }else if(alertState.last&&model?.diskEventHeadline){
+    status=model.diskEventHeadline(alertState.last,a,{active:false,now});
+   }else if(d){
     status=tone==='crit'?['异常',...faults].join(' · '):tone==='warn'?`曾出错 · ${model.diskTime(h.last_fault_at)}`:d.container?'部分支持（容器）':d.status==='ok'?`正常 · ${root.Card.agoText(d.checked_at)}检查`:hints.length?'检测受限':'等待检测';
     if(tone==='crit'&&h.first_fault_at){
      const minutes=Math.max(0,Math.floor((now-h.first_fault_at)/60000));
      meta.push(`${model.diskTime(h.first_fault_at).slice(-5)} 起，已持续 ${minutes<1?'不到 1 分钟':minutes+' 分钟'}`);
     }
+   }
+   if(d){
     if(d.container)meta.push('内核计数和只读判断不支持');
     for(const fs of d.filesystems||[]){
      if(fs.ext4_errors!=null)meta.push(`${fs.scope==='data'?'数据分区':'根分区'} ext4 错误记录 ${fs.ext4_errors} 次`);
@@ -128,13 +148,14 @@
     meta.push(...hints);
    }
    diskStatus.dataset.tone=tone;text(diskStatus,status);text(diskMeta,meta.join(' · '));
-   diskAck.hidden=tone!=='warn';diskAck.disabled=!canEditAgentControl(a,'disk');
-   text(diskFeedback,tone==='warn'?diskAckError(a):'');
+   const hasNewAlert=Boolean(a.disk_alert&&typeof a.disk_alert==='object');
+   diskAck.hidden=hasNewAlert||tone!=='warn';diskAck.disabled=!canEditAgentControl(a,'disk');
+   text(diskFeedback,!hasNewAlert&&tone==='warn'?diskAckError(a):'');
    text(osName,s.os||'—');osFailure.hidden=!s.host_health?.os_read_failed;
    text(osFailure,s.os?'读取失败，显示上次的值':'读取失败');
    tiles[2].className='details-box details-metric'+(tone==='crit'?' disk-health-critical':'');
    values.sub2.className='details-note'+(tone==='crit'?' disk-fault-text':'');
-   if(tone==='crit')set('sub2',`⚠ ${faults.join(' · ')}`);
+   if(tone==='crit')set('sub2',alertState.active.length&&model?.diskEventBadgeLabel?alertState.active.map(ev=>model.diskEventBadgeLabel(ev,a,now)).join(' · '):`⚠ ${faults.join(' · ')}`);
   }
   function update(a,target=null,serverBuild=null){current=a;const s=a.state||{},p=a.plan||{},old=!a.online||a.disabled_at||s.stale,valid=v=>!old&&v!=null;
    set('organization',organizationText(a));organizationButton.disabled=!canWrite(a);
@@ -215,10 +236,25 @@
     updateSystemUpdateSwitch(a);
    }
    set('since',a.traffic?.started_at?'从 '+time(a.traffic.started_at,true)+' 起 · 重新开始不影响套餐用量':'重新开始不影响套餐用量');set('pause',a.disabled_at?'已暂停，可以恢复监控':'不再接收数据，可随时恢复');set('revoke','撤销只会让面板不再接收这台机器的数据，保留历史记录。要在机器上彻底卸载，请在那台机器上运行：sudo 404-probe-install uninstall agent');values.revoke.title='运行卸载命令时需确认删除机器上的托管数据';
-   const deleteBlocked=a.online||Boolean(a.disabled_at&&a.delete_blocked_online);
-   deleteControl.hidden=Boolean(a.revoked);
-   deleteButton.disabled=Boolean(a.server_local)||deleteBlocked||Boolean(a.disabled_at&&a.delete_blocked_online===undefined)||!canDeleteAgent(a);
-   deleteControl.title=deleteButton.title=a.server_local?'这是 Server 本机的 Agent，不能彻底删除':deleteBlocked?deleteOnlineMessage:'';
+   reattachBox.hidden=Boolean(a.revoked);
+   set('reattach','重装系统、换机器后，用新 Agent 接回这台设备');
+   reattachButton.disabled=!canReattachAgent(a);
+   const isServerLocal=Boolean(a.server_local);
+   const remoteUninstall=a.delete_mode==='remote_uninstall';
+   deleteRow.hidden=Boolean(a.revoked);
+   if(isServerLocal){
+    set('delete','');
+    deleteButton.hidden=true;
+    deleteLocalNote.hidden=false;
+    deleteControl.title=deleteButton.title='';
+   }else{
+    deleteLocalNote.hidden=true;
+    deleteButton.hidden=false;
+    text(deleteButton,remoteUninstall?'卸载并删除':'彻底删除');
+    set('delete',remoteUninstall?'通知 Agent 自己卸载，再删除面板数据':'只删除面板数据');
+    deleteButton.disabled=!canDeleteAgent(a);
+    deleteControl.title=deleteButton.title='';
+   }
    const youtubeName=code=>code==='EU'?'欧盟 EU':countryName(code)+' '+code;
    set('google',root.YouTubeStatus.summary(a,youtubeRegions(),youtubeName,time));
    youtubeControls.hidden=actions.googleFeedback.hidden=a.youtube_check_enabled===false;
@@ -244,6 +280,7 @@
     unauthorized=()=>root.location.assign('/login'),Plot=root.uPlot,Resize=root.ResizeObserver,
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
+    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,canEditDisk=null,
     requestBenchmark=null,openSystemUpdate=null,canWrite=()=>false}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
@@ -280,7 +317,11 @@
       serverNow,
       onOpenManagement:()=>activate('management'),
       onRequestBenchmark:id=>requestBenchmark?requestBenchmark(id):Promise.resolve({ok:false}),
+      onAcknowledgeDiskFault:a=>acknowledgeDiskFault?acknowledgeDiskFault(a):Promise.resolve({ok:false}),
+      diskAckError,
+      readDiskEvents,
       canWrite,
+      canEditDisk,
     });
     if(hardwarePanel)panes.hardware.append(hardwarePanel.node);
     const baselineCache=new Map(),inventoryOpenState=new Set();

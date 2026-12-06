@@ -74,23 +74,45 @@
     return parts.join(' · ');
   }
   // observed: the sustained-load observation of card-metrics (cpu / io: 'critical' when it lasted); old: data is not current.
+  function formatDiskCountText(agent) {
+    const M=root.DashboardModel;
+    if(M?.diskCountLabel)return M.diskCountLabel(agent);
+    const count=Number.isInteger(agent?.disk_count)?agent.disk_count:0;
+    const unused=Number.isInteger(agent?.unused_disk_count)&&agent.unused_disk_count>0?agent.unused_disk_count:0;
+    if(unused>0&&count>0)return `${count} 块（${unused} 块未用）`;
+    return count>=2?`${count} 块`:'';
+  }
   function machineView(agent,observed={},old=false,diskFault=false,resourceWarning=false) {
-    const s=agent.state||{},has=Boolean(agent.state),known=v=>finite(v)?v.toFixed(2):'—';
+    const M=root.DashboardModel,s=agent.state||{},has=Boolean(agent.state),known=v=>finite(v)?v.toFixed(2):'—';
     const hotCPU=!old&&observed.cpu==='critical',hotIO=!old&&observed.io==='critical';
     const diskCount=Number.isInteger(agent.disk_count)&&agent.disk_count>=2?agent.disk_count:0;
+    const diskCountText=formatDiskCountText(agent);
+    const diskAlert=M?.diskAlertState?M.diskAlertState(agent):{active:[],last:null,count30d:0,iconTone:diskFault?'crit':''};
+    const diskAlertTone=diskAlert.iconTone||(diskFault?'crit':'');
+    const capacityAlert=!old&&agent.resources?.disk_usage_alert?agent.resources.disk_usage_alert:null;
     const values=[s.cpu_percent,s.ram_percent,s.disk_percent];
     const rings=['cpu','memory','disk'].map((kind,i)=>{
       const value=has?values[i]:null,field=['cpu_percent','ram_percent','disk_percent'][i];
       const high=resourceWarning&&agent.resources?.[field]>=90;
-      const tone=(kind==='disk'&&diskFault)||high?'warn':ringTone(value,old||!has),name=['CPU','RAM','DISK'][i];
-      const note=[kind==='disk'&&diskCount>=2?`${diskCount} 块盘`:'',kind==='cpu'&&hotCPU?'CPU 持续高负载':'',kind==='disk'&&hotIO?'磁盘 I/O 持续繁忙':'',kind==='disk'&&diskFault?'磁盘异常':'',high?'资源吃紧':'',old&&has?'旧数据，不是当前负载':''].filter(Boolean).join(' · ');
-      return {kind,name,tone,dash:ringDash(value,old||!has),text:CM.pct(value),diskCount:kind==='disk'?diskCount:0,old:old&&has,title:`${name} ${CM.pct(value)}${note?' · '+note:''}`};
+      const baseTone=ringTone(value,old||!has);
+      let tone=baseTone;
+      if(kind==='disk'){
+        if(diskAlertTone==='crit'||diskAlertTone==='warn')tone=diskAlertTone;
+        else if(capacityAlert)tone=(finite(capacityAlert.percent)&&capacityAlert.percent>=90)?'crit':'warn';
+        else if(high)tone='warn';
+      }else if(high){
+        tone='warn';
+      }
+      const name=['CPU','RAM','DISK'][i];
+      const note=[kind==='disk'&&diskCountText?diskCountText:'',kind==='cpu'&&hotCPU?'CPU 持续高负载':'',kind==='disk'&&hotIO?'磁盘 I/O 持续繁忙':'',kind==='disk'&&diskAlertTone==='crit'?'磁盘异常':kind==='disk'&&diskAlertTone==='warn'?'磁盘曾出错':'',high?'资源吃紧':'',old&&has?'旧数据，不是当前负载':''].filter(Boolean).join(' · ');
+      const diskTooltip=kind==='disk'&&M?.diskTooltipModel?M.diskTooltipModel(agent,{old:old||!has,pctText:CM.pct(value),usedText:has&&finite(s.disk_used)?CM.size(s.disk_used,false,true):'',totalText:has&&finite(s.disk_total)?CM.size(s.disk_total,false,true):''}):null;
+      return {kind,name,tone,alertTone:kind==='disk'?diskAlertTone:'',dash:ringDash(value,old||!has),text:CM.pct(value),diskCount:kind==='disk'?diskCount:0,diskCountText:kind==='disk'?diskCountText:'',diskTooltip,old:old&&has,title:diskTooltip?.rich?diskTooltip.plain:`${name} ${CM.pct(value)}${note?' · '+note:''}`};
     });
     const flag=(on)=>on?'! ':'';
     const rows=[
       {key:'CPU',value:`${flag(hotCPU)}${s.cpu_cores?s.cpu_cores+' 核':'核心数未知'} · Load ${known(s.load1)} / ${known(s.load5)} / ${known(s.load15)} · Steal ${CM.pct(s.cpu_steal_percent)}`,hot:hotCPU},
       {key:'内存',value:`${flag(ringTone(s.ram_percent,old)==='warn'||ringTone(s.ram_percent,old)==='crit')}${CM.size(s.ram_used,false,true)} / ${CM.size(s.ram_total,false,true)} · Swap ${CM.size(s.swap_used,false,true)} / ${CM.size(s.swap_total,false,true)}`},
-      {key:'磁盘',value:`${flag(hotIO||['warn','crit'].includes(ringTone(s.disk_percent,old)))}${CM.size(s.disk_used,false,true)} / ${CM.size(s.disk_total,false,true)}${diskCount>=2?` · ${diskCount} 块`:''} · 读 ${sizeBinary(s.disk_read_rate,true)} 写 ${sizeBinary(s.disk_write_rate,true)} · 繁忙 ${CM.pct(s.disk_busy_percent)}`,hot:hotIO},
+      {key:'磁盘',value:`${flag(hotIO||['warn','crit'].includes(ringTone(s.disk_percent,old)))}${CM.size(s.disk_used,false,true)} / ${CM.size(s.disk_total,false,true)}${diskCountText?` · ${diskCountText}`:''} · 读 ${sizeBinary(s.disk_read_rate,true)} 写 ${sizeBinary(s.disk_write_rate,true)} · 繁忙 ${CM.pct(s.disk_busy_percent)}`,hot:hotIO},
       {key:'IP',value:ipRow(agent)},
     ];
     return {rings,rows:rows.map(r=>({...r,value:old&&has&&r.key!=='IP'?r.value+' · 旧数据':r.value}))};
@@ -200,16 +222,98 @@
     }
     return {node:host,key,get face(){return face;},set,toggle(){return set(face==='A'?'B':'A');}};
   }
+  let activeDiskTip=null;
+  function hideDiskTooltip(){
+    if(!activeDiskTip)return;
+    activeDiskTip.node.remove();
+    activeDiskTip=null;
+  }
+  function showDiskTooltip(doc,target,model){
+    if(!doc||!target||!model?.rich)return;
+    hideDiskTooltip();
+    const el=make(doc),tip=el('div','disk-alert-tip');
+    tip.setAttribute('role','tooltip');
+    if(model.tone)tip.dataset.tone=model.tone;
+    if(model.headline){
+      const title=el('div','disk-alert-tip-title',model.headline);
+      if(model.tone)title.dataset.tone=model.tone;
+      tip.append(title);
+    }
+    if(model.usage)tip.append(el('div','disk-alert-tip-usage',model.usage));
+    if(model.capacity)tip.append(el('div','disk-alert-tip-capacity',model.capacity));
+    if(model.footer)tip.append(el('div','disk-alert-tip-footer',model.footer));
+    doc.body.append(tip);
+    const win=doc.defaultView||root,anchor=target.getBoundingClientRect(),box=tip.getBoundingClientRect();
+    const margin=8,gap=6,vw=doc.documentElement.clientWidth||win.innerWidth,vh=doc.documentElement.clientHeight||win.innerHeight;
+    const left=Math.max(margin,Math.min(anchor.left+(anchor.width-box.width)/2,vw-box.width-margin));
+    const above=anchor.top-gap-box.height,below=anchor.bottom+gap;
+    const top=above>=margin?above:Math.min(below,vh-box.height-margin);
+    tip.style.left=left+'px';tip.style.top=Math.max(margin,top)+'px';
+    activeDiskTip={node:tip,target};
+  }
+  function diskAlertSVG(doc,size=17,cls='c7-ring-alert'){
+    const svg=doc.createElementNS(NS,'svg');
+    svg.setAttribute('class',cls);svg.setAttribute('width',String(size));svg.setAttribute('height',String(size));
+    svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('role','img');
+    const tri=doc.createElementNS(NS,'path');
+    tri.setAttribute('class','disk-alert-tri');tri.setAttribute('d','M8 1.2 15.2 14.4H.8z');tri.setAttribute('stroke-width','1.2');tri.setAttribute('stroke-linejoin','round');
+    const bang=doc.createElementNS(NS,'path');
+    bang.setAttribute('class','disk-alert-bang');bang.setAttribute('d','M8 6v3.8M8 11.8v.2');bang.setAttribute('stroke-width','1.7');bang.setAttribute('stroke-linecap','round');
+    svg.append(tri,bang);
+    return svg;
+  }
   function ringNode(doc,name) {
     const el=make(doc),root_=el('div','c7-ring'),box=el('div','c7-ring-art'),svg=doc.createElementNS(NS,'svg');
-    svg.setAttribute('width','58');svg.setAttribute('height','58');svg.setAttribute('viewBox','0 0 58 58');svg.setAttribute('aria-hidden','true');
+    svg.setAttribute('class','c7-ring-svg');svg.setAttribute('width','58');svg.setAttribute('height','58');svg.setAttribute('viewBox','0 0 58 58');svg.setAttribute('aria-hidden','true');
     const circle=cls=>{const c=doc.createElementNS(NS,'circle');for(const [k,v] of Object.entries({cx:29,cy:29,r:RING_R,fill:'none','stroke-width':8}))c.setAttribute(k,String(v));c.setAttribute('class',cls);return c;};
     const track=circle('c7-ring-track'),value=circle('c7-ring-value');value.setAttribute('stroke-linecap','round');svg.append(track,value);
     const label=el('span','c7-ring-name',name),text=el('span','c7-ring-pct'),pctVal=el('span','c7-ring-val'),diskCount=el('small','c7-disk-count');
     diskCount.hidden=true;
     text.append(pctVal,diskCount);
-    box.append(svg,label);root_.append(box,text);
-    return {node:root_,update(ring){root_.dataset.tone=ring.tone;value.setAttribute('stroke-dasharray',ring.dash);if(pctVal.textContent!==ring.text)pctVal.textContent=ring.text;const countText=ring.diskCount>=2?`· ${ring.diskCount} 块`:'';if(diskCount.textContent!==countText)diskCount.textContent=countText;diskCount.hidden=!countText;root_.dataset.old=String(ring.old);root_.title=ring.title;}};
+    box.append(svg,label);
+    let alertSvg=null,currentTip=null;
+    if(name==='DISK'){
+      alertSvg=diskAlertSVG(doc,17,'c7-ring-alert');
+      alertSvg.toggleAttribute('hidden',true);
+      box.append(alertSvg);
+      root_.addEventListener('pointerenter',()=>{if(currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
+      root_.addEventListener('pointerleave',()=>{if(activeDiskTip?.target===root_)hideDiskTooltip();});
+      root_.addEventListener('focus',()=>{if(currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
+      root_.addEventListener('blur',()=>{if(activeDiskTip?.target===root_)hideDiskTooltip();});
+    }
+    root_.append(box,text);
+    return {node:root_,update(ring){
+      root_.dataset.tone=ring.tone;
+      if(ring.alertTone)root_.dataset.alertTone=ring.alertTone;else delete root_.dataset.alertTone;
+      value.setAttribute('stroke-dasharray',ring.dash);
+      if(pctVal.textContent!==ring.text)pctVal.textContent=ring.text;
+      const countText=ring.diskCountText?`· ${ring.diskCountText}`:(ring.diskCount>=2?`· ${ring.diskCount} 块`:'');
+      if(diskCount.textContent!==countText)diskCount.textContent=countText;
+      diskCount.hidden=!countText;
+      if(alertSvg){
+        alertSvg.toggleAttribute('hidden',!ring.alertTone);
+        if(ring.alertTone){
+          alertSvg.dataset.tone=ring.alertTone;
+          alertSvg.setAttribute('aria-label',ring.alertTone==='crit'?'磁盘异常':'磁盘曾出错');
+        }else{
+          delete alertSvg.dataset.tone;
+          alertSvg.removeAttribute('aria-label');
+        }
+      }
+      currentTip=ring.diskTooltip||null;
+      if(activeDiskTip?.target===root_){
+        if(currentTip?.rich)showDiskTooltip(doc,root_,currentTip);
+        else hideDiskTooltip();
+      }
+      root_.dataset.old=String(ring.old);
+      if(currentTip?.rich){
+        root_.removeAttribute('title');
+        root_.setAttribute('aria-label',currentTip.plain);
+      }else{
+        root_.title=ring.title;
+        root_.removeAttribute('aria-label');
+      }
+    }};
   }
   function machineFaces(doc) {
     const el=make(doc),a=el('div','c7-machine-a'),b=el('div','c7-machine-b');
@@ -252,6 +356,6 @@
     const hours=Math.floor(minutes/60);return hours<48?`${hours} 小时前`:`${Math.floor(hours/24)} 天前`;
   }
   const statusHint=a=>'状态：'+(a.revoked?'未知（已撤销）':a.disabled_at?'未知（暂停）':a.online?'正常（在线）':a.state?'异常（离线）':'未知');
-  const api={statusHint,agoText,HINT,MODULES,parseFaces,flipAll,createFaceStore,sig3,ringTone,ringDash,machineView,trafficView,trafficDetail,resetText,hasCycle,cycleDays,unlimitedQuota,basisMark,ipRow,attachFlip,createModule,machineFaces,trafficFaces,INTERACTIVE};
+  const api={statusHint,agoText,HINT,MODULES,parseFaces,flipAll,createFaceStore,sig3,ringTone,ringDash,machineView,trafficView,trafficDetail,resetText,hasCycle,cycleDays,unlimitedQuota,basisMark,ipRow,attachFlip,createModule,machineFaces,trafficFaces,diskAlertSVG,showDiskTooltip,hideDiskTooltip,INTERACTIVE};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.Card=api;
 })(globalThis);

@@ -20,10 +20,12 @@
     busy: '正在进行：该机器已有正在执行的系统更新任务。',
     offline: '离线：机器当前离线，请恢复连接后再试。',
     paused: '已暂停：机器监控已暂停，请先恢复监控。',
+    system_update_cooldown: '冷却中：距上次执行不足 10 分钟，请稍后再试。',
   };
 
   const SYSTEM_UPDATE_EXEC_ERRORS = {
     rate_limited: '距上次执行不足 10 分钟',
+    system_update_cooldown: '距上次执行不足 10 分钟',
     disk_fault: '检测到磁盘故障',
     low_space: '剩余磁盘空间不足 1 GiB',
     agent_upgrading: 'Agent 正在升级',
@@ -39,11 +41,34 @@
     paused: '已暂停',
   };
 
+  const SYSTEM_UPDATE_CONFIRM_LEAD = '先刷新软件源，然后直接安装当前大版本内的所有可用更新';
+
   const SYSTEM_UPDATE_NOTES = [
     '仅在当前 Debian 大版本内执行常规与安全更新（apt-get upgrade --with-new-pkgs），不会跨大版本升级，也不会删除现有软件包。',
     '更新过程不会自动重启服务或重启机器；如更新了内核等组件，完成后会显示“需要重启”提示。',
     '单台最长等待 30 分钟；若超过 35 分钟未收到结果回报，将标记为“结果未知”。',
   ];
+
+  function formatRemainingMinSec(ms) {
+    const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  function formatMMDDHHMM(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function heldBackTooltip(names) {
+    const note = '这些包需要删除或替换其他软件包才能升级，自动更新不会处理';
+    const list = Array.isArray(names) ? names.filter(Boolean) : [];
+    return list.length ? `${list.join('、')}\n${note}` : note;
+  }
 
   function el(doc, tag, className, text) {
     const node = doc.createElement(tag);
@@ -126,8 +151,15 @@
     }
   }
 
-  function itemStatusInfo(item, kind) {
+  function itemStatusInfo(item, kind, now = Date.now()) {
     const status = item?.status || 'queued';
+    if (status === 'skipped' && kind === 'system_update' && item?.reason === 'system_update_cooldown') {
+      if (typeof item.next_allowed_at === 'number' && Number.isFinite(item.next_allowed_at) && item.next_allowed_at > 0) {
+        const rem = Math.max(0, item.next_allowed_at - now);
+        return {text: `冷却中，${formatRemainingMinSec(rem)} 后可执行`, tone: 'muted'};
+      }
+      return {text: '冷却中（距上次执行不足 10 分钟）', tone: 'muted'};
+    }
     const reason = item?.reason
       ? (kind === 'system_update' ? systemUpdateErrorText(item.reason) : (UPGRADE_SKIP_REASONS[item.reason] || item.reason))
       : '';
@@ -212,13 +244,22 @@
 
     let batch = null;
     let pollTimer = null;
+    let cooldownTickTimer = null;
     let pollController = null;
     let active = false;
     let canceling = false;
     let finishedNotifiedId = null;
 
+    function stopCooldownTick() {
+      if (cooldownTickTimer != null) {
+        clearInterval(cooldownTickTimer);
+        cooldownTickTimer = null;
+      }
+    }
+
     function stopPolling() {
       active = false;
+      stopCooldownTick();
       if (pollTimer != null) {
         clearTimeout(pollTimer);
         pollTimer = null;
@@ -229,6 +270,7 @@
 
     function paint(nextBatch) {
       batch = nextBatch;
+      const now = Date.now();
       const counts = batchProgressCounts(batch);
       const title = batchTitleText(batch, kind);
       summaryBanner.textContent = title;
@@ -238,18 +280,30 @@
       progressBarTrack.dataset.state = batch?.state || 'idle';
 
       const rows = [];
+      let hasActiveCooldown = false;
       for (const item of batch?.items || []) {
         const row = el(doc, 'div', 'batch-item-row');
         row.dataset.agentId = item.agent_id || '';
         row.dataset.status = item.status || 'queued';
         const name = el(doc, 'span', 'batch-item-name', item.name || item.agent_id || '未命名设备');
-        const info = itemStatusInfo(item, kind);
+        const info = itemStatusInfo(item, kind, now);
+        if (item.status === 'skipped' && item.reason === 'system_update_cooldown' && typeof item.next_allowed_at === 'number' && item.next_allowed_at > now) {
+          hasActiveCooldown = true;
+        }
         const status = el(doc, 'span', 'batch-item-status', info.text);
         status.dataset.tone = info.tone;
         row.append(name, status);
         rows.push(row);
       }
       listEl.replaceChildren(...rows);
+      if (hasActiveCooldown && wrapper.isConnected && cooldownTickTimer == null) {
+        cooldownTickTimer = setInterval(() => {
+          if (!wrapper.isConnected || !batch) { stopCooldownTick(); return; }
+          paint(batch);
+        }, 1000);
+      } else if (!hasActiveCooldown) {
+        stopCooldownTick();
+      }
       onUpdate(batch, title);
     }
 
@@ -603,7 +657,9 @@
     systemUpdate = null,
     csrf,
     unauthorized,
+    serverNow = () => Date.now(),
     onStarted = () => {},
+    onCooldown = () => {},
     trigger = null,
   }) {
     const su = systemUpdate || agent?.system_update || {};
@@ -621,11 +677,13 @@
     errorBox.setAttribute('role', 'alert');
     errorBox.hidden = true;
 
+    const listsUpdatedText = su.lists_updated_at ? ` · 软件源更新于 ${formatMMDDHHMM(su.lists_updated_at)}` : '';
     const countText = upgradable > 0
-      ? `待更新软件包：${upgradable} 个${security > 0 ? `（其中安全更新 ${security} 个）` : ''}`
-      : '将执行 apt-get update 并检查可更新软件包';
+      ? `待更新软件包：${upgradable} 个${security > 0 ? `（其中安全更新 ${security} 个）` : ''}${listsUpdatedText}`
+      : `待更新软件包：0 个${listsUpdatedText}`;
     content.append(
       errorBox,
+      el(doc, 'p', 'su-confirm-lead', SYSTEM_UPDATE_CONFIRM_LEAD),
       el(doc, 'p', 'batch-section-title', countText),
       renderPackageList(doc, packages, truncated, upgradable),
       renderSystemUpdateNotes(doc)
@@ -641,20 +699,53 @@
     doc.body.append(dialog);
 
     let submitting = false;
+    let cooldownUntil = typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0;
+    let cooldownTimer = null;
+    const getNow = () => {
+      const n = typeof serverNow === 'function' ? serverNow() : Date.now();
+      return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : Date.now();
+    };
+    const clearCooldownTimer = () => {
+      if (cooldownTimer != null) { clearInterval(cooldownTimer); cooldownTimer = null; }
+    };
+    const syncInstallCooldown = () => {
+      const rem = cooldownUntil > 0 ? cooldownUntil - getNow() : 0;
+      if (rem > 0) {
+        installBtn.disabled = true;
+        installBtn.textContent = `${formatRemainingMinSec(rem)} 后可再执行`;
+        return true;
+      }
+      installBtn.disabled = submitting;
+      installBtn.textContent = '安装';
+      clearCooldownTimer();
+      return false;
+    };
+    const startCooldown = until => {
+      cooldownUntil = Math.max(cooldownUntil, until || 0);
+      clearCooldownTimer();
+      if (syncInstallCooldown()) {
+        cooldownTimer = setInterval(() => {
+          if (!dialog.isConnected || !syncInstallCooldown()) clearCooldownTimer();
+        }, 1000);
+      }
+    };
+    if (cooldownUntil > getNow()) startCooldown(cooldownUntil);
+
     const shell = root.DialogShell.attach(dialog, {
       size: 'medium',
-      title: '安装系统更新',
+      title: '将安装系统更新',
       subtitle: agentName,
       guard: false,
       busy: () => submitting,
       onclose() {
+        clearCooldownTimer();
         dialog.remove();
       },
     });
 
     cancelBtn.addEventListener('click', () => shell.close());
     installBtn.addEventListener('click', async () => {
-      if (submitting) return;
+      if (submitting || installBtn.disabled) return;
       submitting = true;
       installBtn.disabled = true;
       cancelBtn.disabled = true;
@@ -668,6 +759,17 @@
           return;
         }
         const code = res.body?.error?.code || res.body?.error_code || res.body?.code || '';
+        if (res.status === 409 && code === 'system_update_cooldown') {
+          const nextAt = Number(res.body?.next_allowed_at || 0);
+          if (nextAt > 0) {
+            onCooldown(agentId, nextAt);
+            startCooldown(nextAt);
+          }
+          const rem = nextAt > getNow() ? formatRemainingMinSec(nextAt - getNow()) : '';
+          errorBox.textContent = rem ? `距上次执行不足 10 分钟，${rem} 后可再执行。` : systemUpdateConflictText(code, res.body?.error?.message);
+          errorBox.hidden = false;
+          return;
+        }
         const message = res.status === 409
           ? systemUpdateConflictText(code, res.body?.error?.message)
           : (res.body?.error?.message || '触发系统更新失败，请重试。');
@@ -679,14 +781,14 @@
       } finally {
         submitting = false;
         if (dialog.isConnected) {
-          installBtn.disabled = false;
           cancelBtn.disabled = false;
+          syncInstallCooldown();
         }
       }
     });
 
     shell.open(trigger);
-    installBtn.focus({preventScroll: true});
+    if (!installBtn.disabled) installBtn.focus({preventScroll: true});
     return {dialog, close: () => shell.close()};
   }
 
@@ -759,8 +861,62 @@
 
     let items = [];
     const selectedIds = new Set();
+    const cooldownOverrides = new Map();
+    const rowCooldownButtons = new Map();
+    let cooldownTickTimer = null;
     let currentBatch = null;
     let loadController = null;
+    let active = false;
+
+    function clearRowCooldownTimer() {
+      if (cooldownTickTimer != null) {
+        clearInterval(cooldownTickTimer);
+        cooldownTickTimer = null;
+      }
+    }
+
+    function effectiveNextAllowedAt(item) {
+      const fromItem = typeof item?.next_allowed_at === 'number' ? item.next_allowed_at : 0;
+      const fromOverride = cooldownOverrides.get(item?.agent_id) || 0;
+      return Math.max(fromItem, fromOverride);
+    }
+
+    function syncRowCooldownButtons() {
+      if (!active || section.hidden) {
+        clearRowCooldownTimer();
+        return false;
+      }
+      const now = Date.now();
+      let anyActive = false;
+      for (const [id, entry] of rowCooldownButtons) {
+        if (!entry.btn.isConnected) { rowCooldownButtons.delete(id); continue; }
+        const rem = entry.nextAllowedAt - now;
+        if (rem > 0) {
+          entry.btn.disabled = true;
+          entry.btn.textContent = `${formatRemainingMinSec(rem)} 后可再执行`;
+          anyActive = true;
+        } else {
+          entry.btn.disabled = !csrf();
+          entry.btn.textContent = '安装';
+          rowCooldownButtons.delete(id);
+        }
+      }
+      if (!anyActive) clearRowCooldownTimer();
+      return anyActive;
+    }
+
+    function ensureRowCooldownTimer() {
+      if (!active || section.hidden) {
+        clearRowCooldownTimer();
+        return;
+      }
+      if (!syncRowCooldownButtons()) return;
+      if (cooldownTickTimer == null) {
+        cooldownTickTimer = setInterval(() => {
+          if (!syncRowCooldownButtons()) clearRowCooldownTimer();
+        }, 1000);
+      }
+    }
 
     // Shared batch progress dialog for system_update
     const batchDialog = el(doc, 'dialog', 'dashboard-dialog batch-dialog');
@@ -788,6 +944,10 @@
       csrf,
       unauthorized,
       onUpdate(nextBatch) {
+        if (!active || section.hidden) {
+          batchProgress.stop();
+          return;
+        }
         currentBatch = nextBatch;
         paintBatchStatusButton();
         if (batchDialog.open && batchDialog.dataset.mode === 'progress') {
@@ -876,6 +1036,9 @@
     }
 
     function renderTable() {
+      clearRowCooldownTimer();
+      rowCooldownButtons.clear();
+      const now = Date.now();
       const hasItems = items.length > 0;
       emptyBox.hidden = hasItems;
       table.hidden = !hasItems;
@@ -917,17 +1080,27 @@
         nameTd.append(nameWrap);
 
         const countTd = el(doc, 'td', 'su-col-count');
+        const countMain = el(doc, 'div', 'su-count-main');
         if (typeof item.upgradable === 'number') {
           if (item.upgradable > 0) {
-            countTd.append(el(doc, 'strong', '', `${item.upgradable} 个`));
+            countMain.append(el(doc, 'strong', '', `${item.upgradable} 个`));
             if (item.security > 0) {
-              countTd.append(el(doc, 'span', 'su-sec-count', `（${item.security} 安全）`));
+              countMain.append(el(doc, 'span', 'su-sec-count', `（${item.security} 安全）`));
             }
           } else {
-            countTd.append(el(doc, 'span', 'details-note', '已是最新'));
+            countMain.append(el(doc, 'span', 'details-note', '已是最新'));
           }
         } else {
-          countTd.append(el(doc, 'span', 'details-note', '—'));
+          countMain.append(el(doc, 'span', 'details-note', '—'));
+        }
+        if (item.lists_updated_at) {
+          countMain.append(el(doc, 'span', 'details-note su-lists-updated', ` · 软件源更新于 ${formatMMDDHHMM(item.lists_updated_at)}`));
+        }
+        countTd.append(countMain);
+        if (typeof item.held_back === 'number' && item.held_back > 0) {
+          const heldSub = el(doc, 'div', 'su-held-back-sub', `另有 ${item.held_back} 个需要手动处理`);
+          heldSub.title = heldBackTooltip(item.held_back_names);
+          countTd.append(heldSub);
         }
 
         const statusInfo = rowStatusInfo(item);
@@ -947,6 +1120,9 @@
           if (last.state === 'succeeded') {
             text = `成功（${last.upgraded_count ?? 0}）· ${formatTime(last.finished_at || last.started_at)}`;
             tone = 'ok';
+          } else if (last.state === 'skipped') {
+            text = `已跳过（${systemUpdateErrorText(last.error_code)}）`;
+            tone = 'muted';
           } else if (last.state === 'failed') {
             text = `失败（${systemUpdateErrorText(last.error_code)}）`;
             tone = 'danger';
@@ -972,10 +1148,16 @@
 
         const actionTd = el(doc, 'td', 'targets-row-actions su-col-actions');
         if (item.online && !item.paused && item.capability === 'available' && item.allowed && !isRowRunning(item)) {
-          const installLink = el(doc, 'button', 'targets-action-btn su-row-install', '安装');
+          const nextAt = effectiveNextAllowedAt(item);
+          const inCooldown = nextAt > now;
+          const installLink = el(doc, 'button', 'targets-action-btn su-row-install', inCooldown ? `${formatRemainingMinSec(nextAt - now)} 后可再执行` : '安装');
           installLink.type = 'button';
-          installLink.disabled = !csrf();
+          installLink.disabled = inCooldown || !csrf();
+          if (inCooldown) {
+            rowCooldownButtons.set(item.agent_id, {btn: installLink, nextAllowedAt: nextAt});
+          }
           installLink.addEventListener('click', () => {
+            if (installLink.disabled) return;
             openSystemUpdateConfirm({
               document: doc,
               agent: {agent_id: item.agent_id, name: item.name, system_update: item},
@@ -983,8 +1165,13 @@
               csrf,
               unauthorized,
               trigger: installLink,
+              onCooldown(id, until) {
+                cooldownOverrides.set(id, until);
+                rowCooldownButtons.set(id, {btn: installLink, nextAllowedAt: until});
+                if (active && !section.hidden) ensureRowCooldownTimer();
+              },
               onStarted() {
-                void load();
+                if (active && !section.hidden) void load();
                 onRefreshDashboard();
               },
             });
@@ -1003,6 +1190,7 @@
         rows.push(tr);
       }
       tbody.replaceChildren(...rows);
+      ensureRowCooldownTimer();
       updateSelectionBar();
     }
 
@@ -1050,14 +1238,14 @@
       batchStartBtn.hidden = false;
       batchStartBtn.disabled = false;
       batchCloseBtn.textContent = '取消';
-      batchShell.heading('确认批量安装系统更新', `已选 ${ordered.length} 台 · 共 ${totalUpdates} 个更新`);
+      batchShell.heading('将安装系统更新', `已选 ${ordered.length} 台 · 共 ${totalUpdates} 个更新`);
 
       const frag = doc.createDocumentFragment();
       const errBox = el(doc, 'div', 'dashboard-dialog-error batch-error');
       errBox.id = 'su-batch-confirm-error';
       errBox.setAttribute('role', 'alert');
       errBox.hidden = true;
-      frag.append(errBox);
+      frag.append(errBox, el(doc, 'p', 'su-confirm-lead', SYSTEM_UPDATE_CONFIRM_LEAD));
 
       const groups = el(doc, 'div', 'su-batch-groups');
       for (const item of ordered) {
@@ -1088,7 +1276,7 @@
           currentBatch = nextBatch;
           selectedIds.clear();
           paintBatchStatusButton();
-          if (batchDialog.open) openBatchProgress(nextBatch);
+          if (active && !section.hidden && batchDialog.open) openBatchProgress(nextBatch);
           return;
         }
         if (errBox) {
@@ -1108,6 +1296,7 @@
     });
 
     async function load() {
+      active = true;
       loadController?.abort();
       const controller = new AbortController();
       loadController = controller;
@@ -1118,7 +1307,7 @@
           read('/api/v1/web/system-updates', controller.signal),
           read('/api/v1/web/system-updates/batch', controller.signal),
         ]);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !active || section.hidden) return;
         if (listRes.status === 'fulfilled') {
           items = Array.isArray(listRes.value) ? listRes.value : (Array.isArray(listRes.value?.items) ? listRes.value.items : []);
           renderTable();
@@ -1133,14 +1322,21 @@
           paintBatchStatusButton();
         }
       } finally {
-        if (loadController === controller) refreshBtn.disabled = false;
+        if (loadController === controller) {
+          loadController = null;
+          refreshBtn.disabled = false;
+        }
       }
     }
 
     refreshBtn.addEventListener('click', () => void load());
 
     function close() {
+      active = false;
+      clearRowCooldownTimer();
       loadController?.abort();
+      loadController = null;
+      refreshBtn.disabled = false;
       batchProgress.stop();
       if (batchDialog.open) batchShell.close();
     }

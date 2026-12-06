@@ -621,7 +621,7 @@ for (const theme of ['dark', 'light']) {
 
       // 7. Unknown kind: shows detail only, no commands, still ignorable.
       const unknownBadge = cardOf(page, 2).locator('.status-fault[data-fault-kind="custom_fw"]');
-      assert.equal(await unknownBadge.textContent(), '⚠ custom_fw 异常');
+      assert.equal(await unknownBadge.textContent(), 'custom_fw 异常');
       await unknownBadge.click();
       await faultPop.waitFor();
       assert.equal(await faultPop.locator('.fault-item-detail').textContent(), '自定义检查：防火墙规则未生效');

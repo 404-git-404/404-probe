@@ -105,6 +105,13 @@
   background:color-mix(in srgb,currentColor 12%,transparent);
   padding:.14rem .48rem;font-size:.72rem;
 }
+.net-pill:is([data-tone=slow],[data-tone=alert]){
+  display:inline-flex;align-items:center;gap:5px;
+  background:transparent;border:1px solid var(--color-line);
+}
+.net-pill:is([data-tone=slow],[data-tone=alert])::before{
+  content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none;
+}
 .net-cell[data-tone=normal],.net-pill[data-tone=normal]{--net-tone:var(--net-good)}
 .net-cell[data-tone=slow],.net-pill[data-tone=slow]{--net-tone:var(--net-warning)}
 .net-cell[data-tone=alert],.net-pill[data-tone=alert]{--net-tone:var(--net-danger)}
