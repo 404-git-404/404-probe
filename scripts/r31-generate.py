@@ -361,7 +361,11 @@ def audit(path, schema):
         validate(c)
         tables = c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'").fetchall()
         rows = {t: c.execute('SELECT count(*) FROM "'+t.replace('"','""')+'"').fetchone()[0] for t, in tables}
-        empty = sorted(t for t, count in rows.items() if count == 0 and t not in EMPTY_TABLES)
+        # Real bridge migrations can add empty configuration, status and
+        # history tables. Schema 37 still requires the original populated set.
+        added = {table for entry in releases.registry()['versions'].values()
+                 if releases.BASE_SCHEMA < entry['schema'] <= schema for table in entry['added_tables']}
+        empty = sorted(t for t, count in rows.items() if count == 0 and t not in EMPTY_TABLES and t not in added)
         if empty:
             raise ValueError('unexpected empty fixture tables: ' + ', '.join(empty))
         if c.execute('SELECT count(*) FROM quality_config WHERE slow_threshold_ms NOT BETWEEN 50 AND 3000').fetchone()[0]:

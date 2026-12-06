@@ -195,6 +195,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/google-status", a.requireWebMutation(http.HandlerFunc(a.handleCreateWebGoogleStatus)))
 	a.registerWebBatchRoute(mux, "/api/v1/web/agents/{agent_id}/checks/{check}", nil, a.handleSetWebAgentCheck, http.MethodPut)
 	a.registerBatchRoutes(mux)
+	a.registerV180WebRoutes(mux)
 	mux.Handle("PUT /api/v1/web/agents/{agent_id}/disk-fault-acknowledgement", a.requireWebMutation(http.HandlerFunc(a.handleAcknowledgeWebDiskFault)))
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		mux.Handle(method+" /api/v1/web/agents/{agent_id}/youtube-region", a.requireWebMutation(http.HandlerFunc(a.handleWebYouTubeRegion)))

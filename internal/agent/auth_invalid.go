@@ -7,8 +7,11 @@ import (
 	"io"
 	"net/http"
 
+	"404-probe/internal/buildinfo"
 	"404-probe/internal/protocol"
 )
+
+var agentServerVersion = buildinfo.Current().Version
 
 var ErrAgentAuthInvalid = errors.New("agent Server authentication is invalid")
 var ErrAgentDeleted = errors.New("Agent has been deleted")
@@ -40,6 +43,7 @@ func doAgentServerRequest(client *http.Client, request *http.Request) (*http.Res
 	if request.Context().Err() != nil {
 		return nil, context.Cause(request.Context())
 	}
+	request.Header.Set(protocol.AgentVersionHeader, agentServerVersion)
 	response, err := client.Do(request)
 	if err != nil || state == nil || response.StatusCode != http.StatusUnauthorized {
 		return response, err

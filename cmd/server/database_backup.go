@@ -1,6 +1,7 @@
 package main
 
 import (
+	"404-probe/internal/storage"
 	"bufio"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -144,4 +146,53 @@ func readRestoreInput(path string, maxSize int64, private bool) ([]byte, error) 
 		return nil, errors.New("input file is too large")
 	}
 	return data, err
+}
+
+func backupNowCommand(args []string, output io.Writer) error {
+	flags := flag.NewFlagSet("database backup-now", flag.ContinueOnError)
+	database := flags.String("db", installedDatabase, "existing SQLite database path")
+	config := flags.String("config", installedConfig, "installed Server configuration directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: database backup-now [--db PATH] [--config DIRECTORY]")
+	}
+	info, err := os.Lstat(*database)
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("an installed Server database is required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
+	defer cancel()
+	if _, err := backup.StoredR2(ctx, *database); err != nil {
+		return errors.New("R2 backup is not configured. In the panel, open Settings > Offsite Backup, save the R2 connection settings and save an age key")
+	}
+	store, err := storage.Open(ctx, *database)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	paths := map[string]string{
+		backup.EnvironmentName:  filepath.Join(*config, backup.EnvironmentName),
+		backup.ControlTokenName: filepath.Join(*config, backup.ControlTokenName),
+		backup.PasswordHashName: filepath.Join(*config, backup.PasswordHashName),
+	}
+	update := filepath.Join(store.StateDirectory(), backup.UpdateCheckName)
+	if _, err := os.Lstat(update); err == nil {
+		paths[backup.UpdateCheckName] = update
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	manager, err := backup.NewManager(ctx, store, paths, slog.Default())
+	if err != nil {
+		return err
+	}
+	object, size, err := manager.UploadNow(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(output, "Uploaded %s (%d bytes).\n", object, size)
+	return err
 }

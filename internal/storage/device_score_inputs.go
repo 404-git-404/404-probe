@@ -82,7 +82,7 @@ func (s *Store) ReadDeviceScoreBenchmarks(ctx context.Context, now time.Time) (m
 	rows, err := tx.QueryContext(ctx, `WITH recent AS (
 		SELECT b.agent_id,b.payload_json,ROW_NUMBER() OVER (PARTITION BY b.agent_id ORDER BY b.measured_at DESC,b.id DESC) AS position
 		FROM agent_benchmarks b JOIN agents a ON a.id=b.agent_id
-		WHERE b.measured_at BETWEEN ? AND ? AND a.benchmark_enabled=1 AND a.revoked=0 AND a.disabled_at IS NULL
+		WHERE b.measured_at BETWEEN ? AND ? AND json_extract(b.payload_json,'$.format')=2 AND a.benchmark_enabled=1 AND a.revoked=0 AND a.disabled_at IS NULL
 	)
 	SELECT a.id,a.benchmark_enabled,r.payload_json FROM agents a LEFT JOIN recent r ON r.agent_id=a.id AND r.position<=3
 	WHERE a.revoked=0 AND a.disabled_at IS NULL ORDER BY a.id,r.position`, now.Add(-BenchmarkScoreWindow).UnixMilli(), now.UnixMilli())

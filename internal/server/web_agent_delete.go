@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"404-probe/internal/auth"
 	"404-probe/internal/storage"
 )
 
@@ -30,38 +31,47 @@ func (a *App) handleDeleteWebAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		DeleteMode string `json:"delete_mode,omitempty"`
 	}
 	if err := decodeStrictJSON(body, &request); err != nil || request.Name == "" {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid delete confirmation")
 		return
 	}
-	err = a.deleteOfflineAgent(r.Context(), id, request.Name)
+	if request.DeleteMode != "" && request.DeleteMode != storage.DeletePanelOnly && request.DeleteMode != storage.DeleteRemoteUninstall {
+		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid delete mode")
+		return
+	}
+	operation, err := auth.NewID()
+	if err != nil {
+		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not identify deletion operation")
+		return
+	}
+	deletion, err := a.startPanelAgentDeletion(r.Context(), id, operation, request.Name, request.DeleteMode)
 	switch {
 	case errors.Is(err, storage.ErrAgentNotFound):
 		writeJobError(w, http.StatusNotFound, "agent_not_found", "agent not found")
 	case errors.Is(err, storage.ErrAgentServerLocal):
 		writeJobError(w, http.StatusConflict, "agent_server_local", "server-local agent cannot be permanently deleted")
-	case errors.Is(err, storage.ErrAgentOnline):
-		writeJobError(w, http.StatusConflict, "agent_online", "agent is online")
-	case errors.Is(err, storage.ErrAgentRevoked):
-		writeJobError(w, http.StatusConflict, "agent_revoked", "revoked agents cannot be deleted")
+	case errors.Is(err, storage.ErrAgentDeleteModeChanged):
+		writeJobError(w, http.StatusConflict, "delete_mode_changed", "Agent delete mode changed")
 	case errors.Is(err, storage.ErrAgentNameMismatch):
 		writeJobError(w, http.StatusConflict, "agent_name_mismatch", "agent name does not match")
 	case err != nil:
 		a.logger.Error("permanently delete Agent", "agent_id", id, "error", err)
 		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not delete Agent")
 	default:
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(w, http.StatusAccepted, deletion)
 	}
 }
 
-func (a *App) deleteOfflineAgent(ctx context.Context, id, confirmedName string) error {
+func (a *App) startPanelAgentDeletion(ctx context.Context, id, operation, confirmedName, mode string) (storage.PanelAgentDeletion, error) {
 	a.reportLifecycleMu.Lock()
 	defer a.reportLifecycleMu.Unlock()
 	now := a.now()
-	if err := a.store.DeleteOfflineAgent(ctx, id, confirmedName, now, a.offlineTimeout); err != nil {
-		return err
+	deletion, err := a.store.StartPanelAgentDeletion(ctx, id, operation, confirmedName, mode, now, a.offlineTimeout)
+	if err != nil {
+		return deletion, err
 	}
 	a.mu.Lock()
 	delete(a.states, id)
@@ -70,5 +80,7 @@ func (a *App) deleteOfflineAgent(ctx context.Context, id, confirmedName string) 
 	a.removeDeviceScore(id)
 	a.notifyControl(id)
 	a.publishDashboardChange(id, "delete", false)
-	return nil
+	a.updateServerLocalMatch(ctx)
+	a.wakeDeletionWorker()
+	return deletion, nil
 }

@@ -69,8 +69,51 @@ func rewindNetworkTargetsAndSkinsFixture(t *testing.T, db *sql.DB) {
 	}
 }
 
+func rewindV180Fixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, statement := range []string{
+		"DROP VIEW IF EXISTS visible_agents", "DROP INDEX IF EXISTS idx_agents_machine_id",
+		"DROP TABLE IF EXISTS panel_uninstall_notices", "DROP TABLE IF EXISTS panel_agent_deletions",
+		"DROP TABLE IF EXISTS agent_reattach_tokens", "DROP TABLE IF EXISTS agent_reattach_traffic",
+		"DROP TABLE IF EXISTS agent_disk_events", "DELETE FROM schema_migrations WHERE version=52",
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := db.Query("SELECT name FROM sqlite_schema WHERE type='index' AND name LIKE 'idx_v180_%'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indexes []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		indexes = append(indexes, name)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range indexes {
+		if _, err := db.Exec("DROP INDEX IF EXISTS " + sqliteIdentifier(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, column := range [][2]string{
+		{"agents", "deleting"}, {"agents", "machine_id_hash"}, {"agents", "machine_id_seen"}, {"agents", "reattached_at"},
+		{"agent_state", "hardware_usage_json"}, {"agent_management_capabilities", "remote_uninstall"},
+		{"deleted_agent_credentials", "agent_version"}, {"deleted_agent_credentials", "replaced"},
+	} {
+		dropColumnIfPresent(t, db, column[0], column[1])
+	}
+}
+
 func rewindHardwareFixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	rewindV180Fixture(t, db)
 	if _, err := db.Exec(`DROP TABLE IF EXISTS agent_hardware;
 		DROP TABLE IF EXISTS agent_benchmarks;
 		DROP TABLE IF EXISTS agent_benchmark_requests;

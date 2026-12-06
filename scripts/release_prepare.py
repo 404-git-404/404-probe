@@ -86,10 +86,6 @@ def prepare(root, target, start, notes, *, upgrade_floor=None):
     floor_test = "internal/storage/upgrade_floor_test.go"
     edit(floor_test, r'\[\]string\{"' + VERSION + r'"(?:, "' + VERSION + r'")*\}',
          f'[]string{{"{floor}"}}')
-    # The fixture owns the current/newer schema cases. Only the release's
-    # supported upgrade floor and the version in its guidance change here.
-    edit(floor_test, r"if version <= \d+ \{", f"if version <= {floor_schema - 1} {{")
-
     shell_test = "scripts/test-upgrade-floor.sh"
     old_rejection_loop = r"^for identity in (v1\.0\.8 .+) unknown; do$"
     old_rejections = re.search(old_rejection_loop, read(shell_test), re.M)[1].split()

@@ -329,6 +329,7 @@ Usage:
   404-probe-install oneclick-token <name> [--output <absolute-path>]
                                     test machines: one-click registration token into a root-only file
   404-probe-install database verify
+  404-probe-install backup-now
   404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]
     --r2-config PATH reads R2 connection settings from a private JSON file for --from-r2 only.
     If omitted, restore reads the saved R2 settings from /var/lib/404-probe/404-probe.db.
@@ -1388,6 +1389,7 @@ server_residue_exists() {
 }
 usage() {
   printf 'Usage: 404-probe-install enroll <name> | oneclick-token <name> [--output /absolute/path] | domains [list|add|remove|disable] | web-password reset | selector-order <sing-box-config.json> | setup-security | setup-local-agent | setup-root-collector | uninstall <server|agent|local-agent> [--confirm-delete-data] | recover-agent-removal\n'
+  printf '       404-probe-install backup-now\n'
   printf '       404-probe-install database verify [--timeout DURATION]\n'
   printf '       404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]\n'
   printf '         --r2-config PATH reads R2 connection settings from a private JSON file for --from-r2 only.\n'
@@ -1942,6 +1944,10 @@ case "${1:-}" in
   oneclick-token) shift; oneclick_token "$@" ;;
   domains) shift; domains "$@" ;;
   web-password) shift; reset_web_password "$@" ;;
+  backup-now)
+    [[ $# -eq 1 ]] || die "usage: 404-probe-install backup-now"
+    exec runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" database backup-now --db "${SERVER_DATABASE}" --config "${CONFIG_DIRECTORY}"
+    ;;
   database)
     shift
     case "${1:-}" in
@@ -3230,7 +3236,7 @@ oneclick_redeem_token() {
   code=""
   [[ "${body}" =~ \"code\":\"([a-z_]+)\" ]] && code="${BASH_REMATCH[1]}"
   case "${code}" in
-    reattach_used|reattach_expired|reattach_revoked|reattach_invalid) message="the reattachment token is unavailable (valid for 24 hours); generate a new command in the panel" ;;
+    reattach_used|reattach_expired|reattach_revoked|reattach_invalid) message="重新接入命令已失效，请在面板重新生成" ;;
     enrollment_used) message="this registration token was already used; generate a new command in the panel" ;;
     enrollment_expired) message="this registration token has expired (tokens last 30 minutes); generate a new command in the panel" ;;
     enrollment_revoked) message="this registration token was revoked; generate a new command in the panel" ;;
@@ -3710,20 +3716,20 @@ identify_installed_server_version() {
   if version_json="$("${SERVER_BINARY}" version --json 2>/dev/null)"; then
     version="$(json_string_field "${version_json}" version)"
     release_version "${version}" && [[ "${version_json}" == *'"dirty":false'* ]] \
-      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
     printf '%s\n' "${version}"
     return
   fi
-  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 # Update before each release according to the supported upgrade window.
 require_supported_server_version() {
   local comparison
-  comparison="$(compare_versions "$1" v1.6.0)" \
-    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  comparison="$(compare_versions "$1" v1.7.0)" \
+    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
   [[ "${comparison}" != -1 ]] \
-    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 write_server_upgrade_state() {

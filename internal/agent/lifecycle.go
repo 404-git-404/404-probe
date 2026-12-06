@@ -48,7 +48,13 @@ func (r *Runner) acceptUninstall(ctx context.Context, request protocol.AgentUnin
 		detached := context.WithValue(context.WithoutCancel(ctx), agentAuthenticationKey{}, (*agentAuthentication)(nil))
 		ack, cancel := context.WithTimeout(detached, r.config.Timeout)
 		server := agentRemovalHTTPClient{baseURL: strings.TrimRight(r.config.ServerURL, "/"), token: r.config.Token, client: r.client}
-		err := server.markUninstalling(ack, request.OperationID, r.epoch, r.sessionID)
+		var err error
+		for range 3 {
+			err = server.markUninstalling(ack, request.OperationID, r.epoch, r.sessionID)
+			if err == nil || ack.Err() != nil {
+				break
+			}
+		}
 		cancel()
 		if err != nil {
 			r.logger.Warn("could not acknowledge Agent uninstall", "error", err)

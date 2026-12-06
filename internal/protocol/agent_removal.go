@@ -13,6 +13,7 @@ const (
 )
 
 const (
+	AgentVersionHeader  = "X-404-Probe-Agent-Version"
 	AgentDeletedCode    = "agent_deleted"
 	AgentReattachedCode = "agent_reattached"
 )
