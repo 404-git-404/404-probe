@@ -136,9 +136,26 @@ func TestWebDiskFaultAcknowledgementRetainsThirtyDayHistory(t *testing.T) {
 	if alert := readAlerts(); alert.Last != nil || len(alert.Active) != 0 || alert.Count30d != 2 || alert.NeedsAttention {
 		t.Fatalf("after acknowledgement: %+v", alert)
 	}
-	reportDisk(protocol.DiskError, protocol.DiskReadOnly)
+	activeAt := reportDisk(protocol.DiskError, protocol.DiskReadOnly)
 	if alert := readAlerts(); len(alert.Active) != 1 || !alert.NeedsAttention {
 		t.Fatalf("new event: %+v", alert)
+	}
+
+	// The confirmation occurs during this interval, before it recovers.
+	now = now.Add(time.Second)
+	ack(first, http.StatusOK)
+	if alert := readAlerts(); alert.Last != nil || len(alert.Active) != 1 || !alert.NeedsAttention {
+		t.Fatalf("acknowledgement during active event: %+v", alert)
+	}
+	recoveredAt := reportDisk(protocol.DiskOK)
+	alert := readAlerts()
+	if len(alert.Active) != 0 || alert.Last == nil || alert.Last.StartedAt != activeAt ||
+		alert.Last.EndedAt == nil || *alert.Last.EndedAt != recoveredAt || !alert.NeedsAttention {
+		t.Fatalf("recovery after acknowledgement: %+v", alert)
+	}
+	ack(recoveredAt, http.StatusOK)
+	if alert := readAlerts(); alert.Last != nil || alert.NeedsAttention || alert.Count30d != 3 {
+		t.Fatalf("acknowledgement at the event end: %+v", alert)
 	}
 }
 

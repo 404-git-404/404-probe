@@ -363,7 +363,7 @@ func (s *Store) ReadDiskAlerts(ctx context.Context, id string, now time.Time) (m
 		SELECT e.*,a.disk_fault_acknowledged_at AS ack,
 		COUNT(*) OVER(PARTITION BY e.agent_id) AS event_count,
 		ROW_NUMBER() OVER(PARTITION BY e.agent_id ORDER BY
-			(ended_at IS NOT NULL AND started_at>a.disk_fault_acknowledged_at) DESC,ended_at DESC,e.id DESC) AS recent
+			(ended_at IS NOT NULL AND ended_at>a.disk_fault_acknowledged_at) DESC,ended_at DESC,e.id DESC) AS recent
 		FROM agent_disk_events e JOIN visible_agents a ON a.id=e.agent_id
 		WHERE (ended_at IS NULL OR ended_at>=?)`
 	args := []any{now.Add(-diskEventRetention).UnixMilli()}
@@ -390,7 +390,7 @@ func (s *Store) ReadDiskAlerts(ctx context.Context, id string, now time.Time) (m
 		alert.Count30d = count
 		if event.EndedAt == nil {
 			alert.Active = append(alert.Active, event)
-		} else if event.StartedAt > ack {
+		} else if *event.EndedAt > ack {
 			alert.Last = &event
 		}
 		out[id] = alert

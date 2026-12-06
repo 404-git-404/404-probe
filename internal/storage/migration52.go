@@ -40,7 +40,9 @@ func migrateV180Tx(ctx context.Context, tx *sql.Tx) error {
 			       CASE j.value WHEN 'stalled' THEN 'stall' WHEN 'write_eio' THEN 'write_error'
 			           WHEN 'read_eio' THEN 'read_error' ELSE j.value END,
 			       '',
-			       CASE WHEN j.value='stalled' THEN json_extract(s.host_health_json,'$.current.disk.stalled_since')
+			       CASE WHEN j.value='stalled' THEN COALESCE(
+			           NULLIF(CAST(json_extract(s.host_health_json,'$.current.disk.stalled_since') AS INTEGER),0),
+			           json_extract(s.host_health_json,'$.current.disk.started_at'))
 			           ELSE json_extract(s.host_health_json,'$.current.disk.started_at') END,
 			       COALESCE(json_extract(s.host_health_json,'$.current.disk.probe_ms'),0)
 			FROM agent_state s JOIN json_each(CASE WHEN json_valid(s.host_health_json) THEN s.host_health_json END,'$.current.disk.reasons') j
