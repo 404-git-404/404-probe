@@ -15,13 +15,14 @@ const (
 )
 
 type batchItem struct {
-	AgentID     string  `json:"agent_id"`
-	Name        string  `json:"name"`
-	Status      string  `json:"status"`
-	Reason      *string `json:"reason"`
-	StartedAt   int64   `json:"started_at"`
-	FinishedAt  int64   `json:"finished_at"`
-	serverLocal bool
+	AgentID       string  `json:"agent_id"`
+	Name          string  `json:"name"`
+	Status        string  `json:"status"`
+	Reason        *string `json:"reason"`
+	NextAllowedAt *int64  `json:"next_allowed_at,omitempty"`
+	StartedAt     int64   `json:"started_at"`
+	FinishedAt    int64   `json:"finished_at"`
+	serverLocal   bool
 }
 
 type batchStatus struct {
@@ -35,7 +36,13 @@ type batchStatus struct {
 	Items         []batchItem `json:"items"`
 }
 
-type batchRunner func(context.Context, string) (status string, reason *string)
+type batchRunner func(context.Context, string) batchResult
+
+type batchResult struct {
+	status        string
+	reason        *string
+	nextAllowedAt *int64
+}
 
 type batchWork struct {
 	batchStatus
@@ -115,15 +122,15 @@ func (q *batchQueue) dispatch(ctx context.Context, now func() time.Time) {
 }
 
 func (q *batchQueue) execute(ctx context.Context, now func() time.Time, work *batchWork, index int, agentID string) {
-	status, reason := work.run(ctx, agentID)
+	result := work.run(ctx, agentID)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	work.inFlight--
 	q.active--
 	finished := now().UnixMilli()
 	item := &work.Items[index]
-	item.Status, item.Reason, item.FinishedAt = status, reason, finished
-	if status == "failed" {
+	item.Status, item.Reason, item.NextAllowedAt, item.FinishedAt = result.status, result.reason, result.nextAllowedAt, finished
+	if result.status == "failed" {
 		work.FailedCount++
 		if work.FailedCount >= batchFailureLimit && work.State == "running" {
 			work.stop("stopped", "failure_limit", finished)

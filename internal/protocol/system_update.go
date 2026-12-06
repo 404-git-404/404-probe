@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/hex"
 	"errors"
+	"time"
 )
 
 const (
@@ -11,9 +12,11 @@ const (
 	SystemUpdateUnsupported = "unsupported"
 	MaxUpdatePackages       = 500
 	MaxUpgradableNames      = 200
+	MaxHeldBackNames        = 20
+	SystemUpdateCooldown    = 10 * time.Minute
 	MaxUpdateLogBytes       = 64 << 10
 	SystemUpdateHeader      = "X-404-Probe-System-Update"
-	MaxUpdateReportExtra    = MaxUpdateLogBytes*6 + 40<<10
+	MaxUpdateReportExtra    = MaxUpdateLogBytes*6 + 56<<10
 )
 
 type SystemUpdateRequest struct {
@@ -37,15 +40,16 @@ func validSystemUpdateID(id string) bool {
 }
 
 type SystemUpdateResult struct {
-	OperationID    string   `json:"operation_id"`
-	State          string   `json:"state"`
-	ErrorCode      *string  `json:"error_code"`
-	StartedAt      *int64   `json:"started_at"`
-	FinishedAt     *int64   `json:"finished_at"`
-	UpgradedCount  int      `json:"upgraded_count"`
-	Packages       []string `json:"packages"`
-	RebootRequired bool     `json:"reboot_required"`
-	LogTail        string   `json:"log_tail"`
+	OperationID    string        `json:"operation_id"`
+	State          string        `json:"state"`
+	ErrorCode      *string       `json:"error_code"`
+	StartedAt      *int64        `json:"started_at"`
+	FinishedAt     *int64        `json:"finished_at"`
+	UpgradedCount  int           `json:"upgraded_count"`
+	Packages       []string      `json:"packages"`
+	RebootRequired bool          `json:"reboot_required"`
+	LogTail        string        `json:"log_tail"`
+	PackageCheck   *PackageCheck `json:"package_check,omitempty"`
 }
 
 func (r SystemUpdateResult) Validate() error {
@@ -55,12 +59,20 @@ func (r SystemUpdateResult) Validate() error {
 	}
 	switch r.State {
 	case "running":
-		if r.FinishedAt == nil && r.ErrorCode == nil {
+		if r.FinishedAt == nil && r.ErrorCode == nil && r.PackageCheck == nil {
+			return nil
+		}
+	case "skipped":
+		if r.FinishedAt != nil && validReportTimestamp(*r.FinishedAt) && *r.FinishedAt >= *r.StartedAt &&
+			r.ErrorCode != nil && *r.ErrorCode == "rate_limited" && r.PackageCheck == nil {
 			return nil
 		}
 	case "succeeded", "failed":
 		if r.FinishedAt != nil && validReportTimestamp(*r.FinishedAt) && *r.FinishedAt >= *r.StartedAt {
 			if r.State == "succeeded" && r.ErrorCode == nil || r.State == "failed" && r.ErrorCode != nil && validUpdateError(*r.ErrorCode) {
+				if r.PackageCheck != nil {
+					return r.PackageCheck.Validate()
+				}
 				return nil
 			}
 		}

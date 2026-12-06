@@ -40,7 +40,8 @@ func TestSystemUpdateReportLifecycleTimeoutAndRetention(t *testing.T) {
 	post(protocol.SystemUpdateAvailable, nil)
 	var first string
 	for i := range 7 {
-		now = now.Add(time.Second)
+		now = now.Add(protocol.SystemUpdateCooldown)
+		post(protocol.SystemUpdateAvailable, nil)
 		op, err := s.RequestSystemUpdate(ctx, id, now, time.Minute)
 		if err != nil {
 			t.Fatal(err)
@@ -49,8 +50,9 @@ func TestSystemUpdateReportLifecycleTimeoutAndRetention(t *testing.T) {
 		if report.SystemUpdateRequest == nil || report.SystemUpdateRequest.OperationID != op {
 			t.Fatalf("missing operation in report response: %+v", report.SystemUpdateRequest)
 		}
-		if _, err := s.RequestSystemUpdate(ctx, id, now, time.Minute); !errors.Is(err, SystemUpdateConflict("busy")) {
-			t.Fatal(err)
+		var cooldown SystemUpdateCooldownError
+		if _, err := s.RequestSystemUpdate(ctx, id, now, time.Minute); !errors.As(err, &cooldown) || cooldown.NextAllowedAt != now.Add(protocol.SystemUpdateCooldown).UnixMilli() {
+			t.Fatalf("cooldown = %+v, err = %v", cooldown, err)
 		}
 		started := now.UnixMilli()
 		running := &protocol.SystemUpdateResult{OperationID: op, State: "running", StartedAt: &started}
@@ -114,8 +116,8 @@ func TestSystemUpdateRestartPreservationAndDowngradeReset(t *testing.T) {
 	}
 	checks := &protocol.SystemChecks{
 		Supported: true, DebianMajor: 13, RootStatus: protocol.CheckOK,
-		Packages: protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 2, Security: 1, Names: []string{"openssl", "libssl3"}},
-		Fail2ban: protocol.Fail2banCheck{Status: protocol.CheckNotInstalled},
+		Packages:      protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 2, Security: 1, Names: []string{"openssl", "libssl3"}},
+		Fail2ban:      protocol.Fail2banCheck{Status: protocol.CheckNotInstalled},
 		ServiceStatus: protocol.CheckOK, NTPStatus: protocol.CheckOK, RebootStatus: protocol.CheckOK,
 	}
 	send("v1.7.0", protocol.SystemUpdateAvailable, checks)
@@ -159,7 +161,7 @@ func TestRequestSystemUpdateConcurrentMutualExclusion(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	succeeded, busy := 0, 0
+	succeeded, rejected := 0, 0
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -168,11 +170,12 @@ func TestRequestSystemUpdateConcurrentMutualExclusion(t *testing.T) {
 			_, err := s.RequestSystemUpdate(ctx, id, now, time.Minute)
 			mu.Lock()
 			defer mu.Unlock()
+			var cooldown SystemUpdateCooldownError
 			switch {
 			case err == nil:
 				succeeded++
-			case errors.Is(err, SystemUpdateConflict("busy")):
-				busy++
+			case errors.As(err, &cooldown) && cooldown.NextAllowedAt == now.Add(protocol.SystemUpdateCooldown).UnixMilli():
+				rejected++
 			default:
 				t.Errorf("unexpected error: %v", err)
 			}
@@ -180,7 +183,63 @@ func TestRequestSystemUpdateConcurrentMutualExclusion(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	if succeeded != 1 || busy != workers-1 {
-		t.Fatalf("concurrent requests: succeeded=%d busy=%d", succeeded, busy)
+	if succeeded != 1 || rejected != workers-1 {
+		t.Fatalf("concurrent requests: succeeded=%d rejected=%d", succeeded, rejected)
+	}
+}
+
+func TestSystemUpdateFailedReportRefreshAndRateLimitedResult(t *testing.T) {
+	s, id, _ := testStore(t, filepath.Join(t.TempDir(), "result.db"))
+	defer s.Close()
+	now := time.Now().Truncate(time.Millisecond)
+	ctx := t.Context()
+	if err := s.SetSystemUpdateAllowed(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	var seq uint64
+	stale := &protocol.SystemChecks{
+		Supported: true, DebianMajor: 13, RootStatus: protocol.CheckOK,
+		Packages: protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 5, CheckedAt: now.Add(-time.Minute).UnixMilli()},
+	}
+	post := func(result *protocol.SystemUpdateResult, checks *protocol.SystemChecks) State {
+		t.Helper()
+		seq++
+		report := validReport(id, 1, "session", "boot", seq, 100, 200)
+		report.SystemUpdate, report.SystemUpdateResult, report.SystemChecks = protocol.SystemUpdateAvailable, result, checks
+		state, accepted, reason, err := s.ProcessReport(ctx, id, report, now)
+		if err != nil || !accepted {
+			t.Fatalf("report %d: accepted=%v reason=%q err=%v", seq, accepted, reason, err)
+		}
+		return state
+	}
+	post(nil, stale)
+	operation, err := s.RequestSystemUpdate(ctx, id, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := now.UnixMilli(), now.Add(time.Second).UnixMilli()
+	failed := "upgrade_failed"
+	now = time.UnixMilli(end)
+	result := &protocol.SystemUpdateResult{OperationID: operation, State: "failed", ErrorCode: &failed, StartedAt: &start, FinishedAt: &end,
+		PackageCheck: &protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 3, CheckedAt: end}}
+	if got := post(result, stale); !got.SystemUpdateChanged || got.SystemUpdateAck != operation || got.SystemUpdate.Packages.Upgradable != 3 {
+		t.Fatalf("failed result did not refresh packages: %+v", got.SystemUpdate)
+	}
+	now = now.Add(time.Second)
+	if got := post(nil, stale); got.SystemUpdate.Packages.Upgradable != 3 {
+		t.Fatalf("stale root check replaced completed update: %+v", got.SystemUpdate)
+	}
+	now = now.Add(protocol.SystemUpdateCooldown)
+	post(nil, nil)
+	operation, err = s.RequestSystemUpdate(ctx, id, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, limit := now.UnixMilli(), "rate_limited"
+	if got := post(&protocol.SystemUpdateResult{OperationID: operation, State: "skipped", ErrorCode: &limit, StartedAt: &at, FinishedAt: &at}, nil); got.SystemUpdateAck != operation {
+		t.Fatalf("missing skipped acknowledgement: %+v", got)
+	}
+	if got, err := s.SystemUpdate(ctx, operation, now); err != nil || got.State != "skipped" {
+		t.Fatalf("rate limited operation: %+v %v", got, err)
 	}
 }

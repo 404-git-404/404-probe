@@ -116,6 +116,7 @@ type State struct {
 	BenchmarkRequest       *protocol.BenchmarkRequest         `json:"-"`
 	SystemUpdate           SystemUpdateMetadata               `json:"-"`
 	SystemUpdateRequest    *protocol.SystemUpdateRequest      `json:"-"`
+	SystemUpdateChanged    bool                               `json:"-"`
 	SystemUpdateAck        string                             `json:"-"`
 	DiskReadRate           *float64                           `json:"disk_read_rate,omitempty"`
 	DiskWriteRate          *float64                           `json:"disk_write_rate,omitempty"`
@@ -1516,9 +1517,11 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	state.SystemChecks = r.SystemChecks
 	if r.SystemUpdate != "" {
 		state.SystemUpdate.Capability = r.SystemUpdate
-		state.SystemUpdate.Packages = previous.SystemUpdate.Packages
+		if r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion {
+			state.SystemUpdate.Packages = previous.SystemUpdate.Packages
+		}
 		if r.SystemChecks != nil {
-			state.SystemUpdate.Packages = &r.SystemChecks.Packages
+			state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, &r.SystemChecks.Packages)
 		}
 	} else if exists && (r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion) {
 		state.SystemUpdate = previous.SystemUpdate

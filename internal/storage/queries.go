@@ -37,12 +37,13 @@ type AgentQuery struct {
 }
 
 type AgentSnapshot struct {
-	RemoteUninstall bool
-	Agent           Agent
-	State           *State
-	Online          bool
-	StateStale      bool
-	RecentContact   bool
+	LastSystemUpdateRequest int64
+	RemoteUninstall         bool
+	Agent                   Agent
+	State                   *State
+	Online                  bool
+	StateStale              bool
+	RecentContact           bool
 }
 
 type ProbeScheduleQuery struct {
@@ -421,9 +422,10 @@ func readAgentSnapshotTx(ctx context.Context, tx *sql.Tx, agentID string, nowMil
 	var updatedAt, lastPaused int64
 	err := tx.QueryRowContext(ctx, `SELECT a.id,a.name,a.revoked,a.disabled_at,a.created_at,a.updated_at,a.paused_contact_at,a.reattached_at,
 		EXISTS(SELECT 1 FROM agent_state st JOIN agent_management_capabilities c ON c.agent_id=st.agent_id
-			AND c.epoch=st.epoch AND c.session_id=st.session_id WHERE st.agent_id=a.id AND c.remote_uninstall=1)
+			AND c.epoch=st.epoch AND c.session_id=st.session_id WHERE st.agent_id=a.id AND c.remote_uninstall=1),
+		COALESCE((SELECT MAX(requested_at) FROM agent_system_updates WHERE agent_id=a.id),0)
 		FROM visible_agents a WHERE a.id=?`, agentID).Scan(
-		&record.Agent.ID, &record.Agent.Name, &revoked, &disabledAt, &record.Agent.CreatedAt, &updatedAt, &lastPaused, &record.Agent.ReattachedAt, &record.RemoteUninstall)
+		&record.Agent.ID, &record.Agent.Name, &revoked, &disabledAt, &record.Agent.CreatedAt, &updatedAt, &lastPaused, &record.Agent.ReattachedAt, &record.RemoteUninstall, &record.LastSystemUpdateRequest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentSnapshot{}, false, nil
 	}

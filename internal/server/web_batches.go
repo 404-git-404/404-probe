@@ -161,14 +161,20 @@ func (a *App) handleStartSystemUpdateBatch(w http.ResponseWriter, r *http.Reques
 		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not read Server-local Agent")
 		return
 	}
+	now := a.now()
 	items := make([]batchItem, 0, len(body.AgentIDs))
 	for _, id := range body.AgentIDs {
-		record, err := a.store.GetAgentSnapshot(ctx, id, a.now(), a.offlineTimeout)
+		record, err := a.store.GetAgentSnapshot(ctx, id, now, a.offlineTimeout)
 		if err != nil && !errors.Is(err, storage.ErrAgentNotFound) {
 			writeJobError(w, http.StatusInternalServerError, "internal_error", "could not read Agent")
 			return
 		}
-		items = append(items, batchItem{AgentID: id, Name: record.Agent.Name, Status: "queued", serverLocal: id == local})
+		item := batchItem{AgentID: id, Name: record.Agent.Name, Status: "queued", serverLocal: id == local}
+		if next := storage.NextSystemUpdateAllowedAt(record.LastSystemUpdateRequest, now); next != nil {
+			reason := "system_update_cooldown"
+			item.Status, item.Reason, item.NextAllowedAt, item.FinishedAt = "skipped", &reason, next, now.UnixMilli()
+		}
+		items = append(items, item)
 	}
 	sort.SliceStable(items, func(i, j int) bool { return !items[i].serverLocal && items[j].serverLocal })
 	a.startWebBatch(w, batchSystemUpdate, "", items, a.runBatchSystemUpdate)
@@ -196,27 +202,27 @@ func writeBatchStatus(w http.ResponseWriter, status int, value batchStatus) {
 	writeJSON(w, status, value)
 }
 
-func (a *App) runBatchUpgrade(ctx context.Context, id string) (string, *string) {
+func (a *App) runBatchUpgrade(ctx context.Context, id string) batchResult {
 	operation, failure := a.createWebUpgrade(ctx, id, webUpgradeInput{})
 	if failure != nil {
 		switch failure.code {
 		case "agent_offline":
 			reason := "offline"
-			return "skipped", &reason
+			return batchResult{status: "skipped", reason: &reason}
 		case "agent_paused":
 			reason := "paused"
-			return "skipped", &reason
+			return batchResult{status: "skipped", reason: &reason}
 		case "upgrade_not_available":
 			reason := "up_to_date"
-			return "skipped", &reason
+			return batchResult{status: "skipped", reason: &reason}
 		case "operation_conflict":
 			reason := "upgrading"
-			return "skipped", &reason
+			return batchResult{status: "skipped", reason: &reason}
 		default:
-			return "failed", &failure.code
+			return batchResult{status: "failed", reason: &failure.code}
 		}
 	}
-	return pollBatchOperation(ctx, a.now, a.upgradeBatchTimeout(), a.pollIntervalForBatch(), func() (string, *string) {
+	status, reason := pollBatchOperation(ctx, a.now, a.upgradeBatchTimeout(), a.pollIntervalForBatch(), func() (string, *string) {
 		updated, err := a.store.GetUpgrade(ctx, operation.OperationID)
 		if errors.Is(err, storage.ErrUpgradeNotFound) {
 			reason := "agent_not_found"
@@ -238,18 +244,23 @@ func (a *App) runBatchUpgrade(ctx context.Context, id string) (string, *string) 
 			return "", nil
 		}
 	})
+	return batchResult{status: status, reason: reason}
 }
 
-func (a *App) runBatchSystemUpdate(ctx context.Context, id string) (string, *string) {
+func (a *App) runBatchSystemUpdate(ctx context.Context, id string) batchResult {
 	operation, err := a.requestSystemUpdate(ctx, id)
 	if err != nil {
 		status, reason := systemUpdateError(err)
-		if status == http.StatusNotFound || status == http.StatusConflict {
-			return "skipped", &reason
+		var cooldown storage.SystemUpdateCooldownError
+		if errors.As(err, &cooldown) {
+			return batchResult{status: "skipped", reason: &reason, nextAllowedAt: &cooldown.NextAllowedAt}
 		}
-		return "failed", &reason
+		if status == http.StatusNotFound || status == http.StatusConflict {
+			return batchResult{status: "skipped", reason: &reason}
+		}
+		return batchResult{status: "failed", reason: &reason}
 	}
-	return pollBatchOperation(ctx, a.now, a.systemUpdateBatchTimeout(), a.pollIntervalForBatch(), func() (string, *string) {
+	status, reason := pollBatchOperation(ctx, a.now, a.systemUpdateBatchTimeout(), a.pollIntervalForBatch(), func() (string, *string) {
 		updated, err := a.store.SystemUpdate(ctx, operation, a.now())
 		if errors.Is(err, sql.ErrNoRows) {
 			reason := "agent_not_found"
@@ -258,11 +269,16 @@ func (a *App) runBatchSystemUpdate(ctx context.Context, id string) (string, *str
 		if err != nil || updated.Active() {
 			return "", nil
 		}
-		if updated.State == "succeeded" {
+		switch updated.State {
+		case "succeeded":
 			return "succeeded", nil
+		case "skipped":
+			return "skipped", updated.ErrorCode
+		default:
+			return "failed", updated.ErrorCode
 		}
-		return "failed", updated.ErrorCode
 	})
+	return batchResult{status: status, reason: reason}
 }
 
 func pollBatchOperation(ctx context.Context, now func() time.Time, timeout, interval time.Duration, check func() (string, *string)) (string, *string) {

@@ -36,7 +36,8 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
  COALESCE(m.remote_uninstall,0),
  CASE WHEN json_type(h.payload_json,'$.details.physical_disks')='array' THEN json_array_length(h.payload_json,'$.details.physical_disks') END,
  (SELECT COUNT(*) FROM json_each(h.payload_json,'$.details.physical_disks') WHERE json_extract(value,'$.unused')=1),
- a.system_update_allowed,EXISTS(SELECT 1 FROM agent_system_updates u WHERE u.agent_id=a.id AND u.state IN ('requested','running') AND u.requested_at>?)
+ a.system_update_allowed,EXISTS(SELECT 1 FROM agent_system_updates u WHERE u.agent_id=a.id AND u.state IN ('requested','running') AND u.requested_at>?),
+ COALESCE((SELECT MAX(requested_at) FROM agent_system_updates WHERE agent_id=a.id),0)
  FROM visible_agents a LEFT JOIN agent_state st ON st.agent_id=a.id
  LEFT JOIN agent_management_capabilities m ON m.agent_id=a.id AND m.epoch=st.epoch AND m.session_id=st.session_id
  LEFT JOIN agent_hardware h ON h.agent_id=a.id
@@ -52,13 +53,13 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 	for rows.Next() {
 		var id, manualRegion string
 		var supported, pending int
-		var expired int64
+		var expired, lastSystemUpdateRequest int64
 		var controls AgentControls
 		var startupDiskFailure, updateAllowed, updateRunning, remoteUninstall bool
 		var diskCount *int
 		var unusedCount int
 		if err = rows.Scan(&id, &supported, &pending, &expired, &manualRegion,
-			&controls.CountryLookupEnabled, &controls.YouTubeCheckEnabled, &controls.DiskFaultAcknowledgedAt, &startupDiskFailure, &remoteUninstall, &diskCount, &unusedCount, &updateAllowed, &updateRunning); err != nil {
+			&controls.CountryLookupEnabled, &controls.YouTubeCheckEnabled, &controls.DiskFaultAcknowledgedAt, &startupDiskFailure, &remoteUninstall, &diskCount, &unusedCount, &updateAllowed, &updateRunning, &lastSystemUpdateRequest); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -66,7 +67,7 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 		r.AgentControls = controls
 		r.StartupDiskFailure = startupDiskFailure
 		r.RemoteUninstall, r.PhysicalDiskCount, r.UnusedDiskCount = remoteUninstall, diskCount, unusedCount
-		r.SystemUpdateAllowed, r.SystemUpdateRunning = updateAllowed, updateRunning
+		r.SystemUpdateAllowed, r.SystemUpdateRunning, r.LastSystemUpdateRequest = updateAllowed, updateRunning, lastSystemUpdateRequest
 		r.GoogleSupported = supported == 1
 		r.YouTubeManualRegion = manualRegion
 		r.GooglePending = pending == 1

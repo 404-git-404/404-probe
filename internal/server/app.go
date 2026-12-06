@@ -369,6 +369,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.publishReportedState(state, owner, received)
+		if state.SystemUpdateChanged {
+			a.publishDashboardChange(authenticatedID, "system-update", false)
+		}
 		if state.DiskEventsChanged {
 			a.publishDashboardChange(authenticatedID, "disk-alert", false)
 		}

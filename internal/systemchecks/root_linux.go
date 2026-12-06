@@ -172,33 +172,5 @@ func collectPackages(ctx context.Context, root string, now time.Time) protocol.P
 			cancel()
 		}
 	}
-	output, err := runShort(ctx, "/usr/bin/apt", "list", "--upgradable")
-	if err != nil {
-		return protocol.PackageCheck{Status: protocol.CheckError}
-	}
-	result := protocol.PackageCheck{Status: protocol.CheckOK}
-	for _, line := range strings.Split(output, "\n") {
-		if !strings.Contains(line, "[upgradable from:") {
-			continue
-		}
-		name, suites, ok := strings.Cut(line, "/")
-		if !ok {
-			continue
-		}
-		fields := strings.Fields(suites)
-		if len(fields) == 0 {
-			continue
-		}
-		result.Upgradable++
-		if len(result.Names) < protocol.MaxUpgradableNames && protocol.ValidPackageName(name) {
-			result.Names = append(result.Names, name)
-		}
-		for _, suite := range strings.Split(fields[0], ",") {
-			if strings.HasSuffix(suite, "-security") {
-				result.Security++
-				break
-			}
-		}
-	}
-	return result
+	return readPackageCheck(ctx, "/var/lib/apt/lists", time.Now, runAPT, runCommand)
 }

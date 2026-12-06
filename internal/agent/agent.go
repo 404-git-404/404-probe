@@ -601,6 +601,20 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			}
 		}
 	}
+	if !r.reportV180 {
+		if checks := measurement.SystemChecks; checks != nil {
+			checks.Packages.HeldBack, checks.Packages.HeldBackNames = 0, nil
+			checks.Packages.ListsUpdatedAt, checks.Packages.CheckedAt = 0, 0
+		}
+		if result := measurement.SystemUpdateResult; result != nil {
+			legacy := *result
+			legacy.PackageCheck = nil
+			if legacy.State == "skipped" {
+				legacy.State = "failed"
+			}
+			measurement.SystemUpdateResult = &legacy
+		}
+	}
 	response, err := r.post(ctx, measurement)
 	if errors.Is(err, errReportExtensionsRejected) {
 		if measurement.NetworkQualityV2 != nil {

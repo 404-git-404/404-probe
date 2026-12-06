@@ -9,11 +9,12 @@ import (
 )
 
 type DashboardRecord struct {
-	RemoteUninstall     bool
-	PhysicalDiskCount   *int
-	UnusedDiskCount     int
-	SystemUpdateAllowed bool
-	SystemUpdateRunning bool
+	LastSystemUpdateRequest int64
+	RemoteUninstall         bool
+	PhysicalDiskCount       *int
+	UnusedDiskCount         int
+	SystemUpdateAllowed     bool
+	SystemUpdateRunning     bool
 	AgentControls
 	SystemCheckIgnores             SystemCheckIgnores
 	SecurityBaseline               SecurityBaselineSummary
