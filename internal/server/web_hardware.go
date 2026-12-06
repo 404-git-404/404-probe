@@ -63,11 +63,9 @@ type webHardware struct {
 }
 
 func mediaKind(medianUS float64, seqMedianUS *float64) string {
-	switch {
-	case medianUS <= 1000:
-		return "ssd"
-	case medianUS >= 6000 && seqMedianUS != nil && *seqMedianUS > 0 && medianUS / *seqMedianUS >= 4:
-		return "hdd"
+	switch status := protocol.ClassifyDiskMedia(medianUS, seqMedianUS); status {
+	case protocol.DiskMediaSSD, protocol.DiskMediaHDD:
+		return status
 	default:
 		return "unknown"
 	}

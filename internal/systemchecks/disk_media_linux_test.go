@@ -69,17 +69,26 @@ func TestDiskMediaFileSizeAndClassification(t *testing.T) {
 	}{
 		{3 * time.Millisecond, 375 * time.Microsecond, protocol.DiskMediaHDD},
 		{4 * time.Millisecond, time.Millisecond, protocol.DiskMediaLatency},
+		{10*time.Millisecond - time.Microsecond, 9 * time.Millisecond, protocol.DiskMediaLatency},
+		{10 * time.Millisecond, 9 * time.Millisecond, protocol.DiskMediaHDD},
 		{time.Millisecond, 200 * time.Microsecond, protocol.DiskMediaSSD},
 		{time.Millisecond + time.Microsecond, 200 * time.Microsecond, protocol.DiskMediaLatency},
 	} {
-		samples := make([]time.Duration, diskMediaFarReads+diskMediaSeqReads)
-		for i := range samples {
-			samples[i] = tc.random
-			if i >= diskMediaFarReads {
-				samples[i] = tc.adjacent
+		far := make([]time.Duration, diskMediaFarReads)
+		for i := range far {
+			far[i] = tc.random
+		}
+		var adjacent [diskMediaSeqSegments][]time.Duration
+		for segment := range adjacent {
+			adjacent[segment] = make([]time.Duration, diskMediaSeqReads)
+			for i := range adjacent[segment] {
+				adjacent[segment][i] = tc.adjacent + time.Duration(2-segment)*10*time.Millisecond
 			}
 		}
-		got := diskMediaResult("vda", time.Now(), samples[:diskMediaFarReads], samples[diskMediaFarReads:])
+		got := diskMediaResult("vda", time.Now(), far, adjacent)
+		if got.SeqMedianUS == nil || *got.SeqMedianUS != float64(tc.adjacent/time.Microsecond) {
+			t.Fatalf("minimum segment median: %+v, want %v", got, tc.adjacent)
+		}
 		if got.Status != tc.status || protocol.ValidateDiskMedia([]protocol.DiskMediaProbe{got}) != nil {
 			t.Errorf("probe=%+v want status=%s", got, tc.status)
 		}
@@ -96,16 +105,40 @@ func TestDiskMediaReportsUnmountedWithoutStartingIO(t *testing.T) {
 
 func TestDiskMediaOffsetsAlignedAndSequentialReadsStayInDevice(t *testing.T) {
 	for _, blocks := range []int64{1, 16, 32, 1024} {
-		offsets := diskMediaOffsets(blocks)
-		if want := diskMediaFarReads + min(diskMediaSeqReads, int(blocks)); len(offsets) != want {
-			t.Fatalf("got %d offsets, want %d", len(offsets), want)
+		far, adjacent := diskMediaOffsets(blocks)
+		if len(far) != diskMediaFarReads {
+			t.Fatalf("got %d random offsets", len(far))
 		}
-		for i, offset := range offsets {
+		check := func(offset int64) {
+			t.Helper()
 			if offset < 0 || offset >= blocks*blockio.Alignment || offset%blockio.Alignment != 0 {
 				t.Fatalf("offset %d out of range for %d blocks", offset, blocks)
 			}
-			if i > diskMediaFarReads && offset-offsets[i-1] != blockio.Alignment {
-				t.Fatalf("sequential offsets are not adjacent: %v", offsets[diskMediaFarReads:])
+		}
+		for _, offset := range far {
+			check(offset)
+		}
+		starts := make(map[int64]bool)
+		for i, segment := range adjacent {
+			wantReads := 0
+			if int64(i) < blocks-min(diskMediaSeqReads, blocks)+1 {
+				wantReads = min(diskMediaSeqReads, int(blocks))
+			}
+			if len(segment) != wantReads {
+				t.Fatalf("segment %d has %d reads, want %d", i, len(segment), wantReads)
+			}
+			if len(segment) == 0 {
+				continue
+			}
+			if starts[segment[0]] {
+				t.Fatalf("repeated adjacent start %d", segment[0])
+			}
+			starts[segment[0]] = true
+			for j, offset := range segment {
+				check(offset)
+				if j > 0 && offset-segment[j-1] != blockio.Alignment {
+					t.Fatalf("sequence is not adjacent: %v", segment)
+				}
 			}
 		}
 	}

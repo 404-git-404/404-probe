@@ -131,8 +131,9 @@ func TestDiskMediaClassificationAndUsageAlert(t *testing.T) {
 		kind            string
 	}{
 		{9000, 500, "hdd"}, {5300, 5000, "unknown"}, {8000, 6000, "unknown"}, {300, 0, "ssd"},
-		{1000, 0, "ssd"}, {1000.001, 1, "unknown"}, {5999, 500, "unknown"},
-		{6000, 1500, "hdd"}, {6000, 1500.001, "unknown"}, {9000, 0, "unknown"},
+		{1000, 0, "ssd"}, {1000.001, 1, "unknown"}, {2999, 100, "unknown"},
+		{3000, 375, "hdd"}, {3000, 375.001, "unknown"}, {9000, 0, "unknown"},
+		{9999, 9000, "unknown"}, {10000, 9000, "hdd"}, {10000, 0, "hdd"},
 	} {
 		var sequential *float64
 		if tc.sequential > 0 {
@@ -200,8 +201,56 @@ func TestBenchmarkPerformanceRatioAndMedian(t *testing.T) {
 	}
 	input := storage.DeviceScoreInputs{Resources: resources, Benchmarks: history}
 	part := scoreOverall(storage.Agent{}, input, now).Overall.Parts[2]
-	if part.PerformanceState != "ok" || math.Abs(*part.Score-(0.6*50+0.4*(*part.Headroom))) > 1e-9 {
+	if part.PerformanceState != "ok" || math.Abs(*part.Score-(0.3*50+0.7*(*part.Headroom))) > 1e-9 {
 		t.Fatalf("combined resources score %+v", part)
+	}
+}
+
+func TestBenchmarkRandomDiskTimeoutRetainsWeight(t *testing.T) {
+	for _, tc := range []struct {
+		reason   string
+		seqWrite *float64
+		timeout  bool
+	}{
+		{"disk_rand_read_timeout", nil, true},
+		{"disk_rand_read_no_samples", floatValue(10), true},
+		{"disk_rand_read_no_samples", nil, false},
+		{"disk_rand_read_no_data", nil, false},
+		{"disk_error", nil, false},
+	} {
+		result := protocol.BenchmarkResult{Format: protocol.BenchmarkFormat,
+			CPUSingle:        floatValue(protocol.BenchmarkReferenceCPUSingle),
+			DiskSeqWriteMBPS: tc.seqWrite, Skipped: []string{tc.reason}}
+		metrics, parts, score, partial := benchmarkMetrics(result, 0)
+		metric := metrics["disk_rand_read"]
+		if score == nil || !partial || metric.Value != nil {
+			t.Fatalf("%s: metric=%+v score=%v partial=%t", tc.reason, metric, score, partial)
+		}
+		weight, points := 15, 1500.0
+		if tc.seqWrite != nil {
+			weight += 3
+			points += 3 * 100 * (*tc.seqWrite / protocol.BenchmarkReferenceSeqWriteMBPS)
+		}
+		if tc.timeout {
+			weight += 12
+			if metric.Status != "timeout" || metric.Score == nil || *metric.Score != 0 || parts.DiskRandRead == nil || *parts.DiskRandRead != 0 {
+				t.Fatalf("%s: timeout metric=%+v", tc.reason, metric)
+			}
+			body, err := json.Marshal(metric)
+			if err != nil || !strings.Contains(string(body), "\"value\":null") || !strings.Contains(string(body), "\"status\":\"timeout\"") {
+				t.Fatalf("invalid timeout JSON: %s %v", body, err)
+			}
+		} else if metric.Status != "" || metric.Score != nil || parts.DiskRandRead != nil {
+			t.Fatalf("%s: unexpected score %+v", tc.reason, metric)
+		}
+		if want := points / float64(weight); math.Abs(*score-want) > 1e-9 {
+			t.Fatalf("%s: got %v, want %v", tc.reason, *score, want)
+		}
+	}
+	result := protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, Skipped: []string{"disk_rand_write_no_samples"}}
+	metrics, _, score, _ := benchmarkMetrics(result, 0)
+	if score == nil || *score != 0 || metrics["disk_rand_write"].Status != "timeout" {
+		t.Fatalf("historical random write timeout: %+v, score=%v", metrics["disk_rand_write"], score)
 	}
 }
 

@@ -15,7 +15,10 @@ import (
 
 const diskTestBlocks = 64
 
-var errDiskSpace = errors.New("less than one GiB free")
+var (
+	errDiskSpace        = errors.New("less than one GiB free")
+	errDiskSliceTimeout = errors.New("disk time slice expired before the first sample")
+)
 
 func diskSkip(err error) string {
 	switch {
@@ -158,7 +161,9 @@ func diskTimeSlice(ctx context.Context, duration time.Duration, count int, opera
 		return nil, 0, nil
 	}
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, duration)
+	parent := ctx
+	sliceEnd := started.Add(duration)
+	ctx, cancel := context.WithDeadline(ctx, sliceEnd)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	completed := make(chan diskCompletion, count)
@@ -183,6 +188,12 @@ func diskTimeSlice(ctx context.Context, duration time.Duration, count int, opera
 	}()
 	samples := make([]time.Duration, 0, count)
 	var elapsed time.Duration
+	expired := func() ([]time.Duration, time.Duration, error) {
+		if len(samples) == 0 && deadline.Equal(sliceEnd) && parent.Err() == nil && !time.Now().Before(sliceEnd) {
+			return samples, duration, errDiskSliceTimeout
+		}
+		return samples, deadline.Sub(started), nil
+	}
 	for len(samples) < count {
 		var sample diskCompletion
 		var ok bool
@@ -192,11 +203,11 @@ func diskTimeSlice(ctx context.Context, duration time.Duration, count int, opera
 			select {
 			case sample, ok = <-completed:
 			default:
-				return samples, deadline.Sub(started), nil
+				return expired()
 			}
 		}
-		if !ok || sample.finished.After(deadline) {
-			return samples, deadline.Sub(started), nil
+		if !ok || !sample.finished.Before(deadline) {
+			return expired()
 		}
 		if sample.err != nil {
 			return samples, sample.finished.Sub(started), sample.err
@@ -221,6 +232,9 @@ func diskMissing(result *protocol.BenchmarkResult, subject string, samples []tim
 }
 
 func diskRate(result *protocol.BenchmarkResult, subject string, samples []time.Duration, elapsed time.Duration, err error) *float64 {
+	if errors.Is(err, errDiskSliceTimeout) {
+		err = nil
+	}
 	if diskMissing(result, subject, samples, err) {
 		return nil
 	}
@@ -229,6 +243,14 @@ func diskRate(result *protocol.BenchmarkResult, subject string, samples []time.D
 }
 
 func diskLatency(result *protocol.BenchmarkResult, subject string, samples []time.Duration, err error) *float64 {
+	switch {
+	case errors.Is(err, errDiskSliceTimeout):
+		addSkip(result, subject+"_timeout")
+		return nil
+	case err == nil && len(samples) == 0:
+		addSkip(result, subject+"_no_data")
+		return nil
+	}
 	if diskMissing(result, subject, samples, err) {
 		return nil
 	}

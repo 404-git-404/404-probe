@@ -342,7 +342,7 @@ func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, asOf ..
 			resource.Headroom = &headroom
 			score := headroom
 			if resource.Performance != nil {
-				score = 0.6**resource.Performance + 0.4*headroom
+				score = 0.3*(*resource.Performance) + 0.7*headroom
 			}
 			parts[2].Score, parts[2].Reason = &score, ""
 		}

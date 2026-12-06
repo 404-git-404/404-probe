@@ -25,11 +25,13 @@ const (
 	diskMediaName         = ".404-probe-disktype"
 	diskMediaTag          = "user.404-probe-disktype"
 	diskMediaInterval     = 7 * 24 * time.Hour
-	diskMediaCacheVersion = 2
+	diskMediaCacheVersion = 3
 	diskMediaWriteTimeout = 120 * time.Second
 	diskMediaTimeout      = 15 * time.Second
+	diskMediaSettle       = 60 * time.Second
 	diskMediaFarReads     = 64
 	diskMediaSeqReads     = 32
+	diskMediaSeqSegments  = 3
 	diskMediaMinFarReads  = 32
 	diskMediaMinSeqReads  = 16
 )
@@ -116,17 +118,17 @@ func validMediaFile(fd int) (unix.Stat_t, bool) {
 	return stat, err == nil && n == 1 && value[0] == '1'
 }
 
-func openMediaFile(dir int) (fd int, size int64, err error) {
+func openMediaFile(dir int) (fd int, stat unix.Stat_t, err error) {
 	fd, err = unix.Openat(dir, diskMediaName, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_DIRECT, 0)
 	if err != nil {
-		return -1, 0, err
+		return -1, stat, err
 	}
 	stat, ok := validMediaFile(fd)
 	if !ok {
 		unix.Close(fd)
-		return -1, 0, errors.New("foreign disk media test file")
+		return -1, stat, errors.New("foreign disk media test file")
 	}
-	return fd, stat.Size, nil
+	return fd, stat, nil
 }
 
 func mediaMountWithSpace(m blocklayout.Mount) (mediaMount, bool) {
@@ -232,12 +234,13 @@ func measureDiskMediaWithReader(ctx context.Context, name string, blocks int64, 
 	ctx, cancel := context.WithTimeout(ctx, diskMediaTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
+	unavailable := protocol.DiskMediaProbe{Device: name, MeasuredAt: now.UnixMilli(), Status: protocol.DiskMediaUnavailable}
 	type reading struct {
-		elapsed    time.Duration
-		sequential bool
-		failed     bool
+		elapsed time.Duration
+		segment int
+		failed  bool
 	}
-	output := make(chan reading, diskMediaFarReads+diskMediaSeqReads)
+	output := make(chan reading, diskMediaFarReads+diskMediaSeqSegments*diskMediaSeqReads)
 	go func() {
 		defer close(output)
 		reader, err := open()
@@ -246,21 +249,22 @@ func measureDiskMediaWithReader(ctx context.Context, name string, blocks int64, 
 		}
 		defer reader.Close()
 		buf := blockio.Aligned(blockio.Alignment)
-		offsets := diskMediaOffsets(blocks)
-		if len(offsets) < diskMediaFarReads {
+		far, adjacent := diskMediaOffsets(blocks)
+		if len(far) != diskMediaFarReads {
 			return
 		}
-		// Collect enough random and consecutive reads to score a partial
-		// result before spending the rest of the time on extra random reads.
-		for _, batch := range [...]struct {
-			offsets    []int64
-			sequential bool
-		}{
-			{offsets[:diskMediaMinFarReads], false},
-			{offsets[diskMediaFarReads:], true},
-			{offsets[diskMediaMinFarReads:diskMediaFarReads], false},
-		} {
-			for _, offset := range batch.offsets {
+		// Sample enough random reads and an adjacent segment early, so a
+		// slow device can still produce a classification before the deadline.
+		batches := [diskMediaSeqSegments + 2][]int64{
+			0:                        far[:diskMediaMinFarReads],
+			diskMediaSeqSegments + 1: far[diskMediaMinFarReads:],
+		}
+		copy(batches[1:], adjacent[:])
+		for segment, offsets := range batches {
+			if segment == len(batches)-1 {
+				segment = 0
+			}
+			for _, offset := range offsets {
 				if ctx.Err() != nil {
 					return
 				}
@@ -274,20 +278,21 @@ func measureDiskMediaWithReader(ctx context.Context, name string, blocks int64, 
 					output <- reading{failed: true}
 					return
 				}
-				output <- reading{elapsed: finished.Sub(start), sequential: batch.sequential}
+				output <- reading{elapsed: finished.Sub(start), segment: segment}
 			}
 		}
 	}()
 	far := make([]time.Duration, 0, diskMediaFarReads)
-	seq := make([]time.Duration, 0, diskMediaSeqReads)
+	var adjacent [diskMediaSeqSegments][]time.Duration
 	record := func(sample reading) bool {
 		if sample.failed {
 			return false
 		}
-		if sample.sequential {
-			seq = append(seq, sample.elapsed)
-		} else {
+		if sample.segment == 0 {
 			far = append(far, sample.elapsed)
+		} else {
+			index := sample.segment - 1
+			adjacent[index] = append(adjacent[index], sample.elapsed)
 		}
 		return true
 	}
@@ -295,54 +300,77 @@ func measureDiskMediaWithReader(ctx context.Context, name string, blocks int64, 
 		select {
 		case sample, ok := <-output:
 			if !ok {
-				return diskMediaResult(name, now, far, seq)
+				return diskMediaResult(name, now, far, adjacent)
 			}
 			if !record(sample) {
-				return diskMediaResult(name, now, nil, nil)
+				return unavailable
 			}
 		case <-ctx.Done():
 			for len(output) > 0 {
 				if !record(<-output) {
-					return diskMediaResult(name, now, nil, nil)
+					return unavailable
 				}
 			}
-			return diskMediaResult(name, now, far, seq)
+			return diskMediaResult(name, now, far, adjacent)
 		}
 	}
 }
 
-func diskMediaOffsets(blocks int64) []int64 {
+func diskMediaOffsets(blocks int64) (far []int64, adjacent [diskMediaSeqSegments][]int64) {
 	if blocks <= 0 {
-		return nil
+		return
+	}
+	far = make([]int64, diskMediaFarReads)
+	for i := range far {
+		far[i] = random.Int64N(blocks) * blockio.Alignment
 	}
 	seqCount := min(diskMediaSeqReads, blocks)
-	offsets := make([]int64, 0, diskMediaFarReads+int(seqCount))
-	for range diskMediaFarReads {
-		offsets = append(offsets, random.Int64N(blocks)*blockio.Alignment)
+	positions := blocks - seqCount + 1
+	var usedStarts []int64
+	for i := range min(diskMediaSeqSegments, positions) {
+		start := random.Int64N(positions - int64(len(usedStarts)))
+		for _, used := range usedStarts {
+			if start >= used {
+				start++
+			}
+		}
+		usedStarts = append(usedStarts, start)
+		slices.Sort(usedStarts)
+		adjacent[i] = make([]int64, seqCount)
+		for offset := range adjacent[i] {
+			adjacent[i][offset] = (start + int64(offset)) * blockio.Alignment
+		}
 	}
-	start := random.Int64N(blocks - seqCount + 1)
-	for i := range seqCount {
-		offsets = append(offsets, (start+i)*blockio.Alignment)
-	}
-	return offsets
+	return
 }
 
-func diskMediaResult(device string, now time.Time, far, seq []time.Duration) protocol.DiskMediaProbe {
+func diskMediaResult(device string, now time.Time, far []time.Duration, adjacent [diskMediaSeqSegments][]time.Duration) protocol.DiskMediaProbe {
 	result := protocol.DiskMediaProbe{Device: device, MeasuredAt: now.UnixMilli(), Status: protocol.DiskMediaUnavailable}
-	if len(far) < diskMediaMinFarReads || len(seq) < diskMediaMinSeqReads {
+	if len(far) < diskMediaMinFarReads {
+		return result
+	}
+	var median, partial float64
+	for _, segment := range adjacent {
+		switch {
+		case len(segment) == diskMediaSeqReads:
+			sample := blockio.MedianMicroseconds(segment)
+			if median == 0 || sample < median {
+				median = sample
+			}
+		case len(segment) >= diskMediaMinSeqReads:
+			partial = blockio.MedianMicroseconds(segment)
+		}
+	}
+	if median == 0 {
+		median = partial
+	}
+	if median == 0 {
 		return result
 	}
 	result.Samples = len(far)
 	result.MedianUS = blockio.MedianMicroseconds(far)
-	median := blockio.MedianMicroseconds(seq)
 	result.SeqMedianUS = &median
-	result.Status = protocol.DiskMediaLatency
-	switch {
-	case result.MedianUS >= 3000 && result.MedianUS/median >= 8:
-		result.Status = protocol.DiskMediaHDD
-	case result.MedianUS <= 1000:
-		result.Status = protocol.DiskMediaSSD
-	}
+	result.Status = protocol.ClassifyDiskMedia(result.MedianUS, result.SeqMedianUS)
 	return result
 }
 
@@ -390,9 +418,10 @@ func measureMediaMount(ctx, writeCtx context.Context, m mediaMount, prior, resul
 		return result
 	}
 	defer unix.Close(dir)
-	fd, size, err := openMediaFile(dir)
+	fd, stat, err := openMediaFile(dir)
 	if errors.Is(err, unix.ENOENT) {
-		if size = testMediaFileSize(m.available); size == 0 {
+		size := testMediaFileSize(m.available)
+		if size == 0 {
 			result.Status = protocol.DiskMediaNoSpace
 			return result
 		}
@@ -406,7 +435,7 @@ func measureMediaMount(ctx, writeCtx context.Context, m mediaMount, prior, resul
 			}
 			return result
 		}
-		fd, size, err = openMediaFile(dir)
+		fd, stat, err = openMediaFile(dir)
 	} else if err == nil && prior.Mount == m.Path && prior.Samples >= diskMediaMinFarReads &&
 		time.Duration(result.MeasuredAt-prior.MeasuredAt)*time.Millisecond < diskMediaInterval {
 		unix.Close(fd)
@@ -416,7 +445,19 @@ func measureMediaMount(ctx, writeCtx context.Context, m mediaMount, prior, resul
 		return result
 	}
 	close(written)
-	measured := measureDiskMediaWithReader(ctx, result.Device, size/blockio.Alignment, time.UnixMilli(result.MeasuredAt),
+	// Linking a newly synced inode changes ctime. Using that timestamp
+	// also allows an interrupted or concurrent probe to wait only the remainder.
+	if wait := min(diskMediaSettle, time.Until(time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec).Add(diskMediaSettle))); wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			unix.Close(fd)
+			return result
+		}
+	}
+	measured := measureDiskMediaWithReader(ctx, result.Device, stat.Size/blockio.Alignment, time.UnixMilli(result.MeasuredAt),
 		func() (diskMediaReader, error) { return diskMediaFD(fd), nil })
 	measured.Mount = m.Path
 	return measured

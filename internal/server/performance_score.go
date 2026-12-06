@@ -15,6 +15,7 @@ type benchmarkMetric struct {
 	Reference  *float64 `json:"reference"`
 	TopPercent *float64 `json:"top_percent"`
 	Unit       string   `json:"unit"`
+	Status     string   `json:"status,omitempty"`
 }
 
 type performanceSubscores struct {
@@ -78,7 +79,8 @@ func benchmarkMetrics(result protocol.BenchmarkResult, ramTotal uint64) (map[str
 	measured := false
 	for _, part := range inputs {
 		m := benchmarkMetric{Unit: part.unit, Reference: floatValue(part.reference)}
-		if part.input != nil && *part.input > 0 {
+		switch {
+		case part.input != nil && *part.input > 0:
 			m.Value = part.input
 			ratio := *part.input / part.reference
 			if part.lowerIsBetter {
@@ -90,6 +92,11 @@ func benchmarkMetrics(result protocol.BenchmarkResult, ramTotal uint64) (map[str
 			score += float64(part.weight) * *m.Score
 			weight += part.weight
 			measured = measured || part.name != "mem_size"
+		case part.lowerIsBetter && randomDiskTimedOut(result, part.name):
+			m.Status, m.Score = "timeout", floatValue(0)
+			*part.output = m.Score
+			weight += part.weight
+			measured = true
 		}
 		metrics[part.name] = m
 	}
@@ -97,6 +104,17 @@ func benchmarkMetrics(result protocol.BenchmarkResult, ramTotal uint64) (map[str
 		return metrics, &out, nil, true
 	}
 	return metrics, &out, floatValue(score / float64(weight)), weight != performanceWeight
+}
+
+func randomDiskTimedOut(result protocol.BenchmarkResult, name string) bool {
+	if slices.Contains(result.Skipped, name+"_timeout") {
+		return true
+	}
+	// Earlier format 3 reports used no_samples for expired slices and for
+	// random reads without any written blocks. A sequential write sample
+	// establishes that the historical random read had data to read.
+	return (name == "disk_rand_write" || result.DiskSeqWriteMBPS != nil) &&
+		slices.Contains(result.Skipped, name+"_no_samples")
 }
 
 func benchmarkMillis(us *float64) *float64 {

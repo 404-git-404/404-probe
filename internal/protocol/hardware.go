@@ -44,6 +44,20 @@ const (
 	DiskMediaSSD         = "ssd"
 )
 
+// ClassifyDiskMedia classifies a measured disk from random and adjacent read medians in microseconds.
+func ClassifyDiskMedia(randomUS float64, adjacentUS *float64) string {
+	switch {
+	case randomUS <= 0:
+		return DiskMediaUnavailable
+	case randomUS <= 1000:
+		return DiskMediaSSD
+	case randomUS >= 10000 || (randomUS >= 3000 && adjacentUS != nil && *adjacentUS > 0 && randomUS / *adjacentUS >= 8):
+		return DiskMediaHDD
+	default:
+		return DiskMediaLatency
+	}
+}
+
 type HardwareInfo struct {
 	Details   *HardwareDetails `json:"details,omitempty"`
 	CPUModel  string           `json:"cpu_model"`
