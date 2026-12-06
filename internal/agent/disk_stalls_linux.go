@@ -43,7 +43,8 @@ func (s *physicalStallState) observe(device string, now time.Time, inflight, rea
 }
 
 func (r *Runner) runPhysicalStallIO(ctx context.Context, io *reportIO) {
-	now := time.Now()
+	start := time.Now()
+	now := start
 	ticker := time.NewTicker(physicalStallInterval)
 	defer ticker.Stop()
 	states := make(map[string]*physicalStallState)
@@ -54,11 +55,16 @@ func (r *Runner) runPhysicalStallIO(ctx context.Context, io *reportIO) {
 		select {
 		case <-ctx.Done():
 			return
-		case now = <-ticker.C:
-			// Consecutive ticks are exactly one interval apart. Scheduler
-			// jitter at the read must not defer the 60-second threshold.
+		case tick := <-ticker.C:
+			now = physicalSampleTime(start, tick)
 		}
 	}
+}
+
+// Ticker delivery can reconstruct a timestamp with sub-interval skew. Snap
+// to the original monotonic cadence, including when Go coalesces missed ticks.
+func physicalSampleTime(start, tick time.Time) time.Time {
+	return start.Add(tick.Sub(start).Round(physicalStallInterval))
 }
 
 func samplePhysicalStalls(sys, mountinfo, dataDir string, states map[string]*physicalStallState, now time.Time) (diskStallSample, bool) {

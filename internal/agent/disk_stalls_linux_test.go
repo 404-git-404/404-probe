@@ -26,6 +26,19 @@ func TestPhysicalDiskStallRequiresPendingIOWithoutCompletions(t *testing.T) {
 	}
 }
 
+func TestPhysicalDiskStallRoundsTickerToOriginalCadence(t *testing.T) {
+	start := time.Now()
+	var state physicalStallState
+	state.observe("vdb", start, 0, 5, 9)
+	first := physicalSampleTime(start, start.Add(time.Minute+10*time.Microsecond))
+	second := physicalSampleTime(start, start.Add(2*time.Minute-10*time.Microsecond))
+	state.observe("vdb", first, 1, 5, 9)
+	state.observe("vdb", second, 1, 5, 9)
+	if !state.active.Equal(start.Add(time.Minute)) {
+		t.Fatalf("ticker skew deferred a full minute of stalled I/O: %+v", state)
+	}
+}
+
 func TestRootFileAndPhysicalStallsMergeThroughRecovery(t *testing.T) {
 	var reports diskStallReports
 	root := protocol.DiskStall{Device: "vda", StartedAt: 5_000}
