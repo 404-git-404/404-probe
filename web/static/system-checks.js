@@ -398,7 +398,7 @@
       box.append(statusRow);
     } else if (status === 'changed') {
       const countText = element(doc, 'span', 'sb-status-changed', `有 ${changeCount} 项变化`);
-      const ackBtn = element(doc, 'button', 'sb-ack-btn primary-action', '知道了');
+      const ackBtn = element(doc, 'button', 'sb-ack-btn', '知道了');
       ackBtn.type = 'button';
       ackBtn.dataset.focusKey = 'security-baseline-ack';
       const feedback = element(doc, 'span', 'sb-ack-feedback', options.baselineFeedback || '');
@@ -461,6 +461,7 @@
         setupRow.append(element(doc, 'span', 'details-note', '在这台机器上以 root 运行：'));
         const cmdRow = element(doc, 'div', 'sb-cmd-row');
         const cmdCode = element(doc, 'code', '', setup);
+        cmdCode.dataset.root = 'true';
         const copyBtn = element(doc, 'button', 'sb-cmd-copy', '复制');
         copyBtn.type = 'button';
         copyBtn.setAttribute('aria-label', '复制命令 ' + setup);
@@ -806,6 +807,7 @@
         setupBox.append(element(doc, 'span', 'details-note', '需先在机器上以 root 运行：'));
         const cmdRow = element(doc, 'div', 'sb-cmd-row');
         const cmdCode = element(doc, 'code', '', setup);
+        cmdCode.dataset.root = 'true';
         const copyBtn = element(doc, 'button', 'sb-cmd-copy', '复制');
         copyBtn.type = 'button';
         copyBtn.setAttribute('aria-label', '复制命令 ' + setup);

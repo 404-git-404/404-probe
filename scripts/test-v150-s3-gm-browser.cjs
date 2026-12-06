@@ -442,7 +442,7 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
     for (const idx of [0, 1]) {
       const badge = cardOf(page, idx).locator('.status-fault[data-fault-kind="security_baseline"]');
       await badge.waitFor({state: 'visible'});
-      assert.equal(await badge.textContent(), '⚠ 安全基线变化');
+      assert.equal(await badge.textContent(), '安全基线变化');
       assert.equal(await badge.getAttribute('data-tone'), 'danger');
     }
     for (const idx of [2, 3, 4, 5]) {
@@ -450,7 +450,7 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
     }
 
     // 2. Overview "需要关注" counts both changed devices and quick filter shows exactly them.
-    assert.equal(await page.locator('#overview-health-stat').textContent(), '⚠ 2 台需要关注');
+    assert.equal(await page.locator('#overview-health-stat').textContent(), '2 台需要关注');
     assert.equal(await page.locator('#overview-health').isDisabled(), false);
     await page.locator('#overview-health').click();
     await settle(page);
@@ -745,7 +745,7 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
     await settle(page);
     assert.equal(sc.ackRequests.at(-1).body.snapshot_digest, digestA2);
     assert.equal(await cardOf(page, 0).locator('.status-fault[data-fault-kind="security_baseline"]').count(), 0);
-    assert.equal(await page.locator('#overview-health-stat').textContent(), '⚠ 1 台需要关注');
+    assert.equal(await page.locator('#overview-health-stat').textContent(), '1 台需要关注');
 
     // 9. "知道了" flow in Detail -> System (Device 1): 500 -> 409 -> retry 204 immediate refresh!
     await openSystemDetail(1);
@@ -811,7 +811,7 @@ test('browser: collection errors count toward attention and partial inventories 
     assert.equal(await badge.getAttribute('data-tone'), 'warning');
     await cardOf(page, 0).locator(amber).waitFor();
     await cardOf(page, 0).locator('.status-fault[data-fault-kind="security_baseline"]').waitFor();
-    assert.equal(await page.locator('#overview-health-stat').textContent(), '⚠ 3 台需要关注');
+    assert.equal(await page.locator('#overview-health-stat').textContent(), '3 台需要关注');
     await page.locator('#overview-health').click();
     await settle(page);
     await badge.waitFor();

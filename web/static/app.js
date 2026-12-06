@@ -282,6 +282,7 @@ function clearEnrollmentDialog() {
   manualEnrollmentGeneration++;
   manualEnrollmentPending=false;
   createdInstallCommand.textContent = '';
+  createdInstallCommand.dataset.root = 'false';
 	copyInstallCommand.disabled = true;
   createdEnrollment.textContent = '';manualCredential='';document.querySelector('#show-enrollment').setAttribute('aria-pressed','false');document.querySelector('#show-enrollment').textContent='显示';
   addAgentForm.reset();
@@ -326,6 +327,7 @@ addAgentForm.addEventListener('submit', async event => {
     const enrollment = await response.json();
     if(generation!==manualEnrollmentGeneration||!addAgentDialog.open)return;
     createdInstallCommand.textContent = enrollment.install_available ? enrollment.install_command : (enrollment.install_message || '当前 Server 构建无法生成安全安装命令');
+    createdInstallCommand.dataset.root = enrollment.install_available ? 'true' : 'false';
 	copyInstallCommand.disabled = !enrollment.install_available;
     manualCredential = enrollment.enrollment_value;
     manualEnrollmentPending=false;

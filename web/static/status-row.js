@@ -416,7 +416,7 @@
       const feedbackEl = el(doc, 'p', 'sb-ack-feedback', '');
       feedbackEl.setAttribute('role', 'alert');
       const actionsRow = el(doc, 'div', 'sb-popover-actions');
-      const ackBtn = el(doc, 'button', 'sb-ack-btn primary-action', '知道了');
+      const ackBtn = el(doc, 'button', 'sb-ack-btn', '知道了');
       ackBtn.type = 'button';
       const detailBtn = el(doc, 'button', 'sb-detail-btn', '查看详情');
       detailBtn.type = 'button';
@@ -521,6 +521,7 @@
             for (const cmd of step.commands) {
               const cmdRow = el(doc, 'div', 'fault-cmd-row');
               const code = el(doc, 'code', '', cmd);
+              if (/^(systemctl\s+(reset-failed|disable|restart)|ss\s)/.test(cmd)) code.dataset.root = 'true';
               const copyBtn = el(doc, 'button', 'fault-cmd-copy', '复制');
               copyBtn.type = 'button';
               copyBtn.setAttribute('aria-label', '复制命令 ' + cmd);
@@ -568,7 +569,7 @@
     const extra = !forPopover && item.kind === 'network'
       ? (variant === 'list' ? ' banner-network-warning' : ' dashboard-network-warning')
       : '';
-    const text = '⚠ ' + item.label;
+    const text = item.label;
     const node = el(doc, 'button', 'status-item status-fault system-pill' + extra, text);
     node.type = 'button';
     node.dataset.tone = item.tone || 'warning';
