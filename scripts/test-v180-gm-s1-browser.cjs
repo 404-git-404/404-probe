@@ -141,23 +141,23 @@ function buildFixtureData() {
     });
   }
 
-  // Card 1: past stall (amber)
+  // Card 1: past stall on root disk (amber)
   items[1].disk_alert = {
     active: [],
-    last: {kind: 'stall', reason: 'stall', device: '', started_at: NOW - 3 * HOUR, ended_at: NOW - 3 * HOUR + 240000, duration_seconds: 240},
+    last: {kind: 'stall', reason: 'stall', device: 'vda', root: true, started_at: NOW - 3 * HOUR, ended_at: NOW - 3 * HOUR + 240000, duration_seconds: 240},
     count_30d: 2,
     needs_attention: true,
   };
-  // Card 2: active stall on vdb (red)
+  // Card 2: active stall on non-root disk vdb (red)
   items[2].disk_alert = {
-    active: [{kind: 'stall', reason: 'stall', device: 'vdb', started_at: NOW - 180000, ended_at: null, duration_seconds: 180}],
+    active: [{kind: 'stall', reason: 'stall', device: 'vdb', root: false, started_at: NOW - 180000, ended_at: null, duration_seconds: 180}],
     last: null,
     count_30d: 3,
     needs_attention: true,
   };
   // Card 3: active read_only (red)
   items[3].disk_alert = {
-    active: [{kind: 'fault', reason: 'read_only', device: '', started_at: NOW - 120000, ended_at: null, duration_seconds: 120}],
+    active: [{kind: 'fault', reason: 'read_only', device: 'vda', root: true, started_at: NOW - 120000, ended_at: null, duration_seconds: 120}],
     last: null,
     count_30d: 1,
     needs_attention: true,
@@ -758,4 +758,567 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   assert.doesNotMatch(await card0.locator('.status-row-tags').textContent(), /Server/);
 
   assert.deepEqual(errors, []);
+});
+
+test('v1.8.0 Fix 5 unit: disk root label uses ev.root strictly (single, multi-root, multi-non-root, legacy)', () => {
+  const M = require('../web/static/dashboard-model.js');
+  const now = Date.now();
+  const baseEvent = {kind: 'stall', reason: 'stall', started_at: now - 180000, ended_at: null, duration_seconds: 180};
+  const pastEvent = {kind: 'stall', reason: 'stall', started_at: now - 3600000, ended_at: now - 3420000, duration_seconds: 180};
+
+  // 1. Single disk (root: true, device: vda)
+  const single = {agent_id: 'a1', disk_count: 1};
+  assert.equal(M.diskEventBadgeLabel({...baseEvent, device: 'vda', root: true}, single, now), '磁盘卡住 3 分钟');
+  assert.equal(M.diskEventReasonText({...baseEvent, device: 'vda', root: true}, single, {active: true, now}), '磁盘正在卡住');
+  assert.equal(M.diskEventReasonText({...pastEvent, device: 'vda', root: true}, single, {active: false, now}), '磁盘曾卡住 3 分钟');
+
+  // 2. Multi-disk root (root: true, device: sda, NO hardware.details)
+  const multiRoot = {agent_id: 'a2', disk_count: 2};
+  assert.equal(M.diskEventBadgeLabel({...baseEvent, device: 'sda', root: true}, multiRoot, now), '磁盘卡住 3 分钟');
+  assert.equal(M.diskEventReasonText({...baseEvent, device: 'sda', root: true}, multiRoot, {active: true, now}), '磁盘正在卡住');
+  assert.equal(M.diskEventReasonText({...pastEvent, device: 'sda', root: true}, multiRoot, {active: false, now}), '磁盘曾卡住 3 分钟');
+
+  // 3. Multi-disk non-root (root: false, device: sdb, NO hardware.details)
+  const multiNonRoot = {agent_id: 'a3', disk_count: 2};
+  assert.equal(M.diskEventBadgeLabel({...baseEvent, device: 'sdb', root: false}, multiNonRoot, now), 'sdb 卡住 3 分钟');
+  assert.equal(M.diskEventReasonText({...baseEvent, device: 'sdb', root: false}, multiNonRoot, {active: true, now}), 'sdb 正在卡住');
+  assert.equal(M.diskEventReasonText({...pastEvent, device: 'sdb', root: false}, multiNonRoot, {active: false, now}), 'sdb 曾卡住 3 分钟');
+
+  // 4. Legacy data without root field: empty device -> root, non-empty device -> named device (never guessing by disk_count)
+  const legacySingle = {agent_id: 'a4', disk_count: 1};
+  assert.equal(M.diskEventBadgeLabel({...baseEvent, device: ''}, legacySingle, now), '磁盘卡住 3 分钟');
+  assert.equal(M.diskEventBadgeLabel({...baseEvent, device: 'vdb'}, legacySingle, now), 'vdb 卡住 3 分钟');
+  assert.equal(M.diskEventReasonText({...pastEvent, device: ''}, legacySingle, {active: false, now}), '磁盘曾卡住 3 分钟');
+  assert.equal(M.diskEventReasonText({...pastEvent, device: 'vdb'}, legacySingle, {active: false, now}), 'vdb 曾卡住 3 分钟');
+});
+
+test('v1.8.0 Fix 5 browser: summary-only multi-disk root vs non-root across card, list, tooltip, hardware banner', async t => {
+  const items = buildFixtureData().slice(0, 4);
+  const now = Date.now();
+  // Card 0: multi-disk root active stall (root: true, device: sda, disk_count: 2, summary only)
+  items[0].disk_count = 2;
+  items[0].disk_alert = {
+    active: [{kind: 'stall', reason: 'stall', device: 'sda', root: true, started_at: now - 180000, ended_at: null, duration_seconds: 180}],
+    last: null,
+    count_30d: 1,
+    needs_attention: true,
+  };
+  // Card 1: multi-disk non-root active stall (root: false, device: sdb, disk_count: 2, summary only)
+  items[1].disk_count = 2;
+  items[1].disk_alert = {
+    active: [{kind: 'stall', reason: 'stall', device: 'sdb', root: false, started_at: now - 240000, ended_at: null, duration_seconds: 240}],
+    last: null,
+    count_30d: 2,
+    needs_attention: true,
+  };
+  // Card 2: multi-disk root past stall (root: true, device: sda) for hardware banner check
+  items[2].disk_count = 2;
+  items[2].disk_alert = {
+    active: [],
+    last: {kind: 'stall', reason: 'stall', device: 'sda', root: true, started_at: now - 3 * HOUR, ended_at: now - 3 * HOUR + 180000, duration_seconds: 180},
+    count_30d: 1,
+    needs_attention: true,
+  };
+  // Card 3: legacy past stall without root field (device: sdc)
+  items[3].disk_count = 1;
+  items[3].disk_alert = {
+    active: [],
+    last: {kind: 'stall', reason: 'stall', device: 'sdc', started_at: now - 2 * HOUR, ended_at: now - 2 * HOUR + 120000, duration_seconds: 120},
+    count_30d: 1,
+    needs_attention: true,
+  };
+
+  const fixture = await start({
+    n: 0,
+    handle({req, url, json}) {
+      if (url.pathname === '/api/v1/web/deletions') { json({deletions: [], manual_uninstall: []}); return true; }
+      const detailMatch = /^\/api\/v1\/web\/agents\/([^/]+)$/.exec(url.pathname);
+      if (detailMatch && req.method === 'GET') {
+        const a = items.find(x => x.agent_id === detailMatch[1]);
+        if (!a) return false;
+        json({...a, hardware: buildV180Hardware(a), system_checks: {supported: true, root_status: 'ok'}});
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.state.items = items;
+  fixture.state.groups = [];
+  fixture.state.tags = [];
+  t.after(() => fixture.close());
+
+  const {launch} = require('./lib/v11-panel-fixture.cjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const {context, page, errors} = await openPage(browser, fixture, {theme: 'dark'});
+  t.after(() => context.close());
+
+  // Card badges
+  assert.match(await page.locator(`.agent-card[data-agent-id="${ID(0)}"] .status-row-faults`).textContent(), /磁盘卡住 3 分钟/);
+  assert.match(await page.locator(`.agent-card[data-agent-id="${ID(1)}"] .status-row-faults`).textContent(), /sdb 卡住 4 分钟/);
+
+  // Card hover tooltips
+  await page.locator(`.agent-card[data-agent-id="${ID(0)}"] .c7-ring`).nth(2).hover();
+  assert.match(await page.locator('.disk-alert-tip').textContent(), /磁盘正在卡住/);
+  await page.locator(`.agent-card[data-agent-id="${ID(1)}"] .c7-ring`).nth(2).hover();
+  assert.match(await page.locator('.disk-alert-tip').textContent(), /sdb 正在卡住/);
+  await page.locator(`.agent-card[data-agent-id="${ID(2)}"] .c7-ring`).nth(2).hover();
+  assert.match(await page.locator('.disk-alert-tip').textContent(), /磁盘曾卡住 3 分钟/);
+  await page.locator(`.agent-card[data-agent-id="${ID(3)}"] .c7-ring`).nth(2).hover();
+  assert.match(await page.locator('.disk-alert-tip').textContent(), /sdc 曾卡住 2 分钟/);
+
+  // List view badges
+  await page.locator('[data-view="list"]').click();
+  await page.waitForSelector('.banner-row');
+  assert.match(await page.locator(`.banner-row[data-agent-id="${ID(0)}"] .status-row-faults`).textContent(), /磁盘卡住 3 分钟/);
+  assert.match(await page.locator(`.banner-row[data-agent-id="${ID(1)}"] .status-row-faults`).textContent(), /sdb 卡住 4 分钟/);
+
+  // Hardware banner on multi-disk root past stall (Card 2)
+  await page.locator('[data-view="cards"]').click();
+  await page.locator(`.agent-card[data-agent-id="${ID(2)}"] .score-stamp-card`).click();
+  const details = page.locator('#device-details[open]');
+  await details.waitFor();
+  await details.locator('#details-tab-hardware').click();
+  await details.locator('.hw-disk-alert-banner').waitFor();
+  assert.match(await details.locator('.hw-disk-alert-banner').textContent(), /磁盘曾卡住 3 分钟/);
+  assert.doesNotMatch(await details.locator('.hw-disk-alert-banner').textContent(), /sda 曾卡住/);
+
+  assert.deepEqual(errors, []);
+});
+
+test('v1.8.0 Fixes 1, 2 & Suggestion 1: 2s deletion polling, failure retry, SSE coalescing, tick stop on done expiry, op dedup', async t => {
+  const items = buildFixtureData().slice(0, 2);
+  let deletionsGetCount = 0;
+  let mode = 'poll-lifecycle';
+  let holdNextGet = false;
+  let releaseHeldGet = null;
+
+  const fixture = await start({
+    n: 0,
+    handle({req, url, json}) {
+      if (url.pathname === '/api/v1/web/deletions' && req.method === 'GET') {
+        deletionsGetCount++;
+        const n = deletionsGetCount;
+        if (holdNextGet) {
+          holdNextGet = false;
+          releaseHeldGet = () => json({deletions: [], manual_uninstall: []});
+          return true;
+        }
+        if (mode === 'poll-lifecycle') {
+          if (n === 1) {
+            json({
+              deletions: [{operation_id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'Node-Wait', delete_mode: 'remote_uninstall', stage: 'waiting_agent', wait_seconds: 10, progress_percent: 0}],
+              manual_uninstall: [],
+            });
+          } else if (n === 2) {
+            json({
+              deletions: [{operation_id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'Node-Wait', delete_mode: 'remote_uninstall', stage: 'deleting', wait_seconds: 0, progress_percent: 45}],
+              manual_uninstall: [],
+            });
+          } else if (n === 3) {
+            // Transient 500 error during deleting -> must still retry after 2s!
+            json({error: {code: 'temporary'}}, 500);
+          } else {
+            json({
+              deletions: [{operation_id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'Node-Wait', delete_mode: 'remote_uninstall', stage: 'done', wait_seconds: 0, progress_percent: 100}],
+              manual_uninstall: [],
+            });
+          }
+          return true;
+        }
+        if (mode === 'done-plus-manual') {
+          json({
+            deletions: [{operation_id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', name: 'Node-Done', delete_mode: 'panel_only', stage: 'done', wait_seconds: 0, progress_percent: 100}],
+            manual_uninstall: [{operation_id: 'cccccccccccccccccccccccccccccccc', name: 'Node-Manual', reason: 'timeout', command: 'sudo 404-probe-install uninstall agent --confirm-delete-data'}],
+          });
+          return true;
+        }
+        if (mode === 'dedup-overflow') {
+          json({
+            deletions: [
+              {operation_id: '11111111111111111111111111111111', name: 'Node-Skip', delete_mode: 'remote_uninstall', stage: 'deleting', wait_seconds: 0, progress_percent: 30},
+              {operation_id: '22222222222222222222222222222222', name: 'Node-Del2', delete_mode: 'remote_uninstall', stage: 'deleting', wait_seconds: 0, progress_percent: 50},
+              {operation_id: '33333333333333333333333333333333', name: 'Node-Wait3', delete_mode: 'remote_uninstall', stage: 'waiting_agent', wait_seconds: 15, progress_percent: 0},
+              {operation_id: '44444444444444444444444444444444', name: 'Node-Del4', delete_mode: 'panel_only', stage: 'deleting', wait_seconds: 0, progress_percent: 10},
+              {operation_id: '55555555555555555555555555555555', name: 'Node-Done5', delete_mode: 'panel_only', stage: 'done', wait_seconds: 0, progress_percent: 100},
+            ],
+            manual_uninstall: [
+              {operation_id: '11111111111111111111111111111111', name: 'Node-Skip', reason: 'skipped', command: 'sudo 404-probe-install uninstall agent --confirm-delete-data'},
+            ],
+          });
+          return true;
+        }
+        json({deletions: [], manual_uninstall: []});
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.state.items = items;
+  fixture.state.groups = [];
+  fixture.state.tags = [];
+  t.after(() => fixture.close());
+
+  const {launch} = require('./lib/v11-panel-fixture.cjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const {context, page, errors} = await openPage(browser, fixture, {theme: 'dark'});
+  t.after(() => context.close());
+
+  // Fix 1a: waiting_agent -> auto 2s poll -> deleting -> transient 500 -> auto 2s retry -> done
+  await page.locator('.lifecycle-toast[data-stage="waiting_agent"]').waitFor();
+  await page.locator('.lifecycle-toast[data-stage="deleting"]').waitFor({timeout: 5000});
+  await page.locator('.lifecycle-toast-done').waitFor({timeout: 6500});
+  assert.equal(deletionsGetCount, 4, 'Expected exactly 4 GETs (waiting -> deleting -> 500 -> done)');
+
+  // Fix 1b: Once done, zero further periodic GETs over 2.6s
+  const countAtDone = deletionsGetCount;
+  await page.waitForTimeout(2600);
+  assert.equal(deletionsGetCount, countAtDone, 'Expected zero periodic GETs after completion');
+
+  // Fix 1c: SSE arriving during in-flight GET coalesces into exactly 1 follow-up GET
+  mode = 'idle';
+  holdNextGet = true;
+  fixture.publish('dashboard', {agent_id: 'x', kind: 'delete'});
+  await page.waitForFunction(() => true);
+  await page.waitForTimeout(200);
+  assert.equal(typeof releaseHeldGet, 'function', 'In-flight GET should be held');
+  const beforeSseBurst = deletionsGetCount;
+  fixture.publish('dashboard', {agent_id: 'x', kind: 'delete'});
+  fixture.publish('dashboard', {agent_id: 'x', kind: 'delete'});
+  await page.waitForTimeout(150);
+  assert.equal(deletionsGetCount, beforeSseBurst, 'No overlapping GET while one is in flight');
+  releaseHeldGet();
+  releaseHeldGet = null;
+  await page.waitForTimeout(350);
+  assert.equal(deletionsGetCount, beforeSseBurst + 1, 'Coalesced SSE events trigger exactly 1 follow-up GET');
+  await page.waitForTimeout(2300);
+  assert.equal(deletionsGetCount, beforeSseBurst + 1, 'Idle state performs zero periodic GETs');
+
+  // Fix 2: done + manual_uninstall coexist -> after 5s done disappears -> zero further DOM rebuilds over 2.3s
+  mode = 'done-plus-manual';
+  fixture.publish('dashboard', {agent_id: 'x', kind: 'delete'});
+  await page.locator('.lifecycle-toast-done').waitFor();
+  await page.locator('.lifecycle-toast-manual').waitFor();
+  await page.locator('.lifecycle-toast-done').waitFor({state: 'hidden', timeout: 7000});
+  assert.equal(await page.locator('.lifecycle-toast-manual').count(), 1);
+  const countAfterExpire = deletionsGetCount;
+  await page.evaluate(() => {
+    window.__toastMutations = 0;
+    window.__toastObs = new MutationObserver(() => { window.__toastMutations++; });
+    window.__toastObs.observe(document.getElementById('lifecycle-toasts'), {childList: true, subtree: true, characterData: true});
+  });
+  await page.waitForTimeout(2300);
+  const mutations = await page.evaluate(() => {
+    window.__toastObs.disconnect();
+    return window.__toastMutations;
+  });
+  assert.equal(mutations, 0, 'Toast container must not rebuild after done toast expires');
+  assert.equal(deletionsGetCount, countAfterExpire, 'No GETs while only persistent manual notice remains');
+
+  // Suggestion 1: same operation_id occupies 1 slot (manual notice reflects deleting progress, never "Agent 已卸载");
+  // overflow counts only hidden active deletions (Node-Del4 = 1), NOT Node-Done5!
+  mode = 'dedup-overflow';
+  fixture.publish('dashboard', {agent_id: 'x', kind: 'delete'});
+  await page.locator('.lifecycle-toast-manual[data-operation-id="11111111111111111111111111111111"]').waitFor();
+  assert.equal(await page.locator('.lifecycle-toast[data-operation-id="11111111111111111111111111111111"]').count(), 1);
+  const manualCardText = await page.locator('.lifecycle-toast-manual[data-operation-id="11111111111111111111111111111111"]').textContent();
+  assert.match(manualCardText, /正在删除面板数据/);
+  assert.match(manualCardText, /30%/);
+  assert.doesNotMatch(manualCardText, /Agent 已卸载/);
+  assert.equal(await page.locator('.lifecycle-toast').count(), 3);
+  assert.equal(await page.locator('.lifecycle-toast-more').textContent(), '另有 1 台删除中');
+
+  assert.deepEqual(errors, []);
+});
+
+test('v1.8.0 Fix 3: leaving System Updates stops cooldown countdown & aborts/ignores in-flight load', async t => {
+  const items = buildFixtureData().slice(0, 2);
+  let holdSystemUpdates = false;
+  let releaseSystemUpdates = null;
+  let serverNextAllowed = Date.now() + 180000;
+
+  const fixture = await start({
+    n: 0,
+    handle({req, url, json}) {
+      if (url.pathname === '/api/v1/web/deletions') { json({deletions: [], manual_uninstall: []}); return true; }
+      if (url.pathname === '/api/v1/web/system-updates' && req.method === 'GET') {
+        const respond = () => json(items.map((a, idx) => ({
+          agent_id: a.agent_id,
+          name: a.name,
+          server_local: a.server_local,
+          online: true,
+          paused: false,
+          capability: 'available',
+          allowed: true,
+          upgradable: 2,
+          security: 1,
+          running: false,
+          next_allowed_at: idx === 1 ? serverNextAllowed : null,
+          last: null,
+        })));
+        if (holdSystemUpdates) {
+          holdSystemUpdates = false;
+          releaseSystemUpdates = respond;
+          return true;
+        }
+        respond();
+        return true;
+      }
+      if (url.pathname === '/api/v1/web/system-updates/batch' && req.method === 'GET') {
+        json({state: 'idle'});
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.state.items = items;
+  fixture.state.groups = [];
+  fixture.state.tags = [];
+  t.after(() => fixture.close());
+
+  const {launch} = require('./lib/v11-panel-fixture.cjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const {context, page, errors} = await openPage(browser, fixture, {theme: 'dark'});
+  t.after(() => context.close());
+
+  // 1. Open System Updates -> verify cooldown button active -> leave to Devices -> countdown must stop!
+  await page.locator('#dashboard-settings > summary').click();
+  await page.locator('[data-settings="system-updates"]').click();
+  const cooldownBtn = page.locator('#system-updates .su-row-install[disabled]');
+  await cooldownBtn.waitFor();
+  assert.match(await cooldownBtn.textContent(), /\d{2}:\d{2} 后可再执行/);
+
+  await page.locator('#dashboard-devices > summary').click();
+  await page.waitForFunction(() => document.getElementById('system-updates').hidden);
+  const frozenText = await cooldownBtn.textContent();
+  await page.waitForTimeout(2300);
+  assert.equal(await cooldownBtn.textContent(), frozenText, 'Hidden cooldown button must not tick after leaving System Updates');
+
+  // 2. Navigate to System Updates while load is in-flight, immediately navigate away, then release response -> no timer started
+  holdSystemUpdates = true;
+  await page.locator('[data-settings="system-updates"]').click();
+  await page.waitForTimeout(150);
+  await page.locator('#dashboard-devices > summary').click();
+  await page.waitForFunction(() => document.getElementById('system-updates').hidden);
+  if (releaseSystemUpdates) {
+    releaseSystemUpdates();
+    releaseSystemUpdates = null;
+  }
+  const textAfterAbort = await page.locator('#system-updates .su-row-install[disabled]').textContent();
+  await page.waitForTimeout(2200);
+  assert.equal(await page.locator('#system-updates .su-row-install[disabled]').textContent(), textAfterAbort, 'Late response after leaving must not restart countdown');
+
+  // 3. Returning recomputes from server absolute next_allowed_at
+  serverNextAllowed = Date.now() + 90000;
+  await page.locator('[data-settings="system-updates"]').click();
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('#system-updates .su-row-install[disabled]');
+    return btn && /^01:[23]\d 后可再执行$/.test(btn.textContent || '');
+  });
+
+  assert.deepEqual(errors, []);
+});
+
+test('v1.8.0 Fix 4: reattach success state is terminal against late GET and late POST responses', async t => {
+  const items = buildFixtureData().slice(0, 2);
+  let holdGet = true;
+  let releaseGet = null;
+  let holdPost = false;
+  let releasePost = null;
+
+  const fixture = await start({
+    n: 0,
+    handle({req, url, json}) {
+      if (url.pathname === '/api/v1/web/deletions') { json({deletions: [], manual_uninstall: []}); return true; }
+      if (url.pathname === '/api/v1/web/version') {
+        json({version: 'v1.8.0', upgrade_eligible: true, one_click_install: true, update: {}});
+        return true;
+      }
+      const rtMatch = /^\/api\/v1\/web\/agents\/([^/]+)\/reattach$/.exec(url.pathname);
+      if (rtMatch && req.method === 'GET') {
+        if (holdGet) {
+          holdGet = false;
+          releaseGet = () => json({active: true, expires_at: Date.now() + 86400000});
+          return true;
+        }
+        json({active: false});
+        return true;
+      }
+      if (rtMatch && req.method === 'POST') {
+        if (holdPost) {
+          holdPost = false;
+          releasePost = () => json({active: true, expires_at: Date.now() + 86400000, command: 'curl stale-cmd'}, 201);
+          return true;
+        }
+        json({active: true, expires_at: Date.now() + 86400000, command: 'curl fresh-cmd'}, 201);
+        return true;
+      }
+      const detailMatch = /^\/api\/v1\/web\/agents\/([^/]+)$/.exec(url.pathname);
+      if (detailMatch && req.method === 'GET') {
+        const a = items.find(x => x.agent_id === detailMatch[1]);
+        if (!a) return false;
+        json({...a, hardware: buildV180Hardware(a)});
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.state.items = items;
+  fixture.state.groups = [];
+  fixture.state.tags = [];
+  t.after(() => fixture.close());
+
+  const {launch} = require('./lib/v11-panel-fixture.cjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const {context, page, errors} = await openPage(browser, fixture, {theme: 'dark'});
+  t.after(() => context.close());
+
+  const card1 = page.locator(`.agent-card[data-agent-id="${ID(1)}"]`);
+  await card1.locator('.score-stamp-card').click();
+  const details = page.locator('#device-details[open]');
+  await details.waitFor();
+  await details.locator('#details-tab-management').click();
+
+  // Case A: delayed initial GET resolves after SSE reattach success
+  await details.locator('.reattach-agent-btn').click();
+  const rtDialog = page.locator('#reattach-agent-dialog[open]');
+  await rtDialog.waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(typeof releaseGet, 'function', 'Initial GET /reattach should be held');
+
+  items[1].reattached_at = Date.now() + 5000;
+  fixture.publish('dashboard', {agent_id: ID(1), kind: 'reattach'});
+  await rtDialog.locator('.reattach-success').waitFor();
+
+  releaseGet();
+  releaseGet = null;
+  await page.waitForTimeout(600);
+  assert.equal(await rtDialog.locator('.reattach-success').count(), 1, 'Late GET must not overwrite terminal success state');
+  assert.doesNotMatch(await rtDialog.textContent(), /有一条有效命令/);
+
+  await rtDialog.locator('button', {hasText: '完成'}).click();
+  await rtDialog.waitFor({state: 'hidden'});
+
+  // Case B: delayed POST resolves after SSE reattach success
+  holdPost = true;
+  await details.locator('.reattach-agent-btn').click();
+  await rtDialog.waitFor();
+  await rtDialog.locator('button.primary-action', {hasText: '生成安装命令'}).waitFor();
+  await rtDialog.locator('button.primary-action', {hasText: '生成安装命令'}).click();
+  await page.waitForTimeout(150);
+  assert.equal(typeof releasePost, 'function', 'POST /reattach should be held');
+
+  items[1].reattached_at = Date.now() + 15000;
+  fixture.publish('dashboard', {agent_id: ID(1), kind: 'reattach'});
+  await rtDialog.locator('.reattach-success').waitFor();
+
+  releasePost();
+  releasePost = null;
+  await page.waitForTimeout(600);
+  assert.equal(await rtDialog.locator('.reattach-success').count(), 1, 'Late POST must not overwrite terminal success state');
+  assert.doesNotMatch(await rtDialog.textContent(), /stale-cmd/);
+
+  assert.deepEqual(errors, []);
+});
+
+test('v1.8.0 Suggestion 2: single card unrounded height stays invariant across alert transitions (dark/light, desktop/mobile)', async t => {
+  const items = buildFixtureData().slice(0, 1);
+  items[0].disk_count = 2;
+  items[0].unused_disk_count = 0;
+  items[0].resources.disk_usage_alert = null;
+  items[0].disk_alert = {active: [], last: null, count_30d: 0, needs_attention: false};
+  items[0].startup_disk_failure = false;
+
+  const fixture = await start({
+    n: 0,
+    handle({url, json}) {
+      if (url.pathname === '/api/v1/web/deletions') {
+        json({deletions: [], manual_uninstall: []});
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.state.items = items;
+  fixture.state.groups = [];
+  fixture.state.tags = [];
+  t.after(() => fixture.close());
+
+  const {launch} = require('./lib/v11-panel-fixture.cjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+
+  const measureHeight = page => page.locator(`.agent-card[data-agent-id="${ID(0)}"]`).evaluate(el => el.getBoundingClientRect().height);
+  const applyAndWait = async (page, patch) => {
+    Object.assign(items[0], patch);
+    fixture.publish('dashboard', {agent_id: ID(0), kind: 'disk-alert'});
+    await page.waitForTimeout(200);
+    await page.waitForFunction(() => !renderFrame);
+  };
+
+  for (const [theme, width, height] of [
+    ['dark', 1520, 980],
+    ['light', 1520, 980],
+    ['dark', 390, 844],
+    ['light', 390, 844],
+  ]) {
+    // Reset to clean state
+    items[0].online = true;
+    items[0].startup_disk_failure = false;
+    items[0].resources.disk_usage_alert = null;
+    items[0].disk_alert = {active: [], last: null, count_30d: 0, needs_attention: false};
+
+    const {context, page, errors} = await openPage(browser, fixture, {theme, width, height});
+    try {
+      const baseH = await measureHeight(page);
+
+      // 1. Past stall (amber) + capacity alert
+      await applyAndWait(page, {
+        resources: {...items[0].resources, disk_usage_alert: {mount: '/data', percent: 93, text: '/data 93%'}},
+        disk_alert: {
+          active: [],
+          last: {kind: 'stall', reason: 'stall', device: 'sdb', root: false, started_at: Date.now() - 3600000, ended_at: Date.now() - 3420000, duration_seconds: 180},
+          count_30d: 2,
+          needs_attention: true,
+        },
+      });
+      assert.equal(await measureHeight(page), baseH, `Height changed on past+capacity (${theme} ${width}px)`);
+
+      // 2. Stacked multiple active alerts (stall + read_only) + capacity alert
+      await applyAndWait(page, {
+        disk_alert: {
+          active: [
+            {kind: 'stall', reason: 'stall', device: 'sdb', root: false, started_at: Date.now() - 180000, ended_at: null, duration_seconds: 180},
+            {kind: 'fault', reason: 'read_only', device: 'sda', root: true, started_at: Date.now() - 120000, ended_at: null, duration_seconds: 120},
+          ],
+          last: null,
+          count_30d: 4,
+          needs_attention: true,
+        },
+      });
+      assert.equal(await measureHeight(page), baseH, `Height changed on stacked active alerts (${theme} ${width}px)`);
+
+      // 3. Startup disk failure (offline)
+      await applyAndWait(page, {
+        online: false,
+        startup_disk_failure: true,
+        disk_alert: {
+          active: [
+            {kind: 'fault', reason: 'write_error', device: '', root: false, startup_failure: true, started_at: Date.now() - 60000, ended_at: null, duration_seconds: 60},
+          ],
+          last: null,
+          count_30d: 5,
+          needs_attention: true,
+        },
+      });
+      assert.equal(await measureHeight(page), baseH, `Height changed on startup failure (${theme} ${width}px)`);
+
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
 });

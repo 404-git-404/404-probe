@@ -462,7 +462,8 @@
 }
 
 .su-link-btn:disabled,
-.su-row-action:disabled {
+.su-row-action:disabled,
+.su-row-install:disabled {
   color: var(--color-text-muted);
   opacity: 1;
   cursor: default;

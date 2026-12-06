@@ -866,6 +866,7 @@
     let cooldownTickTimer = null;
     let currentBatch = null;
     let loadController = null;
+    let active = false;
 
     function clearRowCooldownTimer() {
       if (cooldownTickTimer != null) {
@@ -881,6 +882,10 @@
     }
 
     function syncRowCooldownButtons() {
+      if (!active || section.hidden) {
+        clearRowCooldownTimer();
+        return false;
+      }
       const now = Date.now();
       let anyActive = false;
       for (const [id, entry] of rowCooldownButtons) {
@@ -901,6 +906,10 @@
     }
 
     function ensureRowCooldownTimer() {
+      if (!active || section.hidden) {
+        clearRowCooldownTimer();
+        return;
+      }
       if (!syncRowCooldownButtons()) return;
       if (cooldownTickTimer == null) {
         cooldownTickTimer = setInterval(() => {
@@ -935,6 +944,10 @@
       csrf,
       unauthorized,
       onUpdate(nextBatch) {
+        if (!active || section.hidden) {
+          batchProgress.stop();
+          return;
+        }
         currentBatch = nextBatch;
         paintBatchStatusButton();
         if (batchDialog.open && batchDialog.dataset.mode === 'progress') {
@@ -1155,10 +1168,10 @@
               onCooldown(id, until) {
                 cooldownOverrides.set(id, until);
                 rowCooldownButtons.set(id, {btn: installLink, nextAllowedAt: until});
-                ensureRowCooldownTimer();
+                if (active && !section.hidden) ensureRowCooldownTimer();
               },
               onStarted() {
-                void load();
+                if (active && !section.hidden) void load();
                 onRefreshDashboard();
               },
             });
@@ -1263,7 +1276,7 @@
           currentBatch = nextBatch;
           selectedIds.clear();
           paintBatchStatusButton();
-          if (batchDialog.open) openBatchProgress(nextBatch);
+          if (active && !section.hidden && batchDialog.open) openBatchProgress(nextBatch);
           return;
         }
         if (errBox) {
@@ -1283,6 +1296,7 @@
     });
 
     async function load() {
+      active = true;
       loadController?.abort();
       const controller = new AbortController();
       loadController = controller;
@@ -1293,7 +1307,7 @@
           read('/api/v1/web/system-updates', controller.signal),
           read('/api/v1/web/system-updates/batch', controller.signal),
         ]);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !active || section.hidden) return;
         if (listRes.status === 'fulfilled') {
           items = Array.isArray(listRes.value) ? listRes.value : (Array.isArray(listRes.value?.items) ? listRes.value.items : []);
           renderTable();
@@ -1308,15 +1322,21 @@
           paintBatchStatusButton();
         }
       } finally {
-        if (loadController === controller) refreshBtn.disabled = false;
+        if (loadController === controller) {
+          loadController = null;
+          refreshBtn.disabled = false;
+        }
       }
     }
 
     refreshBtn.addEventListener('click', () => void load());
 
     function close() {
+      active = false;
       clearRowCooldownTimer();
       loadController?.abort();
+      loadController = null;
+      refreshBtn.disabled = false;
       batchProgress.stop();
       if (batchDialog.open) batchShell.close();
     }

@@ -807,8 +807,8 @@
         const stallForDisk = disk => {
           for (const ev of activeStalls) {
             if (ev.device && ev.device === disk.device) return ev;
-            if (!ev.device && rootDev && rootDev === disk.device) return ev;
-            if (!ev.device && physicalDisks.length === 1) return ev;
+            if (!ev.device && (ev.root === true || ev.root === undefined) && rootDev && rootDev === disk.device) return ev;
+            if (!ev.device && (ev.root === true || ev.root === undefined) && physicalDisks.length === 1) return ev;
           }
           return null;
         };

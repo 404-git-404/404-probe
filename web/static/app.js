@@ -532,6 +532,8 @@ const lifecycleToasts = (() => {
   let pollTimer = null;
   let tickTimer = null;
   let fetchInFlight = false;
+  let pendingRefresh = false;
+  let pollController = null;
   let closed = false;
   const doneSeenAt = new Map();
   const reattachToasts = [];
@@ -587,18 +589,33 @@ const lifecycleToasts = (() => {
     return deletions.some(d => d && (d.stage === 'waiting_agent' || d.stage === 'deleting'));
   }
 
-  function scheduleTimers() {
-    if (closed) return;
+  function clearPollTimer() {
     if (pollTimer != null) { clearTimeout(pollTimer); pollTimer = null; }
-    if (hasActiveDeletions()) {
-      pollTimer = setTimeout(() => { pollTimer = null; void refreshDeletions(); }, 2000);
+  }
+
+  function syncPollTimer() {
+    if (closed) { clearPollTimer(); return; }
+    if (!hasActiveDeletions()) {
+      clearPollTimer();
+      return;
     }
-    const needTick = deletions.some(d => d && (d.stage === 'waiting_agent' || d.stage === 'done')) || reattachToasts.length > 0;
-    if (needTick && tickTimer == null) {
+    if (fetchInFlight || pollTimer != null) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void refreshDeletions();
+    }, 2000);
+  }
+
+  function syncTickTimer(needTick) {
+    if (closed || !needTick) {
+      if (tickTimer != null) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      return;
+    }
+    if (tickTimer == null) {
       tickTimer = setInterval(() => paint(), 1000);
-    } else if (!needTick && tickTimer != null) {
-      clearInterval(tickTimer);
-      tickTimer = null;
     }
   }
 
@@ -648,25 +665,50 @@ const lifecycleToasts = (() => {
       if (now >= reattachToasts[i].expiresAt) reattachToasts.splice(i, 1);
     }
     const cards = [];
+    const deletionByOp = new Map();
+    const liveIds = new Set();
+    for (const d of deletions) {
+      if (!d?.operation_id) continue;
+      liveIds.add(d.operation_id);
+      if (!deletionByOp.has(d.operation_id)) deletionByOp.set(d.operation_id, d);
+    }
+    const manualIds = new Set();
+    let hasVisibleWaiting = false;
+    let hasVisibleDone = false;
+
     // 1. Reattach transient toasts
     for (const item of reattachToasts) {
       const card = el('div', 'lifecycle-toast lifecycle-toast-reattach');
       const head = el('div', 'lifecycle-toast-head');
       head.append(checkSVG(), el('strong', 'lifecycle-toast-name', `${item.name} 已重新接入`));
       card.append(head);
-      cards.push({kind: 'reattach', node: card});
+      cards.push({kind: 'reattach', activeDeletion: false, opId: '', node: card});
     }
-    // 2. Persistent manual_uninstall notices
+    // 2. Persistent manual_uninstall notices (deduplicated by operation_id; merges active deleting record if present)
     for (const notice of manualNotices) {
+      if (!notice?.operation_id || manualIds.has(notice.operation_id)) continue;
+      manualIds.add(notice.operation_id);
+      const delRec = deletionByOp.get(notice.operation_id);
+      const isDeleting = delRec && (delRec.stage === 'deleting' || delRec.stage === 'waiting_agent');
       const card = el('div', 'lifecycle-toast lifecycle-toast-manual');
       card.dataset.operationId = notice.operation_id;
+      if (isDeleting) card.dataset.stage = delRec.stage;
       const head = el('div', 'lifecycle-toast-head');
       const ackBtn = el('button', 'lifecycle-toast-ack', '知道了');
       ackBtn.type = 'button';
       ackBtn.disabled = !mutationCSRFToken || busyOps.has(notice.operation_id);
       ackBtn.addEventListener('click', () => void acknowledgeNotice(notice.operation_id));
-      head.append(warnSVG(), el('strong', 'lifecycle-toast-name', `${notice.name || '设备'} 已删除`), el('span', 'lifecycle-toast-spacer'), ackBtn);
-      const desc = el('span', 'lifecycle-toast-desc', 'Agent 没有响应，已删除面板数据。机器上的 Agent 已失效，需要手动卸载：');
+      const titleText = isDeleting ? `${notice.name || delRec.name || '设备'} 删除中` : `${notice.name || '设备'} 已删除`;
+      head.append(warnSVG(), el('strong', 'lifecycle-toast-name', titleText), el('span', 'lifecycle-toast-spacer'));
+      if (isDeleting && delRec.stage === 'deleting') {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(delRec.progress_percent) || 0)));
+        head.append(el('span', 'lifecycle-toast-meta', `${pct}%`));
+      }
+      head.append(ackBtn);
+      const descText = isDeleting
+        ? 'Agent 没有响应，正在删除面板数据。机器上的 Agent 已失效，需要手动卸载：'
+        : 'Agent 没有响应，已删除面板数据。机器上的 Agent 已失效，需要手动卸载：';
+      const desc = el('span', 'lifecycle-toast-desc', descText);
       const cmdBox = el('div', 'copy-block');
       const cmdCode = el('code', '', notice.command || 'sudo 404-probe-install uninstall agent --confirm-delete-data');
       cmdCode.dataset.root = 'true';
@@ -679,19 +721,28 @@ const lifecycleToasts = (() => {
         );
       });
       cmdBox.append(cmdCode, copyBtn);
-      card.append(head, desc, cmdBox);
-      cards.push({kind: 'manual', node: card});
+      if (isDeleting && delRec.stage === 'deleting') {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(delRec.progress_percent) || 0)));
+        const bar = el('span', 'lifecycle-toast-bar');
+        const fill = el('i');
+        fill.style.width = `${pct}%`;
+        bar.append(fill);
+        card.append(head, bar, desc, cmdBox);
+      } else {
+        card.append(head, desc, cmdBox);
+      }
+      cards.push({kind: 'manual', activeDeletion: Boolean(isDeleting), opId: notice.operation_id, node: card});
     }
-    // 3. Active & recently-done deletions
-    const liveIds = new Set();
+    // 3. Active & recently-done deletions (skip any operation_id already represented by manual_uninstall)
+    const seenDeletionIds = new Set();
     for (const d of deletions) {
-      if (!d?.operation_id) continue;
-      liveIds.add(d.operation_id);
+      if (!d?.operation_id || seenDeletionIds.has(d.operation_id)) continue;
+      seenDeletionIds.add(d.operation_id);
+      if (manualIds.has(d.operation_id)) continue;
       if (d.stage === 'done') {
         if (!doneSeenAt.has(d.operation_id)) doneSeenAt.set(d.operation_id, now);
         if (now - doneSeenAt.get(d.operation_id) >= 5000) continue;
-        // Skip done toast if a manual_uninstall notice for the same operation is already shown
-        if (manualNotices.some(n => n.operation_id === d.operation_id)) continue;
+        hasVisibleDone = true;
         const card = el('div', 'lifecycle-toast lifecycle-toast-done');
         card.dataset.operationId = d.operation_id;
         const head = el('div', 'lifecycle-toast-head');
@@ -699,13 +750,14 @@ const lifecycleToasts = (() => {
         pill.dataset.tone = 'ok';
         head.append(pill, el('strong', 'lifecycle-toast-name', `已删除 ${d.name || '设备'}`));
         card.append(head);
-        cards.push({kind: 'done', node: card});
+        cards.push({kind: 'done', activeDeletion: false, opId: d.operation_id, node: card});
         continue;
       }
       const card = el('div', 'lifecycle-toast');
       card.dataset.operationId = d.operation_id;
       card.dataset.stage = d.stage;
       if (d.stage === 'waiting_agent') {
+        hasVisibleWaiting = true;
         const elapsed = (d.wait_seconds || 0) + Math.max(0, Math.floor((now - fetchedAt) / 1000));
         const head = el('div', 'lifecycle-toast-head');
         head.append(el('span', 'lifecycle-toast-pill', '删除中'), el('strong', 'lifecycle-toast-name', d.name || '设备'), el('span', 'lifecycle-toast-spacer'), el('span', 'lifecycle-toast-meta', fmtMinSec(Math.min(300, elapsed))));
@@ -727,35 +779,55 @@ const lifecycleToasts = (() => {
         const subText = d.delete_mode === 'remote_uninstall' ? 'Agent 已卸载 · 正在删除历史数据' : '正在删除历史数据';
         card.append(head, bar, el('div', 'lifecycle-toast-sub', subText));
       }
-      cards.push({kind: 'deletion', node: card});
+      cards.push({kind: 'deletion', activeDeletion: true, opId: d.operation_id, node: card});
     }
     for (const id of [...doneSeenAt.keys()]) {
       if (!liveIds.has(id)) doneSeenAt.delete(id);
     }
 
-    const visible = cards.slice(0, 3).map(c => c.node);
-    const overflow = cards.length - visible.length;
-    if (overflow > 0) {
-      visible.push(el('div', 'lifecycle-toast-more', `另有 ${overflow} 台删除中`));
+    const visibleCards = cards.slice(0, 3);
+    const visible = visibleCards.map(c => c.node);
+    const hiddenActiveIds = new Set();
+    for (const c of cards.slice(3)) {
+      if (c.activeDeletion && c.opId) hiddenActiveIds.add(c.opId);
+    }
+    if (hiddenActiveIds.size > 0) {
+      visible.push(el('div', 'lifecycle-toast-more', `另有 ${hiddenActiveIds.size} 台删除中`));
     }
     lifecycleToastsHost.replaceChildren(...visible);
-    scheduleTimers();
+    syncTickTimer(hasVisibleWaiting || hasVisibleDone || reattachToasts.length > 0);
   }
 
   async function refreshDeletions() {
-    if (closed || fetchInFlight) return;
+    if (closed) return;
+    if (fetchInFlight) {
+      pendingRefresh = true;
+      return;
+    }
+    clearPollTimer();
     fetchInFlight = true;
+    const controller = new AbortController();
+    pollController = controller;
     try {
-      const data = await readJSON('/api/v1/web/deletions');
-      if (closed) return;
+      const data = await readJSON('/api/v1/web/deletions', controller.signal);
+      if (closed || controller.signal.aborted) return;
       deletions = Array.isArray(data?.deletions) ? data.deletions : [];
       manualNotices = Array.isArray(data?.manual_uninstall) ? data.manual_uninstall : [];
       fetchedAt = Date.now();
       paint();
     } catch {
-      // ignore if unsupported or offline
+      // ignore if unsupported or offline; retry will be scheduled below if active deletions remain
     } finally {
+      if (pollController === controller) pollController = null;
       fetchInFlight = false;
+      if (!closed) {
+        if (pendingRefresh) {
+          pendingRefresh = false;
+          void refreshDeletions();
+        } else {
+          syncPollTimer();
+        }
+      }
     }
   }
 
@@ -764,6 +836,7 @@ const lifecycleToasts = (() => {
     deletions = [record, ...deletions.filter(d => d.operation_id !== record.operation_id)];
     fetchedAt = Date.now();
     paint();
+    syncPollTimer();
   }
 
   function showReattachToast(name) {
@@ -773,8 +846,11 @@ const lifecycleToasts = (() => {
 
   function close() {
     closed = true;
-    if (pollTimer != null) { clearTimeout(pollTimer); pollTimer = null; }
-    if (tickTimer != null) { clearInterval(tickTimer); tickTimer = null; }
+    pendingRefresh = false;
+    pollController?.abort();
+    pollController = null;
+    clearPollTimer();
+    syncTickTimer(false);
   }
 
   return {refreshDeletions, onDeletionStarted, showReattachToast, paint, close};
@@ -793,6 +869,8 @@ const reattachController = (() => {
   let errorText = '';
   let busy = false;
   let pollTimer = null;
+  let reqController = null;
+  let pollController = null;
   let generation = 0;
 
   const el = (tag, cls, text) => {
@@ -823,23 +901,44 @@ const reattachController = (() => {
     svg.append(c, p); return svg;
   };
 
+  function abortRequests() {
+    reqController?.abort();
+    reqController = null;
+    pollController?.abort();
+    pollController = null;
+  }
+
   function stopPoll() {
     if (pollTimer != null) { clearInterval(pollTimer); pollTimer = null; }
+    pollController?.abort();
+    pollController = null;
   }
 
   function startPoll() {
     stopPoll();
     if (!agentId || !reattachAgentDialog.open || state === 'success') return;
+    const seq = generation;
+    const targetId = agentId;
     pollTimer = setInterval(async () => {
-      if (!reattachAgentDialog.open || !agentId || state === 'success') { stopPoll(); return; }
+      if (seq !== generation || !reattachAgentDialog.open || agentId !== targetId || state === 'success') {
+        stopPoll();
+        return;
+      }
+      pollController?.abort();
+      const controller = new AbortController();
+      pollController = controller;
       try {
-        const fresh = await readJSON(`/api/v1/web/agents/${encodeURIComponent(agentId)}`);
-        if (fresh?.agent_id === agentId) {
-          const ticket = agentState.read(agentId);
+        const fresh = await readJSON(`/api/v1/web/agents/${encodeURIComponent(targetId)}`, controller.signal);
+        if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
+        if (fresh?.agent_id === targetId) {
+          const ticket = agentState.read(targetId);
           agentState.commitDetail(ticket, {...fresh, detail_loaded: true});
-          checkReattached(agents.get(agentId) || fresh);
+          checkReattached(agents.get(targetId) || fresh);
         }
-      } catch { /* ignore transient poll errors */ }
+      } catch { /* ignore transient or aborted poll errors */ }
+      finally {
+        if (pollController === controller) pollController = null;
+      }
     }, 3000);
   }
 
@@ -847,10 +946,14 @@ const reattachController = (() => {
     if (!reattachAgentDialog.open || !agent || agent.agent_id !== agentId || state === 'success') return false;
     const at = Number(agent.reattached_at || 0);
     if (at > openedReattachedAt) {
+      generation++;
+      abortRequests();
+      stopPoll();
+      busy = false;
       generatedCommand = '';
+      activeExpiresAt = null;
       state = 'success';
       errorText = '';
-      stopPoll();
       paint();
       return true;
     }
@@ -870,20 +973,24 @@ const reattachController = (() => {
   }
 
   async function generateCommand() {
-    if (busy || !mutationCSRFToken || !agentId) return;
+    if (busy || !mutationCSRFToken || !agentId || state === 'success') return;
     const seq = generation;
+    const targetId = agentId;
+    reqController?.abort();
+    const controller = new AbortController();
+    reqController = controller;
     busy = true;
     errorText = '';
     paint();
     try {
-      const res = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentId)}/reattach`, {
-        method: 'POST', cache: 'no-store',
+      const res = await fetch(`/api/v1/web/agents/${encodeURIComponent(targetId)}/reattach`, {
+        method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
         body: JSON.stringify({root_collector: Boolean(serverBuild.one_click_install && rootChecked)}),
       });
       if (res.status === 401) { location.assign('/login'); return; }
       const body = await res.json().catch(() => ({}));
-      if (seq !== generation) return;
+      if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
       if (!res.ok) {
         const code = body?.error?.code;
         errorText = code === 'install_unavailable'
@@ -896,25 +1003,35 @@ const reattachController = (() => {
       state = 'generated';
       startPoll();
     } catch {
-      if (seq === generation) errorText = '生成安装命令失败，请重试。';
+      if (seq === generation && !controller.signal.aborted && reattachAgentDialog.open && agentId === targetId && state !== 'success') {
+        errorText = '生成安装命令失败，请重试。';
+      }
     } finally {
-      if (seq === generation) { busy = false; paint(); }
+      if (reqController === controller) reqController = null;
+      if (seq === generation && reattachAgentDialog.open && agentId === targetId && state !== 'success') {
+        busy = false;
+        paint();
+      }
     }
   }
 
   async function revokeCommand() {
-    if (busy || !mutationCSRFToken || !agentId) return;
+    if (busy || !mutationCSRFToken || !agentId || state === 'success') return;
     const seq = generation;
+    const targetId = agentId;
+    reqController?.abort();
+    const controller = new AbortController();
+    reqController = controller;
     busy = true;
     errorText = '';
     paint();
     try {
-      const res = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentId)}/reattach`, {
-        method: 'DELETE', cache: 'no-store',
+      const res = await fetch(`/api/v1/web/agents/${encodeURIComponent(targetId)}/reattach`, {
+        method: 'DELETE', cache: 'no-store', signal: controller.signal,
         headers: {'X-CSRF-Token': mutationCSRFToken},
       });
       if (res.status === 401) { location.assign('/login'); return; }
-      if (seq !== generation) return;
+      if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
       if (!res.ok && res.status !== 204) {
         errorText = '作废失败，请重试。';
         return;
@@ -924,9 +1041,15 @@ const reattachController = (() => {
       state = 'inactive';
       stopPoll();
     } catch {
-      if (seq === generation) errorText = '作废失败，请重试。';
+      if (seq === generation && !controller.signal.aborted && reattachAgentDialog.open && agentId === targetId && state !== 'success') {
+        errorText = '作废失败，请重试。';
+      }
     } finally {
-      if (seq === generation) { busy = false; paint(); }
+      if (reqController === controller) reqController = null;
+      if (seq === generation && reattachAgentDialog.open && agentId === targetId && state !== 'success') {
+        busy = false;
+        paint();
+      }
     }
   }
 
@@ -1040,8 +1163,10 @@ const reattachController = (() => {
     if (!agent?.agent_id || agent.revoked) return;
     generation++;
     const seq = generation;
+    const targetId = agent.agent_id;
+    abortRequests();
     stopPoll();
-    agentId = agent.agent_id;
+    agentId = targetId;
     agentName = agent.name || '未命名 Agent';
     openedReattachedAt = Number(agent.reattached_at || 0);
     generatedCommand = '';
@@ -1053,9 +1178,11 @@ const reattachController = (() => {
     reattachShell.heading('重新接入', agentName);
     paint();
     reattachShell.open(trigger);
+    const controller = new AbortController();
+    reqController = controller;
     try {
-      const data = await readJSON(`/api/v1/web/agents/${encodeURIComponent(agentId)}/reattach`);
-      if (seq !== generation || !reattachAgentDialog.open) return;
+      const data = await readJSON(`/api/v1/web/agents/${encodeURIComponent(targetId)}/reattach`, controller.signal);
+      if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
       if (data?.active) {
         activeExpiresAt = data.expires_at || null;
         state = 'active';
@@ -1065,17 +1192,22 @@ const reattachController = (() => {
       }
       paint();
     } catch {
-      if (seq !== generation || !reattachAgentDialog.open) return;
+      if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
       state = 'inactive';
       errorText = '读取重新接入状态失败，请重试。';
       paint();
+    } finally {
+      if (reqController === controller) reqController = null;
     }
   }
 
   function onClose() {
     generation++;
+    abortRequests();
     stopPoll();
+    busy = false;
     generatedCommand = '';
+    activeExpiresAt = null;
     reattachBody.replaceChildren();
     agentId = '';
     state = 'idle';

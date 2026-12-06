@@ -74,11 +74,14 @@
   }
   return '';
  }
- function isOtherDiskDevice(a,device){
-  if(!device)return false;
-  const rootDev=rootDiskDevice(a);
-  if(rootDev)return device!==rootDev;
-  return Number.isInteger(a?.disk_count)&&a.disk_count>=2;
+ function isRootDiskEvent(ev){
+  if(!ev||typeof ev!=='object')return true;
+  if(typeof ev.root==='boolean')return ev.root;
+  return !ev.device;
+ }
+ function nonRootDiskDevice(ev){
+  if(!ev||isRootDiskEvent(ev))return '';
+  return typeof ev.device==='string'?ev.device.trim():'';
  }
  function diskAlertState(a,now=Date.now()){
   if(a?.disk_alert&&typeof a.disk_alert==='object'){
@@ -90,23 +93,23 @@
   }
   const active=[];
   if(a?.startup_disk_failure){
-   active.push({kind:'fault',reason:'write_error',device:'',started_at:a.last_seen||now,ended_at:null,duration_seconds:0,startup_failure:true});
+   active.push({kind:'fault',reason:'write_error',device:'',root:false,started_at:a.last_seen||now,ended_at:null,duration_seconds:0,startup_failure:true});
   }
   const h=diskReport(a,now);
   if(h?.disk?.status==='error'){
    const reasons=Array.isArray(h.disk.reasons)?h.disk.reasons:[];
    const started=h.first_fault_at||h.disk.stalled_since||now;
    const dur=Math.max(0,Math.floor((now-started)/1000));
-   if(reasons.includes('stalled'))active.push({kind:'stall',reason:'stall',device:'',started_at:h.disk.stalled_since||started,ended_at:null,duration_seconds:dur});
-   if(reasons.includes('read_only'))active.push({kind:'fault',reason:'read_only',device:'',started_at:started,ended_at:null,duration_seconds:dur});
-   if(reasons.includes('write_eio'))active.push({kind:'fault',reason:'write_error',device:'',started_at:started,ended_at:null,duration_seconds:dur});
-   if(reasons.includes('read_eio'))active.push({kind:'fault',reason:'read_error',device:'',started_at:started,ended_at:null,duration_seconds:dur});
-   if(reasons.includes('ext4_errors'))active.push({kind:'fault',reason:'ext4_errors',device:'',started_at:started,ended_at:null,duration_seconds:dur});
-   if(!active.length)active.push({kind:'fault',reason:'write_error',device:'',started_at:started,ended_at:null,duration_seconds:dur});
+   if(reasons.includes('stalled'))active.push({kind:'stall',reason:'stall',device:'',root:true,started_at:h.disk.stalled_since||started,ended_at:null,duration_seconds:dur});
+   if(reasons.includes('read_only'))active.push({kind:'fault',reason:'read_only',device:'',root:true,started_at:started,ended_at:null,duration_seconds:dur});
+   if(reasons.includes('write_eio'))active.push({kind:'fault',reason:'write_error',device:'',root:true,started_at:started,ended_at:null,duration_seconds:dur});
+   if(reasons.includes('read_eio'))active.push({kind:'fault',reason:'read_error',device:'',root:true,started_at:started,ended_at:null,duration_seconds:dur});
+   if(reasons.includes('ext4_errors'))active.push({kind:'fault',reason:'ext4_errors',device:'',root:true,started_at:started,ended_at:null,duration_seconds:dur});
+   if(!active.length)active.push({kind:'fault',reason:'write_error',device:'',root:true,started_at:started,ended_at:null,duration_seconds:dur});
   }
   let last=null;
   if(!active.length&&h?.disk?.status==='ok'&&h.last_fault_at>(a.disk_fault_acknowledged_at||0)&&h.last_fault_at<=now&&now-h.last_fault_at<=7*86400000){
-   last={kind:'fault',reason:'write_error',device:'',started_at:h.last_fault_at,ended_at:h.last_fault_at,duration_seconds:0};
+   last={kind:'fault',reason:'write_error',device:'',root:true,started_at:h.last_fault_at,ended_at:h.last_fault_at,duration_seconds:0};
   }
   const iconTone=active.length?'crit':last?'warn':'';
   return {active,last,count30d:active.length||(last?1:0),needsAttention:active.length>0,iconTone};
@@ -138,15 +141,15 @@
   if(ev.startup_failure)return STARTUP_DISK_FAILURE_LABEL;
   if(ev.reason==='read_only')return '根分区只读';
   if(ev.reason==='stall'){
-   const mins=diskMinutes(ev,now);
-   return isOtherDiskDevice(a,ev.device)?`${ev.device} 卡住 ${mins} 分钟`:`磁盘卡住 ${mins} 分钟`;
+   const mins=diskMinutes(ev,now),dev=nonRootDiskDevice(ev);
+   return dev?`${dev} 卡住 ${mins} 分钟`:`磁盘卡住 ${mins} 分钟`;
   }
   return '磁盘异常';
  }
  function diskEventReasonText(ev,a,{active=false,now=Date.now()}={}){
   if(!ev)return active?'磁盘异常':'磁盘曾出错';
   if(ev.startup_failure&&active)return STARTUP_DISK_FAILURE_LABEL;
-  const otherDev=isOtherDiskDevice(a,ev.device)?ev.device:'';
+  const otherDev=nonRootDiskDevice(ev);
   const mins=diskMinutes(ev,now);
   const probeSecs=Number.isFinite(ev.probe_ms)&&ev.probe_ms>0?Math.max(1,Math.round(ev.probe_ms/1000)):Math.max(1,Math.round(ev.duration_seconds||0));
   if(active){
@@ -357,5 +360,5 @@
   }
   return {list,sections,segmented,youtubeFreeCount,summary:aggregate(agents,server,now)};
  }
- const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isOtherDiskDevice,diskAlertState,diskTone,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);
