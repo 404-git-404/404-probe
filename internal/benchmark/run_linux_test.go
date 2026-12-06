@@ -86,14 +86,24 @@ func TestBenchmarkLowMemAvailableAndBufferLimit(t *testing.T) {
 		t.Fatalf("low mem result: %+v", result)
 	}
 	measureMemory(context.Background(), 128*mebibyte, &result, func(_ context.Context, size int) *float64 {
-		if size*2 > 128*mebibyte/20 {
-			t.Fatalf("the two %d-byte buffers exceed 5%% of MemAvailable", size)
+		if size*2 != 32*mebibyte {
+			t.Fatalf("the two %d-byte buffers should use 25%% of MemAvailable", size)
 		}
 		value := 1.0
 		return &value
 	})
-	if result.MemGBPS == nil {
+	if result.MemGBPS == nil || result.MemBufferBytes != 32*mebibyte {
 		t.Fatal("exactly 128 MiB should permit a scaled copy")
+	}
+}
+
+func TestDiskLatencyP90NearestRank(t *testing.T) {
+	samples := []time.Duration{10, 1, 2, 9, 3, 8, 4, 7, 5, 6}
+	for i := range samples {
+		samples[i] *= time.Microsecond
+	}
+	if p90 := diskP90(samples); *p90 != 9 {
+		t.Fatalf("P90 = %v, want 9 microseconds", *p90)
 	}
 }
 

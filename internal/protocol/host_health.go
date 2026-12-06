@@ -23,20 +23,21 @@ const (
 	DiskOK      DiskHealthStatus = "ok"
 	DiskError   DiskHealthStatus = "error"
 
-	DiskWriteEIO   DiskHealthReason = "write_eio"
-	DiskReadEIO    DiskHealthReason = "read_eio"
-	DiskReadOnly   DiskHealthReason = "read_only"
-	DiskStalled    DiskHealthReason = "stalled"
-	DiskExt4Errors DiskHealthReason = "ext4_errors"
-	DiskFull       DiskHealthReason = "full"
-	DiskSCSIErrors DiskHealthReason = "scsi_errors"
-	DiskSlow       DiskHealthReason = "slow"
-	DiskUnwritable DiskHealthReason = "unwritable"
+	DiskWriteEIO     DiskHealthReason = "write_eio"
+	DiskReadEIO      DiskHealthReason = "read_eio"
+	DiskReadMismatch DiskHealthReason = "read_back_mismatch"
+	DiskReadOnly     DiskHealthReason = "read_only"
+	DiskStalled      DiskHealthReason = "stalled"
+	DiskExt4Errors   DiskHealthReason = "ext4_errors"
+	DiskFull         DiskHealthReason = "full"
+	DiskSCSIErrors   DiskHealthReason = "scsi_errors"
+	DiskSlow         DiskHealthReason = "slow"
+	DiskUnwritable   DiskHealthReason = "unwritable"
 )
 
 func (r DiskHealthReason) Fault() bool {
 	switch r {
-	case DiskWriteEIO, DiskReadEIO, DiskReadOnly, DiskStalled, DiskExt4Errors:
+	case DiskWriteEIO, DiskReadEIO, DiskReadMismatch, DiskReadOnly, DiskStalled, DiskExt4Errors:
 		return true
 	default:
 		return false
@@ -44,16 +45,26 @@ func (r DiskHealthReason) Fault() bool {
 }
 
 type DiskHealth struct {
-	Status           DiskHealthStatus   `json:"status"`
-	Reasons          []DiskHealthReason `json:"reasons,omitempty"`
-	CheckedAt        int64              `json:"checked_at,omitempty"` // Unix milliseconds
-	StartedAt        int64              `json:"started_at,omitempty"` // Unix milliseconds
-	StalledSince     int64              `json:"stalled_since,omitempty"`
-	ProbeMS          int64              `json:"probe_ms,omitempty"`
-	ReadBackVerified *bool              `json:"read_back_verified,omitempty"`
-	ReadOnlySuper    *bool              `json:"read_only_super,omitempty"`
-	Container        bool               `json:"container,omitempty"`
-	Filesystems      []DiskFilesystem   `json:"filesystems,omitempty"`
+	Status              DiskHealthStatus   `json:"status"`
+	Reasons             []DiskHealthReason `json:"reasons,omitempty"`
+	CheckedAt           int64              `json:"checked_at,omitempty"` // Unix milliseconds
+	StartedAt           int64              `json:"started_at,omitempty"` // Unix milliseconds
+	StalledSince        int64              `json:"stalled_since,omitempty"`
+	StalledSeconds      int64              `json:"stalled_seconds,omitempty"`
+	ProbeMS             int64              `json:"probe_ms,omitempty"`
+	ReadBackVerified    *bool              `json:"read_back_verified,omitempty"`
+	ReadOnlySuper       *bool              `json:"read_only_super,omitempty"`
+	Container           bool               `json:"container,omitempty"`
+	Filesystems         []DiskFilesystem   `json:"filesystems,omitempty"`
+	ProbeStallEndedAt   int64              `json:"-"`
+	ProbeStallStartedAt int64              `json:"-"`
+}
+
+type DiskStall struct {
+	Device          string `json:"device,omitempty"`
+	StartedAt       int64  `json:"started_at"`
+	EndedAt         int64  `json:"ended_at,omitempty"`
+	DurationSeconds int64  `json:"duration_seconds"`
 }
 
 type DiskFilesystem struct {
@@ -71,7 +82,7 @@ func (h HostHealth) Validate() error {
 	if d.Status != DiskUnknown && d.Status != DiskOK && d.Status != DiskError {
 		return errors.New("invalid host health disk status")
 	}
-	if len(d.Reasons) > 9 || len(d.Filesystems) > 2 {
+	if len(d.Reasons) > 10 || len(d.Filesystems) > 2 {
 		return errors.New("too many disk health reasons or filesystems")
 	}
 	for _, timestamp := range []int64{d.CheckedAt, d.StartedAt, d.StalledSince} {
@@ -79,7 +90,8 @@ func (h HostHealth) Validate() error {
 			return errors.New("invalid disk health timestamp")
 		}
 	}
-	if d.ProbeMS < 0 || d.ProbeMS > maxUnixMillis || (d.Status == DiskOK && d.CheckedAt == 0) {
+	if d.ProbeMS < 0 || d.ProbeMS > maxUnixMillis || d.StalledSeconds < 0 || d.StalledSeconds > maxUnixSeconds ||
+		d.StalledSeconds != 0 && d.StalledSince == 0 || (d.Status == DiskOK && d.CheckedAt == 0) {
 		return errors.New("invalid disk probe timing")
 	}
 	fault := false

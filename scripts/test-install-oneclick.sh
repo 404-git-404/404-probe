@@ -28,7 +28,7 @@ curl() {
   printf '%s' "$(cat "${STUB_DIR}/response")"
 }
 respond() { printf '%s\n%s' "$2" "$1" >"${STUB_DIR}/response"; } # status body
-reset() { rm -f "${temporary}"/curl.* "${temporary}/response" "${temporary}/out"; unset PROBE_404_ROLE PROBE_404_SERVER PROBE_404_ENROLL_TOKEN PROBE_404_ENROLL_TOKEN_FILE PROBE_404_AGENT_NAME; ONECLICK_SERVER=""; ONECLICK_TOKEN=""; ONECLICK_NAME=""; }
+reset() { rm -f "${temporary}"/curl.* "${temporary}/response" "${temporary}/out"; unset PROBE_404_ROLE PROBE_404_SERVER PROBE_404_ENROLL_TOKEN PROBE_404_ENROLL_TOKEN_FILE PROBE_404_AGENT_NAME; ONECLICK_SERVER=""; ONECLICK_TOKEN=""; ONECLICK_NAME=""; ONECLICK_REATTACH=""; }
 success="{\"agent_id\":\"${agent_id}\",\"agent_token\":\"${agent_token}\",\"name\":\"x\"}"
 set_complete() {
   export PROBE_404_ROLE=agent PROBE_404_SERVER=https://probe.example.com PROBE_404_ENROLL_TOKEN="${token}" PROBE_404_AGENT_NAME="${1:-web 1}"
@@ -211,6 +211,34 @@ reject_deferred_command_on_host() { printf 'reached another check\n'; }
 attempt main
 [[ "${status}" -ne 0 && "${output}" == *"sudo -i"* && "${output}" != *"reached another check"* && ! -e "${temporary}/curl.argv" ]]
 printf 'PASS non-root is refused first and the token is not used\n'
+
+reset
+current_euid() { printf '0'; }
+export PROBE_404_ROLE=agent PROBE_404_SERVER=https://probe.example.com
+ONECLICK_REATTACH="${token}"
+oneclick_agent_requested; oneclick_load_inputs
+respond 200 "${success}"
+credentials="$(oneclick_redeem_token)"
+[[ "${credentials}" == "${agent_id}"$'\n'"${agent_token}" ]]
+[[ "$(cat "${temporary}/curl.stdin")" == "{\"token\":\"${token}\"}" ]]
+grep -Fq 'https://probe.example.com/api/v1/agent/reattach' "${temporary}/curl.argv"
+! grep -Fq -- "${token}" "${temporary}/curl.argv"
+export PROBE_404_ENROLL_TOKEN="${token}"
+attempt oneclick_agent_requested
+[[ "${status}" -ne 0 && "${output}" == *'either --reattach or an enrollment token'* ]]
+
+reset
+export PROBE_404_ROLE=agent PROBE_404_SERVER=https://probe.example.com
+require_root_linux_systemd() { INSTALL_INIT=systemd; }
+install_agent() { [[ "${ONECLICK_TOKEN}" == "${token}" ]]; printf 'reattach reached Agent install\n'; }
+export PROBE_404_INSTALLER_BOOTSTRAPPED=1 PROBE_404_SETUP_ROOT_COLLECTOR=1
+attempt main --reattach "${token}"
+[[ "${status}" -eq 0 && "${output}" == *$'reattach reached Agent install\nroot collector setup' ]]
+attempt main --reattach malformed
+[[ "${status}" -ne 0 && "${output}" == *'usage: bash install.sh --reattach'* && "${output}" != *malformed* ]]
+unset PROBE_404_INSTALLER_BOOTSTRAPPED PROBE_404_SETUP_ROOT_COLLECTOR
+reset
+printf 'PASS --reattach redeems through its own endpoint and can enable root collection\n'
 
 # 13. A token that was redeemed is spent: any failure between the redemption and the start of the install
 # transaction says so (inside the transaction the rollback prints the same hint).

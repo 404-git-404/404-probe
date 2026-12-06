@@ -24,6 +24,8 @@ type DiskUsage struct {
 }
 
 type DiskMediaProbe struct {
+	Status      string   `json:"status,omitempty"`
+	Mount       string   `json:"mount,omitempty"`
 	Device      string   `json:"device"`
 	MedianUS    float64  `json:"median_us"`
 	SeqMedianUS *float64 `json:"seq_median_us"`
@@ -31,13 +33,25 @@ type DiskMediaProbe struct {
 	MeasuredAt  int64    `json:"measured_at"`
 }
 
+const (
+	DiskMediaUnmounted   = "unmounted"
+	DiskMediaReadOnly    = "read_only"
+	DiskMediaNoSpace     = "insufficient_space"
+	DiskMediaWriteSlow   = "write_too_slow"
+	DiskMediaUnavailable = "unavailable"
+	DiskMediaLatency     = "latency_only"
+	DiskMediaHDD         = "hdd"
+	DiskMediaSSD         = "ssd"
+)
+
 type HardwareInfo struct {
-	CPUModel  string   `json:"cpu_model"`
-	CPUCores  uint32   `json:"cpu_cores"`
-	CPUFlags  []string `json:"cpu_flags"`
-	Vendor    string   `json:"vendor"`
-	Product   string   `json:"product"`
-	Container bool     `json:"container"`
+	Details   *HardwareDetails `json:"details,omitempty"`
+	CPUModel  string           `json:"cpu_model"`
+	CPUCores  uint32           `json:"cpu_cores"`
+	CPUFlags  []string         `json:"cpu_flags"`
+	Vendor    string           `json:"vendor"`
+	Product   string           `json:"product"`
+	Container bool             `json:"container"`
 }
 
 type HardwareReport struct {
@@ -60,7 +74,7 @@ func (h HardwareReport) Validate() error {
 		return nil
 	}
 	p := h.Payload
-	if p.CPUCores > 4096 || len(p.CPUFlags) > 8 || !hardwareText(p.CPUModel, 128) || !hardwareText(p.Vendor, 128) || !hardwareText(p.Product, 128) || p.Digest() != h.Digest {
+	if p.CPUCores > 4096 || len(p.CPUFlags) > 8 || !hardwareText(p.CPUModel, 128) || !hardwareText(p.Vendor, 128) || !hardwareText(p.Product, 128) || p.Details != nil && !p.Details.validSize() || p.Digest() != h.Digest {
 		return errors.New("invalid hardware payload")
 	}
 	for i, flag := range p.CPUFlags {
@@ -92,6 +106,26 @@ func ValidateDiskMedia(probes []DiskMediaProbe) error {
 		return errors.New("too many disk media probes")
 	}
 	for _, probe := range probes {
+		if probe.Status != "" {
+			if !validID(probe.Device, 128) || strings.Contains(probe.Device, "/") ||
+				!validReportTimestamp(probe.MeasuredAt) || probe.Mount != "" &&
+				(!strings.HasPrefix(probe.Mount, "/") || !hardwareText(probe.Mount, 4096)) {
+				return errors.New("invalid disk media probe")
+			}
+			switch probe.Status {
+			case DiskMediaUnmounted, DiskMediaReadOnly, DiskMediaNoSpace, DiskMediaWriteSlow, DiskMediaUnavailable:
+				if probe.Samples != 0 || probe.MedianUS != 0 || probe.SeqMedianUS != nil {
+					return errors.New("unexpected disk media latency")
+				}
+				continue
+			case DiskMediaLatency, DiskMediaHDD, DiskMediaSSD:
+				if probe.Samples != 64 || probe.SeqMedianUS == nil {
+					return errors.New("incomplete disk media sample")
+				}
+			default:
+				return errors.New("invalid disk media status")
+			}
+		}
 		if !validID(probe.Device, 128) || strings.Contains(probe.Device, "/") || !positiveMetric(probe.MedianUS) || probe.Samples < 1 || probe.Samples > 64 || !validReportTimestamp(probe.MeasuredAt) {
 			return errors.New("invalid disk media probe")
 		}
@@ -102,28 +136,38 @@ func ValidateDiskMedia(probes []DiskMediaProbe) error {
 	return nil
 }
 
+const BenchmarkFormat = 2
+
 type BenchmarkResult struct {
-	RunID            string   `json:"run_id"`
-	MeasuredAt       int64    `json:"measured_at"`
-	DurationMS       int64    `json:"duration_ms"`
-	CPUSingle        *float64 `json:"cpu_single"`
-	CPUMulti         *float64 `json:"cpu_multi"`
-	MemGBPS          *float64 `json:"mem_gbps"`
-	DiskRandReadUS   *float64 `json:"disk_rand_read_us"`
-	DiskRandWriteUS  *float64 `json:"disk_rand_write_us"`
-	DiskSeqReadMBPS  *float64 `json:"disk_seq_read_mbps"`
-	DiskSeqWriteMBPS *float64 `json:"disk_seq_write_mbps"`
-	Skipped          []string `json:"skipped"`
-	HighLoad         bool     `json:"high_load"`
-	Container        bool     `json:"container"`
-	Trigger          string   `json:"trigger"`
+	Format             int      `json:"format,omitempty"`
+	RunID              string   `json:"run_id"`
+	MeasuredAt         int64    `json:"measured_at"`
+	DurationMS         int64    `json:"duration_ms"`
+	CPUSingle          *float64 `json:"cpu_single"`
+	CPUMulti           *float64 `json:"cpu_multi"`
+	MemGBPS            *float64 `json:"mem_gbps"`
+	MemBufferBytes     uint64   `json:"mem_buffer_bytes,omitempty"`
+	DiskRandReadUS     *float64 `json:"disk_rand_read_us"`
+	DiskRandWriteUS    *float64 `json:"disk_rand_write_us"`
+	DiskRandReadP90US  *float64 `json:"disk_rand_read_p90_us,omitempty"`
+	DiskRandWriteP90US *float64 `json:"disk_rand_write_p90_us,omitempty"`
+	DiskSeqReadMBPS    *float64 `json:"disk_seq_read_mbps"`
+	DiskSeqWriteMBPS   *float64 `json:"disk_seq_write_mbps"`
+	Skipped            []string `json:"skipped"`
+	HighLoad           bool     `json:"high_load"`
+	Container          bool     `json:"container"`
+	Trigger            string   `json:"trigger"`
 }
 
 func (b BenchmarkResult) Validate() error {
 	if !validID(b.RunID, 128) || !validReportTimestamp(b.MeasuredAt) || b.DurationMS < 0 || b.DurationMS > 20_000 || (b.Trigger != "schedule" && b.Trigger != "manual") || len(b.Skipped) > 16 {
 		return errors.New("invalid benchmark result")
 	}
-	for _, value := range []*float64{b.CPUSingle, b.CPUMulti, b.MemGBPS, b.DiskRandReadUS, b.DiskRandWriteUS, b.DiskSeqReadMBPS, b.DiskSeqWriteMBPS} {
+	if b.Format != 0 && b.Format != BenchmarkFormat ||
+		b.MemBufferBytes != 0 && (b.MemBufferBytes < 32<<20 || b.MemBufferBytes > 256<<20) {
+		return errors.New("invalid benchmark format or memory buffer")
+	}
+	for _, value := range []*float64{b.CPUSingle, b.CPUMulti, b.MemGBPS, b.DiskRandReadUS, b.DiskRandWriteUS, b.DiskRandReadP90US, b.DiskRandWriteP90US, b.DiskSeqReadMBPS, b.DiskSeqWriteMBPS} {
 		if value != nil && !positiveMetric(*value) {
 			return errors.New("invalid benchmark metric")
 		}

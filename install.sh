@@ -277,7 +277,7 @@ bootstrap_latest_installer() (
   if [[ -n "${PROBE_404_VERSION:-}" ]]; then
     latest="${PROBE_404_VERSION}"
     release_version "${latest}" || die "explicit target version must be stable or beta.N/rc.N"
-  elif [[ -z "${1:-}" && -n "${PROBE_404_ROLE:-}${PROBE_404_ENROLL_TOKEN:-}${PROBE_404_ENROLL_TOKEN_FILE:-}" ]]; then
+  elif [[ "${1:-}" == --reattach || ( -z "${1:-}" && -n "${PROBE_404_ROLE:-}${PROBE_404_ENROLL_TOKEN:-}${PROBE_404_ENROLL_TOKEN_FILE:-}" ) ]]; then
     # The panel's command fetches this installer from the Server's own release; keep that version.
     latest="${DEFAULT_VERSION}"
   else
@@ -320,6 +320,7 @@ usage() {
 Usage:
   404-probe-install                 install, or offer a protected existing-Server upgrade
   404-probe-install agent --server <origin>
+  PROBE_404_ROLE=agent PROBE_404_SERVER=<origin> bash install.sh --reattach <token>
   404-probe-install setup-local-agent      monitor this Server over loopback
   404-probe-install setup-root-collector   enable Debian root checks
   404-probe-install setup-security  enable V0.9 local security audit on an existing Agent
@@ -1252,9 +1253,12 @@ EOF
 uninstall_root_collector() {
   local state="$1" group="$2" name="${1##*/}"
   local update=404-probe-system-update request_dir="${STATE_DIRECTORY}"
+  local media_unit=404-probe-disk-media.service media_binary="${AGENT_BINARY}" media_known=0
   if [[ "${state}" == "${LOCAL_ROOT_STATE}" ]]; then
     update=404-probe-local-system-update
     request_dir="${LOCAL_AGENT_STATE}"
+    media_unit=404-probe-local-disk-media.service
+    media_binary="${LOCAL_AGENT_BINARY}"
   fi
   validate_local_agent_directory "${state}" "root:${group}:750"
   if [[ -e "/etc/systemd/system/${update}.path" || -L "/etc/systemd/system/${update}.path" || -e "/etc/systemd/system/${update}.service" || -L "/etc/systemd/system/${update}.service" ]]; then
@@ -1274,6 +1278,14 @@ uninstall_root_collector() {
     systemctl stop "${name}.timer" "${name}.service" || die "could not stop root collector"
     systemctl disable "${name}.timer" >/dev/null 2>&1 || true
     rm -f -- "/etc/systemd/system/${name}.timer" "/etc/systemd/system/${name}.service"
+  fi
+  if systemctl is-active --quiet "${media_unit}"; then
+    media_known=1
+    systemctl stop "${media_unit}" || die "could not stop disk media test"
+  fi
+  if (( media_known != 0 )) || { [[ -f "${state}/disk-media.json" ]] && grep -Eq '"version"[[:space:]]*:[[:space:]]*2' "${state}/disk-media.json"; }; then
+    validate_installed_binary "${media_binary}" || die "disk media cleanup requires the installed Agent"
+    "${media_binary}" disk-media-cleanup || die "could not clean up disk media test files"
   fi
   rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}/disk-media.json" "${state}"/.system-checks-*
   if [[ -d "${state}" ]]; then rmdir --ignore-fail-on-non-empty -- "${state}"; fi
@@ -3114,8 +3126,10 @@ ONECLICK_SERVER=""
 ONECLICK_TOKEN=""
 ONECLICK_NAME=""
 ONECLICK_REDEEMED=0
+ONECLICK_REATTACH=""
 
 oneclick_variables_present() {
+  [[ -z "${ONECLICK_REATTACH}" ]] || return 0
   local name
   for name in PROBE_404_ROLE PROBE_404_SERVER PROBE_404_ENROLL_TOKEN PROBE_404_ENROLL_TOKEN_FILE PROBE_404_AGENT_NAME; do
     [[ -z "${!name+x}" ]] || return 0
@@ -3140,8 +3154,12 @@ oneclick_agent_requested() {
   local -a missing=()
   [[ "${PROBE_404_ROLE:-}" == agent ]] || missing+=("PROBE_404_ROLE=agent")
   [[ -n "${PROBE_404_SERVER:-}" ]] || missing+=(PROBE_404_SERVER)
-  [[ -n "${PROBE_404_ENROLL_TOKEN:-}" || -n "${PROBE_404_ENROLL_TOKEN_FILE:-}" ]] || missing+=("PROBE_404_ENROLL_TOKEN (or PROBE_404_ENROLL_TOKEN_FILE)")
-  [[ -n "${PROBE_404_AGENT_NAME:-}" ]] || missing+=(PROBE_404_AGENT_NAME)
+  if [[ -z "${ONECLICK_REATTACH}" ]]; then
+    [[ -n "${PROBE_404_ENROLL_TOKEN:-}" || -n "${PROBE_404_ENROLL_TOKEN_FILE:-}" ]] || missing+=("PROBE_404_ENROLL_TOKEN (or PROBE_404_ENROLL_TOKEN_FILE)")
+    [[ -n "${PROBE_404_AGENT_NAME:-}" ]] || missing+=(PROBE_404_AGENT_NAME)
+  else
+    [[ -z "${PROBE_404_ENROLL_TOKEN:-}${PROBE_404_ENROLL_TOKEN_FILE:-}" ]] || die "provide either --reattach or an enrollment token"
+  fi
   if (( ${#missing[@]} != 0 )); then
     local joined
     joined="$(printf '%s, ' "${missing[@]}")"
@@ -3159,9 +3177,9 @@ valid_oneclick_agent_name() {
 
 # Reads and validates the one-click inputs into the ONECLICK_* variables and clears them from the environment.
 oneclick_load_inputs() {
-  local token="${PROBE_404_ENROLL_TOKEN:-}" token_file="${PROBE_404_ENROLL_TOKEN_FILE:-}"
+  local token="${ONECLICK_REATTACH:-${PROBE_404_ENROLL_TOKEN:-}}" token_file="${PROBE_404_ENROLL_TOKEN_FILE:-}"
   ONECLICK_SERVER="${PROBE_404_SERVER}"
-  ONECLICK_NAME="${PROBE_404_AGENT_NAME}"
+  ONECLICK_NAME="${PROBE_404_AGENT_NAME:-}"
   unset PROBE_404_ENROLL_TOKEN PROBE_404_ENROLL_TOKEN_FILE
   if [[ -n "${token_file}" ]]; then
     [[ -f "${token_file}" && ! -L "${token_file}" && -r "${token_file}" ]] || die "PROBE_404_ENROLL_TOKEN_FILE must be a readable regular file"
@@ -3174,18 +3192,28 @@ oneclick_load_inputs() {
   valid_agent_server_url "${ONECLICK_SERVER}" \
     || die "PROBE_404_SERVER must be an HTTPS origin, or loopback HTTP, without credentials, path, query, or fragment"
   ONECLICK_SERVER="${ONECLICK_SERVER%/}"
-  valid_oneclick_agent_name "${ONECLICK_NAME}" || die "PROBE_404_AGENT_NAME must be 1-128 characters without control characters or surrounding spaces"
+  [[ -n "${ONECLICK_REATTACH}" ]] || valid_oneclick_agent_name "${ONECLICK_NAME}" || die "PROBE_404_AGENT_NAME must be 1-128 characters without control characters or surrounding spaces"
+}
+
+oneclick_token_body() {
+  if [[ -n "${ONECLICK_REATTACH}" ]]; then
+    printf '{"token":"%s"}' "${ONECLICK_TOKEN}"
+  else
+    local name_json="${ONECLICK_NAME//\\/\\\\}"
+    name_json="${name_json//\"/\\\"}"
+    printf '{"token":"%s","name":"%s"}' "${ONECLICK_TOKEN}" "${name_json}"
+  fi
 }
 
 # Exchanges the registration token for the new Agent's identity and credential. The token travels
 # only on curl's stdin. Prints "<agent_id>\n<agent_token>"; the token is consumed even if later steps fail.
 oneclick_redeem_token() {
-  local name_json="${ONECLICK_NAME//\\/\\\\}" response status body code message
-  name_json="${name_json//\"/\\\"}"
-  response="$(printf '{"token":"%s","name":"%s"}' "${ONECLICK_TOKEN}" "${name_json}" | \
+  local response status body code message endpoint=enroll
+  [[ -z "${ONECLICK_REATTACH}" ]] || endpoint=reattach
+  response="$(oneclick_token_body | \
     curl --silent --show-error --connect-timeout 10 --max-time 30 --request POST \
       --header 'Content-Type: application/json' --data-binary @- --write-out $'\n%{http_code}' \
-      "${ONECLICK_SERVER}/api/v1/agent/enroll")" || die "could not reach the Server to register this Agent (if the Server did answer, the registration token may already have been used; generate a new command in the panel if the next attempt says so)"
+      "${ONECLICK_SERVER}/api/v1/agent/${endpoint}")" || die "could not reach the Server to register this Agent (if the Server did answer, the registration token may already have been used; generate a new command in the panel if the next attempt says so)"
   unset ONECLICK_TOKEN
   ONECLICK_TOKEN=""
   status="${response##*$'\n'}"
@@ -3202,6 +3230,7 @@ oneclick_redeem_token() {
   code=""
   [[ "${body}" =~ \"code\":\"([a-z_]+)\" ]] && code="${BASH_REMATCH[1]}"
   case "${code}" in
+    reattach_used|reattach_expired|reattach_revoked|reattach_invalid) message="the reattachment token is unavailable (valid for 24 hours); generate a new command in the panel" ;;
     enrollment_used) message="this registration token was already used; generate a new command in the panel" ;;
     enrollment_expired) message="this registration token has expired (tokens last 30 minutes); generate a new command in the panel" ;;
     enrollment_revoked) message="this registration token was revoked; generate a new command in the panel" ;;
@@ -3241,7 +3270,12 @@ install_agent() {
     agent_id="${credentials%%$'\n'*}"
     agent_token="${credentials#*$'\n'}"
     unset credentials
-    note "This Agent was registered with the Server as \"${ONECLICK_NAME}\"."
+    if [[ -n "${ONECLICK_REATTACH}" ]]; then
+      ONECLICK_REATTACH=""
+      note "This Agent was reattached to its existing Server record."
+    else
+      note "This Agent was registered with the Server as \"${ONECLICK_NAME}\"."
+    fi
   else
     if [[ -z "${server_url}" ]]; then
       printf 'Server URL: ' >/dev/tty
@@ -4253,13 +4287,19 @@ main() {
       return
       ;;
   esac
-  if [[ -z "${1:-}" ]] && oneclick_variables_present; then oneclick_require_root; fi
+  if [[ "${1:-}" == --reattach ]]; then
+    oneclick_require_root
+    [[ $# -eq 2 && "${2}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "usage: bash install.sh --reattach <token>"
+    ONECLICK_REATTACH="${2}"
+  elif [[ -z "${1:-}" ]] && oneclick_variables_present; then
+    oneclick_require_root
+  fi
   reject_deferred_command_on_host "${1:-}"
   require_root_linux_systemd
   case "${1:-}" in setup-security) reject_openrc_deferred setup-security ;; esac
   # A one-click request is validated before anything is downloaded; a partial one fails here.
   local oneclick=0
-  if [[ -z "${1:-}" ]] && oneclick_agent_requested; then oneclick=1; fi
+  if [[ -z "${1:-}" || "${1:-}" == --reattach ]] && oneclick_agent_requested; then oneclick=1; fi
   if [[ -z "${PROBE_404_LOCAL_ASSET_DIRECTORY:-}" && -z "${PROBE_404_INSTALLER_BOOTSTRAPPED:-}" ]]; then
     bootstrap_latest_installer "$@"
     exit $?
@@ -4300,7 +4340,7 @@ main() {
     -h|--help|help)
       usage
       ;;
-    "")
+    ""|--reattach)
       if (( oneclick != 0 )); then
         install_agent_oneclick
       else

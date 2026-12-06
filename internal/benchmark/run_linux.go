@@ -51,7 +51,7 @@ func measure(ctx context.Context, stateDir string, result protocol.BenchmarkResu
 	}
 	var priorityFailed atomic.Bool
 	result.CPUSingle = cpuScore(ctx, 1, &priorityFailed)
-	result.CPUMulti = cpuScore(ctx, min(VisibleCores(), 16), &priorityFailed)
+	result.CPUMulti = cpuScore(ctx, min(runtime.NumCPU(), 256), &priorityFailed)
 	if priorityFailed.Load() {
 		addSkip(&result, "priority_unavailable")
 	}
@@ -71,11 +71,13 @@ func measure(ctx context.Context, stateDir string, result protocol.BenchmarkResu
 }
 
 func measureMemory(ctx context.Context, available uint64, result *protocol.BenchmarkResult, measure func(context.Context, int) *float64) {
-	if available < 128*mebibyte {
+	size := min(256*mebibyte, available/4) &^ 1
+	if size < 32*mebibyte {
 		addSkip(result, "mem_low")
 	} else if ctx.Err() == nil {
-		// Both the source and destination together obey the five percent limit.
-		result.MemGBPS = measure(ctx, int(min(32*mebibyte, available/40)))
+		// Source and destination share the reported allocation.
+		result.MemBufferBytes = size
+		result.MemGBPS = measure(ctx, int(size/2))
 	}
 }
 

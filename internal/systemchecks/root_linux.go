@@ -3,6 +3,7 @@ package systemchecks
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -37,8 +38,10 @@ func RunRoot(ctx context.Context, local bool) error {
 		singbox <- writeJSON(filepath.Join(root, singboxStructureFile), report, 0640)
 	}()
 	checksErr := runExistingRootChecks(ctx, state, root, now)
-	mediaErr := updateDiskMedia(ctx, root, now)
-	return errors.Join(checksErr, mediaErr, <-baseline, <-singbox)
+	if err := startDiskMediaRefresh(ctx, local); err != nil {
+		slog.Warn("could not schedule disk media test", "error", err)
+	}
+	return errors.Join(checksErr, <-baseline, <-singbox)
 }
 
 func runExistingRootChecks(ctx context.Context, state, root string, now time.Time) error {

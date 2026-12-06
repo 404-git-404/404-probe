@@ -12,6 +12,22 @@ const (
 	AgentRemovalStatusUninstalling = "uninstalling"
 )
 
+const (
+	AgentDeletedCode    = "agent_deleted"
+	AgentReattachedCode = "agent_reattached"
+)
+
+type AgentUninstallRequest struct {
+	OperationID string `json:"operation_id"`
+}
+
+func (r AgentUninstallRequest) Validate() error {
+	if !validLowerHexIdentifier(r.OperationID, 32) {
+		return errors.New("invalid Agent uninstall operation ID")
+	}
+	return nil
+}
+
 type AgentRemovalClaimRequest struct {
 	ProtocolVersion int    `json:"protocol_version"`
 	AgentEpoch      uint64 `json:"agent_epoch"`

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"404-probe/internal/blockio"
@@ -71,6 +72,9 @@ func measureDisk(ctx context.Context, dir string, result *protocol.BenchmarkResu
 		return file.ReadAt(read4K, int64(readRNG.IntN(blocks)*len(read4K)))
 	}, len(read4K))
 	result.DiskRandReadUS = diskLatency(result, "disk_rand_read", randomReads, err)
+	if result.DiskRandReadUS != nil {
+		result.DiskRandReadP90US = diskP90(randomReads)
+	}
 
 	writeRNG := randomData()
 	write4K := pattern[:blockio.Alignment]
@@ -78,6 +82,16 @@ func measureDisk(ctx context.Context, dir string, result *protocol.BenchmarkResu
 		return syncFile.WriteAt(write4K, int64(writeRNG.IntN(diskTestBlocks*mebibyte/len(write4K))*len(write4K)))
 	}, len(write4K))
 	result.DiskRandWriteUS = diskLatency(result, "disk_rand_write", randomWrites, err)
+	if result.DiskRandWriteUS != nil {
+		result.DiskRandWriteP90US = diskP90(randomWrites)
+	}
+}
+
+func diskP90(samples []time.Duration) *float64 {
+	slices.Sort(samples)
+	nearestRank := (9*len(samples) + 9) / 10
+	value := float64(samples[nearestRank-1]) / float64(time.Microsecond)
+	return &value
 }
 
 func openDiskTest(dir string) (*os.File, *os.File, error) {

@@ -21,6 +21,8 @@ type probeFile interface {
 	ReadBack([]byte) (bool, error)
 }
 
+var errReadBackMismatch = errors.New("probe data differs on read-back")
+
 func platformProbe(dir string) (func() probeResult, func() kernelSample) {
 	return func() probeResult { return probeDisk(dir) }, func() kernelSample {
 		return inspectKernel(dir, "/proc/self/mountinfo", "/sys")
@@ -96,6 +98,9 @@ func checkFile(file probeFile, payload []byte) probeResult {
 		return probeFailure(err, protocol.DiskWriteEIO)
 	}
 	verified, err := file.ReadBack(payload)
+	if errors.Is(err, errReadBackMismatch) {
+		return probeResult{reason: protocol.DiskReadMismatch}
+	}
 	if err != nil {
 		return probeFailure(err, protocol.DiskReadEIO)
 	}
@@ -153,8 +158,11 @@ func (f directProbeFile) ReadBack(expected []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if n != len(expected) || !bytes.Equal(buf, expected) {
+	if n != len(expected) {
 		return false, unix.EIO
+	}
+	if !bytes.Equal(buf, expected) {
+		return false, errReadBackMismatch
 	}
 	return true, nil
 }

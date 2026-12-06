@@ -42,17 +42,18 @@ type Monitor struct {
 	now    func() time.Time
 	remove func()
 
-	mu           sync.Mutex
-	stopping     bool
-	inFlight     time.Time
-	last         protocol.DiskHealth
-	started      time.Time
-	ioFault      protocol.DiskHealthReason
-	successes    int
-	ext4Observed time.Time
-	ext4Pending  bool
-	ext4Held     bool
-	counters     map[string]protocol.DiskFilesystem
+	mu                   sync.Mutex
+	stopping             bool
+	inFlight             time.Time
+	last                 protocol.DiskHealth
+	started              time.Time
+	ioFault              protocol.DiskHealthReason
+	successes            int
+	ext4Observed         time.Time
+	ext4Pending          bool
+	ext4Held             bool
+	counters             map[string]protocol.DiskFilesystem
+	stallStart, stallEnd int64
 }
 
 func New(dir string) *Monitor {
@@ -147,7 +148,7 @@ func (m *Monitor) check() {
 		}
 	} else {
 		m.successes = 0
-		if result.reason == protocol.DiskWriteEIO || result.reason == protocol.DiskReadEIO {
+		if result.reason == protocol.DiskWriteEIO || result.reason == protocol.DiskReadEIO || result.reason == protocol.DiskReadMismatch {
 			m.ioFault = result.reason
 		} else if result.readOnly && sample.readOnly != nil && !*sample.readOnly && (m.ioFault != "" || m.ext4Pending) {
 			// Some filesystems keep reporting a writable superblock after an
@@ -171,6 +172,9 @@ func (m *Monitor) check() {
 	}
 	if end.Sub(start) > slowAfter {
 		d.Reasons = append(d.Reasons, protocol.DiskSlow)
+	}
+	if end.Sub(start) > stallAfter {
+		m.stallStart, m.stallEnd = start.UnixMilli(), end.UnixMilli()
 	}
 	if hasFault(d.Reasons) || m.ext4Fault(end) {
 		if m.started.IsZero() {
@@ -219,6 +223,7 @@ func (m *Monitor) Snapshot() protocol.DiskHealth {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d := m.last
+	d.ProbeStallStartedAt, d.ProbeStallEndedAt = m.stallStart, m.stallEnd
 	if d.Status == "" {
 		d.Status = protocol.DiskUnknown
 	}
@@ -232,6 +237,7 @@ func (m *Monitor) Snapshot() protocol.DiskHealth {
 		d.Reasons = append(d.Reasons, protocol.DiskStalled)
 		d.StalledSince = m.inFlight.UnixMilli()
 		d.ProbeMS = now.Sub(m.inFlight).Milliseconds()
+		d.StalledSeconds = d.ProbeMS / 1000
 		if started.IsZero() || !hasFault(m.last.Reasons) && !m.ext4Fault(now) {
 			started = m.inFlight
 		}
