@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"404-probe/internal/blockio"
 	"404-probe/internal/protocol"
 	"golang.org/x/sys/unix"
 )
@@ -138,7 +139,7 @@ func TestBenchmarkDiskSkipReasons(t *testing.T) {
 		}
 	}
 	var result protocol.BenchmarkResult
-	if value := diskLatency(&result, "disk_rand_read", nil, nil); value != nil || !slices.Contains(result.Skipped, "disk_rand_read_no_samples") {
+	if value := diskLatency(&result, "disk_rand_read", nil, nil); value != nil || !slices.Contains(result.Skipped, "disk_rand_read_no_data") {
 		t.Fatalf("empty slice result %+v", result)
 	}
 	if value := diskRate(&result, "disk_seq_write", []time.Duration{time.Millisecond}, time.Second, unix.EIO); value != nil || !slices.Contains(result.Skipped, "disk_error") {
@@ -147,6 +148,30 @@ func TestBenchmarkDiskSkipReasons(t *testing.T) {
 	_ = diskMissing(&result, "disk_seq_read", nil, errBenchmarkPriority)
 	if !slices.Contains(result.Skipped, "priority_unavailable") {
 		t.Fatalf("missing priority result %+v", result)
+	}
+}
+
+func TestBenchmarkRandomDiskTimeoutRequiresAnExpiredSlice(t *testing.T) {
+	blocked := make(chan struct{})
+	defer close(blocked)
+	op := func(int) (int, error) {
+		<-blocked
+		return blockio.Alignment, nil
+	}
+	result := protocol.BenchmarkResult{}
+	samples, _, err := diskTimeSlice(t.Context(), 40*time.Millisecond, 1, op, blockio.Alignment)
+	if errors.Is(err, errBenchmarkPriority) {
+		t.Skip("benchmark requires permission to lower worker priorities")
+	}
+	if !errors.Is(err, errDiskSliceTimeout) || diskLatency(&result, "disk_rand_write", samples, err) != nil ||
+		!slices.Equal(result.Skipped, []string{"disk_rand_write_timeout"}) {
+		t.Fatalf("local slice: err=%v samples=%v reasons=%v", err, samples, result.Skipped)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
+	defer cancel()
+	samples, _, err = diskTimeSlice(ctx, time.Second, 1, op, blockio.Alignment)
+	if err != nil || len(samples) != 0 {
+		t.Fatalf("parent deadline: err=%v samples=%v", err, samples)
 	}
 }
 
