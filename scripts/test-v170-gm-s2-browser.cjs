@@ -705,12 +705,12 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         const row1 = page.locator(`.banner-row[data-agent-id="${ID(1)}"]`);
         const row4 = page.locator(`.banner-row[data-agent-id="${ID(4)}"]`);
         assert.equal(await row0.locator('.banner-disk-count:not([hidden])').textContent(), ' · 4 块');
-        assert.match(await row0.locator('.banner-disk-status').getAttribute('aria-label'), /\/data/);
+        assert.match(await row0.locator('[data-column="disk"]').getAttribute('aria-label'), /容量告警：\/data/);
         assert.equal(await row1.locator('.banner-disk-count:not([hidden])').count(), 0);
         assert.match(await row4.locator('.status-fault[data-fault-kind="lost_contact"]').textContent(), /失联 35 天/);
         await page.locator('[data-view="cards"]').click();
         await page.waitForFunction(() => !renderFrame);
-        assert.match(await card0.locator('.dashboard-disk-warning:not([hidden])').textContent(), /磁盘使用率过高.*\/data/);
+        assert.match(await card0.locator('.c7-ring').nth(2).getAttribute('aria-label'), /容量告警：\/data/);
 
         // ---- 2. Hardware tab (图 1 + pending + container + disabled + failed + 202/429) ----
         await card0.locator('.score-stamp-card').click();
@@ -732,7 +732,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         assert.match(hwText, /AES-NI/);
         assert.match(hwText, /AVX2/);
         assert.match(hwText, /AVX-512/);
-        assert.match(hwText, /4 块 · 合计已用/);
+        assert.match(hwText, /4 块 · 已挂载合计/);
         assert.match(hwText, /固态（推测） · 随机读 0\.18 ms/);
         assert.match(hwText, /机械盘（推测） · 随机读 8\.4 ms/);
         assert.match(hwText, /随机读 2\.5 ms/);
@@ -821,7 +821,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         assert.match(pendingText, /AES/);
         assert.match(pendingText, /SHA2/);
         assert.doesNotMatch(pendingText, /AES-NI/);
-        assert.match(pendingText, /1 块 · 合计已用/);
+        assert.match(pendingText, /1 块 · 已挂载合计/);
         await capture(page, `${theme}-06-hardware-pending`);
 
         // Click retest on pending card1 -> mock returns 429 -> button disables with mm:ss countdown

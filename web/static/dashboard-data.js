@@ -85,10 +85,11 @@
   function notify(id){if(!closed&&id&&!state.blocked(id)){dirty.add(id);schedule();}}
   function metadata(value){
    if(value.kind==='youtube-ad-free-regions'){wantFull=true;schedule();return;}
+   if(value.kind==='server-local'){for(const id of state.agents.keys())state.invalidate(id,['lifecycle','summary']);wantFull=true;schedule();return;}
    const id=value.agent_id;
    if((value.revoked||value.kind==='delete')&&state.agents.has(id)){const token=state.beginDelete(id);state.finishDelete(token,true);dirty.delete(id);telemetryDirty.delete(id);telemetryReady.delete(id);summaryDue.delete(id);onchange(new Set([id]),{full:false});wantFull=true;schedule();return;}
    if(id){
-    const groups={name:['name'], 'country-check':['country'], 'youtube-check':['google'], 'benchmark-check':['management','hardware'], 'system-update-check':['system_update'], 'system-update':['system_update'], 'disk-fault-acknowledgement':['disk'], 'startup-disk-failure':['disk'],'system-check-settings':['system_settings'],'security-baseline':['security_baseline']}[value.kind];
+    const groups={name:['name'], 'country-check':['country'], 'youtube-check':['google'], 'benchmark-check':['management','hardware'], 'system-update-check':['system_update'], 'system-update':['system_update'], 'disk-alert':['disk'], 'disk-fault-acknowledgement':['disk'], 'startup-disk-failure':['disk'], 'reattach':['lifecycle','hardware','disk','security_baseline','runtime'],'system-check-settings':['system_settings'],'security-baseline':['security_baseline']}[value.kind];
     state.invalidate(id,[...(groups||['lifecycle']),'summary']);notify(id);
    }
   }

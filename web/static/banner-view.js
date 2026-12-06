@@ -4,7 +4,7 @@
  const finite=v=>typeof v==='number'&&Number.isFinite(v),M=root.DashboardModel,C=root.Card;
  const COLS_KEY='404-probe.banner-columns.v1';
  const DEFAULT_MIN_WIDTH=56,MIN_WIDTHS={name:160},MAX_COL_WIDTH=2000;
- const DEFAULT_TRACKS={name:'var(--device-width,14em)',system:'3.5rem',cpu:'6.25rem',memory:'6.25rem',disk:'6.25rem',rate:'7rem',traffic:'11.5rem',latency:'9rem',outbound:'10rem',youtube:'6rem',price:'8rem',upgrade:'4.5rem'};
+ const DEFAULT_TRACKS={name:'var(--device-width,14em)',system:'3.5rem',cpu:'6.25rem',memory:'6.25rem',disk:'9.5rem',rate:'7rem',traffic:'11.5rem',latency:'9rem',outbound:'10rem',youtube:'6rem',price:'8rem',upgrade:'4.5rem'};
  const RESIZABLE_COLUMNS=['name','system','cpu','memory','disk','rate','traffic','latency','outbound','youtube','price'];
  function minColumnWidth(key){return MIN_WIDTHS[key]||DEFAULT_MIN_WIDTH;}
  function loadColumnWidths(storage=()=>root.localStorage){
@@ -42,15 +42,27 @@
   const name=a.name||a.state?.hostname||'未命名 VPS',uptime=lifecycle==='paused'?'暂停':lifecycle==='offline'?`离线 ${Math.floor(Math.max(0,now-(a.last_seen||now))/60000)} 分钟`:finite(a.state?.uptime)?`${Math.floor(a.state.uptime/86400)} 天 ${Math.floor(a.state.uptime%86400/3600)} 时`:'等待上报';
   const os=a.state?.os||'',system=/debian/i.test(os)?'Deb':/alpine/i.test(os)?'Alp':/ubuntu/i.test(os)?'Ubu':os.split(' ')[0]||'—';
   const metrics=['cpu_percent','ram_percent','disk_percent'].map(k=>{const v=a.state?.collected_at>=r.collected_at&&finite(a.state[k])?a.state[k]:r[k],tone=C.ringTone(v,old);return {tone,fill:tone==='unknown'?0:Math.max(0,Math.min(100,v)),text:tone==='unknown'?'—':Number(v.toFixed(1))+'%'};});
-  const flags=M.flags(a,server,now),diskTone=M.diskTone(a,now);
+  const flags=M.flags(a,server,now),diskAlert=M.diskAlertState?M.diskAlertState(a,now):{active:[],last:null,count30d:0,iconTone:M.diskTone(a,now)};
+  const diskTone=diskAlert.iconTone;
   const capacityAlert=M.diskUsageAlert(a,now);
   for(const [index,key] of ['cpu_percent','ram_percent','disk_percent'].entries()){
-   if((flags.resources&&r[key]>=90)||(index===2&&(diskTone==='crit'||capacityAlert))) metrics[index].tone='warn';
+   if(index===2){
+    if(diskTone==='crit'||diskTone==='warn') metrics[index].tone=diskTone;
+    else if(capacityAlert) metrics[index].tone=(finite(a.resources?.disk_usage_alert?.percent)&&a.resources.disk_usage_alert.percent>=90)?'crit':'warn';
+    else if(flags.resources&&r[key]>=90) metrics[index].tone='warn';
+   }else if(flags.resources&&r[key]>=90){
+    metrics[index].tone='warn';
+   }
   }
+  const diskCountText=M.diskCountLabel?M.diskCountLabel(a):(Number.isInteger(a.disk_count)&&a.disk_count>=2?`${a.disk_count} 块`:'');
+  const CM=root.CardMetrics;
+  const diskTooltip=M.diskTooltipModel?M.diskTooltipModel(a,{old,now,pctText:metrics[2].text,usedText:finite(a.state?.disk_used)&&CM?CM.size(a.state.disk_used,false,true):'',totalText:finite(a.state?.disk_total)&&CM?CM.size(a.state.disk_total,false,true):''}):null;
   metrics[2].diskTone=diskTone;
   metrics[2].capacityAlert=capacityAlert;
   metrics[2].startupDiskFailure=!!a.startup_disk_failure;
   metrics[2].diskCount=Number.isInteger(a.disk_count)&&a.disk_count>=2?a.disk_count:0;
+  metrics[2].diskCountText=diskCountText;
+  metrics[2].diskTooltip=diskTooltip;
   const p=a.plan,t=a.dashboard_traffic||{},trafficOld=t.stale||t.quota_state==='expired'||(p?.traffic_mode&&!t.known),used=p?.usage_bytes,quota=p?.quota_bytes;
   let traffic={text:'无流量套餐',fill:0,tone:'unknown'};
   if(p?.traffic_mode&&quota==null){
@@ -65,7 +77,7 @@
   const statusItems=root.StatusRow?root.StatusRow.items(a,{catalog:catalog||root.dashboardData?.catalog?.(),server,warnings:flags,now,score:root.DeviceScores?.forAgent?.(a)}):{medal:null,tags:[],faults:[]};
   return {name,uptime,lifecycle,systemBadges:M.systemBadges(a),statusItems,country:a.country_code||'',countrySource:a.country_source||'',countryHidden:a.country_lookup_enabled===false,system,os,metrics,tx:'↑ '+(old?'—':C.sig3(a.state?.tx_rate,true)),rx:'↓ '+(old?'—':C.sig3(a.state?.rx_rate,true)),traffic,latency:latency(a,slot),networkWarning:flags.network,youtube:{text:youtube.code||'—',tone:youtube.regionTone,hidden:a.youtube_check_enabled===false},price:price(p),renewal:renewal(a,due),renewalLink,dueType:due.type,upgrade:flags.upgrade,outbounds:(a.outbounds?.selectors||[]).map(s=>[s.name,s.current]),disabled:root.Selector.reason(a,csrf)||blocked};
  }
- function create({host,document:doc=root.document,selector,onOpen=()=>{},onCollapse=()=>{},onSort=()=>{},onSlot=()=>{},onIgnore=null,onNavigateNetwork=null,onAcknowledgeSecurityBaseline=null,onOpenSecurityBaseline=null,csrf=()=>'',blocked=()=>false,storage=()=>root.localStorage}={}){
+ function create({host,document:doc=root.document,selector,onOpen=()=>{},onCollapse=()=>{},onSort=()=>{},onSlot=()=>{},onIgnore=null,onNavigateNetwork=null,onAcknowledgeSecurityBaseline=null,onOpenSecurityBaseline=null,onOpenHardware=null,csrf=()=>'',blocked=()=>false,storage=()=>root.localStorage}={}){
   const groups=new Map(),rows=new Map();let lastLayout='',headerKey='',namesKey='';
   const columnWidths=loadColumnWidths(storage);
   const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;},text=(n,s)=>{if(n.textContent!==s)n.textContent=s;};
@@ -134,13 +146,17 @@
   function bar(disk=false){
    const box=el('div','banner-metric'),track=el('div','banner-track'),fill=el('i'),label=el('small');track.append(fill);box.append(track,label);
    if(!disk)return {box,fill,label};
-   const value=el('span'),count=el('span','banner-disk-count'),badge=el('span','banner-disk-status');count.hidden=true;label.append(value,count,badge);
-   return {box,fill,label:value,count,badge};
+   label.className='banner-disk-label';
+   const value=el('span','banner-disk-val'),icon=C?.diskAlertSVG?C.diskAlertSVG(doc,15,'banner-disk-alert-icon'):el('span','banner-disk-alert-icon');
+   icon.toggleAttribute('hidden',true);
+   const count=el('span','banner-disk-count');count.hidden=true;
+   label.append(value,icon,count);
+   return {box,fill,label:value,icon,count};
   }
   function row(a){
    const node=el('div','banner-row banner-columns');node.dataset.agentId=a.agent_id;node.setAttribute('role','row');
    const cells=columns.map(([key])=>{const n=el('div','banner-cell');n.dataset.column=key;n.setAttribute('role','cell');node.append(n);return n;}),identity=el('div','banner-identity'),dot=el('i','banner-dot'),flag=el('span','banner-flag'),names=el('div','banner-names'),name=el('button','banner-name'),uptime=el('small');name.type='button';name.addEventListener('click',()=>onOpen(a.agent_id,name));
-   const statusRow=root.StatusRow?root.StatusRow.create({document:doc,variant:'list',onIgnore,onNavigateNetwork,onAcknowledgeSecurityBaseline,onOpenSecurityBaseline}):null;
+   const statusRow=root.StatusRow?root.StatusRow.create({document:doc,variant:'list',onIgnore,onNavigateNetwork,onAcknowledgeSecurityBaseline,onOpenSecurityBaseline,onOpenHardware}):null;
    const badges=statusRow?statusRow.node:el('div','banner-system-badges');
    names.append(name,uptime);
    identity.append(dot,flag,names);
@@ -150,7 +166,9 @@
    const cost=el('span'),renewalLine=el('small','banner-renewal-line');
    if(score)cells[10].append(score.slot);
    cells[10].append(cost,renewalLine);
-   let renewalDate,go;
+   let renewalDate,go,currentDiskTooltip=null;
+   cells[4].addEventListener('pointerenter',()=>{if(currentDiskTooltip?.rich)C?.showDiskTooltip?.(doc,cells[4],currentDiskTooltip);});
+   cells[4].addEventListener('pointerleave',()=>{C?.hideDiskTooltip?.();});
    node.addEventListener('click',e=>{if(e.target.closest('button,a,input,select')||root.getSelection?.()?.toString())return;onOpen(a.agent_id,name);});
    function update(v,agent){
     if(score){
@@ -162,14 +180,28 @@
     if(statusRow)statusRow.update(v.statusItems);
     if(flag.dataset.code!==v.country||flag.dataset.source!==v.countrySource){flag.dataset.code=v.country;flag.dataset.source=v.countrySource;flag.replaceChildren(root.countryMark(v.country,v.countrySource));}dot.dataset.state=v.lifecycle;dot.title=C.statusHint(agent);if(system.dataset.os!==v.os){system.dataset.os=v.os;system.replaceChildren(root.systemLogo(v.os));}system.title=v.os;
     const setBar=(m,v)=>{m.box.dataset.tone=v.tone;m.fill.style.width=v.fill+'%';text(m.label,v.text);};metrics.forEach((m,i)=>setBar(m,v.metrics[i]));text(tx,v.tx);text(rx,v.rx);setBar(traffic,v.traffic);text(delay,v.latency.text);cells[7].title=v.latency.title;cells[7].dataset.state=v.latency.state;
-    const {diskTone,startupDiskFailure,diskCount,capacityAlert}=v.metrics[2];
-    metrics[2].badge.dataset.tone=diskTone||(capacityAlert?'warn':'');
-    cells[4].title=capacityAlert||'';
-    if(capacityAlert)metrics[2].badge.setAttribute('aria-label',capacityAlert);else metrics[2].badge.removeAttribute('aria-label');
-    const diskCountText=diskCount>=2?` · ${diskCount} 块`:'';
-    text(metrics[2].count,diskCountText);metrics[2].count.hidden=!diskCountText;
-    const diskFaultText=startupDiskFailure?M.STARTUP_DISK_FAILURE_LABEL:diskTone==='crit'?' · 异常':diskTone==='warn'?' · 曾出错':'';
-    text(metrics[2].badge,diskFaultText+(capacityAlert?' · 容量告警':''));
+    const {diskTone,startupDiskFailure,diskCount,diskCountText,diskTooltip}=v.metrics[2];
+    currentDiskTooltip=diskTooltip||null;
+    if(diskTone){
+     metrics[2].icon.toggleAttribute('hidden',false);
+     metrics[2].icon.dataset.tone=diskTone;
+     metrics[2].icon.setAttribute('aria-label',diskTone==='crit'?'磁盘异常':'磁盘曾出错');
+     metrics[2].label.dataset.alertTone=diskTone;
+    }else{
+     metrics[2].icon.toggleAttribute('hidden',true);
+     delete metrics[2].icon.dataset.tone;
+     metrics[2].icon.removeAttribute('aria-label');
+     delete metrics[2].label.dataset.alertTone;
+    }
+    if(currentDiskTooltip?.rich){
+     cells[4].removeAttribute('title');
+     cells[4].setAttribute('aria-label',currentDiskTooltip.plain);
+    }else{
+     cells[4].title='';
+     cells[4].removeAttribute('aria-label');
+    }
+    const countStr=diskCountText?` · ${diskCountText}`:(diskCount>=2?` · ${diskCount} 块`:'');
+    text(metrics[2].count,countStr);metrics[2].count.hidden=!countStr;
     cells[4].classList.toggle('startup-disk-failure',startupDiskFailure);
     traffic.box.title=v.traffic.title||'';flag.hidden=v.countryHidden;youtube.hidden=v.youtube.hidden;
     const trigger=selector.compactTrigger(agent);if(trigger.parentNode!==cells[8])cells[8].append(trigger);text(youtube,v.youtube.text);youtube.dataset.tone=v.youtube.tone;youtube.removeAttribute('title');text(cost,v.price);if(v.upgrade){if(!cells[11].firstElementChild){const upgrade=el('button','banner-upgrade-link','待升级');upgrade.type='button';upgrade.addEventListener('click',()=>onOpen(a.agent_id,upgrade,'management'));cells[11].replaceChildren(upgrade);}}else cells[11].replaceChildren();cells[11].classList.toggle('banner-upgrade',v.upgrade);

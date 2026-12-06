@@ -17,7 +17,8 @@
 .banner-row:is([data-lifecycle=offline],[data-lifecycle=paused])>.banner-cell:not(:first-child){opacity:.42}
 .banner-row[data-lifecycle=offline] .banner-names>small{color:var(--color-danger-text);font-weight:650}
 .banner-row[data-lifecycle=paused] .banner-dot{background:var(--color-text-muted)}
-.banner-cell:is([data-column=cpu],[data-column=memory],[data-column=disk]) .banner-metric{max-width:5.2rem}
+.banner-cell:is([data-column=cpu],[data-column=memory]) .banner-metric{max-width:5.2rem}
+.banner-cell[data-column=disk] .banner-metric{max-width:none}
 .banner-youtube[data-tone=crit]{border:1px solid var(--color-line)}
 .banner-metric[data-tone=neutral] .banner-track i{background:var(--color-text-muted)}
 
@@ -34,12 +35,16 @@
 .banner-row .banner-upgrade-link{position:absolute;inset:0;width:100%;height:100%}
 .banner-row .banner-upgrade-link:hover{background:var(--color-accent-soft);text-decoration:underline;text-underline-offset:3px}
 .banner-row .banner-upgrade-link:focus-visible{outline:2px solid var(--color-accent);outline-offset:-2px}
+.banner-disk-label{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap}
+.banner-disk-val[data-alert-tone=warn]{color:var(--color-warning-text);font-weight:700}
+.banner-disk-val[data-alert-tone=crit]{color:var(--color-danger-text);font-weight:700}
+.banner-disk-alert-icon{flex:none;display:inline-block;vertical-align:middle}
+.banner-disk-alert-icon[hidden]{display:none}
+.banner-disk-alert-icon .disk-alert-tri{fill:var(--color-status-02);stroke:none}
+.banner-disk-alert-icon[data-tone=crit] .disk-alert-tri{fill:var(--color-danger)}
+.banner-disk-alert-icon .disk-alert-bang{stroke:var(--color-card)}
 .banner-disk-count{color:var(--color-text-muted);font-weight:400;white-space:nowrap}
-.banner-disk-status{font-weight:700;white-space:nowrap}
-.banner-disk-status[data-tone=crit]{color:var(--color-warning-text)}
-.banner-disk-status[data-tone=warn]{color:var(--color-warning-text)}
 .banner-row:is([data-lifecycle=offline],[data-lifecycle=paused])>.banner-cell.startup-disk-failure:not(:first-child){opacity:1}
-.startup-disk-failure .banner-disk-status{display:block;color:var(--color-danger-text);white-space:normal}
 .banner-cell .banner-renewal-line{display:flex;align-items:baseline;gap:.35rem}
 .banner-renewal-line>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .banner-renewal-link{flex:none;margin-left:auto;color:var(--color-accent-text);font-weight:650;white-space:nowrap}

@@ -342,12 +342,18 @@
     </div>
     <div id="remove-agent-identity" class="remove-agent-identity"><strong id="remove-agent-name"></strong></div>
     <p id="remove-agent-revoke-warning" class="remove-warning"><span><strong class="alert-emphasis-danger">撤销后不能恢复原身份。</strong>历史记录、计划和任务会保留。</span></p>
+    <p id="remove-agent-delete-desc" class="remove-delete-desc" hidden></p>
+    <div id="remove-agent-delete-cmd-box" class="copy-block" hidden><code id="remove-agent-delete-command" data-root="true">sudo 404-probe-install uninstall agent --confirm-delete-data</code><button type="button" data-copy-target="remove-agent-delete-command">复制</button></div>
     <p id="remove-agent-delete-warning" class="remove-warning" hidden></p>
     <form id="remove-agent-form" autocomplete="off">
       <label id="remove-agent-prompt" for="remove-agent-input"></label><input id="remove-agent-input" aria-labelledby="remove-agent-prompt" required>
       <div id="remove-agent-error" class="dialog-error hidden" role="alert">移除失败，请重试。</div>
       <div class="dialog-actions"><button id="remove-agent-cancel" type="button">取消</button><button id="remove-agent-confirm" class="danger-action" type="submit">确认撤销</button></div>
     </form>
+  </dialog>
+  <dialog id="reattach-agent-dialog" class="agent-dialog reattach-dialog" aria-labelledby="reattach-agent-title">
+    <h2 id="reattach-agent-title">重新接入</h2>
+    <div id="reattach-body" class="reattach-body"></div>
   </dialog>
   <dialog id="plan-dialog" class="plan-drawer plan-editor" aria-labelledby="plan-title">
     <form id="plan-form" autocomplete="off">
@@ -401,6 +407,7 @@
   <dialog id="panel-mobile-dialog" aria-label="控制面板"><div id="panel-mobile-body"></div></dialog>
   <dialog id="network-quality-history" class="nq-history" aria-labelledby="nq-history-title"></dialog>
   <dialog id="device-details" class="device-details" aria-labelledby="device-details-title"></dialog>
+  <div id="lifecycle-toasts" class="lifecycle-toasts" aria-live="polite"></div>
   <script src="/agent-state.js" defer></script>
   <script src="/dashboard-data.js" defer></script>
   <script src="/dashboard-model.js" defer></script>

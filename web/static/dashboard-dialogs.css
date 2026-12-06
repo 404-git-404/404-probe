@@ -18,3 +18,43 @@ body dialog.dashboard-dialog{width:560px;max-width:calc(100vw - 24px);max-height
 .dashboard-dialog .tag-color-swatch[aria-pressed=true]{border-color:var(--color-card);box-shadow:0 0 0 2px var(--color-text)}
 .tag-color-error{flex-basis:100%;margin:2px 0 0 34px;font-size:12px;color:var(--color-danger-text)}
 .tag-color-error:empty{display:none}
+.remove-delete-desc{margin:0 0 10px;font-size:13px;line-height:1.55;color:var(--color-text)}
+#remove-agent-dialog{width:min(38rem,calc(100vw - 24px))}
+#remove-agent-dialog #remove-agent-delete-cmd-box{margin:0 0 12px}
+.reattach-dialog{width:min(540px,calc(100vw - 24px))}
+.reattach-body{display:flex;flex-direction:column;gap:12px}
+.reattach-online-warn{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-surface-module);font-size:13px;color:var(--color-text)}
+.reattach-online-warn svg{flex:none}
+.reattach-kv{display:grid;grid-template-columns:48px minmax(0,1fr);gap:6px 12px;font-size:13px;line-height:1.5}
+.reattach-kv-label{color:var(--color-text-muted);white-space:nowrap}
+.dialog-shell .reattach-root-label,.dashboard-dialog .reattach-root-label,.reattach-root-label{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:400;margin:0;cursor:pointer}
+.reattach-root-label input{width:auto;margin:0}
+.reattach-wait{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-text-muted)}
+.reattach-wait-dot{width:8px;height:8px;border-radius:50%;background:var(--color-status-02);flex:none}
+.reattach-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:4px;flex-wrap:wrap}
+.reattach-actions.is-split{justify-content:space-between}
+.reattach-actions-right{display:flex;gap:10px;margin-left:auto}
+.reattach-success{display:flex;align-items:center;gap:12px;padding:4px 0}
+.reattach-success svg{flex:none}
+.reattach-success-copy{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+.reattach-success-copy strong{font-size:14px;color:var(--color-text)}
+.reattach-success-copy span{font-size:12px;color:var(--color-text-muted)}
+.lifecycle-toasts{position:fixed;right:20px;bottom:20px;z-index:110;display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 24px));pointer-events:none}
+.lifecycle-toasts:empty{display:none}
+.lifecycle-toast{pointer-events:auto;background:var(--color-card);border:1px solid var(--color-line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:7px;box-shadow:0 8px 24px var(--color-shadow-03);font-size:13px;color:var(--color-text)}
+.lifecycle-toast-head{display:flex;align-items:center;gap:8px;min-width:0}
+.lifecycle-toast-name{font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lifecycle-toast-spacer{flex:1 1 auto}
+.lifecycle-toast-meta{font-size:12px;color:var(--color-text-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.lifecycle-toast-pill{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border:1px solid var(--color-line);border-radius:999px;background:transparent;font-size:11px;font-weight:650;color:var(--color-warning-text);white-space:nowrap}
+.lifecycle-toast-pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.lifecycle-toast-pill[data-tone=ok]{color:var(--color-success)}
+.lifecycle-toast-sub{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;color:var(--color-text-muted)}
+.lifecycle-toast-desc{font-size:12px;line-height:1.5;color:var(--color-text-secondary)}
+.lifecycle-toast-bar{height:4px;border-radius:2px;background:var(--color-bar);overflow:hidden;display:block}
+.lifecycle-toast-bar>i{display:block;height:100%;background:var(--color-accent);border-radius:inherit;transition:width .25s ease}
+.lifecycle-toast-link{border:0;padding:0;background:transparent;color:var(--color-accent-text);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;text-decoration:underline;text-underline-offset:2px}
+.lifecycle-toast-ack{font:inherit;font-size:12px;color:var(--color-text);background:transparent;border:1px solid var(--color-line);border-radius:6px;padding:2px 9px;cursor:pointer;white-space:nowrap}
+.lifecycle-toast-ack:hover:not(:disabled){background:var(--color-surface-hover)}
+.lifecycle-toast-more{pointer-events:auto;align-self:flex-end;padding:6px 12px;border:1px solid var(--color-line);border-radius:999px;background:var(--color-card);color:var(--color-text-muted);font-size:12px;box-shadow:0 4px 12px var(--color-shadow-03)}
+.lifecycle-toast .copy-block{margin:2px 0 0}

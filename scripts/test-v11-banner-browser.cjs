@@ -14,9 +14,10 @@ test('startup disk failure stays red offline in the list and card until recovery
  const publish=()=>f.publish('dashboard',{agent_id:id,kind:'startup-disk-failure'});
  Object.assign(agent,{online:false,state:null,startup_disk_failure:true});
  publish();
- const disk=row(p,0).locator('[data-column=disk]'),badge=disk.getByText(label,{exact:true});
+ const disk=row(p,0).locator('[data-column=disk]'),badge=row(p,0).getByText(label,{exact:true});
  await badge.waitFor();
  assert.equal(await disk.evaluate(n=>getComputedStyle(n).opacity),'1');
+ assert.equal(await disk.locator('.banner-disk-alert-icon').getAttribute('data-tone'),'crit');
  const danger=n=>{
   const sample=document.createElement('span');
   sample.style.color='var(--color-danger-text)';n.parentElement.append(sample);

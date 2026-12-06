@@ -77,15 +77,28 @@ dialog.selector-dialog{position:fixed;inset:0;margin:auto;width:380px;max-width:
 /* machine */
 .c7 .c7-machine-a{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;align-items:center}
 .c7 .c7-ring{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:0}
-.c7 .c7-ring-art{position:relative;width:58px;height:58px}
-.c7 .c7-ring-art svg{display:block;transform:rotate(-90deg)}
+.c7 .c7-ring-art{position:relative;width:58px;height:58px;overflow:visible}
+.c7 .c7-ring-art svg.c7-ring-svg{display:block;transform:rotate(-90deg)}
+.c7 .c7-ring-alert{position:absolute;top:-3px;right:-5px;display:block;pointer-events:none}
+.c7 .c7-ring-alert[hidden]{display:none}
+.c7 .c7-ring-alert .disk-alert-tri{fill:var(--c7-ring-warn);stroke:var(--c7-mod)}
+.c7 .c7-ring-alert[data-tone=crit] .disk-alert-tri{fill:var(--c7-ring-crit)}
+.c7 .c7-ring-alert .disk-alert-bang{stroke:var(--c7-mod)}
 .c7 .c7-ring-track{stroke:var(--c7-ring-track)}
 .c7 .c7-ring-value{stroke:var(--c7-ring-ok)}
 .c7 .c7-ring[data-tone=warn] .c7-ring-value{stroke:var(--c7-ring-warn)}
 .c7 .c7-ring[data-tone=crit] .c7-ring-value{stroke:var(--c7-ring-crit)}
 .c7 .c7-ring[data-tone=unknown] .c7-ring-value{stroke:var(--color-clear)}
 .c7 .c7-ring-name{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--c7-text)}
-.c7 .c7-ring-pct{display:inline-flex;align-items:baseline;justify-content:center;gap:2px;max-width:100%;white-space:nowrap;font-size:17px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--c7-pct-ok)}
+.c7 .c7-ring[data-alert-tone=warn] .c7-ring-name{color:var(--c7-pct-warn)}
+.c7 .c7-ring[data-alert-tone=crit] .c7-ring-name{color:var(--c7-pct-crit)}
+.disk-alert-tip{position:fixed;z-index:140;max-width:340px;padding:10px 12px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-card);color:var(--color-text);font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:4px;box-shadow:0 8px 24px var(--color-shadow-03);pointer-events:none}
+.disk-alert-tip-title{font-size:13px;font-weight:700;color:var(--color-warning-text)}
+.disk-alert-tip-title[data-tone=crit]{color:var(--color-danger-text)}
+.disk-alert-tip-usage{color:var(--color-text);font-variant-numeric:tabular-nums}
+.disk-alert-tip-capacity{color:var(--color-warning-text);font-weight:600}
+.disk-alert-tip-footer{color:var(--color-text-muted);font-size:11.5px}
+.c7 .c7-ring-pct{display:inline-flex;align-items:baseline;justify-content:center;gap:4px;max-width:100%;white-space:nowrap;font-size:17px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--c7-pct-ok)}
 .c7 .c7-disk-count{font-size:10.5px;font-weight:500;color:var(--c7-sub);white-space:nowrap}
 .c7 .c7-ring[data-tone=warn] .c7-ring-pct{color:var(--c7-pct-warn)}
 .c7 .c7-ring[data-tone=crit] .c7-ring-pct{color:var(--c7-pct-crit)}

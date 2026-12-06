@@ -19,9 +19,15 @@ const removeAgentInput = document.querySelector('#remove-agent-input');
 const removeAgentPrompt = document.querySelector('#remove-agent-prompt');
 const removeAgentConfirm = document.querySelector('#remove-agent-confirm');
 const removeAgentError = document.querySelector('#remove-agent-error');
+const removeAgentDeleteDesc = document.querySelector('#remove-agent-delete-desc');
+const removeAgentDeleteCmdBox = document.querySelector('#remove-agent-delete-cmd-box');
 const removeAgentDeleteWarning = document.querySelector('#remove-agent-delete-warning');
+const reattachAgentDialog = document.querySelector('#reattach-agent-dialog');
+const reattachBody = document.querySelector('#reattach-body');
+const lifecycleToastsHost = document.querySelector('#lifecycle-toasts');
 const deleteAgentOnlineMessage = '设备在线时不能删除。先在机器上卸载 Agent 或等它离线';
 let permanentAgentRemoval = false;
+let pendingDeleteMode = 'panel_only';
 const serverVersion = document.querySelector('#server-version');
 const upgradeAgentDialog = document.querySelector('#upgrade-agent-dialog');
 const upgradeAgentForm = document.querySelector('#upgrade-agent-form');
@@ -45,6 +51,7 @@ const planError = document.querySelector('#plan-error');
 const addShell = DialogShell.attach(addAgentDialog,{title:'添加 Agent',subtitle:'把一台新机器接入面板',onclose:clearEnrollmentDialog});
 const upgradeShell = DialogShell.attach(upgradeAgentDialog,{size:'small',title:'升级 Agent'});
 const removeShell = DialogShell.attach(removeAgentDialog,{size:'small',title:'撤销 Agent'});
+const reattachShell = reattachAgentDialog ? DialogShell.attach(reattachAgentDialog,{size:'medium',title:'重新接入',guard:false,onclose:()=>reattachController?.onClose()}) : null;
 const agentState = AgentState.create();
 const monitorCoordinator = NetworkQualityCore.coordinator();
 const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator,
@@ -77,6 +84,10 @@ const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinato
   acknowledgeSecurityBaseline: (id, digest) => acknowledgeSecurityBaseline(id, digest),
   securityBaselineFeedback: id => securityBaselineFeedback(id),
   readSecurityBaseline: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/security-baseline`),
+  acknowledgeDiskFault: agent => acknowledgeDiskFault(agent),
+  diskAckError: agent => diskAckError(agent),
+  readDiskEvents: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/disk-events`),
+  canEditDisk: agent => canEditAgentControl(agent, 'disk'),
   requestBenchmark: id => requestAgentBenchmark(id),
   openSystemUpdate: (agent, trigger) => openSingleSystemUpdate(agent, trigger),
   canWrite: agent => Boolean(mutationCSRFToken && agent && !agent.revoked && !agentState.blocked(agent.agent_id))});
@@ -347,24 +358,58 @@ addAgentForm.addEventListener('submit', async event => {
 function clearRemoveAgentDialog() {
   pendingRemoveAgentID = '';
   permanentAgentRemoval = false;
+  pendingDeleteMode = 'panel_only';
   removeAgentName.textContent = '';
   removeAgentError.classList.add('hidden');
+  if (removeAgentDeleteDesc) { removeAgentDeleteDesc.textContent = ''; removeAgentDeleteDesc.hidden = true; }
+  if (removeAgentDeleteCmdBox) removeAgentDeleteCmdBox.hidden = true;
   removeAgentInput.value='';removeAgentInput.disabled=false;removeAgentConfirm.disabled = true;
 }
 
-function openRemoveAgentDialog(agent, permanent = false) {
+function openRemoveAgentDialog(agent, permanent = false, notice = '') {
   clearRemoveAgentDialog();
   permanentAgentRemoval = permanent;
-  removeShell.heading(permanent ? '彻底删除设备' : '撤销 Agent', permanent ? '' : agent.name);
+  const deviceLabel = agent.name || '未命名 Agent';
+  const mode = agent.delete_mode === 'remote_uninstall' ? 'remote_uninstall' : 'panel_only';
+  pendingDeleteMode = mode;
   for (const id of ['remove-agent-revoke-help', 'remove-agent-revoke-warning', 'remove-agent-identity']) {
     document.getElementById(id).hidden = permanent;
   }
-  removeAgentDeleteWarning.hidden = !permanent;
-  removeAgentConfirm.textContent = permanent ? '彻底删除' : '确认撤销';
+  if (permanent) {
+    const isRemote = mode === 'remote_uninstall';
+    removeShell.heading(isRemote ? '卸载并删除' : '彻底删除', deviceLabel);
+    if (removeAgentDeleteDesc) {
+      removeAgentDeleteDesc.hidden = false;
+      if (isRemote) {
+        removeAgentDeleteDesc.textContent = '这台机器上的 Agent 会自己卸载：停止服务，删除程序、数据目录、root 采集和测试文件。然后面板删除这台设备的全部历史。';
+      } else if (!agent.online || agent.disabled_at || agent.revoked) {
+        removeAgentDeleteDesc.textContent = '这台 Agent 现在离线，只能删除面板数据。机器上的 Agent 以后再连上来会自动停用；要清理干净，请在那台机器上运行下面的命令。';
+      } else {
+        removeAgentDeleteDesc.textContent = '这台 Agent 不支持远程卸载，只能删除面板数据。机器上的 Agent 以后再连上来会自动停用；要清理干净，请在那台机器上运行下面的命令。';
+      }
+    }
+    if (removeAgentDeleteCmdBox) removeAgentDeleteCmdBox.hidden = isRemote;
+    removeAgentDeleteWarning.hidden = false;
+    removeAgentDeleteWarning.textContent = isRemote
+      ? '不能撤销。只想换机器或重装系统，请用「重新接入」，历史会保留。'
+      : '不能撤销。面板将永久删除这台设备的全部历史数据。';
+    removeAgentConfirm.textContent = isRemote ? '卸载并删除' : '彻底删除';
+    removeAgentPrompt.textContent = `输入设备名 ${deviceLabel} 确认`;
+  } else {
+    removeShell.heading('撤销 Agent', deviceLabel);
+    removeAgentDeleteWarning.hidden = true;
+    removeAgentDeleteWarning.textContent = '';
+    removeAgentConfirm.textContent = '确认撤销';
+    removeAgentPrompt.textContent = '输入设备名 ' + deviceLabel + ' 以确认';
+  }
   pendingRemoveAgentID = agent.agent_id;
-  removeAgentName.textContent = agent.name || '未命名 Agent';removeAgentPrompt.textContent='输入设备名 '+removeAgentName.textContent+' 以确认';
-  removeAgentDeleteWarning.textContent = permanent ? `将永久删除「${agent.name}」及其全部历史数据（资源、流量、网络、事件、评分、套餐、备注、标签和分组分配、忽略设置），删除后无法恢复。` : '';
+  removeAgentName.textContent = deviceLabel;
+  if (notice) {
+    removeAgentError.textContent = notice;
+    removeAgentError.classList.remove('hidden');
+  }
   removeAgentDialog.showModal();
+  removeAgentInput.focus();
 }
 
 function matchesRemovalName() {
@@ -379,6 +424,7 @@ removeAgentForm.addEventListener('submit', async event => {
   event.preventDefault();
   const agentID = pendingRemoveAgentID;
   const permanent = permanentAgentRemoval;
+  const mode = pendingDeleteMode;
   if (!mutationCSRFToken || !agentID || removeAgentInput.disabled || !matchesRemovalName()) return;
   const barrier = agentState.beginDelete(agentID);
   if (!barrier) return;
@@ -390,6 +436,7 @@ removeAgentForm.addEventListener('submit', async event => {
   selectorController.cancel(agentID);
   pendingTelemetry.delete(agentID);
   let removed = false;
+  let reopenWithModeChange = false;
   removeAgentConfirm.disabled = true;removeAgentInput.disabled=true;
   removeAgentError.classList.add('hidden');
   try {
@@ -399,7 +446,7 @@ removeAgentForm.addEventListener('submit', async event => {
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
       body: '{}',
     };
-    if (permanent) request.body = JSON.stringify({name: removeAgentInput.value});
+    if (permanent) request.body = JSON.stringify({name: removeAgentInput.value, delete_mode: mode});
     const action = permanent ? '/delete' : '/revoke';
     const response = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentID)}${action}`, request);
     if (response.status === 401) {
@@ -408,32 +455,640 @@ removeAgentForm.addEventListener('submit', async event => {
     }
     if (!response.ok) {
       const code = permanent ? (await response.json().catch(() => null))?.error?.code : '';
+      if (permanent && response.status === 409 && code === 'delete_mode_changed') {
+        reopenWithModeChange = true;
+        throw new Error('delete_mode_changed');
+      }
       throw new Error(code);
     }
-    if (permanent ? response.status !== 204 : !(await response.json()).agent?.revoked) throw new Error('unexpected removal response');
+    let deletionRecord = null;
+    if (permanent) {
+      if (response.status === 202) {
+        deletionRecord = await response.json().catch(() => null);
+      } else if (response.status !== 204) {
+        throw new Error('unexpected removal response');
+      }
+    } else if (!(await response.json()).agent?.revoked) {
+      throw new Error('unexpected removal response');
+    }
     removed = true;
     agentState.finishDelete(barrier, true);
     editingAgentNames.delete(agentID); agentNameDrafts.delete(agentID);
     agentNameErrors.delete(agentID); agentNameEditGeneration.delete(agentID);
     agentActionErrors.delete(`${agentID}/google`); agentActionErrors.delete(`${agentID}/country`);
     if (pendingRemoveAgentID === agentID) removeAgentDialog.close();
+    if (deviceDetails.snapshot().open && deviceDetails.snapshot().id === agentID) deviceDetails.close({restoreFocus: false});
     render();
+    if (permanent) {
+      lifecycleToasts?.onDeletionStarted(deletionRecord);
+      void lifecycleToasts?.refreshDeletions();
+    }
     await refresh();
   } catch (error) {
+    if (reopenWithModeChange) {
+      agentState.finishDelete(barrier, false);
+      try {
+        const fresh = await readJSON(`/api/v1/web/agents/${encodeURIComponent(agentID)}`);
+        if (fresh?.agent_id === agentID) {
+          const ticket = agentState.read(agentID);
+          agentState.commitDetail(ticket, {...fresh, detail_loaded: true});
+          render(new Set([agentID]));
+          if (removeAgentDialog.open) removeAgentDialog.close();
+          openRemoveAgentDialog(agents.get(agentID) || fresh, true, '设备状态已变化，请确认新的删除方式。');
+          return;
+        }
+      } catch {
+        // fall through to standard error below
+      }
+    }
     if (pendingRemoveAgentID === agentID) {
-      removeAgentError.textContent = error.message === 'agent_online' ? deleteAgentOnlineMessage : error.message === 'agent_name_mismatch' ? '设备名称已经更改，请刷新后重新确认。' : '移除失败，请重试。';
+      const msgMap = {
+        agent_online: deleteAgentOnlineMessage,
+        agent_server_local: '这是 Server 本机的 Agent，不能删除。',
+        agent_name_mismatch: '设备名称已经更改，请刷新后重新确认。',
+        delete_mode_changed: '设备状态已变化，请刷新后重新确认。',
+        agent_not_found: '设备已不存在。',
+      };
+      removeAgentError.textContent = msgMap[error.message] || '移除失败，请重试。';
       removeAgentError.classList.remove('hidden');
       removeAgentInput.disabled = false;
       removeAgentConfirm.disabled = !matchesRemovalName();
     }
   } finally {
-    if (!removed) {
+    if (!removed && !reopenWithModeChange) {
       agentState.finishDelete(barrier, false);
       reconciliation.notify(agentID);
       render();
     }
   }
 });
+
+/* ---- Bottom-right Deletion Progress & Reattach Toasts ---- */
+const lifecycleToasts = (() => {
+  if (!lifecycleToastsHost) return null;
+  let deletions = [];
+  let manualNotices = [];
+  let fetchedAt = 0;
+  let pollTimer = null;
+  let tickTimer = null;
+  let fetchInFlight = false;
+  let closed = false;
+  const doneSeenAt = new Map();
+  const reattachToasts = [];
+  const busyOps = new Set();
+
+  const fmtMinSec = sec => {
+    const s = Math.max(0, Math.floor(sec || 0));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const warnSVG = () => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '15');
+    svg.setAttribute('height', '15');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    const p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M8 1.2 15.2 14.4H.8z');
+    p1.setAttribute('fill', 'var(--color-danger)');
+    const p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M8 6v3.8M8 11.8v.2');
+    p2.setAttribute('stroke', 'var(--color-card)');
+    p2.setAttribute('stroke-width', '1.7');
+    p2.setAttribute('stroke-linecap', 'round');
+    svg.append(p1, p2);
+    return svg;
+  };
+  const checkSVG = () => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', '10'); c.setAttribute('cy', '10'); c.setAttribute('r', '9');
+    c.setAttribute('fill', 'none'); c.setAttribute('stroke', 'var(--color-success)'); c.setAttribute('stroke-width', '1.6');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'm6 10.2 2.7 2.7L14 7.6');
+    p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'var(--color-success)'); p.setAttribute('stroke-width', '1.8');
+    p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round');
+    svg.append(c, p);
+    return svg;
+  };
+
+  function hasActiveDeletions() {
+    return deletions.some(d => d && (d.stage === 'waiting_agent' || d.stage === 'deleting'));
+  }
+
+  function scheduleTimers() {
+    if (closed) return;
+    if (pollTimer != null) { clearTimeout(pollTimer); pollTimer = null; }
+    if (hasActiveDeletions()) {
+      pollTimer = setTimeout(() => { pollTimer = null; void refreshDeletions(); }, 2000);
+    }
+    const needTick = deletions.some(d => d && (d.stage === 'waiting_agent' || d.stage === 'done')) || reattachToasts.length > 0;
+    if (needTick && tickTimer == null) {
+      tickTimer = setInterval(() => paint(), 1000);
+    } else if (!needTick && tickTimer != null) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  }
+
+  async function skipWait(opId) {
+    if (!mutationCSRFToken || !opId || busyOps.has(opId)) return;
+    busyOps.add(opId);
+    paint();
+    try {
+      const res = await fetch(`/api/v1/web/deletions/${encodeURIComponent(opId)}/skip-wait`, {
+        method: 'POST', cache: 'no-store',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
+        body: '{}',
+      });
+      if (res.status === 401) { location.assign('/login'); return; }
+    } finally {
+      busyOps.delete(opId);
+      void refreshDeletions();
+    }
+  }
+
+  async function acknowledgeNotice(opId) {
+    if (!mutationCSRFToken || !opId || busyOps.has(opId)) return;
+    busyOps.add(opId);
+    paint();
+    try {
+      const res = await fetch(`/api/v1/web/deletions/${encodeURIComponent(opId)}/acknowledgement`, {
+        method: 'POST', cache: 'no-store',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
+        body: '{}',
+      });
+      if (res.status === 401) { location.assign('/login'); return; }
+      if (res.ok || res.status === 204) {
+        manualNotices = manualNotices.filter(n => n.operation_id !== opId);
+      }
+    } finally {
+      busyOps.delete(opId);
+      paint();
+      void refreshDeletions();
+    }
+  }
+
+  function paint() {
+    if (closed) return;
+    const now = Date.now();
+    // Prune expired reattach toasts (5 seconds)
+    for (let i = reattachToasts.length - 1; i >= 0; i--) {
+      if (now >= reattachToasts[i].expiresAt) reattachToasts.splice(i, 1);
+    }
+    const cards = [];
+    // 1. Reattach transient toasts
+    for (const item of reattachToasts) {
+      const card = el('div', 'lifecycle-toast lifecycle-toast-reattach');
+      const head = el('div', 'lifecycle-toast-head');
+      head.append(checkSVG(), el('strong', 'lifecycle-toast-name', `${item.name} 已重新接入`));
+      card.append(head);
+      cards.push({kind: 'reattach', node: card});
+    }
+    // 2. Persistent manual_uninstall notices
+    for (const notice of manualNotices) {
+      const card = el('div', 'lifecycle-toast lifecycle-toast-manual');
+      card.dataset.operationId = notice.operation_id;
+      const head = el('div', 'lifecycle-toast-head');
+      const ackBtn = el('button', 'lifecycle-toast-ack', '知道了');
+      ackBtn.type = 'button';
+      ackBtn.disabled = !mutationCSRFToken || busyOps.has(notice.operation_id);
+      ackBtn.addEventListener('click', () => void acknowledgeNotice(notice.operation_id));
+      head.append(warnSVG(), el('strong', 'lifecycle-toast-name', `${notice.name || '设备'} 已删除`), el('span', 'lifecycle-toast-spacer'), ackBtn);
+      const desc = el('span', 'lifecycle-toast-desc', 'Agent 没有响应，已删除面板数据。机器上的 Agent 已失效，需要手动卸载：');
+      const cmdBox = el('div', 'copy-block');
+      const cmdCode = el('code', '', notice.command || 'sudo 404-probe-install uninstall agent --confirm-delete-data');
+      cmdCode.dataset.root = 'true';
+      const copyBtn = el('button', '', '复制');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', () => {
+        navigator.clipboard?.writeText(cmdCode.textContent).then(
+          () => PublicEgressCheck?.copyFeedback(copyBtn, true),
+          () => PublicEgressCheck?.copyFeedback(copyBtn, false)
+        );
+      });
+      cmdBox.append(cmdCode, copyBtn);
+      card.append(head, desc, cmdBox);
+      cards.push({kind: 'manual', node: card});
+    }
+    // 3. Active & recently-done deletions
+    const liveIds = new Set();
+    for (const d of deletions) {
+      if (!d?.operation_id) continue;
+      liveIds.add(d.operation_id);
+      if (d.stage === 'done') {
+        if (!doneSeenAt.has(d.operation_id)) doneSeenAt.set(d.operation_id, now);
+        if (now - doneSeenAt.get(d.operation_id) >= 5000) continue;
+        // Skip done toast if a manual_uninstall notice for the same operation is already shown
+        if (manualNotices.some(n => n.operation_id === d.operation_id)) continue;
+        const card = el('div', 'lifecycle-toast lifecycle-toast-done');
+        card.dataset.operationId = d.operation_id;
+        const head = el('div', 'lifecycle-toast-head');
+        const pill = el('span', 'lifecycle-toast-pill', '已完成');
+        pill.dataset.tone = 'ok';
+        head.append(pill, el('strong', 'lifecycle-toast-name', `已删除 ${d.name || '设备'}`));
+        card.append(head);
+        cards.push({kind: 'done', node: card});
+        continue;
+      }
+      const card = el('div', 'lifecycle-toast');
+      card.dataset.operationId = d.operation_id;
+      card.dataset.stage = d.stage;
+      if (d.stage === 'waiting_agent') {
+        const elapsed = (d.wait_seconds || 0) + Math.max(0, Math.floor((now - fetchedAt) / 1000));
+        const head = el('div', 'lifecycle-toast-head');
+        head.append(el('span', 'lifecycle-toast-pill', '删除中'), el('strong', 'lifecycle-toast-name', d.name || '设备'), el('span', 'lifecycle-toast-spacer'), el('span', 'lifecycle-toast-meta', fmtMinSec(Math.min(300, elapsed))));
+        const sub = el('div', 'lifecycle-toast-sub');
+        const skipLink = el('button', 'lifecycle-toast-link', '不等了，直接删除');
+        skipLink.type = 'button';
+        skipLink.disabled = !mutationCSRFToken || busyOps.has(d.operation_id);
+        skipLink.addEventListener('click', () => void skipWait(d.operation_id));
+        sub.append(el('span', '', '等待 Agent 开始卸载…'), skipLink);
+        card.append(head, sub);
+      } else {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(d.progress_percent) || 0)));
+        const head = el('div', 'lifecycle-toast-head');
+        head.append(el('span', 'lifecycle-toast-pill', '删除中'), el('strong', 'lifecycle-toast-name', d.name || '设备'), el('span', 'lifecycle-toast-spacer'), el('span', 'lifecycle-toast-meta', `${pct}%`));
+        const bar = el('span', 'lifecycle-toast-bar');
+        const fill = el('i');
+        fill.style.width = `${pct}%`;
+        bar.append(fill);
+        const subText = d.delete_mode === 'remote_uninstall' ? 'Agent 已卸载 · 正在删除历史数据' : '正在删除历史数据';
+        card.append(head, bar, el('div', 'lifecycle-toast-sub', subText));
+      }
+      cards.push({kind: 'deletion', node: card});
+    }
+    for (const id of [...doneSeenAt.keys()]) {
+      if (!liveIds.has(id)) doneSeenAt.delete(id);
+    }
+
+    const visible = cards.slice(0, 3).map(c => c.node);
+    const overflow = cards.length - visible.length;
+    if (overflow > 0) {
+      visible.push(el('div', 'lifecycle-toast-more', `另有 ${overflow} 台删除中`));
+    }
+    lifecycleToastsHost.replaceChildren(...visible);
+    scheduleTimers();
+  }
+
+  async function refreshDeletions() {
+    if (closed || fetchInFlight) return;
+    fetchInFlight = true;
+    try {
+      const data = await readJSON('/api/v1/web/deletions');
+      if (closed) return;
+      deletions = Array.isArray(data?.deletions) ? data.deletions : [];
+      manualNotices = Array.isArray(data?.manual_uninstall) ? data.manual_uninstall : [];
+      fetchedAt = Date.now();
+      paint();
+    } catch {
+      // ignore if unsupported or offline
+    } finally {
+      fetchInFlight = false;
+    }
+  }
+
+  function onDeletionStarted(record) {
+    if (!record?.operation_id) return;
+    deletions = [record, ...deletions.filter(d => d.operation_id !== record.operation_id)];
+    fetchedAt = Date.now();
+    paint();
+  }
+
+  function showReattachToast(name) {
+    reattachToasts.push({name: name || '设备', expiresAt: Date.now() + 5000});
+    paint();
+  }
+
+  function close() {
+    closed = true;
+    if (pollTimer != null) { clearTimeout(pollTimer); pollTimer = null; }
+    if (tickTimer != null) { clearInterval(tickTimer); tickTimer = null; }
+  }
+
+  return {refreshDeletions, onDeletionStarted, showReattachToast, paint, close};
+})();
+
+/* ---- Reattach Agent Dialog Controller ---- */
+const reattachController = (() => {
+  if (!reattachAgentDialog || !reattachBody) return null;
+  let agentId = '';
+  let agentName = '';
+  let openedReattachedAt = 0;
+  let state = 'idle'; // loading | inactive | active | generated | success
+  let activeExpiresAt = null;
+  let generatedCommand = '';
+  let rootChecked = false;
+  let errorText = '';
+  let busy = false;
+  let pollTimer = null;
+  let generation = 0;
+
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const fmtExpiry = ms => {
+    if (!ms) return '—';
+    const d = new Date(ms), pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const amberWarnSVG = () => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('width', '16'); svg.setAttribute('height', '16'); svg.setAttribute('viewBox', '0 0 16 16');
+    const p1 = document.createElementNS(ns, 'path'); p1.setAttribute('d', 'M8 1.2 15.2 14.4H.8z'); p1.setAttribute('fill', 'var(--color-status-02)');
+    const p2 = document.createElementNS(ns, 'path'); p2.setAttribute('d', 'M8 6v3.8M8 11.8v.2'); p2.setAttribute('stroke', 'var(--color-surface-module)'); p2.setAttribute('stroke-width', '1.7'); p2.setAttribute('stroke-linecap', 'round');
+    svg.append(p1, p2); return svg;
+  };
+  const successSVG = () => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('width', '20'); svg.setAttribute('height', '20'); svg.setAttribute('viewBox', '0 0 20 20');
+    const c = document.createElementNS(ns, 'circle'); c.setAttribute('cx', '10'); c.setAttribute('cy', '10'); c.setAttribute('r', '9'); c.setAttribute('fill', 'none'); c.setAttribute('stroke', 'var(--color-success)'); c.setAttribute('stroke-width', '1.6');
+    const p = document.createElementNS(ns, 'path'); p.setAttribute('d', 'm6 10.2 2.7 2.7L14 7.6'); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'var(--color-success)'); p.setAttribute('stroke-width', '1.8'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round');
+    svg.append(c, p); return svg;
+  };
+
+  function stopPoll() {
+    if (pollTimer != null) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  function startPoll() {
+    stopPoll();
+    if (!agentId || !reattachAgentDialog.open || state === 'success') return;
+    pollTimer = setInterval(async () => {
+      if (!reattachAgentDialog.open || !agentId || state === 'success') { stopPoll(); return; }
+      try {
+        const fresh = await readJSON(`/api/v1/web/agents/${encodeURIComponent(agentId)}`);
+        if (fresh?.agent_id === agentId) {
+          const ticket = agentState.read(agentId);
+          agentState.commitDetail(ticket, {...fresh, detail_loaded: true});
+          checkReattached(agents.get(agentId) || fresh);
+        }
+      } catch { /* ignore transient poll errors */ }
+    }, 3000);
+  }
+
+  function checkReattached(agent) {
+    if (!reattachAgentDialog.open || !agent || agent.agent_id !== agentId || state === 'success') return false;
+    const at = Number(agent.reattached_at || 0);
+    if (at > openedReattachedAt) {
+      generatedCommand = '';
+      state = 'success';
+      errorText = '';
+      stopPoll();
+      paint();
+      return true;
+    }
+    return false;
+  }
+
+  function rootOptionNode() {
+    if (!serverBuild.one_click_install) return null;
+    const label = el('label', 'reattach-root-label');
+    const input = el('input');
+    input.type = 'checkbox';
+    input.checked = rootChecked;
+    input.disabled = busy;
+    input.addEventListener('change', () => { rootChecked = input.checked; });
+    label.append(input, el('span', '', '开启 root 采集'), el('span', 'details-note', '（仅 Debian）'));
+    return label;
+  }
+
+  async function generateCommand() {
+    if (busy || !mutationCSRFToken || !agentId) return;
+    const seq = generation;
+    busy = true;
+    errorText = '';
+    paint();
+    try {
+      const res = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentId)}/reattach`, {
+        method: 'POST', cache: 'no-store',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
+        body: JSON.stringify({root_collector: Boolean(serverBuild.one_click_install && rootChecked)}),
+      });
+      if (res.status === 401) { location.assign('/login'); return; }
+      const body = await res.json().catch(() => ({}));
+      if (seq !== generation) return;
+      if (!res.ok) {
+        const code = body?.error?.code;
+        errorText = code === 'install_unavailable'
+          ? '当前 Server 为开发构建，无法生成重新接入命令。'
+          : (body?.error?.message || '生成安装命令失败，请重试。');
+        return;
+      }
+      generatedCommand = body.command || '';
+      activeExpiresAt = body.expires_at || null;
+      state = 'generated';
+      startPoll();
+    } catch {
+      if (seq === generation) errorText = '生成安装命令失败，请重试。';
+    } finally {
+      if (seq === generation) { busy = false; paint(); }
+    }
+  }
+
+  async function revokeCommand() {
+    if (busy || !mutationCSRFToken || !agentId) return;
+    const seq = generation;
+    busy = true;
+    errorText = '';
+    paint();
+    try {
+      const res = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentId)}/reattach`, {
+        method: 'DELETE', cache: 'no-store',
+        headers: {'X-CSRF-Token': mutationCSRFToken},
+      });
+      if (res.status === 401) { location.assign('/login'); return; }
+      if (seq !== generation) return;
+      if (!res.ok && res.status !== 204) {
+        errorText = '作废失败，请重试。';
+        return;
+      }
+      generatedCommand = '';
+      activeExpiresAt = null;
+      state = 'inactive';
+      stopPoll();
+    } catch {
+      if (seq === generation) errorText = '作废失败，请重试。';
+    } finally {
+      if (seq === generation) { busy = false; paint(); }
+    }
+  }
+
+  function paint() {
+    const agent = agents.get(agentId);
+    const nodes = [];
+    if (errorText) {
+      const err = el('div', 'dialog-error', errorText);
+      err.setAttribute('role', 'alert');
+      nodes.push(err);
+    }
+
+    if (state === 'loading') {
+      nodes.push(el('p', 'details-note', '正在读取重新接入状态…'));
+      const actions = el('div', 'reattach-actions');
+      const closeBtn = el('button', '', '取消'); closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => reattachShell.close());
+      actions.append(closeBtn);
+      nodes.push(actions);
+    } else if (state === 'inactive') {
+      if (agent?.online && !agent?.disabled_at) {
+        const warn = el('div', 'reattach-online-warn');
+        const span = el('span');
+        span.append('这台 Agent 目前', el('strong', 'alert-emphasis-warning', '在线'), '，重新接入以后旧的 Agent 会失效。');
+        warn.append(amberWarnSVG(), span);
+        nodes.push(warn);
+      }
+      const kv = el('div', 'reattach-kv');
+      kv.append(
+        el('span', 'reattach-kv-label', '保留'),
+        el('span', '', '名称、套餐、分组、标签、网络目标、全部历史、忽略项、性能实测记录'),
+        el('span', 'reattach-kv-label', '重置'),
+        el('span', '', '硬件和磁盘清单、安全基线、磁盘故障标记、盘型（等新 Agent 上报后重新生成）')
+      );
+      nodes.push(kv);
+      const rootOpt = rootOptionNode();
+      if (rootOpt) nodes.push(rootOpt);
+      else nodes.push(el('p', 'details-note', '当前 Server 构建无法生成一键安装命令。'));
+      const actions = el('div', 'reattach-actions');
+      const cancelBtn = el('button', '', '取消'); cancelBtn.type = 'button'; cancelBtn.disabled = busy;
+      cancelBtn.addEventListener('click', () => reattachShell.close());
+      const genBtn = el('button', 'primary-action', busy ? '正在生成…' : '生成安装命令');
+      genBtn.type = 'button';
+      genBtn.disabled = busy || !mutationCSRFToken || !serverBuild.one_click_install;
+      genBtn.addEventListener('click', () => void generateCommand());
+      actions.append(cancelBtn, genBtn);
+      nodes.push(actions);
+    } else if (state === 'active') {
+      nodes.push(el('p', '', `这台设备有一条有效命令，${fmtExpiry(activeExpiresAt)} 前有效。命令只在生成时显示一次。`));
+      const rootOpt = rootOptionNode();
+      if (rootOpt) nodes.push(rootOpt);
+      const actions = el('div', 'reattach-actions is-split');
+      const revokeBtn = el('button', 'enrollment-revoke', '作废');
+      revokeBtn.type = 'button'; revokeBtn.disabled = busy || !mutationCSRFToken;
+      revokeBtn.addEventListener('click', () => void revokeCommand());
+      const right = el('div', 'reattach-actions-right');
+      const closeBtn = el('button', '', '关闭'); closeBtn.type = 'button'; closeBtn.disabled = busy;
+      closeBtn.addEventListener('click', () => reattachShell.close());
+      const regenBtn = el('button', 'primary-action', busy ? '正在生成…' : '重新生成');
+      regenBtn.type = 'button'; regenBtn.disabled = busy || !mutationCSRFToken || !serverBuild.one_click_install;
+      regenBtn.addEventListener('click', () => void generateCommand());
+      right.append(closeBtn, regenBtn);
+      actions.append(revokeBtn, right);
+      nodes.push(actions);
+    } else if (state === 'generated') {
+      nodes.push(el('p', '', '在新机器上用 root 运行：'));
+      const cmdBox = el('div', 'copy-block');
+      const cmdCode = el('code', '', generatedCommand);
+      cmdCode.dataset.root = 'true';
+      const copyBtn = el('button', '', '复制');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', () => {
+        navigator.clipboard?.writeText(generatedCommand).then(
+          () => PublicEgressCheck?.copyFeedback(copyBtn, true),
+          () => PublicEgressCheck?.copyFeedback(copyBtn, false)
+        );
+      });
+      cmdBox.append(cmdCode, copyBtn);
+      nodes.push(cmdBox);
+      nodes.push(el('span', 'details-note', `只能用一次 · ${fmtExpiry(activeExpiresAt)} 前有效（24 小时）`));
+      const wait = el('div', 'reattach-wait');
+      wait.append(el('span', 'reattach-wait-dot'), el('span', '', '等待新 Agent 接入…'));
+      nodes.push(wait);
+      const actions = el('div', 'reattach-actions is-split');
+      const revokeBtn = el('button', 'enrollment-revoke', '作废这条命令');
+      revokeBtn.type = 'button'; revokeBtn.disabled = busy || !mutationCSRFToken;
+      revokeBtn.addEventListener('click', () => void revokeCommand());
+      const closeBtn = el('button', '', '关闭'); closeBtn.type = 'button';
+      closeBtn.addEventListener('click', () => reattachShell.close());
+      actions.append(revokeBtn, closeBtn);
+      nodes.push(actions);
+    } else if (state === 'success') {
+      const wrap = el('div', 'reattach-success');
+      const copy = el('div', 'reattach-success-copy');
+      const ver = agent?.version && agent.version !== 'unknown' ? `新 Agent ${agent.version} · ` : '';
+      const atStr = fmtExpiry(agent?.reattached_at || Date.now());
+      copy.append(
+        el('strong', '', '已重新接入'),
+        el('span', '', `${ver}${atStr} · 旧 Agent 已失效 · 性能实测将在 1 小时内重测`)
+      );
+      const doneBtn = el('button', '', '完成'); doneBtn.type = 'button';
+      doneBtn.addEventListener('click', () => reattachShell.close());
+      wrap.append(successSVG(), copy, doneBtn);
+      nodes.push(wrap);
+    }
+
+    reattachBody.replaceChildren(...nodes);
+  }
+
+  async function open(agent, trigger) {
+    if (!agent?.agent_id || agent.revoked) return;
+    generation++;
+    const seq = generation;
+    stopPoll();
+    agentId = agent.agent_id;
+    agentName = agent.name || '未命名 Agent';
+    openedReattachedAt = Number(agent.reattached_at || 0);
+    generatedCommand = '';
+    activeExpiresAt = null;
+    rootChecked = false;
+    errorText = '';
+    busy = false;
+    state = 'loading';
+    reattachShell.heading('重新接入', agentName);
+    paint();
+    reattachShell.open(trigger);
+    try {
+      const data = await readJSON(`/api/v1/web/agents/${encodeURIComponent(agentId)}/reattach`);
+      if (seq !== generation || !reattachAgentDialog.open) return;
+      if (data?.active) {
+        activeExpiresAt = data.expires_at || null;
+        state = 'active';
+        startPoll();
+      } else {
+        state = 'inactive';
+      }
+      paint();
+    } catch {
+      if (seq !== generation || !reattachAgentDialog.open) return;
+      state = 'inactive';
+      errorText = '读取重新接入状态失败，请重试。';
+      paint();
+    }
+  }
+
+  function onClose() {
+    generation++;
+    stopPoll();
+    generatedCommand = '';
+    reattachBody.replaceChildren();
+    agentId = '';
+    state = 'idle';
+  }
+
+  return {
+    open,
+    onClose,
+    checkReattached,
+    isOpenFor: id => Boolean(reattachAgentDialog.open && agentId === id),
+    close: () => { if (reattachAgentDialog.open) reattachShell.close(); else onClose(); },
+  };
+})();
 
 async function setAgentDisabled(agent, disabled, button) {
   if (!mutationCSRFToken || agent.revoked) return;
@@ -1163,7 +1818,7 @@ function setCardText(node, value) {
 const renderedCardKeys=new Map();
 const dormantCards=new Map();
 let youtubeRegionKey='',youtubeRegionGeneration=0;
-function cardRenderKey(a){return JSON.stringify([globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.disk_count,a.lost_contact_days,a.system_update,a.server_local,a.system_attention,a.security_baseline,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
+function cardRenderKey(a){return JSON.stringify([globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.disk_alert,a.disk_count,a.unused_disk_count,a.delete_mode,a.reattached_at,a.lost_contact_days,a.system_update,a.server_local,a.system_attention,a.security_baseline,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
 const securityBaselineFeedbackMap = new Map();
 function securityBaselineFeedback(agentId) {
   const entry = securityBaselineFeedbackMap.get(agentId);
@@ -1251,7 +1906,7 @@ let renderAll=false;
 const renderDirty=new Set();
 const groupViews=new Map();
 let bannerHost=null,bannerView=null;
-function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail});}
+function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);}});}
 function render(ids){if(!ids)renderAll=true;else for(const id of ids)renderDirty.add(id);if(renderFrame)return;renderFrame=requestAnimationFrame(()=>{renderFrame=0;const dirty=renderAll?null:new Set(renderDirty);renderAll=false;renderDirty.clear();renderDashboard(dirty);});}
 function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
@@ -1308,6 +1963,7 @@ function renderDashboard(dirty=null) {
   }
   if(!deferred.size)lastLayout=layout;else render(deferred);
   const open=deviceDetails.snapshot();if(open.open&&agents.has(open.id)){detailViews.get(open.id)?.update(agents.get(open.id));deviceDetails.update(agents.get(open.id));}
+  if(reattachController){for(const a of agents.values()){if(reattachController.isOpenFor(a.agent_id))reattachController.checkReattached(a);}}
   deviceDetails.sync();planEditor.sync();planRenewal.sync();
   globalThis.DeviceScores?.hideInactivePopup();
   for(const id of new Set([...trafficResetRequests.keys(),...trafficResetFeedback.keys(),...trafficResetControllers.keys()]))if(!agents.has(id)){trafficResetControllers.get(id)?.abort();trafficResetControllers.delete(id);trafficResetRequests.delete(id);trafficResetFeedback.delete(id);}
@@ -1464,7 +2120,17 @@ function openSingleSystemUpdate(agent, trigger) {
     agent,
     csrf: () => mutationCSRFToken,
     unauthorized: () => location.assign('/login'),
+    serverNow: () => dashboardData.serverNow(),
     trigger,
+    onCooldown(id, nextAllowedAt) {
+      globalThis.SystemChecks?.recordSystemUpdateCooldown?.(id, nextAllowedAt);
+      const current = agents.get(id);
+      if (current?.system_update) {
+        const next = {...current, system_update: {...current.system_update, next_allowed_at: nextAllowedAt}};
+        agents.set(id, next);
+        deviceDetails.update(next);
+      }
+    },
     onStarted(id) {
       reconciliation.notify(id);
       hydrateActiveDetail(id);
@@ -1511,23 +2177,33 @@ async function setDetailCheck(agent,check,enabled){
 
 const diskAckError=agent=>{
   const error=agentActionErrors.get(`${agent.agent_id}/disk-ack`);
-  return error?.faultAt===agent.state?.host_health?.last_fault_at?error?.message||'':'';
+  if(!error)return '';
+  const faultAt=DashboardModel.diskAlertState(agent).last?.started_at||agent.state?.host_health?.last_fault_at||0;
+  return error.faultAt===faultAt?error.message||'':'';
 };
 async function acknowledgeDiskFault(agent){
-  const id=agent.agent_id;
-  if(!canEditAgentControl(agent,'disk')||DashboardModel.diskTone(agent)!=='warn')return;
-  const faultAt=agent.state.host_health.last_fault_at;
+  const id=agent?.agent_id;
+  if(!id||!canEditAgentControl(agent,'disk'))return {ok:false,message:'当前无法操作'};
+  const alertState=DashboardModel.diskAlertState(agent);
+  if(!alertState.last&&DashboardModel.diskTone(agent)!=='warn')return {ok:true};
   const token=agentState.beginMutation(id,['disk']);
+  if(!token)return {ok:false,message:'正在处理中'};
   const key=`${id}/disk-ack`;
   agentActionErrors.delete(key);
   render(new Set([id]));
   try{
     const saved=await Management.write(`/api/v1/web/agents/${encodeURIComponent(id)}/disk-fault-acknowledgement`,{
-      method:'PUT',csrf:mutationCSRFToken,payload:{fault_at:faultAt},unauthorized:()=>location.assign('/login')});
-    finishResource(token,saved);
+      method:'PUT',csrf:mutationCSRFToken,payload:{},unauthorized:()=>location.assign('/login')});
+    const nextAlert=agent.disk_alert?{...agent.disk_alert,last:null,needs_attention:(agent.disk_alert.active?.length||0)>0}:undefined;
+    finishResource(token,nextAlert?{...saved,disk_alert:nextAlert}:saved);
+    dashboardData.notify(id);
+    if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);
+    return {ok:true};
   }catch(error){
-    agentActionErrors.set(key,{faultAt,message:error.status===409?'磁盘状态已更新':'保存失败，请重试'});
+    const message=error.status===409?'磁盘状态已更新':'保存失败，请重试';
+    agentActionErrors.set(key,{faultAt:alertState.last?.started_at||0,message});
     finishResource(token);
+    return {ok:false,message};
   }
 }
 
@@ -1606,29 +2282,14 @@ function createAgentCard(initialAgent) {
     head.append(mark, identity);
     card.classList.add(`state-${stateName}`);
     card.append(head);
-    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail});
+    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);}});
     const tags=statusRow.node;
-    const diskBadge=document.createElement('span');diskBadge.className='dashboard-warning dashboard-disk-warning';
-    const diskLabel=document.createElement('span'),diskAck=document.createElement('button');
-    diskAck.type='button';diskAck.className='disk-fault-ack';diskAck.textContent='知道了';
-    diskAck.addEventListener('click',event=>{event.stopPropagation();acknowledgeDiskFault(agent);});
-    diskBadge.append(diskLabel,diskAck);
     let warnings=DashboardModel.flags(agent,serverBuild);
     const updateTags=()=>{
       statusRow.update(StatusRow.items(agent,{catalog:dashboardData.catalog(),server:serverBuild,warnings,score:DeviceScores.forAgent(agent)}));
       const tone=DashboardModel.diskTone(agent),health=agent.state?.host_health;
-      const reason=tone==='crit'?DashboardModel.diskFaults(health?.disk,{short:true})[0]:'';
-      const label=agent.startup_disk_failure?DashboardModel.STARTUP_DISK_FAILURE_LABEL:
-        tone==='crit'?`⚠ 磁盘异常${reason?' · '+reason:''}`:tone==='warn'?`⚠ 磁盘曾出错 · ${DashboardModel.diskTime(health.last_fault_at)}`:'';
-      const error=diskAckError(agent);
-      const capacityAlert=DashboardModel.diskUsageAlert(agent);
-      const faultText=label+(tone==='warn'&&error?' · '+error:'');
-      setCardText(diskLabel,[faultText,capacityAlert].filter(Boolean).join(' · '));
-      diskBadge.dataset.tone=tone||(capacityAlert?'warn':'');diskBadge.hidden=!tone&&!capacityAlert;
-      diskBadge.classList.toggle('startup-disk-failure',!!agent.startup_disk_failure);
-      diskAck.hidden=tone!=='warn';diskAck.disabled=!canEditAgentControl(agent,'disk');
       systemFailure.hidden=!health?.os_read_failed;
-        return tone==='crit';
+      return tone==='crit';
     };
     const diskFault=updateTags();card.append(tags);
 
@@ -1636,7 +2297,6 @@ function createAgentCard(initialAgent) {
     const machine = Card.machineFaces(document);
     machine.update(Card.machineView(agent, observed, oldMetrics, diskFault, warnings.resources));
     const machineModule = Card.createModule({document, key: 'machine', label: '机器', host: document.createElement('section'), a: machine.a, b: machine.b});
-    machineModule.node.append(diskBadge);
 
     // ---- traffic ----
     const trafficNode = trafficCharts.mount(agent);
@@ -1876,6 +2536,7 @@ function createAgentDetails(initial){
     const splitEgress=egressPanel.split();
     const summary=DetailSummary.create({actions:{upgrade,pause:stateAction,remove,reset:resetTraffic,resetFeedback,google:recheck,googleFeedback:checkFeedback,history:historyLink},egress:splitEgress,country:countryControls,
       deleteAgent:a=>openRemoveAgentDialog(a,true),canDeleteAgent:a=>Boolean(mutationCSRFToken&&!agentState.blocked(a.agent_id)),deleteOnlineMessage:deleteAgentOnlineMessage,
+      reattachAgent:(a,trigger)=>reattachController?.open(a,trigger),canReattachAgent:a=>Boolean(mutationCSRFToken&&a&&!a.revoked&&!agentState.blocked(a.agent_id)),
       youtubeRegions,saveYouTubeRegion,canSaveYouTubeRegion,youtubeError:a=>agentActionErrors.get(`${a.agent_id}/youtube-region`)||'',serverNow:dashboardData.serverNow,
       setDetailCheck,canEditAgentControl,acknowledgeDiskFault,diskAckError,
       edit:(a,n,mode)=>openPlanDialog(a,n,mode),renew:(a,n)=>openPlanRenewal(a,n),saveCountry:saveDetailCountry,canWrite:a=>!planActionBlocked(a),organization:(a,n)=>organizationDialogs.openAssignment(a.agent_id,n),organizationText:a=>{const c=dashboardData.catalog();return [c.groups.find(g=>g.id===a.group_id)?.name||'未分组',...(a.tag_ids||[]).map(id=>c.tags.find(t=>t.id===id)?.name).filter(Boolean)].join(' · ');}});
@@ -2082,6 +2743,7 @@ function updateSystemUpdateNavVisibility(){
 
 loadMutationSession();
 refresh();
+void lifecycleToasts?.refreshDeletions();
 upgradeAll?.probe().then(()=>updateSystemUpdateNavVisibility());
 let suspended = false;
 function refreshScores(){
@@ -2093,7 +2755,7 @@ function refreshScores(){
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); upgradeAll?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
@@ -2121,5 +2783,5 @@ events.addEventListener('agent', event => {
  const detail=deviceDetails.snapshot();
  if(detail.open&&detail.id===id&&(agentState.fullEvent(update)||(['system','security'].includes(detail.tab)&&update.system_checked_at!==previous?.system_checked_at)))hydrateActiveDetail(id);
 });
-events.addEventListener('dashboard',event=>{try{const value=JSON.parse(event.data);dashboardData.metadata(value);if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===value.agent_id&&!value.revoked&&value.kind!=='delete')hydrateActiveDetail(value.agent_id);}catch{}});
+events.addEventListener('dashboard',event=>{try{const value=JSON.parse(event.data);dashboardData.metadata(value);if(value.kind==='delete'){void lifecycleToasts?.refreshDeletions();}if(value.kind==='reattach'&&value.agent_id){if(reattachController?.isOpenFor(value.agent_id)){hydrateActiveDetail(value.agent_id);}else{const targetName=agents.get(value.agent_id)?.name||'设备';lifecycleToasts?.showReattachToast(targetName);}}if(deviceDetails.snapshot().open&&(deviceDetails.snapshot().id===value.agent_id||value.kind==='server-local')&&!value.revoked&&value.kind!=='delete')hydrateActiveDetail(deviceDetails.snapshot().id);}catch{}});
 events.addEventListener('organization',event=>{try{const value=JSON.parse(event.data);dashboardData.organization(value);}catch{}});

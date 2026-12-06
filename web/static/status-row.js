@@ -127,6 +127,28 @@
     const faults = [];
     const agentId = agent?.agent_id || '';
     const agentName = agent?.name || agent?.state?.hostname || agentId || '未命名设备';
+    if (M) {
+      const diskState = M.diskAlertState(agent, now);
+      if (diskState.active.length) {
+        for (let i = 0; i < diskState.active.length; i++) {
+          const ev = diskState.active[i];
+          const label = M.diskEventBadgeLabel(ev, agent, now);
+          const headline = M.diskEventHeadline(ev, agent, {active: true, now});
+          faults.push({
+            kind: 'disk_alert',
+            attentionKind: `disk_alert_${ev.reason || 'fault'}_${ev.device || 'root'}_${i}`,
+            label,
+            tone: 'danger',
+            agentId,
+            agentName,
+            event: ev,
+            count30d: diskState.count30d,
+            items: [],
+            reason: headline,
+          });
+        }
+      }
+    }
     if (agent?.online && !agent?.disabled_at) {
       const attention = agent.system_attention || {};
       const byKind = new Map();
@@ -372,7 +394,25 @@
     popover.append(head);
 
     let updateContent = null;
-    if (fault.kind === 'lost_contact') {
+    if (fault.kind === 'disk_alert') {
+      const body = el(doc, 'div', 'fault-network-body');
+      body.append(el(doc, 'p', 'fault-network-desc', fault.reason || fault.label));
+      const notes = [];
+      if (fault.count30d > 0) notes.push(`30 天内共 ${fault.count30d} 次`);
+      if (fault.event?.reason === 'stall') notes.push('Agent 心跳正常，只是磁盘没有响应');
+      if (notes.length) body.append(el(doc, 'p', 'fault-remediation-note', notes.join(' · ')));
+      if (actions?.onOpenHardware) {
+        const jump = el(doc, 'button', 'fault-network-action', '查看硬件详情');
+        jump.type = 'button';
+        jump.addEventListener('click', event => {
+          event.stopPropagation();
+          closePopover(false);
+          actions.onOpenHardware(fault.agentId, button);
+        });
+        body.append(jump);
+      }
+      popover.append(body);
+    } else if (fault.kind === 'lost_contact') {
       const body = el(doc, 'div', 'fault-network-body');
       body.append(
         el(doc, 'p', 'fault-network-desc', `这台机器已连续离线 ${fault.days} 天，且未暂停或撤销。`),
@@ -661,9 +701,9 @@
     return node;
   }
 
-  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null, onAcknowledgeSecurityBaseline = null, onOpenSecurityBaseline = null} = {}) {
+  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null, onAcknowledgeSecurityBaseline = null, onOpenSecurityBaseline = null, onOpenHardware = null} = {}) {
     const rowId = ++rowSeq;
-    const actions = {onIgnore, onNavigateNetwork, onAcknowledgeSecurityBaseline, onOpenSecurityBaseline};
+    const actions = {onIgnore, onNavigateNetwork, onAcknowledgeSecurityBaseline, onOpenSecurityBaseline, onOpenHardware};
     const node = el(doc, 'div', 'status-row ' + (variant === 'list' ? 'banner-system-badges' : 'dashboard-card-tags'));
     node.dataset.variant = variant;
     node.dataset.empty = 'true';
