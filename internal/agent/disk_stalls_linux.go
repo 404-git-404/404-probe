@@ -43,17 +43,20 @@ func (s *physicalStallState) observe(device string, now time.Time, inflight, rea
 }
 
 func (r *Runner) runPhysicalStallIO(ctx context.Context, io *reportIO) {
+	now := time.Now()
 	ticker := time.NewTicker(physicalStallInterval)
 	defer ticker.Stop()
 	states := make(map[string]*physicalStallState)
 	for ctx.Err() == nil {
-		if sample, ok := samplePhysicalStalls("/sys", "/proc/self/mountinfo", filepath.Dir(r.config.StatePath), states, time.Now()); ok {
+		if sample, ok := samplePhysicalStalls("/sys", "/proc/self/mountinfo", filepath.Dir(r.config.StatePath), states, now); ok {
 			io.diskStalls.Store(&sample)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now = <-ticker.C:
+			// Consecutive ticks are exactly one interval apart. Scheduler
+			// jitter at the read must not defer the 60-second threshold.
 		}
 	}
 }
