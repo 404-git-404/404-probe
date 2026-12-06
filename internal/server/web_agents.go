@@ -20,6 +20,9 @@ const (
 )
 
 type webAgentSummaryView struct {
+	DiskAlert        storage.DiskAlert       `json:"disk_alert"`
+	DeleteMode       string                  `json:"delete_mode"`
+	ReattachedAt     *int64                  `json:"reattached_at"`
 	ServerLocal      bool                    `json:"server_local"`
 	SystemAttention  systemAttention         `json:"system_attention"`
 	SecurityBaseline securityBaselineView    `json:"security_baseline"`
@@ -63,6 +66,7 @@ type webAgentDetailView struct {
 }
 
 type webManagementView struct {
+	RemoteUninstall   bool  `json:"remote_uninstall"`
 	BenchmarkEnabled  *bool `json:"benchmark_enabled"`
 	RemoteRemoval     bool  `json:"remote_removal"`
 	CountryCodeLookup bool  `json:"country_code_lookup"`
@@ -112,6 +116,7 @@ type webOutboundsView struct {
 }
 
 type webAgentStateView struct {
+	storage.HardwareUsage
 	DiskUsageAlert       *diskUsageAlert `json:"disk_usage_alert"`
 	PublicEgress         webPublicEgress `json:"public_egress"`
 	Stale                bool            `json:"stale"`
@@ -252,7 +257,19 @@ func (a *App) handleGetWebAgents(w http.ResponseWriter, r *http.Request) {
 		a.rootInventoryHTTPError(w, "", err)
 		return
 	}
+	alerts, err := a.store.ReadDiskAlerts(r.Context(), "", now)
+	if err != nil {
+		a.writeAgentControlError(w, "", err)
+		return
+	}
+	localID, err := a.store.ServerLocalAgent(r.Context())
+	if err != nil {
+		a.writeAgentControlError(w, "", err)
+		return
+	}
 	for i, item := range items {
+		items[i].ServerLocal = localID == item.AgentID
+		items[i].DiskAlert = webDiskAlert(alerts[item.AgentID], records[i].Online)
 		items[i].SystemAttention = checkAttention(checks[item.AgentID], now, ignores[item.AgentID])
 		items[i].SecurityBaseline = summarizeSecurityBaseline(baselines[item.AgentID], now)
 	}
@@ -295,12 +312,17 @@ func (a *App) webAgentDetail(ctx context.Context, agentID string) (webAgentDetai
 		return webAgentDetailView{}, err
 	}
 	record = a.withUpdaterHealth(record)
-	view := webAgentDetailView{DeleteBlockedOnline: record.RecentContact, webAgentSummaryView: newWebAgentSummaryView(record), Outbounds: webOutboundsView{Selectors: []protocol.OutboundSelector{}}}
+	view := webAgentDetailView{DeleteBlockedOnline: false, webAgentSummaryView: newWebAgentSummaryView(record), Outbounds: webOutboundsView{Selectors: []protocol.OutboundSelector{}}}
 	localID, err := a.store.ServerLocalAgent(ctx)
 	if err != nil {
 		return webAgentDetailView{}, err
 	}
 	view.ServerLocal = localID == agentID
+	alerts, err := a.store.ReadDiskAlerts(ctx, agentID, now)
+	if err != nil {
+		return webAgentDetailView{}, err
+	}
+	view.DiskAlert = webDiskAlert(alerts[agentID], record.Online)
 	view.SystemUpdate, err = a.readWebSystemUpdate(ctx, record, now)
 	if err != nil {
 		return webAgentDetailView{}, err
@@ -331,7 +353,7 @@ func (a *App) webAgentDetail(ctx context.Context, agentID string) (webAgentDetai
 	if err != nil {
 		return webAgentDetailView{}, err
 	}
-	view.Management = webManagementView{RemoteRemoval: management.RemoteRemoval, CountryCodeLookup: management.CountryCodeLookup}
+	view.Management = webManagementView{RemoteUninstall: management.RemoteUninstall, RemoteRemoval: management.RemoteRemoval, CountryCodeLookup: management.CountryCodeLookup}
 	hardware, benchmarks, err := a.store.ReadAgentHardware(ctx, agentID, now)
 	if err != nil {
 		return webAgentDetailView{}, err
@@ -573,7 +595,7 @@ func newWebAgentSummaryView(record storage.AgentSnapshot) webAgentSummaryView {
 	view := webAgentSummaryView{
 		SummaryVersion: dashboardVersion(record.Agent, record.State),
 		AgentID:        record.Agent.ID, Name: record.Agent.Name, Revoked: record.Agent.Revoked,
-		DisabledAt: record.Agent.DisabledAt, CreatedAt: record.Agent.CreatedAt, Online: record.Online, Version: "unknown",
+		DisabledAt: record.Agent.DisabledAt, CreatedAt: record.Agent.CreatedAt, Online: record.Online, Version: "unknown", ReattachedAt: record.Agent.ReattachedAt,
 	}
 	if record.State != nil {
 		lastSeen := record.State.LastSeen
@@ -586,6 +608,7 @@ func newWebAgentSummaryView(record storage.AgentSnapshot) webAgentSummaryView {
 			view.UpgradeCapable = false
 		}
 	}
+	view.DeleteMode = storage.AgentDeleteMode(record.Online, record.RemoteUninstall, view.Version)
 	return view
 }
 
@@ -617,10 +640,11 @@ func newWebAgentStateView(state storage.State, stale bool, asOf ...time.Time) *w
 		now = asOf[0].UnixMilli()
 	}
 	view := &webAgentStateView{
-		PublicEgress: newWebPublicEgress(state.PublicEgress, stale, now),
-		HostHealth:   newWebHostHealth(state.HostHealth, stale, now),
-		Stale:        stale,
-		Hostname:     state.Hostname, OS: state.OS, Arch: state.Arch, Uptime: state.Uptime,
+		HardwareUsage: state.HardwareUsage,
+		PublicEgress:  newWebPublicEgress(state.PublicEgress, stale, now),
+		HostHealth:    newWebHostHealth(state.HostHealth, stale, now),
+		Stale:         stale,
+		Hostname:      state.Hostname, OS: state.OS, Arch: state.Arch, Uptime: state.Uptime,
 		CPUPercent: state.CPUPercent, CPUStealPercent: state.CPUStealPercent, CPUCores: state.CPUCores, Load1: state.Load1, Load5: state.Load5, Load15: state.Load15,
 		RAMUsed: state.RAMUsed, RAMTotal: state.RAMTotal, RAMPercent: state.RAMPercent,
 		SwapUsed: state.SwapUsed, SwapTotal: state.SwapTotal, SwapPercent: state.SwapPercent,

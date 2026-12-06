@@ -37,11 +37,13 @@ type AgentQuery struct {
 }
 
 type AgentSnapshot struct {
-	Agent         Agent
-	State         *State
-	Online        bool
-	StateStale    bool
-	RecentContact bool
+	LastSystemUpdateRequest int64
+	RemoteUninstall         bool
+	Agent                   Agent
+	State                   *State
+	Online                  bool
+	StateStale              bool
+	RecentContact           bool
 }
 
 type ProbeScheduleQuery struct {
@@ -108,7 +110,7 @@ func (s *Store) QueryAgents(ctx context.Context, query AgentQuery) ([]AgentSnaps
 		clauses = append(clauses, `(a.created_at<? OR (a.created_at=? AND a.id<?))`)
 		arguments = append(arguments, query.After.CreatedAt, query.After.CreatedAt, query.After.ID)
 	}
-	statement := `SELECT a.id,a.created_at FROM agents a`
+	statement := `SELECT a.id,a.created_at FROM visible_agents a`
 	if joinState {
 		statement += ` LEFT JOIN agent_state s ON s.agent_id=a.id`
 	}
@@ -190,6 +192,7 @@ func (s *Store) QueryProbeSchedules(ctx context.Context, query ProbeScheduleQuer
 		clauses = append(clauses, `(created_at<? OR (created_at=? AND id<?))`)
 		arguments = append(arguments, query.After.CreatedAt, query.After.CreatedAt, query.After.ID)
 	}
+	clauses = append(clauses, `EXISTS(SELECT 1 FROM visible_agents a WHERE a.id=probe_schedules.agent_id)`)
 	statement := `SELECT id,created_at FROM probe_schedules` + whereSQL(clauses) +
 		` ORDER BY created_at DESC,id DESC LIMIT ?`
 	arguments = append(arguments, query.Limit+1)
@@ -285,6 +288,7 @@ func (s *Store) QueryProbeJobs(ctx context.Context, query ProbeJobQuery, now tim
 		clauses = append(clauses, `(j.created_at<? OR (j.created_at=? AND j.id<?))`)
 		arguments = append(arguments, query.After.CreatedAt, query.After.CreatedAt, query.After.ID)
 	}
+	clauses = append(clauses, `EXISTS(SELECT 1 FROM visible_agents a WHERE a.id=j.agent_id)`)
 	statement := `SELECT j.id,j.created_at FROM probe_jobs j` + whereSQL(clauses) +
 		` ORDER BY j.created_at DESC,j.id DESC LIMIT ?`
 	arguments = append(arguments, query.Limit+1)
@@ -416,8 +420,12 @@ func readAgentSnapshotTx(ctx context.Context, tx *sql.Tx, agentID string, nowMil
 	var revoked int
 	var disabledAt sql.NullInt64
 	var updatedAt, lastPaused int64
-	err := tx.QueryRowContext(ctx, `SELECT id,name,revoked,disabled_at,created_at,updated_at,paused_contact_at FROM agents WHERE id=?`, agentID).Scan(
-		&record.Agent.ID, &record.Agent.Name, &revoked, &disabledAt, &record.Agent.CreatedAt, &updatedAt, &lastPaused)
+	err := tx.QueryRowContext(ctx, `SELECT a.id,a.name,a.revoked,a.disabled_at,a.created_at,a.updated_at,a.paused_contact_at,a.reattached_at,
+		EXISTS(SELECT 1 FROM agent_state st JOIN agent_management_capabilities c ON c.agent_id=st.agent_id
+			AND c.epoch=st.epoch AND c.session_id=st.session_id WHERE st.agent_id=a.id AND c.remote_uninstall=1),
+		COALESCE((SELECT MAX(requested_at) FROM agent_system_updates WHERE agent_id=a.id),0)
+		FROM visible_agents a WHERE a.id=?`, agentID).Scan(
+		&record.Agent.ID, &record.Agent.Name, &revoked, &disabledAt, &record.Agent.CreatedAt, &updatedAt, &lastPaused, &record.Agent.ReattachedAt, &record.RemoteUninstall, &record.LastSystemUpdateRequest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentSnapshot{}, false, nil
 	}

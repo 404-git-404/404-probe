@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -136,8 +137,14 @@ type Runner struct {
 	reportManagementCapabilities bool
 	reportNetworkCounters        bool
 	reportHostHealth             bool
+	reportV180                   bool
+	lifecycleSupported           atomic.Bool
+	uninstalling                 atomic.Pointer[uninstallAttempt]
+	preserveDiskProbe            bool
+	diskStallReports             diskStallReports
 	hardware                     hardwareReports
 	benchmark                    benchmarkReports
+	reportIO                     *reportIO
 	systemCollector              systemchecks.Collector
 	systemSettings               *protocol.SystemCheckSettings
 	lastSystemSample             *protocol.SystemChecks
@@ -218,6 +225,11 @@ func NewWithExecutor(config Config, logger *slog.Logger, executor Executor) (*Ru
 	}
 	if runtime.GOOS == "linux" {
 		r.platform = &platformMonitor{read: platformsupport.ReadIdentity, timeout: 3 * time.Second, logger: r.logger}
+		if strings.HasPrefix(strings.ToLower(config.ServerURL), "https://") {
+			// Load the trust store before the heartbeat loop. Subsequent TLS
+			// reconnects use Go's cached system roots.
+			_, _ = x509.SystemCertPool()
+		}
 	}
 	r.diskHealth = hosthealth.New(filepath.Dir(config.StatePath))
 	return r, nil
@@ -294,7 +306,7 @@ func (r *Runner) Run(parent context.Context) error {
 	ctx, cancelAuthentication := withAgentAuthentication(parent)
 	defer cancelAuthentication(nil)
 	err := r.run(ctx, parent)
-	if err == nil && r.diskHealth != nil {
+	if err == nil && r.diskHealth != nil && !r.preserveDiskProbe {
 		cancelAuthentication(nil)
 		r.diskHealth.Cleanup()
 	}
@@ -302,7 +314,7 @@ func (r *Runner) Run(parent context.Context) error {
 }
 
 func (r *Runner) run(ctx, parent context.Context) error {
-	r.openBenchmarkState()
+	r.startReportIO(ctx)
 	if r.diskHealth != nil {
 		go r.diskHealth.Run(ctx)
 	}
@@ -363,12 +375,18 @@ func (r *Runner) run(ctx, parent context.Context) error {
 
 		err := r.runReportLoop(workerContext, &sequence, immediate)
 		stopWorker()
+		if cause := authenticationFailure(ctx); terminalCredential(cause) {
+			return r.stopRetiredAgent(parent, cause)
+		}
 		workers.Wait()
 		if cause := authenticationFailure(ctx); cause != nil {
 			err = cause
 		}
 		if errors.Is(err, ErrAgentAuthInvalid) {
 			return r.waitForAuthConfigurationRestart(parent)
+		}
+		if terminalCredential(err) {
+			return r.stopRetiredAgent(parent, err)
 		}
 		if errors.Is(err, ErrAgentRevoked) {
 			r.logger.Info("agent credential has been revoked; stopping")
@@ -385,6 +403,9 @@ func (r *Runner) run(ctx, parent context.Context) error {
 		}
 		if errors.Is(err, ErrAgentAuthInvalid) {
 			return r.waitForAuthConfigurationRestart(parent)
+		}
+		if terminalCredential(err) {
+			return r.stopRetiredAgent(parent, err)
 		}
 		if errors.Is(err, ErrAgentRevoked) {
 			r.logger.Info("agent credential has been revoked; stopping")
@@ -484,7 +505,13 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		if r.diskHealth != nil {
 			disk = r.diskHealth.Snapshot()
 		}
+		if !r.reportV180 {
+			legacyDiskHealth(&disk)
+		}
 		measurement.HostHealth = &protocol.HostHealth{Disk: disk, OSReadFailed: osReadFailed}
+	}
+	if !r.reportV180 {
+		measurement.RAMAvailable, measurement.VolumeUsage = nil, nil
 	}
 	if r.config.CountryCode != "" {
 		measurement.CountryCode = r.config.CountryCode
@@ -496,6 +523,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	if r.reportManagementCapabilities {
 		measurement.Management = &protocol.AgentManagementCapabilities{
 			RemoteRemoval:     updaterSample.removal,
+			RemoteUninstall:   r.reportV180 && updaterSample.uninstall,
 			CountryCodeLookup: true,
 		}
 	}
@@ -536,6 +564,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	// The public IP check is a Server-dispatched job now: nothing about it is measured or attached here.
 	measurement.PublicEgress = nil
 	r.prepareHardware(&measurement, hardwareCores)
+	r.prepareDiskStalls(&measurement)
 	r.prepareSystemUpdate(&measurement)
 	measurement.SystemChecks = nil
 	var systemSample *protocol.SystemChecks
@@ -551,6 +580,14 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 				copy := *systemSample
 				if !r.hardware.supported {
 					copy.DiskMedia = nil
+				} else if !r.reportV180 {
+					copy.DiskMedia = nil
+					for _, media := range systemSample.DiskMedia {
+						if media.Samples > 0 {
+							media.Status, media.Mount = "", ""
+							copy.DiskMedia = append(copy.DiskMedia, media)
+						}
+					}
 				}
 				if !r.systemUpdates.supported {
 					copy.Packages.Names = nil
@@ -562,6 +599,20 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 				}
 				measurement.SystemChecks = &copy
 			}
+		}
+	}
+	if !r.reportV180 {
+		if checks := measurement.SystemChecks; checks != nil {
+			checks.Packages.HeldBack, checks.Packages.HeldBackNames = 0, nil
+			checks.Packages.ListsUpdatedAt, checks.Packages.CheckedAt = 0, 0
+		}
+		if result := measurement.SystemUpdateResult; result != nil {
+			legacy := *result
+			legacy.PackageCheck = nil
+			if legacy.State == "skipped" {
+				legacy.State = "failed"
+			}
+			measurement.SystemUpdateResult = &legacy
 		}
 	}
 	response, err := r.post(ctx, measurement)
@@ -583,6 +634,11 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		}
 		measurement.SystemChecks = nil
 		measurement.Disks, measurement.Hardware, measurement.Benchmark = nil, nil, nil
+		measurement.MachineIDHash = ""
+		measurement.RAMAvailable, measurement.VolumeUsage, measurement.DiskStalls = nil, nil, nil
+		if measurement.Management != nil {
+			measurement.Management.RemoteUninstall = false
+		}
 		measurement.SystemUpdate, measurement.SystemUpdateResult = "", nil
 		response, err = r.post(ctx, measurement) // Once only; the rejected report was not committed.
 	}
@@ -646,6 +702,11 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	r.observeQualityReport(measurement.NetworkQuality, response)
 	r.reportNetworkCounters = response.Capabilities.NetworkCountersReport
 	r.reportHostHealth = response.Capabilities.HostHealthReport
+	r.reportV180 = response.Capabilities.AgentV180
+	r.lifecycleSupported.Store(response.Capabilities.AgentV180)
+	if r.reportV180 && measurement.Management != nil && measurement.Management.RemoteUninstall && response.UninstallRequest != nil {
+		r.acceptUninstall(ctx, *response.UninstallRequest)
+	}
 	wasHardwareSupported := r.hardware.supported
 	wasSystemUpdateSupported := r.systemUpdates.supported
 	r.hardware.accepted(measurement.Hardware, response, time.Now())
@@ -756,7 +817,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	if len(limited) > 32<<10 {
 		return protocol.ReportResponse{}, errors.New("server response is too large")
 	}
-	if resp.StatusCode == http.StatusBadRequest && (report.NetworkQualityV2 != nil || report.HostHealth != nil || report.SystemChecks != nil || report.Disks != nil || report.Hardware != nil || report.Benchmark != nil || report.SystemUpdate != "" || report.SystemUpdateResult != nil) {
+	if resp.StatusCode == http.StatusBadRequest && (report.NetworkQualityV2 != nil || report.HostHealth != nil || report.SystemChecks != nil || report.Disks != nil || report.Hardware != nil || report.Benchmark != nil || report.SystemUpdate != "" || report.SystemUpdateResult != nil || report.MachineIDHash != "" || report.RAMAvailable != nil || len(report.VolumeUsage) > 0 || len(report.DiskStalls) > 0) {
 		return protocol.ReportResponse{}, errReportExtensionsRejected
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -776,19 +837,20 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		return protocol.ReportResponse{}, fmt.Errorf("server returned %s: %s", resp.Status, strings.TrimSpace(string(limited)))
 	}
 	var wire struct {
-		SystemUpdateRequest  *protocol.SystemUpdateRequest  `json:"system_update_request"`
-		SystemUpdateAck      string                         `json:"system_update_ack"`
-		HardwareRequested    bool                           `json:"hardware_requested"`
-		BenchmarkEnabled     *bool                          `json:"benchmark_enabled"`
-		BenchmarkRequest     *protocol.BenchmarkRequest     `json:"benchmark_request"`
-		BenchmarkAck         string                         `json:"benchmark_ack"`
-		RootInventoryRequest *protocol.RootInventoryRequest `json:"root_inventory_request"`
-		SystemCheckSettings  *protocol.SystemCheckSettings  `json:"system_check_settings"`
-		SystemServerTime     int64                          `json:"system_server_time"`
-		Accepted             *bool                          `json:"accepted"`
-		Reason               string                         `json:"reason"`
-		Capabilities         protocol.ReportCapabilities    `json:"capabilities"`
-		NetworkQuality       json.RawMessage                `json:"network_quality"`
+		UninstallRequest     *protocol.AgentUninstallRequest `json:"uninstall_request"`
+		SystemUpdateRequest  *protocol.SystemUpdateRequest   `json:"system_update_request"`
+		SystemUpdateAck      string                          `json:"system_update_ack"`
+		HardwareRequested    bool                            `json:"hardware_requested"`
+		BenchmarkEnabled     *bool                           `json:"benchmark_enabled"`
+		BenchmarkRequest     *protocol.BenchmarkRequest      `json:"benchmark_request"`
+		BenchmarkAck         string                          `json:"benchmark_ack"`
+		RootInventoryRequest *protocol.RootInventoryRequest  `json:"root_inventory_request"`
+		SystemCheckSettings  *protocol.SystemCheckSettings   `json:"system_check_settings"`
+		SystemServerTime     int64                           `json:"system_server_time"`
+		Accepted             *bool                           `json:"accepted"`
+		Reason               string                          `json:"reason"`
+		Capabilities         protocol.ReportCapabilities     `json:"capabilities"`
+		NetworkQuality       json.RawMessage                 `json:"network_quality"`
 	}
 	if err := json.Unmarshal(limited, &wire); err != nil {
 		return protocol.ReportResponse{}, fmt.Errorf("decode server response: %w", err)
@@ -798,6 +860,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	}
 	response = protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
 	response.SystemUpdateRequest, response.SystemUpdateAck = wire.SystemUpdateRequest, wire.SystemUpdateAck
+	response.UninstallRequest = wire.UninstallRequest
 	response.HardwareRequested = wire.HardwareRequested
 	response.BenchmarkEnabled, response.BenchmarkRequest, response.BenchmarkAck = wire.BenchmarkEnabled, wire.BenchmarkRequest, wire.BenchmarkAck
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {

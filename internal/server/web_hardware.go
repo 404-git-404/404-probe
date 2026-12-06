@@ -29,12 +29,18 @@ type webHardwareDisk struct {
 	Media  *webDiskMedia `json:"media"`
 }
 
+type webBenchmarkResult struct {
+	protocol.BenchmarkResult
+	Legacy bool `json:"legacy"`
+}
+
 type webBenchmark struct {
+	Metrics      map[string]benchmarkMetric `json:"metrics"`
 	Enabled      bool                       `json:"enabled"`
 	State        string                     `json:"state"`
 	Container    *bool                      `json:"container"`
-	Latest       *protocol.BenchmarkResult  `json:"latest"`
-	History      []protocol.BenchmarkResult `json:"history"`
+	Latest       *webBenchmarkResult        `json:"latest"`
+	History      []webBenchmarkResult       `json:"history"`
 	Subscores    *performanceSubscores      `json:"subscores"`
 	Performance  *float64                   `json:"performance"`
 	Partial      bool                       `json:"partial"`
@@ -42,16 +48,18 @@ type webBenchmark struct {
 }
 
 type webHardware struct {
-	CPUModel       *string           `json:"cpu_model"`
-	CPUCores       *uint32           `json:"cpu_cores"`
-	CPUFlags       []string          `json:"cpu_flags"`
-	CPUHost        *bool             `json:"cpu_host"`
-	Vendor         *string           `json:"vendor"`
-	Product        *string           `json:"product"`
-	Virtualization *string           `json:"virtualization"`
-	CollectedAt    *int64            `json:"collected_at"`
-	Disks          []webHardwareDisk `json:"disks"`
-	Benchmark      *webBenchmark     `json:"benchmark"`
+	Details        *protocol.HardwareDetails `json:"details,omitempty"`
+	DiskMedia      []protocol.DiskMediaProbe `json:"disk_media"`
+	CPUModel       *string                   `json:"cpu_model"`
+	CPUCores       *uint32                   `json:"cpu_cores"`
+	CPUFlags       []string                  `json:"cpu_flags"`
+	CPUHost        *bool                     `json:"cpu_host"`
+	Vendor         *string                   `json:"vendor"`
+	Product        *string                   `json:"product"`
+	Virtualization *string                   `json:"virtualization"`
+	CollectedAt    *int64                    `json:"collected_at"`
+	Disks          []webHardwareDisk         `json:"disks"`
+	Benchmark      *webBenchmark             `json:"benchmark"`
 }
 
 func mediaKind(medianUS float64, seqMedianUS *float64) string {
@@ -82,9 +90,10 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 		return nil
 	}
 	view := &webHardware{}
-	benchmark := &webBenchmark{Enabled: benchmarks.Enabled, State: "pending", History: benchmarks.History}
+	benchmark := &webBenchmark{Enabled: benchmarks.Enabled, State: "pending", History: make([]webBenchmarkResult, 0, len(benchmarks.History))}
 	media := make(map[string]protocol.DiskMediaProbe)
 	if info != nil {
+		view.Details, view.DiskMedia = info.Details, info.DiskMedia
 		view.CPUModel, view.CPUFlags, view.CPUHost = hardwareString(info.CPUModel), info.CPUFlags, &info.Container
 		if info.CPUCores != 0 {
 			view.CPUCores = &info.CPUCores
@@ -104,11 +113,17 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 		}
 		view.Disks = append(view.Disks, disk)
 	}
-	if len(benchmark.History) > 0 {
-		latest := &benchmark.History[0]
+	for _, result := range benchmarks.History {
+		benchmark.History = append(benchmark.History, webBenchmarkResult{BenchmarkResult: result, Legacy: result.Format != protocol.BenchmarkFormat})
+	}
+	for i := range benchmark.History {
+		latest := &benchmark.History[i]
+		if latest.Legacy {
+			continue
+		}
 		benchmark.Latest, benchmark.Container = latest, &latest.Container
-		latestScore, subscores, partial := singleBenchmarkScore(*latest, ramTotal)
-		benchmark.Subscores, benchmark.Partial = subscores, partial
+		var latestScore *float64
+		benchmark.Metrics, benchmark.Subscores, latestScore, benchmark.Partial = benchmarkMetrics(latest.BenchmarkResult, ramTotal)
 		switch {
 		case latestScore != nil:
 			benchmark.State = "ok"
@@ -117,10 +132,11 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 		default:
 			benchmark.State = "failed"
 		}
+		break
 	}
 	if benchmarks.Enabled {
 		var partial bool
-		benchmark.Performance, partial = benchmarkPerformance(benchmark.History, ramTotal, now)
+		benchmark.Performance, partial = benchmarkPerformance(benchmarks.History, ramTotal, now)
 		if benchmark.Performance != nil {
 			benchmark.Partial = partial
 		}

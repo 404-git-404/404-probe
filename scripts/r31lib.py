@@ -80,11 +80,17 @@ def expected_schema(version, explicit=None):
 def generation_assets(directory, version, arch, base_directory):
     """Authenticate the base and starting release before any database writes."""
     chain = registered(version)['generation_chain']
-    if chain not in ([], [version]):
-        raise ValueError('generation must go directly from v1.2.0 to the selected release')
     base = assets(base_directory, BASE_VERSION, arch, True)
     selected = base if not chain and Path(directory).resolve(strict=True) == base[0] else assets(directory, version, arch, True)
-    return base, selected, [(version, *selected)] if chain else []
+    steps = []
+    for step, following in zip(chain, chain[1:]):
+        step_directory = base[0].parent / step
+        if not step_directory.exists() and registered(step)['schema'] == registered(following)['schema']:
+            continue
+        steps.append((step, *assets(step_directory, step, arch, True)))
+    if chain:
+        steps.append((version, *selected))
+    return base, selected, steps
 
 
 def digest(path):

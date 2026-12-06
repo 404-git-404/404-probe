@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"404-probe/internal/platformsupport"
 	"404-probe/internal/protocol"
+	"404-probe/internal/updater"
 )
 
 type identitySample struct {
@@ -27,6 +29,14 @@ type platformMonitor struct {
 
 type diskUsageCollector interface {
 	RunDiskUsage(context.Context, time.Duration, chan<- struct{})
+}
+
+func legacyDiskHealth(disk *protocol.DiskHealth) {
+	disk.StalledSeconds = 0
+	if i := slices.Index(disk.Reasons, protocol.DiskReadMismatch); i != -1 {
+		disk.Reasons = slices.Clone(disk.Reasons)
+		disk.Reasons[i] = protocol.DiskReadEIO
+	}
 }
 
 func (r *Runner) startReportSampling(ctx context.Context) {
@@ -145,8 +155,9 @@ func (r *Runner) qualityExclusion() string {
 }
 
 type updaterReportSample struct {
-	health  protocol.UpdaterHealth
-	removal bool
+	health    protocol.UpdaterHealth
+	removal   bool
+	uninstall bool
 }
 
 func (r *Runner) runUpdaterReportSampling(ctx context.Context) {
@@ -154,7 +165,8 @@ func (r *Runner) runUpdaterReportSampling(ctx context.Context) {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		health := r.updaterHealth(ctx)
-		r.updaterReport.Store(&updaterReportSample{health: health, removal: r.remoteRemovalCapability(ctx)})
+		r.updaterReport.Store(&updaterReportSample{health: health, removal: r.remoteRemovalCapability(ctx),
+			uninstall: !r.config.LocalServerAgent && health.Status == "healthy" && r.lifecycleCall(ctx, updater.ActionLifecycleCaps) == nil})
 		select {
 		case <-ctx.Done():
 			return

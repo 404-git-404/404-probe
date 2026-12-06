@@ -86,7 +86,7 @@ func TestWebAgentCheckSwitchesStopDispatchAndPreserveManualRegion(t *testing.T) 
 	}
 }
 
-func TestWebDiskFaultAcknowledgementIsScopedToOneRecovery(t *testing.T) {
+func TestWebDiskFaultAcknowledgementRetainsThirtyDayHistory(t *testing.T) {
 	app, store, id, token := testApp(t)
 	t.Cleanup(func() { app.Shutdown(); store.Close() })
 	now := time.Now().Truncate(time.Millisecond)
@@ -116,22 +116,30 @@ func TestWebDiskFaultAcknowledgementIsScopedToOneRecovery(t *testing.T) {
 		}
 	}
 	first := reportDisk(protocol.DiskError, protocol.DiskWriteEIO)
-	ack(first, http.StatusConflict)
 	reportDisk(protocol.DiskOK)
-	ack(first, http.StatusOK)
-	ack(first, http.StatusOK)
 	second := reportDisk(protocol.DiskError, protocol.DiskReadEIO)
 	reportDisk(protocol.DiskOK)
-	ack(first, http.StatusConflict)
-	var detail webAgentDetailView
-	w := organizationHTTP(t, app, http.MethodGet, base, "", true, false)
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &detail) != nil {
-		t.Fatal(w.Code, w.Body.String())
+	readAlerts := func() storage.DiskAlert {
+		t.Helper()
+		var detail webAgentDetailView
+		w := organizationHTTP(t, app, http.MethodGet, base, "", true, false)
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &detail) != nil {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return detail.DiskAlert
 	}
-	if detail.DiskFaultAcknowledgedAt != first || detail.State.HostHealth.LastFaultAt != second {
-		t.Fatal(detail.DiskFaultAcknowledgedAt, detail.State.HostHealth)
+	if alert := readAlerts(); alert.Last == nil || alert.Last.StartedAt != second || alert.Count30d != 2 || !alert.NeedsAttention {
+		t.Fatalf("before acknowledgement: %+v", alert)
 	}
-	ack(second, http.StatusOK)
+	// The old timestamp is accepted for callers that still send it.
+	ack(first, http.StatusOK)
+	if alert := readAlerts(); alert.Last != nil || len(alert.Active) != 0 || alert.Count30d != 2 || alert.NeedsAttention {
+		t.Fatalf("after acknowledgement: %+v", alert)
+	}
+	reportDisk(protocol.DiskError, protocol.DiskReadOnly)
+	if alert := readAlerts(); len(alert.Active) != 1 || !alert.NeedsAttention {
+		t.Fatalf("new event: %+v", alert)
+	}
 }
 
 func TestDashboardReportsUnlimitedCycleUsage(t *testing.T) {

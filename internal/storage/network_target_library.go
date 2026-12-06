@@ -18,7 +18,7 @@ var (
 	ErrNetworkTargetConflict  = errors.New("network target revision conflict")
 )
 
-const networkTargetLimit = 64
+const networkTargetLimit = 256
 
 type NetworkTargetFields struct {
 	Region string `json:"region"`
@@ -72,7 +72,7 @@ func (s *Store) ListNetworkTargets(ctx context.Context) ([]NetworkTarget, error)
 		FROM network_target_library l
 		LEFT JOIN (SELECT DISTINCT library_id,agent_id FROM quality_slot_settings WHERE library_id IS NOT NULL) u
 			ON u.library_id=l.id
-		LEFT JOIN agents a ON a.id=u.agent_id
+		LEFT JOIN visible_agents a ON a.id=u.agent_id
 		WHERE l.retired=0
 		ORDER BY l.region,l.isp,l.host,l.port,l.id,a.name,a.id`)
 	if err != nil {
@@ -119,7 +119,7 @@ func scanNetworkTarget(id string, row *sql.Row) (NetworkTarget, error) {
 }
 
 func networkTargetUsersTx(ctx context.Context, tx *sql.Tx, id string) ([]NetworkTargetAgent, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.name FROM agents a
+	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.name FROM visible_agents a
 		JOIN (SELECT DISTINCT agent_id FROM quality_slot_settings WHERE library_id=?) u ON u.agent_id=a.id
 		ORDER BY a.name,a.id`, id)
 	if err != nil {

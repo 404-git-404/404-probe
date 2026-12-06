@@ -2,66 +2,78 @@ package systemchecks
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
-	"math/rand/v2"
+	random "math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"404-probe/internal/blockio"
+	"404-probe/internal/blocklayout"
 	"404-probe/internal/protocol"
 	"golang.org/x/sys/unix"
 )
 
 const (
 	diskMediaFile         = "disk-media.json"
+	diskMediaName         = ".404-probe-disktype"
+	diskMediaTag          = "user.404-probe-disktype"
 	diskMediaInterval     = 7 * 24 * time.Hour
-	diskMediaCacheVersion = 1
-	diskMediaTimeout      = 1500 * time.Millisecond
+	diskMediaCacheVersion = 2
+	diskMediaWriteTimeout = 120 * time.Second
+	diskMediaTimeout      = 15 * time.Second
 	diskMediaFarReads     = 64
 	diskMediaSeqReads     = 32
+	diskMediaMinFarReads  = 32
+	diskMediaMinSeqReads  = 16
 )
+
+type diskMediaCacheEntry struct {
+	Version int                     `json:"version"`
+	Probe   protocol.DiskMediaProbe `json:"probe"`
+}
+
+type mediaMount struct {
+	blocklayout.Mount
+	available uint64
+}
 
 type mediaDevice struct {
 	name   string
-	blocks int64
+	mounts []blocklayout.Mount
 }
 
-type diskMediaCacheEntry struct {
-	Version     int                     `json:"version"`
-	AttemptedAt int64                   `json:"attempted_at"`
-	Probe       protocol.DiskMediaProbe `json:"probe"`
-}
-
-func mediaDevices(sysPath string) ([]mediaDevice, error) {
-	entries, err := os.ReadDir(sysPath)
+func mediaDevices(sys, mountinfo string) ([]mediaDevice, error) {
+	disks, err := blocklayout.ReadDisks(sys)
 	if err != nil {
 		return nil, err
 	}
-	var devices []mediaDevice
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, "loop") || strings.HasPrefix(name, "ram") || strings.HasPrefix(name, "sr") || strings.HasPrefix(name, "zram") {
-			continue
-		}
-		path := filepath.Join(sysPath, name)
-		if info, err := os.Stat(filepath.Join(path, "device")); err != nil || !info.IsDir() {
-			continue
-		}
-		rawSectors, _ := os.ReadFile(filepath.Join(path, "size"))
-		sectors, err := strconv.ParseInt(strings.TrimSpace(string(rawSectors)), 10, 64)
-		if err == nil && sectors >= blockio.Alignment/512 {
-			devices = append(devices, mediaDevice{name, sectors / (blockio.Alignment / 512)})
+	mounts, err := blocklayout.ReadMounts(mountinfo)
+	if err != nil {
+		return nil, err
+	}
+	blocklayout.ResolveMountDevices(sys, mounts)
+	byNumber := make(map[string][]blocklayout.Mount)
+	for _, m := range mounts {
+		if m.Root {
+			byNumber[m.Number] = append(byNumber[m.Number], m)
 		}
 	}
+	var devices []mediaDevice
+	for _, disk := range disks {
+		d := mediaDevice{name: disk.Name}
+		for _, dev := range append([]blocklayout.Device{disk.Device}, disk.Children...) {
+			d.mounts = append(d.mounts, byNumber[dev.Number]...)
+		}
+		devices = append(devices, d)
+	}
 	return devices, nil
-}
-
-func measureDiskMedia(ctx context.Context, device mediaDevice, now time.Time) protocol.DiskMediaProbe {
-	return measureDiskMediaWithReader(ctx, device, now, openDiskMediaDevice)
 }
 
 type diskMediaReader interface {
@@ -77,73 +89,224 @@ func (fd diskMediaFD) ReadAt(buf []byte, offset int64) (int, error) {
 
 func (fd diskMediaFD) Close() error { return unix.Close(int(fd)) }
 
-func openDiskMediaDevice(name string) (diskMediaReader, error) {
-	path := filepath.Join("/dev", name)
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+func openMediaMount(mount blocklayout.Mount) (int, error) {
+	fd, err := unix.Openat2(unix.AT_FDCWD, mount.Path, &unix.OpenHow{
+		Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
-	var st unix.Stat_t
-	if err = unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFBLK {
-		_ = unix.Close(fd)
-		if err != nil {
-			return nil, err
-		}
-		return nil, errors.New("disk media probe requires a block device")
+	var stat unix.Statx_t
+	if err = unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &stat); err != nil ||
+		stat.Mask&unix.STATX_MNT_ID == 0 || stat.Mnt_id != mount.ID {
+		unix.Close(fd)
+		return -1, errors.New("disk media mount changed")
 	}
-	return diskMediaFD(fd), nil
+	return fd, nil
 }
 
-func measureDiskMediaWithReader(ctx context.Context, device mediaDevice, now time.Time, open func(string) (diskMediaReader, error)) protocol.DiskMediaProbe {
+func validMediaFile(fd int) (unix.Stat_t, bool) {
+	var stat unix.Stat_t
+	if unix.Fstat(fd, &stat) != nil || stat.Mode != unix.S_IFREG|0600 || stat.Uid != 0 || stat.Gid != 0 ||
+		stat.Nlink != 1 || stat.Size != 256<<20 && stat.Size != 1<<30 {
+		return stat, false
+	}
+	var value [1]byte
+	n, err := unix.Fgetxattr(fd, diskMediaTag, value[:])
+	return stat, err == nil && n == 1 && value[0] == '1'
+}
+
+func openMediaFile(dir int) (fd int, size int64, err error) {
+	fd, err = unix.Openat(dir, diskMediaName, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_DIRECT, 0)
+	if err != nil {
+		return -1, 0, err
+	}
+	stat, ok := validMediaFile(fd)
+	if !ok {
+		unix.Close(fd)
+		return -1, 0, errors.New("foreign disk media test file")
+	}
+	return fd, stat.Size, nil
+}
+
+func mediaMountWithSpace(m blocklayout.Mount) (mediaMount, bool) {
+	fd, err := openMediaMount(m)
+	if err != nil {
+		return mediaMount{}, false
+	}
+	defer unix.Close(fd)
+	var stat unix.Statfs_t
+	if unix.Fstatfs(fd, &stat) != nil {
+		return mediaMount{}, false
+	}
+	return mediaMount{m, uint64(stat.Bavail) * uint64(stat.Bsize)}, true
+}
+
+func chooseMediaMount(d mediaDevice, previousMount string) (mediaMount, string) {
+	var best mediaMount
+	writable := false
+	for _, m := range d.mounts {
+		if !m.Writable {
+			continue
+		}
+		writable = true
+		withSpace, ok := mediaMountWithSpace(m)
+		if !ok {
+			continue
+		}
+		// Keep a previously selected mounted file to avoid consuming space
+		// on a different partition when free space fluctuates.
+		if previousMount != "" && m.Path == previousMount {
+			return withSpace, ""
+		}
+		if best.Path == "" || withSpace.available > best.available {
+			best = withSpace
+		}
+	}
+	if best.Path != "" {
+		return best, ""
+	}
+	if len(d.mounts) == 0 {
+		return best, protocol.DiskMediaUnmounted
+	}
+	if !writable {
+		return best, protocol.DiskMediaReadOnly
+	}
+	return best, protocol.DiskMediaUnavailable
+}
+
+func testMediaFileSize(available uint64) int64 {
+	if available >= 20<<30 {
+		return 1 << 30
+	}
+	if available >= 4<<30 {
+		return 256 << 20
+	}
+	return 0
+}
+
+func createMediaFile(ctx context.Context, dir int, size int64) error {
+	// The inode has no name until the complete random file has been synced.
+	// A timeout or killed process cannot leave a partial named test file.
+	fd, err := unix.Openat(dir, ".", unix.O_TMPFILE|unix.O_RDWR|unix.O_DIRECT|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err = unix.Fchown(fd, 0, 0); err != nil {
+		return err
+	}
+	if err = unix.Fsetxattr(fd, diskMediaTag, []byte{'1'}, 0); err != nil {
+		return err
+	}
+	buf := blockio.Aligned(1 << 20)
+	for offset := int64(0); offset < size; offset += int64(len(buf)) {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		rand.Read(buf)
+		n, err := unix.Pwrite(fd, buf, offset)
+		if err != nil {
+			return err
+		}
+		if n != len(buf) {
+			return io.ErrShortWrite
+		}
+	}
+	if err = unix.Fsync(fd); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = unix.Linkat(fd, "", dir, diskMediaName, unix.AT_EMPTY_PATH); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		_ = unix.Unlinkat(dir, diskMediaName, 0)
+	}
+	return err
+}
+
+func measureDiskMediaWithReader(ctx context.Context, name string, blocks int64, now time.Time, open func() (diskMediaReader, error)) protocol.DiskMediaProbe {
 	ctx, cancel := context.WithTimeout(ctx, diskMediaTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	type sample struct {
-		duration   time.Duration
+	type reading struct {
+		elapsed    time.Duration
 		sequential bool
+		failed     bool
 	}
-	output := make(chan sample, diskMediaFarReads+diskMediaSeqReads)
+	output := make(chan reading, diskMediaFarReads+diskMediaSeqReads)
 	go func() {
 		defer close(output)
-		reader, err := open(device.name)
+		reader, err := open()
 		if err != nil {
 			return
 		}
 		defer reader.Close()
 		buf := blockio.Aligned(blockio.Alignment)
-		for i, offset := range diskMediaOffsets(device.blocks) {
-			if ctx.Err() != nil {
-				return
+		offsets := diskMediaOffsets(blocks)
+		if len(offsets) < diskMediaFarReads {
+			return
+		}
+		// Collect enough random and consecutive reads to score a partial
+		// result before spending the rest of the time on extra random reads.
+		for _, batch := range [...]struct {
+			offsets    []int64
+			sequential bool
+		}{
+			{offsets[:diskMediaMinFarReads], false},
+			{offsets[diskMediaFarReads:], true},
+			{offsets[diskMediaMinFarReads:diskMediaFarReads], false},
+		} {
+			for _, offset := range batch.offsets {
+				if ctx.Err() != nil {
+					return
+				}
+				start := time.Now()
+				n, err := reader.ReadAt(buf, offset)
+				finished := time.Now()
+				if !finished.Before(deadline) {
+					return
+				}
+				if err != nil || n != len(buf) {
+					output <- reading{failed: true}
+					return
+				}
+				output <- reading{elapsed: finished.Sub(start), sequential: batch.sequential}
 			}
-			start := time.Now()
-			n, err := reader.ReadAt(buf, offset)
-			finished := time.Now()
-			if err != nil || n != len(buf) || finished.After(deadline) || ctx.Err() != nil {
-				return
-			}
-			output <- sample{finished.Sub(start), i >= diskMediaFarReads}
 		}
 	}()
-	var far, sequential []time.Duration
-	add := func(s sample) {
-		if s.sequential {
-			sequential = append(sequential, s.duration)
-		} else {
-			far = append(far, s.duration)
+	far := make([]time.Duration, 0, diskMediaFarReads)
+	seq := make([]time.Duration, 0, diskMediaSeqReads)
+	record := func(sample reading) bool {
+		if sample.failed {
+			return false
 		}
+		if sample.sequential {
+			seq = append(seq, sample.elapsed)
+		} else {
+			far = append(far, sample.elapsed)
+		}
+		return true
 	}
 	for {
 		select {
-		case s, ok := <-output:
+		case sample, ok := <-output:
 			if !ok {
-				return diskMediaResult(device.name, now, far, sequential)
+				return diskMediaResult(name, now, far, seq)
 			}
-			add(s)
+			if !record(sample) {
+				return diskMediaResult(name, now, nil, nil)
+			}
 		case <-ctx.Done():
-			for len(output) != 0 {
-				add(<-output)
+			for len(output) > 0 {
+				if !record(<-output) {
+					return diskMediaResult(name, now, nil, nil)
+				}
 			}
-			return diskMediaResult(device.name, now, far, sequential)
+			return diskMediaResult(name, now, far, seq)
 		}
 	}
 }
@@ -155,47 +318,133 @@ func diskMediaOffsets(blocks int64) []int64 {
 	seqCount := min(diskMediaSeqReads, blocks)
 	offsets := make([]int64, 0, diskMediaFarReads+int(seqCount))
 	for range diskMediaFarReads {
-		offsets = append(offsets, rand.Int64N(blocks)*blockio.Alignment)
+		offsets = append(offsets, random.Int64N(blocks)*blockio.Alignment)
 	}
-	start := rand.Int64N(blocks - seqCount + 1)
+	start := random.Int64N(blocks - seqCount + 1)
 	for i := range seqCount {
 		offsets = append(offsets, (start+i)*blockio.Alignment)
 	}
 	return offsets
 }
 
-func diskMediaResult(device string, now time.Time, far, sequential []time.Duration) protocol.DiskMediaProbe {
-	result := protocol.DiskMediaProbe{Device: device, MedianUS: blockio.MedianMicroseconds(far), Samples: len(far), MeasuredAt: now.UnixMilli()}
-	if len(sequential) != 0 {
-		median := blockio.MedianMicroseconds(sequential)
-		result.SeqMedianUS = &median
+func diskMediaResult(device string, now time.Time, far, seq []time.Duration) protocol.DiskMediaProbe {
+	result := protocol.DiskMediaProbe{Device: device, MeasuredAt: now.UnixMilli(), Status: protocol.DiskMediaUnavailable}
+	if len(far) < diskMediaMinFarReads || len(seq) < diskMediaMinSeqReads {
+		return result
+	}
+	result.Samples = len(far)
+	result.MedianUS = blockio.MedianMicroseconds(far)
+	median := blockio.MedianMicroseconds(seq)
+	result.SeqMedianUS = &median
+	result.Status = protocol.DiskMediaLatency
+	switch {
+	case result.MedianUS >= 3000 && result.MedianUS/median >= 8:
+		result.Status = protocol.DiskMediaHDD
+	case result.MedianUS <= 1000:
+		result.Status = protocol.DiskMediaSSD
 	}
 	return result
 }
 
-func refreshDiskMedia(ctx context.Context, devices []mediaDevice, cached map[string]diskMediaCacheEntry, now time.Time, measure func(context.Context, mediaDevice, time.Time) protocol.DiskMediaProbe) map[string]diskMediaCacheEntry {
-	updated := make(map[string]diskMediaCacheEntry, len(devices))
-	for _, device := range devices {
-		entry := cached[device.name]
-		if ctx.Err() == nil && (entry.Version != diskMediaCacheVersion || entry.AttemptedAt <= 0 || now.Sub(time.UnixMilli(entry.AttemptedAt)) >= diskMediaInterval) {
-			entry = diskMediaCacheEntry{Version: diskMediaCacheVersion, AttemptedAt: now.UnixMilli(), Probe: measure(ctx, device, now)}
-		}
-		if entry.AttemptedAt > 0 {
-			updated[device.name] = entry
-		}
+func refreshMediaDevice(ctx context.Context, d mediaDevice, prior protocol.DiskMediaProbe, now time.Time) protocol.DiskMediaProbe {
+	previous := ""
+	if prior.Samples != 0 {
+		previous = prior.Mount
 	}
-	return updated
+	m, reason := chooseMediaMount(d, previous)
+	result := protocol.DiskMediaProbe{Device: d.name, MeasuredAt: now.UnixMilli(), Status: reason, Mount: m.Path}
+	if reason != "" {
+		return result
+	}
+	finished := make(chan protocol.DiskMediaProbe, 1)
+	written := make(chan struct{})
+	writeCtx, cancel := context.WithTimeout(ctx, diskMediaWriteTimeout)
+	defer cancel()
+	go func() {
+		finished <- measureMediaMount(ctx, writeCtx, m, prior, result, written)
+	}()
+	select {
+	case result := <-finished:
+		return result
+	case <-written:
+		select {
+		case result := <-finished:
+			return result
+		case <-ctx.Done():
+			result.Status = protocol.DiskMediaUnavailable
+			return result
+		}
+	case <-writeCtx.Done():
+		result.Status = protocol.DiskMediaUnavailable
+		if ctx.Err() == nil {
+			result.Status = protocol.DiskMediaWriteSlow
+		}
+		return result
+	}
+}
+
+func measureMediaMount(ctx, writeCtx context.Context, m mediaMount, prior, result protocol.DiskMediaProbe, written chan<- struct{}) protocol.DiskMediaProbe {
+	result.Status = protocol.DiskMediaUnavailable
+	dir, err := openMediaMount(m.Mount)
+	if err != nil {
+		return result
+	}
+	defer unix.Close(dir)
+	fd, size, err := openMediaFile(dir)
+	if errors.Is(err, unix.ENOENT) {
+		if size = testMediaFileSize(m.available); size == 0 {
+			result.Status = protocol.DiskMediaNoSpace
+			return result
+		}
+		if prior.Status == protocol.DiskMediaWriteSlow && prior.Mount == m.Path &&
+			time.Duration(result.MeasuredAt-prior.MeasuredAt)*time.Millisecond < diskMediaInterval {
+			return prior
+		}
+		if err := createMediaFile(writeCtx, dir, size); err != nil {
+			if ctx.Err() == nil && writeCtx.Err() != nil {
+				result.Status = protocol.DiskMediaWriteSlow
+			}
+			return result
+		}
+		fd, size, err = openMediaFile(dir)
+	} else if err == nil && prior.Mount == m.Path && prior.Samples >= diskMediaMinFarReads &&
+		time.Duration(result.MeasuredAt-prior.MeasuredAt)*time.Millisecond < diskMediaInterval {
+		unix.Close(fd)
+		return prior
+	}
+	if err != nil {
+		return result
+	}
+	close(written)
+	measured := measureDiskMediaWithReader(ctx, result.Device, size/blockio.Alignment, time.UnixMilli(result.MeasuredAt),
+		func() (diskMediaReader, error) { return diskMediaFD(fd), nil })
+	measured.Mount = m.Path
+	return measured
 }
 
 func updateDiskMedia(ctx context.Context, state string, now time.Time) error {
-	devices, err := mediaDevices("/sys/block")
+	devices, err := mediaDevices("/sys", "/proc/self/mountinfo")
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(state, diskMediaFile)
 	var existing map[string]diskMediaCacheEntry
 	_ = readJSON(path, maxRootExport, &existing)
-	updated := refreshDiskMedia(ctx, devices, existing, now, measureDiskMedia)
+	updated := make(map[string]diskMediaCacheEntry)
+	for _, device := range devices {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entry := existing[device.name]
+		var prior protocol.DiskMediaProbe
+		if entry.Version == diskMediaCacheVersion {
+			prior = entry.Probe
+		}
+		updated[device.name] = diskMediaCacheEntry{diskMediaCacheVersion, refreshMediaDevice(ctx, device, prior, now)}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return writeJSON(path, updated, 0640)
 }
 
@@ -206,21 +455,54 @@ func readDiskMedia(dir string) []protocol.DiskMediaProbe {
 	}
 	var probes []protocol.DiskMediaProbe
 	for _, entry := range cache {
-		if entry.Probe.Samples > 0 {
+		if entry.Version == diskMediaCacheVersion {
 			probes = append(probes, entry.Probe)
 		}
 	}
+	slices.SortFunc(probes, func(a, b protocol.DiskMediaProbe) int { return strings.Compare(a.Device, b.Device) })
 	if protocol.ValidateDiskMedia(probes) != nil {
 		return nil
 	}
 	return probes
 }
 
+func startDiskMediaRefresh(ctx context.Context, local bool) error {
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	unit, command := diskMediaService(local)
+	return exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--no-block", "--collect", "--unit="+unit,
+		"--property=Type=exec", "--property=RuntimeMaxSec=1h", "--property=UMask=0077", "--property=PrivateTmp=true",
+		"--property=Group="+strconv.Itoa(os.Getegid()),
+		"--property=NoNewPrivileges=true", "--property=ProtectKernelTunables=true", "--property=ProtectKernelModules=true",
+		"--property=ProtectControlGroups=true", "--property=RestrictAddressFamilies=AF_UNIX",
+		"--", binary, command).Run()
+}
+
+func diskMediaService(local bool) (unit, command string) {
+	if local {
+		return "404-probe-local-disk-media", "local-disk-media-refresh"
+	}
+	return "404-probe-disk-media", "disk-media-refresh"
+}
+
+func RefreshDiskMedia(ctx context.Context, local bool) error {
+	if os.Geteuid() != 0 || debianMajor() == 0 {
+		return errors.New("disk media probe requires root on Debian")
+	}
+	state := DefaultRootState
+	if local {
+		state = LocalRootState
+	}
+	return updateDiskMedia(ctx, state, time.Now())
+}
+
 func ProbeDiskMedia(ctx context.Context) ([]protocol.DiskMediaProbe, error) {
 	if os.Geteuid() != 0 || debianMajor() == 0 {
 		return nil, errors.New("disk media probe requires root on Debian")
 	}
-	devices, err := mediaDevices("/sys/block")
+	devices, err := mediaDevices("/sys", "/proc/self/mountinfo")
 	if err != nil {
 		return nil, err
 	}
@@ -229,10 +511,59 @@ func ProbeDiskMedia(ctx context.Context) ([]protocol.DiskMediaProbe, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result := measureDiskMedia(ctx, device, time.Now())
-		if result.Samples != 0 {
-			results = append(results, result)
-		}
+		results = append(results, refreshMediaDevice(ctx, device, protocol.DiskMediaProbe{}, time.Now()))
 	}
 	return results, nil
+}
+
+func RemoveDiskMediaFiles(ctx context.Context) error {
+	if os.Geteuid() != 0 {
+		return errors.New("disk media cleanup requires root")
+	}
+	devices, err := mediaDevices("/sys", "/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	visited := make(map[uint64]bool)
+	var issues error
+	for _, d := range devices {
+		for _, m := range d.mounts {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(issues, err)
+			}
+			if visited[m.ID] {
+				continue
+			}
+			visited[m.ID] = true
+			issues = errors.Join(issues, removeMediaFromMount(m))
+		}
+	}
+	return issues
+}
+
+func removeMediaFromMount(m blocklayout.Mount) error {
+	dir, err := openMediaMount(m)
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dir)
+	fd, _, err := openMediaFile(dir)
+	if err != nil {
+		// Only manage files carrying our ownership marker.
+		return nil
+	}
+	defer unix.Close(fd)
+	var current unix.Stat_t
+	opened, _ := validMediaFile(fd)
+	if unix.Fstatat(dir, diskMediaName, &current, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+		current.Dev == opened.Dev && current.Ino == opened.Ino {
+		err := unix.Unlinkat(dir, diskMediaName, 0)
+		if !errors.Is(err, unix.ENOENT) {
+			return err
+		}
+	}
+	return nil
 }

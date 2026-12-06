@@ -80,8 +80,22 @@ func (a *App) handleClaimAgentRemoval(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleAgentRemovalStatus(w http.ResponseWriter, r *http.Request) {
 	setAgentRemovalNoStore(w)
-	agentID, ok := a.authenticateJobRequest(w, r, "update Agent removal status")
+	token, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
+		writeJobError(w, http.StatusUnauthorized, "unauthorized", "invalid agent token")
+		return
+	}
+	agentID, authErr := a.store.Authenticate(r.Context(), token)
+	waiting := errors.Is(authErr, storage.ErrAgentDeletionWaiting)
+	retired := errors.Is(authErr, storage.ErrAgentDeleted)
+	if authErr != nil && !waiting && !retired {
+		if errors.Is(authErr, storage.ErrAgentDisabled) {
+			writeJobError(w, http.StatusLocked, "agent_disabled", "agent has been disabled")
+			return
+		}
+		if !writeAgentCredentialError(w, r, authErr) {
+			writeJobError(w, http.StatusUnauthorized, "unauthorized", "invalid agent token")
+		}
 		return
 	}
 	operationID := r.PathValue("operation_id")
@@ -105,6 +119,35 @@ func (a *App) handleAgentRemovalStatus(w http.ResponseWriter, r *http.Request) {
 	var request protocol.AgentRemovalStatusRequest
 	if err := decodeAgentRemovalJSON(body, &request); err != nil || request.Validate() != nil {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid Agent removal status request")
+		return
+	}
+	if waiting {
+		switch err := a.store.AcknowledgePanelUninstall(r.Context(), agentID, operationID, request.SessionID, request.AgentEpoch, a.now()); {
+		case err == nil:
+			a.wakeDeletionWorker()
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, storage.ErrAgentRemovalNotFound):
+			writeJobError(w, http.StatusNotFound, "removal_not_found", "Agent removal operation not found")
+		case errors.Is(err, storage.ErrUnauthorized):
+			writeJobError(w, http.StatusConflict, "stale_session", "Agent removal belongs to a different session")
+		case errors.Is(err, storage.ErrDeletionNotWaiting):
+			writeJobError(w, http.StatusConflict, "invalid_transition", "Agent removal is no longer waiting")
+		default:
+			a.logger.Error("acknowledge panel uninstall", "error", err)
+			writeJobError(w, http.StatusInternalServerError, "internal_error", "could not acknowledge uninstall")
+		}
+		return
+	}
+	if retired {
+		acked, err := a.store.PanelUninstallAcknowledged(r.Context(), operationID, token, request.SessionID, request.AgentEpoch)
+		if err != nil {
+			a.logger.Error("read Agent uninstall acknowledgement", "error", err)
+			writeJobError(w, http.StatusInternalServerError, "internal_error", "could not verify prior acknowledgement")
+		} else if acked {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			writeAgentCredentialError(w, r, authErr)
+		}
 		return
 	}
 	operation, err := a.store.MarkAgentRemovalUninstalling(r.Context(), agentID, operationID, request.AgentEpoch, request.SessionID, a.now())

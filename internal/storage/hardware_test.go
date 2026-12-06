@@ -26,12 +26,12 @@ func TestHardwareMigrationFromSchema50PreservesLatestReport(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Open(t.Context(), path)
+	s, err := openDatabase(t.Context(), path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(t.Context()); err != nil || version != 51 || minimumUpgradeSchemaVersion != 50 {
+	if version, err := s.SchemaVersion(t.Context()); err != nil || version != currentSchemaVersion || minimumUpgradeSchemaVersion != 51 {
 		t.Fatalf("schema = %d floor = %d, %v", version, minimumUpgradeSchemaVersion, err)
 	}
 	state, err := s.GetAgentSnapshot(t.Context(), id, now, time.Minute)
@@ -60,7 +60,7 @@ func TestReadDeviceScoreBenchmarksBatchesThreePerAgentAndHonorsSwitch(t *testing
 	for _, id := range []string{first, second} {
 		for i, age := range []time.Duration{61 * 24 * time.Hour, 2 * time.Hour, time.Hour, time.Hour, 0} {
 			report := validReport(id, 1, "session", "boot", uint64(i+1), 100, 200)
-			report.Benchmark = &protocol.BenchmarkResult{RunID: fmt.Sprintf("run-%d", i), Trigger: "schedule", MeasuredAt: now.Add(-age).UnixMilli()}
+			report.Benchmark = &protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, RunID: fmt.Sprintf("run-%d", i), Trigger: "schedule", MeasuredAt: now.Add(-age).UnixMilli()}
 			if _, accepted, reason, err := s.ProcessReport(ctx, id, report, now); err != nil || !accepted {
 				t.Fatalf("report: %v %q %v", accepted, reason, err)
 			}

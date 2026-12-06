@@ -100,7 +100,7 @@ func (c agentRemovalHTTPClient) markUninstalling(ctx context.Context, operationI
 	if err != nil {
 		return err
 	}
-	if status != http.StatusOK {
+	if status != http.StatusOK && status != http.StatusNoContent {
 		return decodeJobHTTPError(status, body)
 	}
 	return nil
@@ -136,7 +136,7 @@ func (r *Runner) runRemovalWorker(ctx context.Context) {
 }
 
 func (r *Runner) runRemovalCycle(ctx context.Context, server agentRemovalHTTPClient, local updater.Client) bool {
-	if !r.managementAPISupported.Load() || !r.remoteRemovalCapability(ctx) {
+	if r.lifecycleSupported.Load() || !r.managementAPISupported.Load() || !r.remoteRemovalCapability(ctx) {
 		return false
 	}
 	delivery, err := server.claim(ctx, r.epoch, r.sessionID)

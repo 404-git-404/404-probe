@@ -434,3 +434,44 @@ func TestR2SignerAWSExample(t *testing.T) {
 		t.Fatalf("AWS example signature did not match: %s", auth)
 	}
 }
+
+func TestUploadNowReturnsEncryptedObjectWithSchedulePaused(t *testing.T) {
+	ctx := t.Context()
+	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "source.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	manager, err := NewManager(ctx, store, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.UploadNow(ctx); err == nil || !strings.Contains(err.Error(), "Settings > Offsite Backup") {
+		t.Fatalf("unconfigured backup: %v", err)
+	}
+	remote := &fakeR2{objects: map[string]fakeObject{}}
+	fake := httptest.NewServer(remote)
+	defer fake.Close()
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := R2Config{Destination: Destination{Endpoint: fake.URL, Bucket: "fixtures", Prefix: "now"}, Credentials: Credentials{fakeAccess, fakeSecret}}
+	if _, err := manager.Save(ctx, Edit{Settings: Settings{R2Config: config, Keep: 7, DailyAt: "04:00",
+		Recipient: identity.Recipient().String()}, KeySaved: true}); err != nil {
+		t.Fatal(err)
+	}
+	key, size, err := manager.UploadNow(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.mu.Lock()
+	saved := remote.objects[key]
+	remote.mu.Unlock()
+	if !strings.HasPrefix(key, "now/") || size == 0 || int64(len(saved.body)) != size {
+		t.Fatalf("object %q, recorded %d bytes, stored %d", key, size, len(saved.body))
+	}
+	if result, err := Extract(ctx, bytes.NewReader(saved.body), identity, filepath.Join(t.TempDir(), "verified")); err != nil || result.Integrity != "ok" {
+		t.Fatalf("reopened immediate backup: %+v %v", result, err)
+	}
+}

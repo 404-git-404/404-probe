@@ -6,9 +6,16 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	"404-probe/internal/buildinfo"
+	"404-probe/internal/protocol"
 )
 
+var agentServerVersion = buildinfo.Current().Version
+
 var ErrAgentAuthInvalid = errors.New("agent Server authentication is invalid")
+var ErrAgentDeleted = errors.New("Agent has been deleted")
+var ErrAgentReattached = errors.New("Agent has been replaced by reattachment")
 
 type agentAuthenticationKey struct{}
 
@@ -36,6 +43,7 @@ func doAgentServerRequest(client *http.Client, request *http.Request) (*http.Res
 	if request.Context().Err() != nil {
 		return nil, context.Cause(request.Context())
 	}
+	request.Header.Set(protocol.AgentVersionHeader, agentServerVersion)
 	response, err := client.Do(request)
 	if err != nil || state == nil || response.StatusCode != http.StatusUnauthorized {
 		return response, err
@@ -56,8 +64,15 @@ func doAgentServerRequest(client *http.Client, request *http.Request) (*http.Res
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	if readErr == nil && len(body) <= 4096 && json.Unmarshal(body, &envelope) == nil && envelope.Error.Code == "agent_revoked" {
-		cause = ErrAgentRevoked
+	if readErr == nil && len(body) <= 4096 && json.Unmarshal(body, &envelope) == nil {
+		switch envelope.Error.Code {
+		case "agent_revoked":
+			cause = ErrAgentRevoked
+		case protocol.AgentDeletedCode:
+			cause = ErrAgentDeleted
+		case protocol.AgentReattachedCode:
+			cause = ErrAgentReattached
+		}
 	}
 	state.cancel(cause)
 	return nil, context.Cause(state.ctx)
@@ -65,7 +80,8 @@ func doAgentServerRequest(client *http.Client, request *http.Request) (*http.Res
 
 func authenticationFailure(ctx context.Context) error {
 	cause := context.Cause(ctx)
-	if errors.Is(cause, ErrAgentAuthInvalid) || errors.Is(cause, ErrAgentRevoked) {
+	if errors.Is(cause, ErrAgentAuthInvalid) || errors.Is(cause, ErrAgentRevoked) ||
+		errors.Is(cause, ErrAgentDeleted) || errors.Is(cause, ErrAgentReattached) {
 		return cause
 	}
 	return nil

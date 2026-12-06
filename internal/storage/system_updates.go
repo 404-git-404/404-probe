@@ -49,6 +49,29 @@ type SystemUpdateConflict string
 
 func (c SystemUpdateConflict) Error() string { return string(c) }
 
+type SystemUpdateCooldownError struct {
+	NextAllowedAt int64
+}
+
+func (SystemUpdateCooldownError) Error() string { return "system_update_cooldown" }
+
+func NextSystemUpdateAllowedAt(lastRequested int64, now time.Time) *int64 {
+	next := lastRequested + protocol.SystemUpdateCooldown.Milliseconds()
+	if lastRequested > 0 && next > now.UnixMilli() {
+		return &next
+	}
+	return nil
+}
+
+// A timestamped package check from the updater can arrive before the normal
+// root-export collector has exchanged its next snapshot.
+func newestPackageCheck(current, candidate *protocol.PackageCheck) *protocol.PackageCheck {
+	if candidate == nil || (current != nil && candidate.CheckedAt < current.CheckedAt) {
+		return current
+	}
+	return candidate
+}
+
 func (s *Store) SetSystemUpdateAllowed(ctx context.Context, id string, allowed bool) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE agents SET system_update_allowed=? WHERE id=? AND revoked=0`, allowed, id)
 	if err != nil {
@@ -95,6 +118,13 @@ func (s *Store) RequestSystemUpdate(ctx context.Context, id string, now time.Tim
 		return "", SystemUpdateConflict("not_available")
 	}
 	nowMS := now.UnixMilli()
+	var lastRequested int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(requested_at),0) FROM agent_system_updates WHERE agent_id=?`, id).Scan(&lastRequested); err != nil {
+		return "", err
+	}
+	if next := NextSystemUpdateAllowedAt(lastRequested, now); next != nil {
+		return "", SystemUpdateCooldownError{NextAllowedAt: *next}
+	}
 	if err := expireSystemUpdates(ctx, tx, now, id); err != nil {
 		return "", err
 	}
@@ -154,10 +184,19 @@ func updateSystemUpdateReport(ctx context.Context, tx *sql.Tx, state *State, rep
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE agent_system_updates SET state=?,started_at=?,finished_at=?,upgraded_count=?,
+			result, err := tx.ExecContext(ctx, `UPDATE agent_system_updates SET state=?,started_at=?,finished_at=?,upgraded_count=?,
 				packages_json=?,reboot_required=?,log_tail=?,error_code=? WHERE agent_id=? AND operation_id=? AND state IN ('requested','running')`,
-				r.State, r.StartedAt, r.FinishedAt, r.UpgradedCount, string(packages), r.RebootRequired, r.LogTail, r.ErrorCode, id, r.OperationID); err != nil {
+				systemUpdateResultState(r.State, r.ErrorCode), r.StartedAt, r.FinishedAt, r.UpgradedCount, string(packages), r.RebootRequired, r.LogTail, r.ErrorCode, id, r.OperationID)
+			if err != nil {
 				return err
+			}
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if changed != 0 {
+				state.SystemUpdateChanged = true
+				state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, r.PackageCheck)
 			}
 			// A stale or already committed result is safe for the Agent to forget.
 			state.SystemUpdateAck = r.OperationID
@@ -200,7 +239,15 @@ func (s *Store) SystemUpdate(ctx context.Context, operation string, now time.Tim
 	return systemUpdateAt(update, now), err
 }
 
+func systemUpdateResultState(state string, code *string) string {
+	if state == "failed" && code != nil && *code == "rate_limited" {
+		return "skipped"
+	}
+	return state
+}
+
 func systemUpdateAt(update SystemUpdateStatus, now time.Time) SystemUpdateStatus {
+	update.State = systemUpdateResultState(update.State, update.ErrorCode)
 	deadline := update.RequestedAt + SystemUpdateTimeout.Milliseconds()
 	if update.Active() && now.UnixMilli() >= deadline {
 		timeout := "timeout"

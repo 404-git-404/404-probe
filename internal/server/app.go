@@ -39,6 +39,9 @@ type App struct {
 	cancel                        context.CancelFunc
 	mu                            sync.RWMutex
 	reportLifecycleMu             sync.RWMutex
+	deletionWake                  chan struct{}
+	machineIDWarning              sync.Once
+	localAgentID                  atomic.Pointer[string]
 	states                        map[string]storage.State
 	readEventSystemCheckIgnores   func(context.Context, string) (storage.SystemCheckIgnores, error)
 	hub                           *hub
@@ -128,6 +131,9 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 		cancel()
 		return nil, fmt.Errorf("initialize skin palette: %w", err)
 	}
+	a.deletionWake = make(chan struct{}, 1)
+	a.store.SetServerMachineIDHash(storage.MachineIDHash("/etc/machine-id"))
+	a.updateServerLocalMatch(context.Background())
 	a.initializeUpdateCheck()
 	a.handler = a.routes()
 	return a, nil
@@ -140,6 +146,8 @@ func (a *App) routes() http.Handler {
 	a.qualityRoutes(mux)
 	mux.HandleFunc("POST /api/v1/report", a.handleReport)
 	mux.HandleFunc("POST /api/v1/agent/enroll", a.handleAgentEnroll)
+	mux.HandleFunc("POST /api/v1/agent/reattach", a.handleAgentReattach)
+	mux.HandleFunc("/api/v1/agent/reattach", requirePost)
 	mux.HandleFunc("/api/v1/agent/enroll", requirePost)
 	mux.HandleFunc("POST /api/v1/agent/outbounds", a.handleAgentOutbounds)
 	mux.HandleFunc("/api/v1/agent/outbounds", requirePost)
@@ -179,7 +187,14 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/v1/control/agents", a.handleControlAgentCollectionMethodNotAllowed)
 	mux.HandleFunc("/api/v1/control/agents/", a.handleControlInvalidPath)
 	a.webRoutes(mux, a.staticAssets)
-	return securityHeaders(a.rejectAmbiguousJobPaths(mux))
+	return securityHeaders(a.rejectAmbiguousJobPaths(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.URL.Path == "/api/v1/report" || strings.HasPrefix(r.URL.Path, "/api/v1/agent/")) &&
+			r.URL.Path != "/api/v1/agent/reattach" && r.URL.Path != "/api/v1/agent/control/claim" {
+			a.reportLifecycleMu.RLock()
+			defer a.reportLifecycleMu.RUnlock()
+		}
+		mux.ServeHTTP(w, r)
+	})))
 }
 
 func requirePost(w http.ResponseWriter, _ *http.Request) {
@@ -245,12 +260,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authenticatedID, err := a.store.Authenticate(r.Context(), token)
-	if err != nil {
-		if errors.Is(err, storage.ErrAgentDeleted) {
-			a.logger.Warn("rejected credential for permanently deleted Agent")
-		}
-		if errors.Is(err, storage.ErrAgentRevoked) {
-			writeJobError(w, http.StatusUnauthorized, "agent_revoked", "agent credential has been revoked")
+	waiting := errors.Is(err, storage.ErrAgentDeletionWaiting)
+	if err != nil && !waiting {
+		if writeAgentCredentialError(w, r, err) {
 			return
 		}
 		if errors.Is(err, storage.ErrAgentDisabled) {
@@ -300,9 +312,23 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	if report.NetworkQualityV2 != nil {
 		report.NetworkQualityV2.Objects = r.Header.Get(protocol.QualityObjectsHeader) == "1"
 	}
-	a.reportLifecycleMu.RLock()
-	defer a.reportLifecycleMu.RUnlock()
 	received := a.now()
+	if waiting {
+		request, err := a.store.DeliverPanelUninstall(r.Context(), authenticatedID, report, received)
+		switch {
+		case errors.Is(err, storage.ErrUnauthorized):
+			writeJobError(w, http.StatusUnauthorized, "invalid_agent", "agent ID does not match token")
+		case err != nil:
+			a.logger.Error("deliver Agent uninstall", "error", err)
+			writeJobError(w, http.StatusInternalServerError, "internal_error", "could not deliver uninstall")
+		default:
+			writeJSON(w, http.StatusOK, protocol.ReportResponse{
+				Accepted: request != nil, UninstallRequest: request,
+				Capabilities: protocol.ReportCapabilities{AgentV180: true, ManagementReport: true, HostHealthReport: true, HardwareReport: true},
+			})
+		}
+		return
+	}
 	owner := a.traffic.capture(authenticatedID, received)
 	// Retired slots can be evicted; pending removal is authoritative even then.
 	// Optional cache lookup errors only skip chart retention, never report ACKs.
@@ -329,6 +355,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if accepted {
+		if report.MachineIDHash != "" {
+			a.updateServerLocalMatch(r.Context())
+		}
 		if checks := state.SystemChecks; checks != nil {
 			checks.SecurityBaseline, checks.SingboxStructure = nil, nil
 			state.SystemChecksAt = received.UnixMilli()
@@ -340,6 +369,12 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.publishReportedState(state, owner, received)
+		if state.SystemUpdateChanged {
+			a.publishDashboardChange(authenticatedID, "system-update", false)
+		}
+		if state.DiskEventsChanged {
+			a.publishDashboardChange(authenticatedID, "disk-alert", false)
+		}
 		if state.ClearedStartupDiskFailure {
 			a.publishDashboardChange(authenticatedID, "startup-disk-failure", false)
 		}
@@ -351,6 +386,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	response := protocol.ReportResponse{Accepted: accepted, Reason: reason, Capabilities: protocol.ReportCapabilities{AgentVersionReport: true, LinuxMetricsReport: true, CountryCodeReport: true, AgentUpgrade: true, InteractiveControl: true, OutboundGraph: true, GoogleStatus: true, GoogleStatusChinaSignal: true, PublicEgressJob: true, PublicEgressSites: true, Security: true, ManagementReport: true, NetworkCountersReport: true, HostHealthReport: true}}
 	response.Capabilities.HardwareReport = true
+	response.Capabilities.AgentV180 = true
 	response.Capabilities.SystemUpdate = true
 	if accepted {
 		response.SystemUpdateRequest, response.SystemUpdateAck = state.SystemUpdateRequest, state.SystemUpdateAck
@@ -541,11 +577,11 @@ func (a *App) authenticateJobRequest(w http.ResponseWriter, r *http.Request, ope
 	}
 	agentID, err := a.store.Authenticate(r.Context(), token)
 	if err != nil {
-		if errors.Is(err, storage.ErrAgentDeleted) {
-			a.logger.Warn("rejected credential for permanently deleted Agent")
+		if writeAgentCredentialError(w, r, err) {
+			return "", false
 		}
-		if errors.Is(err, storage.ErrAgentRevoked) {
-			writeJobError(w, http.StatusUnauthorized, "agent_revoked", "agent credential has been revoked")
+		if errors.Is(err, storage.ErrAgentDeletionWaiting) {
+			writeJobError(w, http.StatusConflict, "agent_removing", "Agent is waiting for remote uninstall")
 			return "", false
 		}
 		if errors.Is(err, storage.ErrAgentDisabled) {
@@ -855,7 +891,34 @@ func (a *App) Shutdown() {
 	}
 }
 
+func (a *App) updateServerLocalMatch(ctx context.Context) {
+	id, matches, err := a.store.ServerLocalMatch(ctx)
+	if err != nil {
+		return
+	}
+	previous := a.localAgentID.Swap(&id)
+	if previous != nil && *previous != id {
+		if *previous != "" {
+			a.publishDashboardChange(*previous, "server-local", false)
+		}
+		if id != "" {
+			a.publishDashboardChange(id, "server-local", false)
+		}
+	}
+	if matches > 1 {
+		a.machineIDWarning.Do(func() {
+			a.logger.Warn("multiple Agents reported the Server machine ID", "matches", matches)
+		})
+	}
+}
+
 func (a *App) CleanupLoop() {
+	deletionsDone := make(chan struct{})
+	go func() {
+		defer close(deletionsDone)
+		a.runPanelDeletions()
+	}()
+	defer func() { <-deletionsDone }()
 	if a.webAuth != nil && a.updateCheck != nil {
 		a.updateCheck.Start(a.shutdown)
 	}
@@ -891,6 +954,9 @@ func (a *App) CleanupLoop() {
 			a.cleanupPlanRenewalRequests()
 		case <-historyTicker.C:
 			a.cleanupScheduledProbeJobs()
+			if err := a.store.CleanupDiskEvents(a.shutdown, a.now()); err != nil && a.shutdown.Err() == nil {
+				a.logger.Warn("clean disk events", "error", err)
+			}
 			if err := a.store.CleanupHistory(a.shutdown, a.now().Add(-30*24*time.Hour)); err != nil && a.shutdown.Err() == nil {
 				a.logger.Error("clean history", "error", err)
 			}

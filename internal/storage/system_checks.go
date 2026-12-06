@@ -62,10 +62,16 @@ func (s *Store) SaveSystemCheckSettings(ctx context.Context, id string, settings
 }
 
 func (s *Store) ServerLocalAgent(ctx context.Context) (string, error) {
+	id, _, err := s.ServerLocalMatch(ctx)
+	return id, err
+}
+
+// RegisteredServerLocalAgent is the installation record used by the installer.
+func (s *Store) RegisteredServerLocalAgent(ctx context.Context) (string, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx, `SELECT agent_id FROM server_local_agent WHERE singleton=1`).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		err = nil
 	}
 	return id, err
 }

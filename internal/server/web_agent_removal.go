@@ -47,6 +47,16 @@ func (a *App) handleCreateWebAgentRemoval(w http.ResponseWriter, r *http.Request
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid Agent removal request")
 		return
 	}
+	localID, err := a.store.ServerLocalAgent(r.Context())
+	if err != nil {
+		a.logger.Error("read server-local Agent", "error", err)
+		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not verify local Agent")
+		return
+	}
+	if localID == agentID {
+		writeJobError(w, http.StatusConflict, "agent_server_local", "server-local Agent cannot be removed")
+		return
+	}
 	operation, created, err := a.store.CreateAgentRemovalOperation(r.Context(), agentID, request.OperationID, a.now())
 	if err != nil {
 		switch {

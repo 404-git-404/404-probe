@@ -133,6 +133,10 @@ func main() {
 		command := os.Args[1]
 		var run func(context.Context, bool) error
 		switch command {
+		case "disk-media-refresh", "local-disk-media-refresh":
+			run = systemchecks.RefreshDiskMedia
+		case "disk-media-cleanup":
+			run = func(ctx context.Context, _ bool) error { return systemchecks.RemoveDiskMediaFiles(ctx) }
 		case "system-update", "local-system-update":
 			run = systemchecks.RunSystemUpdate
 		case "install-system-update-units", "install-local-system-update-units":
@@ -149,7 +153,7 @@ func main() {
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			local := command == "local-system-update" || command == "install-local-system-update-units"
+			local := command == "local-system-update" || command == "install-local-system-update-units" || command == "local-disk-media-refresh"
 			if err := run(ctx, local); err != nil {
 				slog.Error("system update command failed", "error", err)
 				os.Exit(1)
@@ -262,10 +266,13 @@ func run() error {
 	_, legacyClashSecret := os.LookupEnv("PROBE_404_SING_BOX_CLASH_SECRET")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	output := newAsyncLog(os.Stderr)
+	defer output.flush()
+	logger := slog.New(slog.NewTextHandler(output, nil))
 	config := agent.Config{ServerURL: *server, AgentID: *id, Token: *token, Interval: *interval, JobInterval: *jobInterval, DisabledInterval: *disabledInterval, Timeout: *timeout, AllowInsecureHTTP: *insecure, StatePath: *state, NetworkIncludes: split(*include), NetworkExcludes: split(*exclude), ClashAPIURL: *clashAPI, SelectorOrderPath: *selectorOrder, LegacyClashSecretConfigured: legacyClashSecret, OutboundInterval: *outboundInterval, AgentVersion: buildinfo.Current().Version, UpdaterSocket: *updaterSocket, SecurityExportDir: *securityExport, SecurityAckPath: *securityAcks, SecurityInterval: 5 * time.Minute, CountryCode: *countryCode, EnableRemoteRemoval: *enableRemoteRemoval, LocalServerAgent: localAgent, LocalAgentEpochFloor: epochFloor}
-	runner, err := agent.New(config, slog.Default())
+	runner, err := agent.New(config, logger)
 	if err != nil {
-		agent.ReportStartupFailure(ctx, config, slog.Default(), err)
+		agent.ReportStartupFailure(ctx, config, logger, err)
 		return fmt.Errorf("configuration: %w", err)
 	}
 	return runner.Run(ctx)

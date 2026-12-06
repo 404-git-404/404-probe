@@ -383,13 +383,15 @@ func TestA1RealRunnerV2TCPFamiliesStoreAndUnavailableICMP(t *testing.T) {
 	// queued before the single upload that carries them.
 	r.quality.random = func() float64 { return .25 }
 	r.quality.scheduleObserved = func(_ uint64, n int) { observed.Store(int32(n)) }
+	// Start the real worker first so the test also covers configurations that
+	// no longer fit inline in the heartbeat and must use the config endpoint.
+	done := make(chan struct{})
+	go func() { r.runQualityWorker(ctx); close(done) }()
 	waitForAgentCondition(t, "configuration installed", func() bool {
 		r.quality.mu.Lock()
 		defer r.quality.mu.Unlock()
 		return r.quality.config != nil && r.quality.config.Enabled
 	})
-	done := make(chan struct{})
-	go func() { r.runQualityWorker(ctx); close(done) }()
 	r.quality.mu.Lock()
 	config := *r.quality.config
 	r.quality.mu.Unlock()

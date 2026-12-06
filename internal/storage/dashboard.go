@@ -9,8 +9,12 @@ import (
 )
 
 type DashboardRecord struct {
-	SystemUpdateAllowed bool
-	SystemUpdateRunning bool
+	LastSystemUpdateRequest int64
+	RemoteUninstall         bool
+	PhysicalDiskCount       *int
+	UnusedDiskCount         int
+	SystemUpdateAllowed     bool
+	SystemUpdateRunning     bool
 	AgentControls
 	SystemCheckIgnores             SystemCheckIgnores
 	SecurityBaseline               SecurityBaselineSummary
@@ -54,14 +58,14 @@ func (s *Store) ReadDashboardData(ctx context.Context, now time.Time, offlineTim
 		return out, err
 	}
 	agents := []Agent{}
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,revoked,disabled_at,created_at FROM agents ORDER BY created_at DESC,id DESC`)
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,revoked,disabled_at,created_at,reattached_at FROM visible_agents ORDER BY created_at DESC,id DESC`)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		var a Agent
 		var disabled sql.NullInt64
-		if err = rows.Scan(&a.ID, &a.Name, &a.Revoked, &disabled, &a.CreatedAt); err != nil {
+		if err = rows.Scan(&a.ID, &a.Name, &a.Revoked, &disabled, &a.CreatedAt, &a.ReattachedAt); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -180,7 +184,7 @@ func (s *Store) ReadDashboardData(ctx context.Context, now time.Time, offlineTim
 		record.SystemCheckIgnores = ignores[agent.ID]
 		record.SecurityBaseline = baselines[agent.ID]
 		record.NetworkSlots = networkSlots[agent.ID]
-		record.Snapshot = AgentSnapshot{Agent: agent, StateStale: true}
+		record.Snapshot = AgentSnapshot{Agent: agent, StateStale: true, RemoteUninstall: record.RemoteUninstall}
 		record.CountrySource = "unknown"
 
 		if state, ok := states[agent.ID]; ok {
@@ -211,12 +215,12 @@ func scanDashboardState(row dashboardScanner) (State, error) {
 	s := State{PublicEgress: blankEgressState()}
 	var epoch, sequence, uptime, cpuCores, ramUsed, ramTotal, swapUsed, swapTotal, diskUsed, diskTotal, rawRX, rawTX, rxTotal, txTotal, networkCountersVersion int64
 	var networkCountersJSON string
-	var rawHealth, rawDisks sql.NullString
+	var rawHealth, rawDisks, usage sql.NullString
 	var upgradeCapable, upgradeV2 int
 	var cpuSteal, diskReadRate, diskWriteRate, diskBusy, rxRate, txRate sql.NullFloat64
 	var clockOffset sql.NullInt64
 	err := row.Scan(&s.AgentID,
-		&epoch, &s.SessionID, &sequence, &s.BootID, &s.Hostname, &s.OS, &s.Arch, &s.AgentVersion, &upgradeCapable, &upgradeV2, &uptime, &s.CPUPercent, &cpuCores, &s.Load1, &s.Load5, &s.Load15, &ramUsed, &ramTotal, &s.RAMPercent, &swapUsed, &swapTotal, &s.SwapPercent, &diskUsed, &diskTotal, &s.DiskPercent, &rawRX, &rawTX, &rxRate, &txRate, &rxTotal, &txTotal, &s.CollectedAt, &s.LastSeen, &cpuSteal, &diskReadRate, &diskWriteRate, &diskBusy, &s.CountryCode, &networkCountersVersion, &networkCountersJSON, &rawHealth, &clockOffset, &rawDisks)
+		&epoch, &s.SessionID, &sequence, &s.BootID, &s.Hostname, &s.OS, &s.Arch, &s.AgentVersion, &upgradeCapable, &upgradeV2, &uptime, &s.CPUPercent, &cpuCores, &s.Load1, &s.Load5, &s.Load15, &ramUsed, &ramTotal, &s.RAMPercent, &swapUsed, &swapTotal, &s.SwapPercent, &diskUsed, &diskTotal, &s.DiskPercent, &rawRX, &rawTX, &rxRate, &txRate, &rxTotal, &txTotal, &s.CollectedAt, &s.LastSeen, &cpuSteal, &diskReadRate, &diskWriteRate, &diskBusy, &s.CountryCode, &networkCountersVersion, &networkCountersJSON, &rawHealth, &clockOffset, &rawDisks, &usage)
 	if err != nil {
 		return State{}, err
 	}
@@ -227,6 +231,11 @@ func scanDashboardState(row dashboardScanner) (State, error) {
 	}
 	if err = decodeStoredHostState(rawHealth, &s); err != nil {
 		return State{}, err
+	}
+	if usage.Valid {
+		if err := json.Unmarshal([]byte(usage.String), &s.HardwareUsage); err != nil {
+			return State{}, err
+		}
 	}
 	if rawDisks.Valid {
 		if err := json.Unmarshal([]byte(rawDisks.String), &s.Disks); err != nil {

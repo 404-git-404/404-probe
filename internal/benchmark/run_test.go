@@ -10,7 +10,7 @@ import (
 )
 
 func TestBenchmarkHardDeadline(t *testing.T) {
-	if HardLimit != 20*time.Second {
+	if HardLimit != 60*time.Second {
 		t.Fatalf("hard limit is %v", HardLimit)
 	}
 	blocked := make(chan struct{})

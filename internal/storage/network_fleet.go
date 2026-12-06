@@ -114,15 +114,19 @@ func (s *Store) NetworkFleet(ctx context.Context, agentID, family, proto string,
 		return out, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.name,COALESCE(s.country_code,''),l.agent_id IS NOT NULL,
+	local, _, err := s.readServerLocalAgent(ctx, tx)
+	if err != nil {
+		return out, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.name,COALESCE(s.country_code,''),a.id=?,
 		a.disabled_at IS NOT NULL,s.last_seen,COALESCE(c.slow_threshold_ms,?),
 		CASE WHEN q.epoch=s.epoch AND q.session_id=s.session_id THEN q.received_at-q.sample_at END,
 		(SELECT COUNT(*) FROM quality_alert_history h WHERE h.agent_id=a.id AND (h.end_at IS NULL OR h.end_at>=?))
 		FROM agents a LEFT JOIN agent_state s ON s.agent_id=a.id
-		LEFT JOIN quality_config c ON c.agent_id=a.id LEFT JOIN server_local_agent l ON l.agent_id=a.id
+		LEFT JOIN quality_config c ON c.agent_id=a.id
 		LEFT JOIN quality_clock_estimates q ON q.agent_id=a.id
 		WHERE a.revoked=0 AND (?='' OR a.id=?) ORDER BY a.name COLLATE NOCASE,a.id`,
-		protocol.QualitySlowThresholdDefaultMS, now.Add(-QualityHistoryRetention).UnixMilli(), agentID, agentID)
+		local, protocol.QualitySlowThresholdDefaultMS, now.Add(-QualityHistoryRetention).UnixMilli(), agentID, agentID)
 	if err != nil {
 		return out, err
 	}

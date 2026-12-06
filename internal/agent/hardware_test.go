@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"os/exec"
@@ -41,6 +42,25 @@ func TestBenchmarkStartupRemovesTemporaryFilesAndKeepsState(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("kept path %q: %v", name, err)
 		}
+	}
+}
+
+func TestLegacyBenchmarkStateSchedulesFromStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "benchmark.json")
+	now := time.Now()
+	if err := os.WriteFile(path, []byte(`{"last_run":"2026-12-01T00:00:00Z","scheduled_for":"2026-12-08T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var reports benchmarkReports
+	if err := reports.open(path); err != nil {
+		t.Fatal(err)
+	}
+	if !reports.state.LastRun.IsZero() || !reports.state.ScheduledFor.IsZero() {
+		t.Fatalf("legacy schedule leaked into the current format: %+v", reports.state)
+	}
+	reports.state.scheduled(now, true, func() time.Duration { return benchmarkDelayMin })
+	if reports.state.ScheduledFor.Sub(now) != benchmarkDelayMin {
+		t.Fatalf("fresh schedule = %v", reports.state.ScheduledFor)
 	}
 }
 
@@ -112,6 +132,30 @@ func TestHardwareDigestResendsFullDocumentOnChangeOrRequest(t *testing.T) {
 	changed := tracked.prepare(now.Add(hardwareInterval), read)
 	if changed == nil || changed.Payload == nil || changed.Digest == first.Digest {
 		t.Fatalf("changed hardware: %+v", changed)
+	}
+}
+
+func TestHardwareReportsDiskChangeBeforeFullCadence(t *testing.T) {
+	runner := Runner{reportV180: true, reportIO: &reportIO{}, hardware: hardwareReports{supported: true}}
+	response := protocol.ReportResponse{Capabilities: protocol.ReportCapabilities{AgentV180: true, HardwareReport: true}}
+	current := &hardwareSample{info: protocol.HardwareInfo{Details: &protocol.HardwareDetails{Arch: "amd64"}},
+		diskDigest: sha256.Sum256([]byte("initial"))}
+	runner.reportIO.hardware.Store(current)
+	var first protocol.Report
+	runner.prepareHardware(&first, 2)
+	if first.Hardware == nil {
+		t.Fatal("startup did not send hardware")
+	}
+	runner.hardware.accepted(first.Hardware, response, time.Now())
+	next := &hardwareSample{info: protocol.HardwareInfo{Details: &protocol.HardwareDetails{Arch: "amd64",
+		PhysicalDisks: []protocol.PhysicalDisk{{Device: "vdb", Unused: true, Empty: true}}}},
+		diskDigest: sha256.Sum256([]byte("changed"))}
+	runner.reportIO.hardware.Store(next)
+	var update protocol.Report
+	runner.prepareHardware(&update, 2)
+	if update.Hardware == nil || update.Hardware.Payload == nil ||
+		update.Hardware.Payload.Details.PhysicalDisks[0].Device != "vdb" {
+		t.Fatalf("disk change was not reported: %+v", update.Hardware)
 	}
 }
 

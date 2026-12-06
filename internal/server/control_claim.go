@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"404-probe/internal/protocol"
+	"404-probe/internal/storage"
 )
 
 const controlLongPollDuration = 27 * time.Second
@@ -39,14 +40,24 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid control claim request")
 		return
 	}
+	token, _ := bearerToken(r.Header.Get("Authorization"))
 	claim := func() (*protocol.Job, error) {
+		a.reportLifecycleMu.RLock()
+		defer a.reportLifecycleMu.RUnlock()
+		current, err := a.store.Authenticate(r.Context(), token)
+		if err != nil {
+			return nil, err
+		}
+		if current != agentID {
+			return nil, storage.ErrUnauthorized
+		}
 		return a.store.ClaimJob(r.Context(), agentID, protocol.ClaimRequest{
 			ProtocolVersion: protocol.JobProtocolVersion, AgentEpoch: request.AgentEpoch,
 			SessionID: request.SessionID, SupportedProbeTypes: []protocol.ProbeType{protocol.ProbeTypeSelectorSwitch},
 		}, a.now(), jobLeaseDuration)
 	}
 	if job, err := claim(); err != nil {
-		a.writeClaimError(w, agentID, err)
+		a.writeControlClaimError(w, r, agentID, err)
 		return
 	} else if job != nil {
 		writeJSON(w, http.StatusOK, job)
@@ -57,7 +68,7 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 	// Recheck after registration so creation between the first claim and waiter
 	// registration cannot be missed.
 	if job, err := claim(); err != nil {
-		a.writeClaimError(w, agentID, err)
+		a.writeControlClaimError(w, r, agentID, err)
 		return
 	} else if job != nil {
 		writeJSON(w, http.StatusOK, job)
@@ -78,7 +89,7 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 	}
 	job, err := claim()
 	if err != nil {
-		a.writeClaimError(w, agentID, err)
+		a.writeControlClaimError(w, r, agentID, err)
 		return
 	}
 	if job == nil {
@@ -86,6 +97,17 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, job)
+}
+
+func (a *App) writeControlClaimError(w http.ResponseWriter, r *http.Request, id string, err error) {
+	if writeAgentCredentialError(w, r, err) {
+		return
+	}
+	if errors.Is(err, storage.ErrAgentDeletionWaiting) {
+		writeJobError(w, http.StatusConflict, "agent_removing", "Agent is waiting for remote uninstall")
+		return
+	}
+	a.writeClaimError(w, id, err)
 }
 
 func (a *App) registerControlWaiter(agentID string) chan struct{} {

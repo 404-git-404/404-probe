@@ -48,6 +48,10 @@ func (c *serverConn) Close() error {
 }
 
 func newServerConnections() *serverConnections {
+	return serverConnectionsWithDNS(nil)
+}
+
+func serverConnectionsWithDNS(dns *serverDNS) *serverConnections {
 	pool := &serverConnections{
 		transport: http.DefaultTransport.(*http.Transport).Clone(),
 		conns:     make(map[*serverConn]struct{}),
@@ -57,7 +61,13 @@ func newServerConnections() *serverConnections {
 	pool.transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 5 * time.Second}
 	dial := pool.transport.DialContext
 	pool.transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
+		var conn net.Conn
+		var err error
+		if dns == nil {
+			conn, err = dial(ctx, network, address)
+		} else {
+			conn, err = dns.dial(ctx, dial, network, address)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -88,7 +98,9 @@ func (p *serverConnections) close() {
 
 func newServerTransport(baseURL string, logger *slog.Logger) *serverTransport {
 	base, _ := url.Parse(baseURL) // The runner already validated its URL.
-	return &serverTransport{host: base.Host, current: newServerConnections(), logger: logger, newPool: newServerConnections}
+	dns := &serverDNS{hosts: make(map[string]*serverDNSHost), lookup: net.DefaultResolver.LookupNetIP}
+	newPool := func() *serverConnections { return serverConnectionsWithDNS(dns) }
+	return &serverTransport{host: base.Host, current: newPool(), logger: logger, newPool: newPool}
 }
 
 func (t *serverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
