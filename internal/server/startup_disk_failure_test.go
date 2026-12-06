@@ -38,6 +38,9 @@ func TestStartupDiskFailureAuthenticatesDeduplicatesAndClearsOnReport(t *testing
 		if row.StartupDiskFailure != active || (row.State != nil) != hasState {
 			t.Fatalf("dashboard alert=%t state=%t, want alert=%t state=%t", row.StartupDiskFailure, row.State != nil, active, hasState)
 		}
+		if active && (len(row.DiskAlert.Active) != 1 || !row.DiskAlert.Active[0].StartupFailure || row.DiskAlert.Active[0].Root) {
+			t.Fatalf("startup alert must have root=false: %+v", row.DiskAlert)
+		}
 	}
 
 	alert("", http.StatusUnauthorized)

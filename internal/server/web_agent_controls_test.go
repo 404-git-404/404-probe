@@ -142,6 +142,144 @@ func TestWebDiskFaultAcknowledgementRetainsThirtyDayHistory(t *testing.T) {
 	}
 }
 
+func TestWebDiskEventsIdentifyRootDisk(t *testing.T) {
+	for _, tc := range []struct {
+		name, device string
+		root, data   string
+		wantRoot     bool
+	}{
+		{name: "single disk", device: "sda", root: "sda", wantRoot: true},
+		{name: "multi disk root", device: "sda", root: "sda", data: "sdb", wantRoot: true},
+		{name: "multi disk data", device: "sdb", root: "sda", data: "sdb"},
+		{name: "unmapped root probe", wantRoot: true},
+		{name: "named disk without topology", device: "sda"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, store, id, token := testApp(t)
+			t.Cleanup(func() { app.Shutdown(); store.Close() })
+			now := time.Now()
+			app.now = func() time.Time { return now }
+			agents := "/api/v1/web/agents"
+			var seq uint64
+			post := func(fill func(*protocol.Report)) {
+				t.Helper()
+				now = now.Add(time.Second)
+				seq++
+				report := reportFor(id, seq)
+				report.CollectedAt = now.UnixMilli()
+				fill(&report)
+				w := postReport(t, app, token, report)
+				if w.Code != http.StatusOK || !decodeReportResponse(t, w).Accepted {
+					t.Fatalf("report %d: %d %s", seq, w.Code, w.Body)
+				}
+			}
+			postTopology := func(root, data string) {
+				t.Helper()
+				post(func(report *protocol.Report) {
+					physical := []protocol.PhysicalDisk{
+						{Device: root, Volumes: []protocol.DiskVolume{{Device: "dm-0", Mounts: []string{"/"}}}},
+					}
+					if data != "" {
+						physical = append(physical, protocol.PhysicalDisk{Device: data, Volumes: []protocol.DiskVolume{
+							{Device: data + "1", Mounts: []string{"/data"}},
+						}})
+					}
+					hw := protocol.HardwareInfo{Details: &protocol.HardwareDetails{PhysicalDisks: physical}}
+					report.Hardware = &protocol.HardwareReport{Digest: hw.Digest(), Payload: &hw}
+				})
+			}
+			if tc.root != "" {
+				postTopology(tc.root, tc.data)
+			}
+
+			startStall := func(report *protocol.Report) {
+				if tc.device == "" {
+					report.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{
+						Status: protocol.DiskError, Reasons: []protocol.DiskHealthReason{protocol.DiskStalled},
+						StartedAt: report.CollectedAt, StalledSince: report.CollectedAt,
+					}}
+				} else {
+					report.DiskStalls = []protocol.DiskStall{{Device: tc.device, StartedAt: report.CollectedAt}}
+				}
+			}
+			post(startStall)
+			firstStarted := now.UnixMilli()
+			post(func(report *protocol.Report) {
+				if tc.device == "" {
+					report.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{
+						Status: protocol.DiskOK, CheckedAt: report.CollectedAt,
+					}}
+				} else {
+					report.DiskStalls = []protocol.DiskStall{{
+						Device: tc.device, StartedAt: firstStarted, EndedAt: report.CollectedAt,
+					}}
+				}
+			})
+			post(startStall)
+
+			type diskEvent struct {
+				Root   *bool  `json:"root"`
+				Device string `json:"device"`
+			}
+			type agentView struct {
+				DiskAlert struct {
+					Active []diskEvent `json:"active"`
+					Last   *diskEvent  `json:"last"`
+				} `json:"disk_alert"`
+			}
+			read := func(path string, result any) {
+				t.Helper()
+				w := organizationHTTP(t, app, http.MethodGet, path, "", true, false)
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), result) != nil {
+					t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+				}
+			}
+			check := func(want bool) {
+				t.Helper()
+				checkEvent := func(where string, event *diskEvent) {
+					t.Helper()
+					if event == nil || event.Device != tc.device || event.Root == nil || *event.Root != want {
+						t.Fatalf("%s: %+v, want device=%q root=%t", where, event, tc.device, want)
+					}
+				}
+				checkAlert := func(where string, view agentView) {
+					t.Helper()
+					if len(view.DiskAlert.Active) != 1 {
+						t.Fatalf("%s: active=%+v", where, view.DiskAlert.Active)
+					}
+					checkEvent(where+" active", &view.DiskAlert.Active[0])
+					checkEvent(where+" last", view.DiskAlert.Last)
+				}
+				for _, path := range []string{"/api/v1/web/dashboard?ids=" + id, agents} {
+					var collection struct{ Items []agentView }
+					read(path, &collection)
+					if len(collection.Items) != 1 {
+						t.Fatalf("%s: items=%+v", path, collection.Items)
+					}
+					checkAlert(path, collection.Items[0])
+				}
+				var detail agentView
+				read(agents+"/"+id, &detail)
+				checkAlert("detail", detail)
+				var history struct{ Items []diskEvent }
+				read(agents+"/"+id+"/disk-events", &history)
+				if len(history.Items) != 2 {
+					t.Fatalf("history: %+v", history.Items)
+				}
+				for i := range history.Items {
+					checkEvent("history", &history.Items[i])
+				}
+			}
+			check(tc.wantRoot)
+			if tc.data != "" {
+				// Existing active and historical events use the latest topology.
+				postTopology(tc.data, tc.root)
+				check(!tc.wantRoot)
+			}
+		})
+	}
+}
+
 func TestDashboardReportsUnlimitedCycleUsage(t *testing.T) {
 	app, store, id, token := testApp(t)
 	t.Cleanup(func() { app.Shutdown(); store.Close() })

@@ -15,6 +15,7 @@ type DiskEvent struct {
 	Kind            string `json:"kind"`
 	Reason          string `json:"reason"`
 	Device          string `json:"device"`
+	Root            bool   `json:"root"`
 	StartedAt       int64  `json:"started_at"`
 	EndedAt         *int64 `json:"ended_at"`
 	DurationSeconds int64  `json:"duration_seconds"`
@@ -166,15 +167,17 @@ func syncDiskEventsTx(ctx context.Context, tx *sql.Tx, report protocol.Report, p
 	return nil
 }
 
+const rootDiskMountsSQL = `FROM agent_hardware h, json_each(h.payload_json,'$.details.physical_disks') p,
+	json_each(p.value,'$.volumes') v, json_each(v.value,'$.mounts') m
+	WHERE m.value='/'`
+
 // Hardware describes root mounts from physical disks through any logical
 // volume. A multi-disk root does not have a unique device name.
 func rootDiskDeviceTx(ctx context.Context, tx *sql.Tx, id string) (string, error) {
 	var device string
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE(CASE WHEN COUNT(DISTINCT p.value ->> '$.device')=1
 		THEN MAX(p.value ->> '$.device') END,'')
-		FROM agent_hardware h, json_each(h.payload_json,'$.details.physical_disks') p,
-		json_each(p.value,'$.volumes') v, json_each(v.value,'$.mounts') m
-		WHERE h.agent_id=? AND m.value='/'`, id).Scan(&device)
+		`+rootDiskMountsSQL+` AND h.agent_id=?`, id).Scan(&device)
 	return device, err
 }
 
@@ -320,7 +323,7 @@ func (s *Store) AcknowledgeDiskEvents(ctx context.Context, id string, now time.T
 func scanDiskEvent(row dashboardScanner, now int64, prefix ...any) (DiskEvent, error) {
 	var e DiskEvent
 	err := row.Scan(append(prefix, &e.Kind, &e.Reason, &e.Device, &e.StartedAt, &e.EndedAt,
-		&e.ProbeMS, &e.Ext4Errors, &e.StartupFailure)...)
+		&e.ProbeMS, &e.Ext4Errors, &e.StartupFailure, &e.Root)...)
 	end := now
 	if e.EndedAt != nil {
 		end = *e.EndedAt
@@ -329,10 +332,15 @@ func scanDiskEvent(row dashboardScanner, now int64, prefix ...any) (DiskEvent, e
 	return e, err
 }
 
-const diskEventColumns = "kind,reason,device,started_at,ended_at,probe_ms,ext4_errors,startup_failure"
+// Empty device names are reserved by the Agent for unmapped root-probe events.
+// The Server's separately recorded startup failure also has no device name.
+const diskEventColumns = `kind,reason,device,started_at,ended_at,probe_ms,ext4_errors,startup_failure,
+	CASE WHEN e.device='' THEN e.startup_failure=0 ELSE EXISTS (
+		SELECT 1 ` + rootDiskMountsSQL + ` AND h.agent_id=e.agent_id AND p.value ->> '$.device'=e.device
+	) END`
 
 func (s *Store) ReadDiskEvents(ctx context.Context, id string, now time.Time) ([]DiskEvent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+diskEventColumns+` FROM agent_disk_events
+	rows, err := s.db.QueryContext(ctx, `SELECT `+diskEventColumns+` FROM agent_disk_events e
 		WHERE agent_id=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY COALESCE(ended_at,started_at) DESC,id DESC`,
 		id, now.Add(-diskEventRetention).UnixMilli())
 	if err != nil {
@@ -363,7 +371,7 @@ func (s *Store) ReadDiskAlerts(ctx context.Context, id string, now time.Time) (m
 		query += " AND e.agent_id=?"
 		args = append(args, id)
 	}
-	query += ") SELECT agent_id,event_count,ack," + diskEventColumns + " FROM events WHERE ended_at IS NULL OR recent=1 ORDER BY started_at,id"
+	query += ") SELECT agent_id,event_count,ack," + diskEventColumns + " FROM events e WHERE ended_at IS NULL OR recent=1 ORDER BY started_at,id"
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
