@@ -776,7 +776,7 @@ const lifecycleToasts = (() => {
         const fill = el('i');
         fill.style.width = `${pct}%`;
         bar.append(fill);
-        const subText = d.delete_mode === 'remote_uninstall' ? 'Agent 已卸载 · 正在删除历史数据' : '正在删除历史数据';
+        const subText = '正在删除面板数据';
         card.append(head, bar, el('div', 'lifecycle-toast-sub', subText));
       }
       cards.push({kind: 'deletion', activeDeletion: true, opId: d.operation_id, node: card});
@@ -909,7 +909,7 @@ const reattachController = (() => {
   }
 
   function stopPoll() {
-    if (pollTimer != null) { clearInterval(pollTimer); pollTimer = null; }
+    if (pollTimer != null) { clearTimeout(pollTimer); pollTimer = null; }
     pollController?.abort();
     pollController = null;
   }
@@ -919,27 +919,30 @@ const reattachController = (() => {
     if (!agentId || !reattachAgentDialog.open || state === 'success') return;
     const seq = generation;
     const targetId = agentId;
-    pollTimer = setInterval(async () => {
-      if (seq !== generation || !reattachAgentDialog.open || agentId !== targetId || state === 'success') {
-        stopPoll();
-        return;
-      }
-      pollController?.abort();
-      const controller = new AbortController();
-      pollController = controller;
-      try {
-        const fresh = await readJSON(`/api/v1/web/agents/${encodeURIComponent(targetId)}`, controller.signal);
-        if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
-        if (fresh?.agent_id === targetId) {
-          const ticket = agentState.read(targetId);
-          agentState.commitDetail(ticket, {...fresh, detail_loaded: true});
-          checkReattached(agents.get(targetId) || fresh);
+    const scheduleNext = () => {
+      if (seq !== generation || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
+      pollTimer = setTimeout(async () => {
+        pollTimer = null;
+        if (seq !== generation || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
+        if (pollController) return;
+        const controller = new AbortController();
+        pollController = controller;
+        try {
+          const fresh = await readJSON(`/api/v1/web/agents/${encodeURIComponent(targetId)}`, controller.signal);
+          if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
+          if (fresh?.agent_id === targetId) {
+            const ticket = agentState.read(targetId);
+            agentState.commitDetail(ticket, {...fresh, detail_loaded: true});
+            if (checkReattached(agents.get(targetId) || fresh)) return;
+          }
+        } catch { /* ignore transient, timeout, or aborted poll errors */ }
+        finally {
+          if (pollController === controller) pollController = null;
+          scheduleNext();
         }
-      } catch { /* ignore transient or aborted poll errors */ }
-      finally {
-        if (pollController === controller) pollController = null;
-      }
-    }, 3000);
+      }, 3000);
+    };
+    scheduleNext();
   }
 
   function checkReattached(agent) {

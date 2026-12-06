@@ -1322,3 +1322,140 @@ test('v1.8.0 Suggestion 2: single card unrounded height stays invariant across a
     }
   }
 });
+
+test('v1.8.0 Fix 2-1: reattach poll waits for slow 3.3s detail response without aborting', async t => {
+  const items = buildFixtureData().slice(0, 2);
+  let detailPollCalls = 0;
+  let dialogOpened = false;
+
+  const fixture = await start({
+    n: 0,
+    handle({req, url, json}) {
+      if (url.pathname === '/api/v1/web/deletions') { json({deletions: [], manual_uninstall: []}); return true; }
+      if (url.pathname === '/api/v1/web/version') {
+        json({version: 'v1.8.0', upgrade_eligible: true, one_click_install: true, update: {}});
+        return true;
+      }
+      const rtMatch = /^\/api\/v1\/web\/agents\/([^/]+)\/reattach$/.exec(url.pathname);
+      if (rtMatch && req.method === 'GET') {
+        dialogOpened = true;
+        json({active: true, expires_at: Date.now() + 86400000});
+        return true;
+      }
+      const detailMatch = /^\/api\/v1\/web\/agents\/([^/]+)$/.exec(url.pathname);
+      if (detailMatch && req.method === 'GET') {
+        const a = items.find(x => x.agent_id === detailMatch[1]);
+        if (!a) return false;
+        if (!dialogOpened) {
+          json({...a, hardware: buildV180Hardware(a)});
+          return true;
+        }
+        detailPollCalls++;
+        // Delay 3.3s (slower than 3s poll interval, faster than read timeout); no SSE sent.
+        const timer = setTimeout(() => {
+          json({...a, reattached_at: Date.now() + 5000, hardware: buildV180Hardware(a)});
+        }, 3300);
+        req.on('close', () => clearTimeout(timer));
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.state.items = items;
+  fixture.state.groups = [];
+  fixture.state.tags = [];
+  t.after(() => fixture.close());
+
+  const {launch} = require('./lib/v11-panel-fixture.cjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const {context, page, errors} = await openPage(browser, fixture, {theme: 'dark'});
+  t.after(() => context.close());
+
+  const card1 = page.locator(`.agent-card[data-agent-id="${ID(1)}"]`);
+  await card1.locator('.score-stamp-card').click();
+  const details = page.locator('#device-details[open]');
+  await details.waitFor();
+  await details.locator('#details-tab-management').click();
+
+  await details.locator('.reattach-agent-btn').click();
+  const rtDialog = page.locator('#reattach-agent-dialog[open]');
+  await rtDialog.waitFor();
+  await rtDialog.locator('button', {hasText: '作废'}).waitFor();
+
+  // Without SSE, the 3.3s delayed poll must complete and transition dialog to "已重新接入"
+  await rtDialog.locator('.reattach-success').waitFor({timeout: 10000});
+  assert.match(await rtDialog.textContent(), /已重新接入/);
+  assert.equal(detailPollCalls, 1, 'Expected slow 3.3s poll to finish cleanly without being aborted and retried');
+  assert.deepEqual(errors, []);
+});
+
+test('v1.8.0 Fix 2-2: acknowledging manual uninstall during deleting keeps "正在删除面板数据" copy', async t => {
+  const items = buildFixtureData().slice(0, 2);
+  const opId = 'dddddddddddddddddddddddddddddddd';
+  let acknowledged = false;
+  let postAckGets = 0;
+
+  const fixture = await start({
+    n: 0,
+    handle({req, res, url, json}) {
+      if (url.pathname === '/api/v1/web/deletions' && req.method === 'GET') {
+        if (!acknowledged) {
+          json({
+            deletions: [{operation_id: opId, name: 'Node-Skip', delete_mode: 'remote_uninstall', stage: 'deleting', wait_seconds: 0, progress_percent: 32}],
+            manual_uninstall: [{operation_id: opId, name: 'Node-Skip', reason: 'skipped', command: 'sudo 404-probe-install uninstall agent --confirm-delete-data'}],
+          });
+        } else {
+          postAckGets++;
+          const pct = postAckGets >= 2 ? 74 : 58;
+          json({
+            deletions: [{operation_id: opId, name: 'Node-Skip', delete_mode: 'remote_uninstall', stage: 'deleting', wait_seconds: 0, progress_percent: pct}],
+            manual_uninstall: [],
+          });
+        }
+        return true;
+      }
+      if (url.pathname === `/api/v1/web/deletions/${opId}/acknowledgement` && req.method === 'POST') {
+        acknowledged = true;
+        res.writeHead(204);
+        res.end();
+        return true;
+      }
+      return false;
+    },
+  });
+  fixture.state.items = items;
+  fixture.state.groups = [];
+  fixture.state.tags = [];
+  t.after(() => fixture.close());
+
+  const {launch} = require('./lib/v11-panel-fixture.cjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const {context, page, errors} = await openPage(browser, fixture, {theme: 'dark'});
+  t.after(() => context.close());
+
+  const manualCard = page.locator(`.lifecycle-toast-manual[data-operation-id="${opId}"]`);
+  await manualCard.waitFor();
+  assert.match(await manualCard.textContent(), /正在删除面板数据/);
+  assert.doesNotMatch(await manualCard.textContent(), /Agent 已卸载/);
+
+  // Click "知道了" while backend is still deleting
+  await manualCard.locator('.lifecycle-toast-ack', {hasText: '知道了'}).click();
+  const deletingCard = page.locator(`.lifecycle-toast[data-operation-id="${opId}"][data-stage="deleting"]`);
+  await deletingCard.waitFor();
+  const afterAckText = await deletingCard.textContent();
+  assert.match(afterAckText, /正在删除面板数据/);
+  assert.doesNotMatch(afterAckText, /Agent 已卸载/);
+
+  // Wait for subsequent 2s refresh and confirm copy stays "正在删除面板数据"
+  await page.waitForFunction(id => {
+    const el = document.querySelector(`.lifecycle-toast[data-operation-id="${id}"]`);
+    return el && /74%/.test(el.textContent || '');
+  }, opId, {timeout: 5000});
+  const afterRefreshText = await deletingCard.textContent();
+  assert.match(afterRefreshText, /正在删除面板数据/);
+  assert.doesNotMatch(afterRefreshText, /Agent 已卸载/);
+
+  assert.deepEqual(errors, []);
+});
