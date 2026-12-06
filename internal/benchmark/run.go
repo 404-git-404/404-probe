@@ -10,7 +10,7 @@ import (
 	"404-probe/internal/protocol"
 )
 
-const HardLimit = 20 * time.Second
+const HardLimit = protocol.BenchmarkMaxDurationMS * time.Millisecond
 const ManualCooldown = time.Hour
 
 func Run(ctx context.Context, stateDir, trigger string, highLoad bool) protocol.BenchmarkResult {

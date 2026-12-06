@@ -109,11 +109,11 @@ func TestBenchmarkWebAuthenticationErrorsAndConcurrentLimit(t *testing.T) {
 func TestBenchmarkFailedSampleDoesNotMarkCompleteMedianPartial(t *testing.T) {
 	now := time.Now()
 	value := 1000.0
-	complete := protocol.BenchmarkResult{Format: 2, MeasuredAt: now.Add(-time.Minute).UnixMilli(), CPUSingle: &value, CPUMulti: &value,
+	complete := protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, MeasuredAt: now.Add(-time.Minute).UnixMilli(), CPUSingle: &value, CPUMulti: &value,
 		MemGBPS: &value, DiskRandReadP90US: &value, DiskRandWriteP90US: &value, DiskSeqReadMBPS: &value, DiskSeqWriteMBPS: &value}
 	older := complete
 	older.MeasuredAt--
-	failed := protocol.BenchmarkResult{Format: 2, MeasuredAt: now.UnixMilli(), Skipped: []string{"timeout"}}
+	failed := protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, MeasuredAt: now.UnixMilli(), Skipped: []string{"timeout"}}
 	history := []protocol.BenchmarkResult{failed, complete, older}
 	ram := uint64(2 << 30)
 	if performance, partial := benchmarkPerformance(history, ram, now); performance == nil || partial {
@@ -152,38 +152,43 @@ func TestDiskMediaClassificationAndUsageAlert(t *testing.T) {
 	}
 }
 
-func TestBenchmarkPerformanceInterpolationAndMedian(t *testing.T) {
-	measurement := protocol.BenchmarkResult{Format: 2, CPUSingle: floatValue(1225), DiskRandReadP90US: floatValue(1000)}
-	metrics, _, _, _ := benchmarkMetrics(measurement, 1024<<20)
-	if got := *metrics["cpu_single"].Score; got != 50 {
-		t.Fatalf("single-core score=%v", got)
+func TestBenchmarkPerformanceRatioAndMedian(t *testing.T) {
+	measurement := protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, CPUSingle: floatValue(2 * protocol.BenchmarkReferenceCPUSingle),
+		DiskRandReadP90US: floatValue(1000)}
+	metrics, _, _, _ := benchmarkMetrics(measurement, 1<<30)
+	if got := metrics["cpu_single"]; *got.Score != 100 || *got.TopPercent != 200 {
+		t.Fatalf("top percent or score: %+v", got)
 	}
-	if got := metrics["disk_rand_read"]; *got.Value != 1 || *got.TopPercent != 5 || math.Abs(*got.Score-100*math.Log(20)/math.Log(200)) > 1e-9 {
+	if got := metrics["disk_rand_read"]; *got.Value != 1 || *got.TopPercent != 5 || *got.Score != 5 {
 		t.Fatalf("random-read metric=%+v", got)
 	}
-	if got := metrics["mem_size"]; got.TopPercent != nil || *got.Score != 40 {
+	if got := metrics["mem_size"]; *got.Reference != 256<<30 || *got.TopPercent != 100.0/256 || *got.Score != 100.0/256 {
 		t.Fatalf("capacity metric=%+v", got)
 	}
-	capped := protocol.BenchmarkResult{Format: 2, CPUSingle: floatValue(8000), CPUMulti: floatValue(16000)}
-	capped.MeasuredAt = time.Now().UnixMilli()
-	raw, _ := benchmarkPerformanceUncapped([]protocol.BenchmarkResult{capped}, 511<<20, time.Now())
-	if score, applied := capPerformance(raw, 511<<20); score == nil || *score != 50 || !applied {
-		t.Fatalf("score=%v capped=%t uncapped=%v", score, applied, raw)
-	}
 	now := time.Unix(2_000_000_000, 0)
-	result := func(elapsed time.Duration, value float64) protocol.BenchmarkResult {
-		return protocol.BenchmarkResult{Format: 2, MeasuredAt: now.Add(-elapsed).UnixMilli(), CPUSingle: &value}
+	result := func(elapsed time.Duration, percent float64) protocol.BenchmarkResult {
+		return protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, MeasuredAt: now.Add(-elapsed).UnixMilli(),
+			CPUSingle: floatValue(percent * protocol.BenchmarkReferenceCPUSingle)}
 	}
+	legacy := result(0, 1)
+	legacy.Format = 2
 	history := []protocol.BenchmarkResult{
-		{MeasuredAt: now.UnixMilli(), CPUSingle: floatValue(4000)},
-		result(time.Hour, 4000), result(2*time.Hour, 300),
-		result(3*time.Hour, 1225), result(4*time.Hour, 4000),
+		legacy, result(time.Hour, 1), result(2*time.Hour, .01), result(3*time.Hour, .5), result(4*time.Hour, 1),
 	}
 	if score, partial := benchmarkPerformance(history, 0, now); score == nil || math.Abs(*score-50) > 1e-9 || !partial {
 		t.Fatalf("median = %v, partial = %t", score, partial)
 	}
-	if score, _ := benchmarkPerformance([]protocol.BenchmarkResult{result(61*24*time.Hour, 4000)}, 0, now); score != nil {
+	if score, _ := benchmarkPerformance([]protocol.BenchmarkResult{result(61*24*time.Hour, 1)}, 0, now); score != nil {
 		t.Fatal("included a result older than 60 days")
+	}
+	if score, _ := benchmarkPerformance([]protocol.BenchmarkResult{legacy}, 0, now); score != nil {
+		t.Fatal("format 2 was scored")
+	}
+	measurement.CPUMulti = floatValue(protocol.BenchmarkReferenceCPUMulti)
+	measurement.DiskRandReadP90US = nil
+	_, _, score, _ := benchmarkMetrics(measurement, 511<<20)
+	if score == nil || *score <= 50 {
+		t.Fatalf("small device score was capped: %v", score)
 	}
 	resources := &storage.DeviceResourceAverage{CPU: 50, RAM: 30, Disk: 25}
 	for _, disabled := range []bool{false, true} {
@@ -279,7 +284,7 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 	runID := queued.BenchmarkRequest.Nonce
 	ack := send(func(r *protocol.Report) {
 		r.Disks, r.RAMTotal = disks, 2<<30
-		r.Benchmark = &protocol.BenchmarkResult{Format: 2, RunID: runID, MeasuredAt: future, DurationMS: 9700, Trigger: "manual",
+		r.Benchmark = &protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, RunID: runID, MeasuredAt: future, DurationMS: 9700, Trigger: "manual",
 			CPUSingle: &single, CPUMulti: &multi, MemGBPS: &mem, DiskRandReadUS: &readLatency, DiskRandWriteUS: &writeLatency,
 			DiskSeqReadMBPS: &seqRead, DiskSeqWriteMBPS: &seqWrite, Skipped: []string{}}
 	})

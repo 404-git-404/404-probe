@@ -35,18 +35,16 @@ type webBenchmarkResult struct {
 }
 
 type webBenchmark struct {
-	Metrics       map[string]benchmarkMetric `json:"metrics"`
-	Capped        bool                       `json:"capped"`
-	UncappedScore *float64                   `json:"uncapped_score"`
-	Enabled       bool                       `json:"enabled"`
-	State         string                     `json:"state"`
-	Container     *bool                      `json:"container"`
-	Latest        *webBenchmarkResult        `json:"latest"`
-	History       []webBenchmarkResult       `json:"history"`
-	Subscores     *performanceSubscores      `json:"subscores"`
-	Performance   *float64                   `json:"performance"`
-	Partial       bool                       `json:"partial"`
-	NextManualAt  *int64                     `json:"next_manual_at"`
+	Metrics      map[string]benchmarkMetric `json:"metrics"`
+	Enabled      bool                       `json:"enabled"`
+	State        string                     `json:"state"`
+	Container    *bool                      `json:"container"`
+	Latest       *webBenchmarkResult        `json:"latest"`
+	History      []webBenchmarkResult       `json:"history"`
+	Subscores    *performanceSubscores      `json:"subscores"`
+	Performance  *float64                   `json:"performance"`
+	Partial      bool                       `json:"partial"`
+	NextManualAt *int64                     `json:"next_manual_at"`
 }
 
 type webHardware struct {
@@ -137,9 +135,8 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 		break
 	}
 	if benchmarks.Enabled {
-		raw, partial := benchmarkPerformanceUncapped(benchmarks.History, ramTotal, now)
-		benchmark.Performance, benchmark.Capped = capPerformance(raw, ramTotal)
-		benchmark.UncappedScore = raw
+		var partial bool
+		benchmark.Performance, partial = benchmarkPerformance(benchmarks.History, ramTotal, now)
 		if benchmark.Performance != nil {
 			benchmark.Partial = partial
 		}

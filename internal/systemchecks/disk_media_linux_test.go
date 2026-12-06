@@ -1,6 +1,7 @@
 package systemchecks
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -10,12 +11,13 @@ import (
 
 type blockedMediaReader struct {
 	reads   int
+	blockAt int
 	release <-chan struct{}
 }
 
 func (r *blockedMediaReader) ReadAt(buf []byte, _ int64) (int, error) {
 	r.reads++
-	if r.reads == 3 {
+	if r.reads == r.blockAt {
 		<-r.release
 	}
 	return len(buf), nil
@@ -23,23 +25,30 @@ func (r *blockedMediaReader) ReadAt(buf []byte, _ int64) (int, error) {
 
 func (*blockedMediaReader) Close() error { return nil }
 
-func TestDiskMediaDeadlineDoesNotClassifyIncompleteReads(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
-	started := time.Now()
-	finished := make(chan protocol.DiskMediaProbe, 1)
-	go func() {
-		finished <- measureDiskMediaWithReader(t.Context(), "fake", 1024, started, func() (diskMediaReader, error) {
-			return &blockedMediaReader{release: release}, nil
-		})
-	}()
-	select {
-	case got := <-finished:
-		if elapsed := time.Since(started); elapsed < diskMediaTimeout || got.Samples != 0 || got.Status != protocol.DiskMediaUnavailable {
-			t.Fatalf("elapsed=%v probe=%+v", elapsed, got)
-		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("blocked read prevented the per-disk deadline from returning")
+func TestDiskMediaDeadlineUsesEnoughPartialReads(t *testing.T) {
+	if diskMediaTimeout != 15*time.Second {
+		t.Fatal(diskMediaTimeout)
+	}
+	for _, tc := range []struct {
+		blockAt, wantSamples int
+		wantStatus           string
+	}{
+		{3, 0, protocol.DiskMediaUnavailable},
+		{diskMediaMinFarReads + diskMediaMinSeqReads, 0, protocol.DiskMediaUnavailable},
+		{diskMediaMinFarReads + diskMediaMinSeqReads + 1, diskMediaMinFarReads, protocol.DiskMediaSSD},
+	} {
+		func() {
+			release := make(chan struct{})
+			defer close(release)
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			got := measureDiskMediaWithReader(ctx, "fake", 1024, time.Now(), func() (diskMediaReader, error) {
+				return &blockedMediaReader{blockAt: tc.blockAt, release: release}, nil
+			})
+			if got.Samples != tc.wantSamples || got.Status != tc.wantStatus || protocol.ValidateDiskMedia([]protocol.DiskMediaProbe{got}) != nil {
+				t.Fatalf("blocked at %d: %+v", tc.blockAt, got)
+			}
+		}()
 	}
 }
 
@@ -70,7 +79,7 @@ func TestDiskMediaFileSizeAndClassification(t *testing.T) {
 				samples[i] = tc.adjacent
 			}
 		}
-		got := diskMediaResult("vda", time.Now(), samples)
+		got := diskMediaResult("vda", time.Now(), samples[:diskMediaFarReads], samples[diskMediaFarReads:])
 		if got.Status != tc.status || protocol.ValidateDiskMedia([]protocol.DiskMediaProbe{got}) != nil {
 			t.Errorf("probe=%+v want status=%s", got, tc.status)
 		}

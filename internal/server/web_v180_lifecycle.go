@@ -2,7 +2,6 @@ package server
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -167,12 +166,7 @@ func (a *App) handleWebAgentReattachCommand(w http.ResponseWriter, r *http.Reque
 			a.writeAgentControlError(w, id, err)
 			return
 		}
-		root := ""
-		if req.RootCollector {
-			root = " PROBE_404_SETUP_ROOT_COLLECTOR=1"
-		}
-		command := fmt.Sprintf("curl -fsSL %s/%s/install.sh | PROBE_404_ROLE=agent PROBE_404_SERVER=%s%s bash -s -- --reattach %s",
-			webOneClickReleaseBaseURL, version, shellWord(target.origin.String()), root, shellWord(token))
+		command := webOneClickCommand(target.origin.String(), "", token, a.buildInfo, req.RootCollector, true)
 		writeJSON(w, http.StatusCreated, map[string]any{"active": true, "expires_at": expiry, "command": command})
 	}
 }

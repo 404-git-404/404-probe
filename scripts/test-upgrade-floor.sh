@@ -52,8 +52,10 @@ for identity in unknown v1.0.8; do
   ) >"${temporary}/recovery" 2>&1; then
     printf 'FAIL recovery must request a fresh installer run\n'; exit 1
   fi
-  [[ -f "${temporary}/restored" ]]
-  grep -Fq 'interrupted upgrade was recovered' "${temporary}/recovery"
+  if [[ ! -f "${temporary}/restored" ]] || ! grep -Fq 'interrupted upgrade was recovered' "${temporary}/recovery"; then
+    cat "${temporary}/recovery" >&2
+    exit 1
+  fi
   rm -rf -- "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}"
   printf 'PASS interrupted %s Server enters recovery before version rejection\n' "${identity}"
 done
@@ -98,7 +100,7 @@ EOF
     # Simulate another installer completing immediately before this lock.
     flock() {
       command flock "$@" || return
-      if [[ "${identity}" == v1.6.0 ]]; then sed -i 's/v1.6.0/v1.7.0/' "${SERVER_BINARY}"; fi
+      if [[ "${identity}" == v1.7.0 ]]; then sed -i 's/v1.7.0/v1.8.0/' "${SERVER_BINARY}"; fi
     }
     download_server_upgrade_candidate() { printf '%s\n' "${current}" >"${temporary}/download-current"; exit 88; }
     upgrade_existing_server

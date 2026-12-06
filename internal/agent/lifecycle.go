@@ -61,7 +61,10 @@ func (r *Runner) acceptUninstall(ctx context.Context, request protocol.AgentUnin
 			r.uninstalling.CompareAndSwap(attempt, nil)
 			return
 		}
-		for range 3 {
+		for attemptNumber := range 3 {
+			if attemptNumber > 0 {
+				time.Sleep(time.Second)
+			}
 			handoff, cancel := context.WithTimeout(detached, 10*time.Second)
 			err = r.lifecycleCall(handoff, updater.ActionUninstall)
 			cancel()

@@ -321,8 +321,7 @@ func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, asOf ..
 		if len(asOf) != 0 {
 			now = asOf[0]
 		}
-		resource.UncappedScore, resource.Partial = benchmarkPerformanceUncapped(inputs.Benchmarks, inputs.RAMTotal, now)
-		resource.Performance, resource.Capped = capPerformance(resource.UncappedScore, inputs.RAMTotal)
+		resource.Performance, resource.Partial = benchmarkPerformance(inputs.Benchmarks, inputs.RAMTotal, now)
 		if resource.Performance != nil {
 			resource.PerformanceState = "ok"
 		}

@@ -225,7 +225,7 @@ func NewWithExecutor(config Config, logger *slog.Logger, executor Executor) (*Ru
 	}
 	if runtime.GOOS == "linux" {
 		r.platform = &platformMonitor{read: platformsupport.ReadIdentity, timeout: 3 * time.Second, logger: r.logger}
-		if strings.HasPrefix(config.ServerURL, "https://") {
+		if strings.HasPrefix(strings.ToLower(config.ServerURL), "https://") {
 			// Load the trust store before the heartbeat loop. Subsequent TLS
 			// reconnects use Go's cached system roots.
 			_, _ = x509.SystemCertPool()

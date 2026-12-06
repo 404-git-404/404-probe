@@ -159,10 +159,23 @@ func virtualization(info protocol.HardwareInfo) string {
 	if blocklayout.Text("/sys/hypervisor/type") != "" {
 		return readHardwareText("/sys/hypervisor/type")
 	}
-	if strings.Contains(blocklayout.Text("/proc/cpuinfo"), " hypervisor ") {
+	if cpuInfoHypervisor(blocklayout.Text("/proc/cpuinfo")) {
 		return "vm"
 	}
 	return ""
+}
+
+func cpuInfoHypervisor(info string) bool {
+	for line := range strings.SplitSeq(info, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		switch strings.TrimSpace(key) {
+		case "flags", "Features":
+			if ok && slices.Contains(strings.Fields(value), "hypervisor") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func readPhysicalNICs(path string) []protocol.PhysicalNIC {

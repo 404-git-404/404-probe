@@ -60,7 +60,7 @@ func TestReadDeviceScoreBenchmarksBatchesThreePerAgentAndHonorsSwitch(t *testing
 	for _, id := range []string{first, second} {
 		for i, age := range []time.Duration{61 * 24 * time.Hour, 2 * time.Hour, time.Hour, time.Hour, 0} {
 			report := validReport(id, 1, "session", "boot", uint64(i+1), 100, 200)
-			report.Benchmark = &protocol.BenchmarkResult{Format: 2, RunID: fmt.Sprintf("run-%d", i), Trigger: "schedule", MeasuredAt: now.Add(-age).UnixMilli()}
+			report.Benchmark = &protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, RunID: fmt.Sprintf("run-%d", i), Trigger: "schedule", MeasuredAt: now.Add(-age).UnixMilli()}
 			if _, accepted, reason, err := s.ProcessReport(ctx, id, report, now); err != nil || !accepted {
 				t.Fatalf("report: %v %q %v", accepted, reason, err)
 			}

@@ -119,7 +119,7 @@ func ValidateDiskMedia(probes []DiskMediaProbe) error {
 				}
 				continue
 			case DiskMediaLatency, DiskMediaHDD, DiskMediaSSD:
-				if probe.Samples != 64 || probe.SeqMedianUS == nil {
+				if probe.Samples < 32 || probe.Samples > 64 || probe.SeqMedianUS == nil {
 					return errors.New("incomplete disk media sample")
 				}
 			default:
@@ -136,7 +136,8 @@ func ValidateDiskMedia(probes []DiskMediaProbe) error {
 	return nil
 }
 
-const BenchmarkFormat = 2
+const BenchmarkFormat = 3
+const BenchmarkMaxDurationMS = 60_000
 
 type BenchmarkResult struct {
 	Format             int      `json:"format,omitempty"`
@@ -160,10 +161,14 @@ type BenchmarkResult struct {
 }
 
 func (b BenchmarkResult) Validate() error {
-	if !validID(b.RunID, 128) || !validReportTimestamp(b.MeasuredAt) || b.DurationMS < 0 || b.DurationMS > 20_000 || (b.Trigger != "schedule" && b.Trigger != "manual") || len(b.Skipped) > 16 {
+	maxDuration := int64(BenchmarkMaxDurationMS)
+	if b.Format != BenchmarkFormat {
+		maxDuration = 20_000
+	}
+	if !validID(b.RunID, 128) || !validReportTimestamp(b.MeasuredAt) || b.DurationMS < 0 || b.DurationMS > maxDuration || (b.Trigger != "schedule" && b.Trigger != "manual") || len(b.Skipped) > 16 {
 		return errors.New("invalid benchmark result")
 	}
-	if b.Format != 0 && b.Format != BenchmarkFormat ||
+	if b.Format != 0 && b.Format != 2 && b.Format != BenchmarkFormat ||
 		b.MemBufferBytes != 0 && (b.MemBufferBytes < 32<<20 || b.MemBufferBytes > 256<<20) {
 		return errors.New("invalid benchmark format or memory buffer")
 	}

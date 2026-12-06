@@ -56,7 +56,7 @@ func TestLegacyBenchmarkStateSchedulesFromStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reports.state.LastRun.IsZero() || !reports.state.ScheduledFor.IsZero() {
-		t.Fatalf("legacy schedule leaked into format 2: %+v", reports.state)
+		t.Fatalf("legacy schedule leaked into the current format: %+v", reports.state)
 	}
 	reports.state.scheduled(now, true, func() time.Duration { return benchmarkDelayMin })
 	if reports.state.ScheduledFor.Sub(now) != benchmarkDelayMin {

@@ -14,8 +14,6 @@ type benchmarkMetric struct {
 	Score      *float64 `json:"score"`
 	Reference  *float64 `json:"reference"`
 	TopPercent *float64 `json:"top_percent"`
-	Zero       float64  `json:"zero"`
-	Full       float64  `json:"full"`
 	Unit       string   `json:"unit"`
 }
 
@@ -31,8 +29,6 @@ type performanceSubscores struct {
 }
 
 type ResourceScore struct {
-	Capped           bool     `json:"capped"`
-	UncappedScore    *float64 `json:"uncapped_score"`
 	Performance      *float64 `json:"performance"`
 	Headroom         *float64 `json:"headroom"`
 	PerformanceState string   `json:"performance_state"`
@@ -41,6 +37,19 @@ type ResourceScore struct {
 
 func floatValue(v float64) *float64 { return &v }
 
+const (
+	cpuSingleWeight     = 15
+	cpuMultiWeight      = 25
+	memSizeWeight       = 25
+	memSpeedWeight      = 5
+	diskRandReadWeight  = 12
+	diskRandWriteWeight = 12
+	diskSeqReadWeight   = 3
+	diskSeqWriteWeight  = 3
+	performanceWeight   = cpuSingleWeight + cpuMultiWeight + memSizeWeight + memSpeedWeight +
+		diskRandReadWeight + diskRandWriteWeight + diskSeqReadWeight + diskSeqWriteWeight
+)
+
 func benchmarkMetrics(result protocol.BenchmarkResult, ramTotal uint64) (map[string]benchmarkMetric, *performanceSubscores, *float64, bool) {
 	if result.Format != protocol.BenchmarkFormat {
 		return nil, nil, nil, false
@@ -48,44 +57,35 @@ func benchmarkMetrics(result protocol.BenchmarkResult, ramTotal uint64) (map[str
 	var out performanceSubscores
 	var score float64
 	var weight int
-	inputs := []struct {
-		name, unit            string
-		input                 *float64
-		output                **float64
-		weight                int
-		zero, full, reference float64
+	inputs := [...]struct {
+		name, unit    string
+		input         *float64
+		output        **float64
+		weight        int
+		reference     float64
+		lowerIsBetter bool
 	}{
-		{"cpu_single", "workloads/s", result.CPUSingle, &out.CPUSingle, 15, 300, 4000, protocol.BenchmarkReferenceCPUSingle},
-		{"cpu_multi", "workloads/s", result.CPUMulti, &out.CPUMulti, 25, 300, 16000, protocol.BenchmarkReferenceCPUMulti},
-		{"mem_size", "bytes", floatValue(float64(ramTotal)), &out.MemSize, 25, 256 << 20, 8 << 30, 0},
-		{"mem_speed", "GB/s", result.MemGBPS, &out.MemSpeed, 5, 1, 20, protocol.BenchmarkReferenceMemoryGBPS},
-		{"disk_rand_read", "ms", benchmarkMillis(result.DiskRandReadP90US), &out.DiskRandRead, 12, 20, 0.1, protocol.BenchmarkReferenceRandReadP90US / 1000.0},
-		{"disk_rand_write", "ms", benchmarkMillis(result.DiskRandWriteP90US), &out.DiskRandWrite, 12, 50, 0.2, protocol.BenchmarkReferenceRandWriteP90US / 1000.0},
-		{"disk_seq_read", "MB/s", result.DiskSeqReadMBPS, &out.DiskSeqRead, 3, 20, 2000, protocol.BenchmarkReferenceSeqReadMBPS},
-		{"disk_seq_write", "MB/s", result.DiskSeqWriteMBPS, &out.DiskSeqWrite, 3, 10, 1500, protocol.BenchmarkReferenceSeqWriteMBPS},
+		{"cpu_single", "workloads/s", result.CPUSingle, &out.CPUSingle, cpuSingleWeight, protocol.BenchmarkReferenceCPUSingle, false},
+		{"cpu_multi", "workloads/s", result.CPUMulti, &out.CPUMulti, cpuMultiWeight, protocol.BenchmarkReferenceCPUMulti, false},
+		{"mem_size", "bytes", floatValue(float64(ramTotal)), &out.MemSize, memSizeWeight, protocol.BenchmarkReferenceMemoryBytes, false},
+		{"mem_speed", "GB/s", result.MemGBPS, &out.MemSpeed, memSpeedWeight, protocol.BenchmarkReferenceMemoryGBPS, false},
+		{"disk_rand_read", "ms", benchmarkMillis(result.DiskRandReadP90US), &out.DiskRandRead, diskRandReadWeight, protocol.BenchmarkReferenceRandReadP90US / 1000.0, true},
+		{"disk_rand_write", "ms", benchmarkMillis(result.DiskRandWriteP90US), &out.DiskRandWrite, diskRandWriteWeight, protocol.BenchmarkReferenceRandWriteP90US / 1000.0, true},
+		{"disk_seq_read", "MB/s", result.DiskSeqReadMBPS, &out.DiskSeqRead, diskSeqReadWeight, protocol.BenchmarkReferenceSeqReadMBPS, false},
+		{"disk_seq_write", "MB/s", result.DiskSeqWriteMBPS, &out.DiskSeqWrite, diskSeqWriteWeight, protocol.BenchmarkReferenceSeqWriteMBPS, false},
 	}
 	metrics := make(map[string]benchmarkMetric, len(inputs))
 	measured := false
 	for _, part := range inputs {
-		m := benchmarkMetric{Unit: part.unit, Zero: part.zero, Full: part.full}
-		if part.reference > 0 {
-			m.Reference = floatValue(part.reference)
-		}
+		m := benchmarkMetric{Unit: part.unit, Reference: floatValue(part.reference)}
 		if part.input != nil && *part.input > 0 {
 			m.Value = part.input
-			x := *part.input
-			var fraction float64
-			switch {
-			case part.zero > part.full:
-				fraction = clampScoreFraction(math.Log(part.zero/x) / math.Log(part.zero/part.full))
-				m.TopPercent = floatValue(min(math.MaxFloat64, 100*part.reference/x))
-			case part.name == "mem_size":
-				fraction = clampScoreFraction(math.Log2(x/part.zero) / math.Log2(part.full/part.zero))
-			default:
-				fraction = math.Sqrt(clampScoreFraction((x - part.zero) / (part.full - part.zero)))
-				m.TopPercent = floatValue(min(math.MaxFloat64, 100*(x/part.reference)))
+			ratio := *part.input / part.reference
+			if part.lowerIsBetter {
+				ratio = part.reference / *part.input
 			}
-			m.Score = floatValue(100 * fraction)
+			m.TopPercent = floatValue(min(math.MaxFloat64, 100*ratio))
+			m.Score = floatValue(min(100, *m.TopPercent))
 			*part.output = m.Score
 			score += float64(part.weight) * *m.Score
 			weight += part.weight
@@ -96,10 +96,8 @@ func benchmarkMetrics(result protocol.BenchmarkResult, ramTotal uint64) (map[str
 	if !measured {
 		return metrics, &out, nil, true
 	}
-	return metrics, &out, floatValue(score / float64(weight)), weight != 100
+	return metrics, &out, floatValue(score / float64(weight)), weight != performanceWeight
 }
-
-func clampScoreFraction(x float64) float64 { return max(0, min(1, x)) }
 
 func benchmarkMillis(us *float64) *float64 {
 	if us == nil {
@@ -108,27 +106,8 @@ func benchmarkMillis(us *float64) *float64 {
 	return floatValue(*us / 1000)
 }
 
-func capPerformance(score *float64, ramTotal uint64) (*float64, bool) {
-	if score != nil && ramTotal > 0 && ramTotal < 512<<20 && *score > 50 {
-		return floatValue(50), true
-	}
-	return score, false
-}
-
-func singleBenchmarkScore(result protocol.BenchmarkResult, ramTotal uint64) (*float64, *performanceSubscores, bool) {
-	_, subscores, raw, partial := benchmarkMetrics(result, ramTotal)
-	score, _ := capPerformance(raw, ramTotal)
-	return score, subscores, partial
-}
-
-func benchmarkPerformance(history []protocol.BenchmarkResult, ramTotal uint64, now time.Time) (*float64, bool) {
-	raw, partial := benchmarkPerformanceUncapped(history, ramTotal, now)
-	score, _ := capPerformance(raw, ramTotal)
-	return score, partial
-}
-
 // Take the median of up to three current-format measurements in the scoring window.
-func benchmarkPerformanceUncapped(history []protocol.BenchmarkResult, ramTotal uint64, now time.Time) (*float64, bool) {
+func benchmarkPerformance(history []protocol.BenchmarkResult, ramTotal uint64, now time.Time) (*float64, bool) {
 	cutoff := now.Add(-storage.BenchmarkScoreWindow).UnixMilli()
 	scores := make([]float64, 0, 3)
 	partial := false

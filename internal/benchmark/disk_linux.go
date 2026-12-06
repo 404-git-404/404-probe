@@ -90,7 +90,7 @@ func measureDisk(ctx context.Context, dir string, result *protocol.BenchmarkResu
 func diskP90(samples []time.Duration) *float64 {
 	slices.Sort(samples)
 	nearestRank := (9*len(samples) + 9) / 10
-	value := float64(samples[nearestRank-1]) / float64(time.Microsecond)
+	value := max(float64(samples[nearestRank-1])/float64(time.Microsecond), 0.001)
 	return &value
 }
 

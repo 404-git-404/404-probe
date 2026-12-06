@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestBenchmarkMemoryWarmsBothBuffersAndCountsPartialPass(t *testing.T) {
 }
 
 func BenchmarkCPUWorkChunks(b *testing.B) {
-	for name, prepare := range map[string]func() func(){"flate": flateWork, "sort": sortWork, "matrix": matrixWork} {
+	for name, prepare := range map[string]func() func(){"flate": flateWork, "sort": func() func() { return sortWork(sortChunkSize) }, "matrix": matrixWork, "aes_gcm": aesGCMWork, "sha256": sha256Work} {
 		b.Run(name, func(b *testing.B) {
 			work := prepare()
 			for b.Loop() {
@@ -97,6 +98,20 @@ func TestBenchmarkLowMemAvailableAndBufferLimit(t *testing.T) {
 	}
 }
 
+func TestSortElementsStaysWithinWorkerBudget(t *testing.T) {
+	if got := sortElements(20, 8<<30); got != sortChunkSize {
+		t.Fatalf("full array has %d elements", got)
+	}
+	const available = 64 << 20
+	for _, workers := range []int{1, 20, 256} {
+		got := sortElements(workers, available)
+		size := got * workers * (strconv.IntSize / 8)
+		if got > sortChunkSize || size > available/4 {
+			t.Fatalf("%d workers allocate %d bytes", workers, size)
+		}
+	}
+}
+
 func TestDiskLatencyP90NearestRank(t *testing.T) {
 	samples := []time.Duration{10, 1, 2, 9, 3, 8, 4, 7, 5, 6}
 	for i := range samples {
@@ -104,6 +119,9 @@ func TestDiskLatencyP90NearestRank(t *testing.T) {
 	}
 	if p90 := diskP90(samples); *p90 != 9 {
 		t.Fatalf("P90 = %v, want 9 microseconds", *p90)
+	}
+	if p90 := diskP90([]time.Duration{0}); *p90 != .001 {
+		t.Fatalf("zero sample P90 = %v", *p90)
 	}
 }
 

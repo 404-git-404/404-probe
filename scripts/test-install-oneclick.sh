@@ -214,8 +214,8 @@ printf 'PASS non-root is refused first and the token is not used\n'
 
 reset
 current_euid() { printf '0'; }
-export PROBE_404_ROLE=agent PROBE_404_SERVER=https://probe.example.com
-ONECLICK_REATTACH="${token}"
+export PROBE_404_ROLE=agent PROBE_404_SERVER=https://probe.example.com PROBE_404_ENROLL_TOKEN="${token}"
+ONECLICK_REATTACH=1
 oneclick_agent_requested; oneclick_load_inputs
 respond 200 "${success}"
 credentials="$(oneclick_redeem_token)"
@@ -223,22 +223,42 @@ credentials="$(oneclick_redeem_token)"
 [[ "$(cat "${temporary}/curl.stdin")" == "{\"token\":\"${token}\"}" ]]
 grep -Fq 'https://probe.example.com/api/v1/agent/reattach' "${temporary}/curl.argv"
 ! grep -Fq -- "${token}" "${temporary}/curl.argv"
-export PROBE_404_ENROLL_TOKEN="${token}"
-attempt oneclick_agent_requested
-[[ "${status}" -ne 0 && "${output}" == *'either --reattach or an enrollment token'* ]]
+for code in reattach_used reattach_expired reattach_revoked reattach_invalid; do
+  PROBE_404_ENROLL_TOKEN="${token}" oneclick_load_inputs
+  respond 410 "{\"error\":{\"code\":\"${code}\"}}"
+  attempt oneclick_redeem_token
+  [[ "${status}" -ne 0 && "${output}" == *'重新接入命令已失效，请在面板重新生成'* && "${output}" != *'注册 token'* ]]
+done
 
 reset
-export PROBE_404_ROLE=agent PROBE_404_SERVER=https://probe.example.com
+export PROBE_404_ROLE=agent PROBE_404_SERVER=https://probe.example.com PROBE_404_ENROLL_TOKEN="${token}"
 require_root_linux_systemd() { INSTALL_INIT=systemd; }
 install_agent() { [[ "${ONECLICK_TOKEN}" == "${token}" ]]; printf 'reattach reached Agent install\n'; }
 export PROBE_404_INSTALLER_BOOTSTRAPPED=1 PROBE_404_SETUP_ROOT_COLLECTOR=1
-attempt main --reattach "${token}"
+attempt main --reattach
 [[ "${status}" -eq 0 && "${output}" == *$'reattach reached Agent install\nroot collector setup' ]]
 attempt main --reattach malformed
-[[ "${status}" -ne 0 && "${output}" == *'usage: bash install.sh --reattach'* && "${output}" != *malformed* ]]
+[[ "${status}" -ne 0 && "${output}" == *'--reattach 无参数'* && "${output}" != *malformed* ]]
 unset PROBE_404_INSTALLER_BOOTSTRAPPED PROBE_404_SETUP_ROOT_COLLECTOR
 reset
-printf 'PASS --reattach redeems through its own endpoint and can enable root collection\n'
+printf 'PASS --reattach uses the shared token channel, stable messages and optional root collection\n'
+
+# The verified installer child receives only the mode flag in argv.
+(
+  export PROBE_404_ENROLL_TOKEN="${token}"
+  download_to_file() {
+    [[ -z "${PROBE_404_ENROLL_TOKEN:-}" ]]
+    cat >"$1" <<'CHILD'
+[[ $# == 1 && "$1" == --reattach && "${PROBE_404_ENROLL_TOKEN}" =~ ^[A-Za-z0-9_-]{43}$ ]]
+CHILD
+  }
+  download_release_asset() {
+    [[ -z "${PROBE_404_ENROLL_TOKEN:-}" ]]
+    (cd "$(dirname "$3")"; sha256sum install.sh >"$3")
+  }
+  bootstrap_latest_installer --reattach
+)
+printf 'PASS bootstrap passes the reattach token only through the environment\n'
 
 # 13. A token that was redeemed is spent: any failure between the redemption and the start of the install
 # transaction says so (inside the transaction the rollback prints the same hint).
@@ -253,7 +273,11 @@ ONECLICK_REDEEMED=0; INSTALL_TRANSACTION_ACTIVE=0
 die_status die "failure before any redemption"
 [[ "${error}" != *"已被使用"* ]]
 body="$(declare -f rollback_install_transaction)"
-[[ "${body}" == *"ONECLICK_REDEEMED"* && "${body}" == *"已被使用，请在面板重新生成命令"* ]]
+[[ "${body}" == *"ONECLICK_REDEEMED"* && "${body}" == *"oneclick_consumed_hint"* ]]
+ONECLICK_REDEEMED=1; ONECLICK_REATTACH=1
+die_status die "failed after reattachment"
+[[ "${status}" -ne 0 && "${error}" == *"重新接入命令已使用，请在面板重新生成"* && "${error}" != *"注册 token"* ]]
+ONECLICK_REDEEMED=0; ONECLICK_REATTACH=""
 printf 'PASS a spent token is reported on every later failure\n'
 
 # The real install_agent, with the Server's answer and everything environmental stubbed: authentication fails right
