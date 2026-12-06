@@ -20,3 +20,10 @@ func RunRoot(context.Context, bool) error { return errors.New("root collection r
 func ProbeDiskMedia(context.Context) ([]protocol.DiskMediaProbe, error) {
 	return nil, errors.New("disk media probe requires root on Debian")
 }
+
+func RefreshDiskMedia(context.Context, bool) error {
+	return errors.New("disk media probe requires Linux")
+}
+func RemoveDiskMediaFiles(context.Context) error {
+	return errors.New("disk media probe requires Linux")
+}

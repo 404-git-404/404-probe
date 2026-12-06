@@ -173,8 +173,8 @@ func TestNetworkTargetLibraryLimitAndDeviceReferences(t *testing.T) {
 	a, id, resolver, done := v4App(t)
 	defer done()
 	target := createWebTestTarget(t, a, "1.1.1.1")
-	for i := range 63 {
-		createWebTestTarget(t, a, fmt.Sprintf("8.8.8.%d", i+1))
+	for i := range 255 {
+		createWebTestTarget(t, a, fmt.Sprintf("8.8.%d.%d", 8+i/254, 1+i%254))
 	}
 	var failure v4ErrorBody
 	checkS1WebJSON(t, a, "POST", networkTargetsPath, webTargetBody("9.9.9.9"), 409, &failure)

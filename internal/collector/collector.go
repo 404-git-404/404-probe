@@ -89,10 +89,12 @@ func (c *Collector) Collect(ctx context.Context) (protocol.Report, error) {
 		return protocol.Report{}, fmt.Errorf("boot ID: %w", err)
 	}
 	linux := c.collectLinuxSample()
+	available := min(vm.Available, vm.Total)
 	return protocol.Report{
 		Hostname: hostname, Arch: runtime.GOARCH, BootID: bootID, Uptime: uptime,
 		CPUPercent: percent[0], CPUCores: uint32(cores), Load1: loads.Load1, Load5: loads.Load5, Load15: loads.Load15,
 		RAMUsed: vm.Used, RAMTotal: vm.Total, RAMPercent: vm.UsedPercent,
+		RAMAvailable: &available, VolumeUsage: disks.volumes,
 		SwapUsed: swap.Used, SwapTotal: swap.Total, SwapPercent: swap.UsedPercent,
 		DiskUsed: disks.used, DiskTotal: disks.total, DiskPercent: disks.percent, Disks: disks.disks,
 		CPUStealPercent: linux.cpuStealPercent, DiskReadRate: linux.diskReadRate,

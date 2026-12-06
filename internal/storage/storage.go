@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"404-probe/internal/auth"
@@ -21,17 +22,17 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 51
+const currentSchemaVersion = 52
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
-const minimumUpgradeSchemaVersion = 50
+const minimumUpgradeSchemaVersion = 51
 
 var (
 	ErrUnauthorized             = errors.New("unauthorized")
 	ErrAgentRevoked             = fmt.Errorf("agent revoked: %w", ErrUnauthorized)
 	ErrAgentDisabled            = fmt.Errorf("agent disabled: %w", ErrUnauthorized)
 	ErrUnsupportedSchemaVersion = errors.New("unsupported newer schema version")
-	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
+	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
 	ErrUpgradeNotFound          = errors.New("upgrade operation not found")
 	ErrUpgradeConflict          = errors.New("agent already has an active upgrade")
 	ErrUpgradeTransition        = errors.New("invalid upgrade status transition")
@@ -41,6 +42,8 @@ var (
 )
 
 type Store struct {
+	deletePlan         atomic.Pointer[[]deletionTable]
+	serverMachineID    atomic.Pointer[string]
 	dashboardSlots     dashboardSlotCache
 	db                 *sql.DB
 	networkStatusDB    *sql.DB
@@ -58,14 +61,22 @@ type DatabaseVerification struct {
 }
 
 type Agent struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Revoked    bool   `json:"revoked"`
-	DisabledAt *int64 `json:"disabled_at"`
-	CreatedAt  int64  `json:"created_at"`
+	ReattachedAt *int64 `json:"reattached_at,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Revoked      bool   `json:"revoked"`
+	DisabledAt   *int64 `json:"disabled_at"`
+	CreatedAt    int64  `json:"created_at"`
+}
+
+type HardwareUsage struct {
+	RAMAvailable *uint64                `json:"ram_available_bytes"`
+	VolumeUsage  []protocol.VolumeUsage `json:"volume_usage"`
 }
 
 type State struct {
+	DiskEventsChanged      bool                               `json:"-"`
+	HardwareUsage          HardwareUsage                      `json:"-"`
 	RootInventoryRequest   protocol.RootInventoryRequest      `json:"-"`
 	PublicEgress           EgressState                        `json:"public_egress"`
 	AgentID                string                             `json:"agent_id"`
@@ -105,6 +116,7 @@ type State struct {
 	BenchmarkRequest       *protocol.BenchmarkRequest         `json:"-"`
 	SystemUpdate           SystemUpdateMetadata               `json:"-"`
 	SystemUpdateRequest    *protocol.SystemUpdateRequest      `json:"-"`
+	SystemUpdateChanged    bool                               `json:"-"`
 	SystemUpdateAck        string                             `json:"-"`
 	DiskReadRate           *float64                           `json:"disk_read_rate,omitempty"`
 	DiskWriteRate          *float64                           `json:"disk_write_rate,omitempty"`
@@ -1070,6 +1082,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 51: %w", err)
 		}
 	}
+	if version < 52 && !migration34Skip {
+		if err := migrateV180Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 52: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1274,7 +1291,7 @@ func (s *Store) RenameAgent(ctx context.Context, id, name string, now time.Time)
 }
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,revoked,disabled_at,created_at FROM agents ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,revoked,disabled_at,created_at FROM visible_agents ORDER BY name,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1380,16 +1397,25 @@ func (s *Store) EnableAgent(ctx context.Context, id string, now time.Time) (bool
 
 func (s *Store) Authenticate(ctx context.Context, token string) (string, error) {
 	want := auth.Hash(token)
-	var id string
+	var id, version string
 	var revoked int
 	var disabledAt sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT id,revoked,disabled_at FROM agents WHERE token_hash=?
-		UNION ALL SELECT '',2,NULL FROM deleted_agent_credentials WHERE token_hash=? LIMIT 1`, want, want).Scan(&id, &revoked, &disabledAt)
+	err := s.db.QueryRowContext(ctx, `SELECT '',2+replaced,NULL,agent_version FROM deleted_agent_credentials WHERE token_hash=?
+		UNION ALL SELECT a.id,CASE WHEN d.stage='waiting_agent' THEN 4 ELSE a.revoked END,a.disabled_at,''
+		FROM agents a LEFT JOIN panel_agent_deletions d ON d.agent_id=a.id WHERE a.token_hash=? LIMIT 1`,
+		want, want).Scan(&id, &revoked, &disabledAt, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrUnauthorized
 	}
-	if err == nil && revoked == 2 {
-		return "", ErrAgentDeleted
+	if err == nil {
+		switch revoked {
+		case 2:
+			return "", &RetiredAgentCredential{Cause: ErrAgentDeleted, Version: version}
+		case 3:
+			return "", &RetiredAgentCredential{Cause: ErrAgentReattached, Version: version}
+		case 4:
+			return id, ErrAgentDeletionWaiting
+		}
 	}
 	if err == nil && revoked != 0 {
 		return "", ErrAgentRevoked
@@ -1474,6 +1500,15 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	if err != nil {
 		return State{}, false, "", err
 	}
+	if !exists {
+		if err := restoreReattachedTrafficTx(ctx, tx, &state); err != nil {
+			return State{}, false, "", err
+		}
+	}
+	if err := observeMachineIDTx(ctx, tx, authenticatedID, r.MachineIDHash, received.UnixMilli()); err != nil {
+		return State{}, false, "", err
+	}
+	state.HardwareUsage = HardwareUsage{RAMAvailable: r.RAMAvailable, VolumeUsage: r.VolumeUsage}
 	state.Disks, state.BenchmarkEnabled = r.Disks, benchmarkEnabled
 	if benchmarkEnabled && benchmarkNonce.Valid && (r.Benchmark == nil || r.Benchmark.RunID != benchmarkNonce.String || r.Benchmark.Trigger != "manual") {
 		state.BenchmarkRequest = &protocol.BenchmarkRequest{Nonce: benchmarkNonce.String}
@@ -1482,9 +1517,11 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	state.SystemChecks = r.SystemChecks
 	if r.SystemUpdate != "" {
 		state.SystemUpdate.Capability = r.SystemUpdate
-		state.SystemUpdate.Packages = previous.SystemUpdate.Packages
+		if r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion {
+			state.SystemUpdate.Packages = previous.SystemUpdate.Packages
+		}
 		if r.SystemChecks != nil {
-			state.SystemUpdate.Packages = &r.SystemChecks.Packages
+			state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, &r.SystemChecks.Packages)
 		}
 	} else if exists && (r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion) {
 		state.SystemUpdate = previous.SystemUpdate
@@ -1551,6 +1588,23 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 		}
 	}
 	if err := aggregateMinuteTx(ctx, tx, state); err != nil {
+		return State{}, false, "", err
+	}
+	if r.HostHealth != nil || len(r.DiskStalls) > 0 {
+		var before, after int64
+		if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before); err != nil {
+			return State{}, false, "", err
+		}
+		if err := syncDiskEventsTx(ctx, tx, r, previous.HostHealth, received); err != nil {
+			return State{}, false, "", err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after); err != nil {
+			return State{}, false, "", err
+		}
+		state.DiskEventsChanged = before != after
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_disk_events SET ended_at=MAX(started_at,?)
+		WHERE agent_id=? AND startup_failure=1 AND ended_at IS NULL`, received.UnixMilli(), authenticatedID); err != nil {
 		return State{}, false, "", err
 	}
 	cleared, err := tx.ExecContext(ctx, `DELETE FROM agent_startup_disk_failures WHERE agent_id=? AND received_at<=?`, authenticatedID, received.UnixMilli())
@@ -1699,18 +1753,18 @@ func validateStoredNetworkCounters(version int64, raw string, rxBytes, txBytes u
 const stateColumns = `epoch,session_id,sequence,boot_id,hostname,os,arch,agent_version,agent_upgrade_capable,agent_upgrade_v2,uptime,cpu,cpu_cores,load1,load5,load15,ram_used,ram_total,ram_percent,swap_used,swap_total,swap_percent,disk_used,disk_total,disk_percent,raw_rx,raw_tx,observed_rx_rate,observed_tx_rate,rx_total,tx_total,collected_at,last_seen,cpu_steal,disk_read_rate,disk_write_rate,disk_busy,COALESCE(country_code,''),network_counters_version,network_counters_json,host_health_json,(
 		SELECT received_at-sample_at FROM quality_clock_estimates q WHERE q.agent_id=agent_state.agent_id
 		AND q.epoch=agent_state.epoch AND q.session_id=agent_state.session_id
-	),disks_json`
+	),disks_json,hardware_usage_json`
 
 func readStateTx(ctx context.Context, tx *sql.Tx, id, name string) (State, bool, error) {
 	s := State{AgentID: id, Name: name}
 	var epoch, sequence, uptime, cpuCores, ramUsed, ramTotal, swapUsed, swapTotal, diskUsed, diskTotal, rawRX, rawTX, rxTotal, txTotal, networkCountersVersion int64
 	var networkCountersJSON string
-	var rawHealth, rawDisks sql.NullString
+	var rawHealth, rawDisks, usage sql.NullString
 	var upgradeCapable, upgradeV2 int
 	var cpuSteal, diskReadRate, diskWriteRate, diskBusy, rxRate, txRate sql.NullFloat64
 	var clockOffset sql.NullInt64
 	err := tx.QueryRowContext(ctx, `SELECT `+stateColumns+` FROM agent_state WHERE agent_id=?`, id).Scan(
-		&epoch, &s.SessionID, &sequence, &s.BootID, &s.Hostname, &s.OS, &s.Arch, &s.AgentVersion, &upgradeCapable, &upgradeV2, &uptime, &s.CPUPercent, &cpuCores, &s.Load1, &s.Load5, &s.Load15, &ramUsed, &ramTotal, &s.RAMPercent, &swapUsed, &swapTotal, &s.SwapPercent, &diskUsed, &diskTotal, &s.DiskPercent, &rawRX, &rawTX, &rxRate, &txRate, &rxTotal, &txTotal, &s.CollectedAt, &s.LastSeen, &cpuSteal, &diskReadRate, &diskWriteRate, &diskBusy, &s.CountryCode, &networkCountersVersion, &networkCountersJSON, &rawHealth, &clockOffset, &rawDisks)
+		&epoch, &s.SessionID, &sequence, &s.BootID, &s.Hostname, &s.OS, &s.Arch, &s.AgentVersion, &upgradeCapable, &upgradeV2, &uptime, &s.CPUPercent, &cpuCores, &s.Load1, &s.Load5, &s.Load15, &ramUsed, &ramTotal, &s.RAMPercent, &swapUsed, &swapTotal, &s.SwapPercent, &diskUsed, &diskTotal, &s.DiskPercent, &rawRX, &rawTX, &rxRate, &txRate, &rxTotal, &txTotal, &s.CollectedAt, &s.LastSeen, &cpuSteal, &diskReadRate, &diskWriteRate, &diskBusy, &s.CountryCode, &networkCountersVersion, &networkCountersJSON, &rawHealth, &clockOffset, &rawDisks, &usage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, false, nil
 	}
@@ -1736,6 +1790,11 @@ func readStateTx(ctx context.Context, tx *sql.Tx, id, name string) (State, bool,
 	s.RateUnavailable = !rxRate.Valid || !txRate.Valid
 	if clockOffset.Valid {
 		s.QualityClockOffsetMS = &clockOffset.Int64
+	}
+	if usage.Valid {
+		if err := json.Unmarshal([]byte(usage.String), &s.HardwareUsage); err != nil {
+			return State{}, false, err
+		}
 	}
 	if rawDisks.Valid {
 		if err := json.Unmarshal([]byte(rawDisks.String), &s.Disks); err != nil {
@@ -1817,9 +1876,17 @@ func writeStateTx(ctx context.Context, tx *sql.Tx, s State) error {
 		}
 		healthJSON = string(encoded)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO agent_state(agent_id,session_id,session_started_at,sequence,boot_id,hostname,os,arch,agent_version,agent_upgrade_capable,agent_upgrade_v2,uptime,cpu,cpu_cores,load1,load5,load15,ram_used,ram_total,ram_percent,swap_used,swap_total,swap_percent,disk_used,disk_total,disk_percent,raw_rx,raw_tx,rx_rate,tx_rate,rx_total,tx_total,collected_at,last_seen,epoch,cpu_steal,disk_read_rate,disk_write_rate,disk_busy,country_code,network_counters_version,network_counters_json,host_health_json,observed_rx_rate,observed_tx_rate,disks_json)
-	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET session_id=excluded.session_id,sequence=excluded.sequence,boot_id=excluded.boot_id,hostname=excluded.hostname,os=excluded.os,arch=excluded.arch,agent_version=excluded.agent_version,agent_upgrade_capable=excluded.agent_upgrade_capable,agent_upgrade_v2=excluded.agent_upgrade_v2,uptime=excluded.uptime,cpu=excluded.cpu,cpu_cores=excluded.cpu_cores,load1=excluded.load1,load5=excluded.load5,load15=excluded.load15,ram_used=excluded.ram_used,ram_total=excluded.ram_total,ram_percent=excluded.ram_percent,swap_used=excluded.swap_used,swap_total=excluded.swap_total,swap_percent=excluded.swap_percent,disk_used=excluded.disk_used,disk_total=excluded.disk_total,disk_percent=excluded.disk_percent,raw_rx=excluded.raw_rx,raw_tx=excluded.raw_tx,rx_rate=excluded.rx_rate,tx_rate=excluded.tx_rate,rx_total=excluded.rx_total,tx_total=excluded.tx_total,collected_at=excluded.collected_at,last_seen=excluded.last_seen,epoch=excluded.epoch,cpu_steal=excluded.cpu_steal,disk_read_rate=excluded.disk_read_rate,disk_write_rate=excluded.disk_write_rate,disk_busy=excluded.disk_busy,country_code=excluded.country_code,network_counters_version=excluded.network_counters_version,network_counters_json=excluded.network_counters_json,host_health_json=excluded.host_health_json,observed_rx_rate=excluded.observed_rx_rate,observed_tx_rate=excluded.observed_tx_rate,disks_json=excluded.disks_json`,
-		s.AgentID, s.SessionID, s.CollectedAt, int64(s.Sequence), s.BootID, s.Hostname, s.OS, s.Arch, s.AgentVersion, boolInt(s.AgentUpgradeCapable), boolInt(s.AgentUpgradeV2), int64(s.Uptime), s.CPUPercent, int64(s.CPUCores), s.Load1, s.Load5, s.Load15, int64(s.RAMUsed), int64(s.RAMTotal), s.RAMPercent, int64(s.SwapUsed), int64(s.SwapTotal), s.SwapPercent, int64(s.DiskUsed), int64(s.DiskTotal), s.DiskPercent, int64(s.RXBytes), int64(s.TXBytes), s.RXRate, s.TXRate, int64(s.RXTotal), int64(s.TXTotal), s.CollectedAt, s.LastSeen, int64(s.Epoch), s.CPUStealPercent, s.DiskReadRate, s.DiskWriteRate, s.DiskBusyPercent, nullable(s.CountryCode), int64(s.NetworkCountersVersion), countersJSON, healthJSON, ObservedRate(s.RXRate, s.RateUnavailable), ObservedRate(s.TXRate, s.RateUnavailable), disksJSON)
+	var usageJSON any
+	if s.HardwareUsage.RAMAvailable != nil || len(s.HardwareUsage.VolumeUsage) != 0 {
+		raw, err := json.Marshal(s.HardwareUsage)
+		if err != nil {
+			return err
+		}
+		usageJSON = string(raw)
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO agent_state(agent_id,session_id,session_started_at,sequence,boot_id,hostname,os,arch,agent_version,agent_upgrade_capable,agent_upgrade_v2,uptime,cpu,cpu_cores,load1,load5,load15,ram_used,ram_total,ram_percent,swap_used,swap_total,swap_percent,disk_used,disk_total,disk_percent,raw_rx,raw_tx,rx_rate,tx_rate,rx_total,tx_total,collected_at,last_seen,epoch,cpu_steal,disk_read_rate,disk_write_rate,disk_busy,country_code,network_counters_version,network_counters_json,host_health_json,observed_rx_rate,observed_tx_rate,disks_json,hardware_usage_json)
+	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET session_id=excluded.session_id,sequence=excluded.sequence,boot_id=excluded.boot_id,hostname=excluded.hostname,os=excluded.os,arch=excluded.arch,agent_version=excluded.agent_version,agent_upgrade_capable=excluded.agent_upgrade_capable,agent_upgrade_v2=excluded.agent_upgrade_v2,uptime=excluded.uptime,cpu=excluded.cpu,cpu_cores=excluded.cpu_cores,load1=excluded.load1,load5=excluded.load5,load15=excluded.load15,ram_used=excluded.ram_used,ram_total=excluded.ram_total,ram_percent=excluded.ram_percent,swap_used=excluded.swap_used,swap_total=excluded.swap_total,swap_percent=excluded.swap_percent,disk_used=excluded.disk_used,disk_total=excluded.disk_total,disk_percent=excluded.disk_percent,raw_rx=excluded.raw_rx,raw_tx=excluded.raw_tx,rx_rate=excluded.rx_rate,tx_rate=excluded.tx_rate,rx_total=excluded.rx_total,tx_total=excluded.tx_total,collected_at=excluded.collected_at,last_seen=excluded.last_seen,epoch=excluded.epoch,cpu_steal=excluded.cpu_steal,disk_read_rate=excluded.disk_read_rate,disk_write_rate=excluded.disk_write_rate,disk_busy=excluded.disk_busy,country_code=excluded.country_code,network_counters_version=excluded.network_counters_version,network_counters_json=excluded.network_counters_json,host_health_json=excluded.host_health_json,observed_rx_rate=excluded.observed_rx_rate,observed_tx_rate=excluded.observed_tx_rate,disks_json=excluded.disks_json,hardware_usage_json=excluded.hardware_usage_json`,
+		s.AgentID, s.SessionID, s.CollectedAt, int64(s.Sequence), s.BootID, s.Hostname, s.OS, s.Arch, s.AgentVersion, boolInt(s.AgentUpgradeCapable), boolInt(s.AgentUpgradeV2), int64(s.Uptime), s.CPUPercent, int64(s.CPUCores), s.Load1, s.Load5, s.Load15, int64(s.RAMUsed), int64(s.RAMTotal), s.RAMPercent, int64(s.SwapUsed), int64(s.SwapTotal), s.SwapPercent, int64(s.DiskUsed), int64(s.DiskTotal), s.DiskPercent, int64(s.RXBytes), int64(s.TXBytes), s.RXRate, s.TXRate, int64(s.RXTotal), int64(s.TXTotal), s.CollectedAt, s.LastSeen, int64(s.Epoch), s.CPUStealPercent, s.DiskReadRate, s.DiskWriteRate, s.DiskBusyPercent, nullable(s.CountryCode), int64(s.NetworkCountersVersion), countersJSON, healthJSON, ObservedRate(s.RXRate, s.RateUnavailable), ObservedRate(s.TXRate, s.RateUnavailable), disksJSON, usageJSON)
 	return err
 }
 

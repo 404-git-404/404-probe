@@ -17,7 +17,24 @@ type systemUpdateReports struct {
 }
 
 func (r *Runner) prepareSystemUpdate(report *protocol.Report) {
-	state := &r.systemUpdates
+	if r.reportIO != nil {
+		if report.HostHealth != nil && report.HostHealth.Disk.Status == protocol.DiskError {
+			r.reportIO.diskFault.Store(true)
+		}
+		if r.systemUpdates.supported {
+			if sample := r.reportIO.systemUpdate.Load(); sample != nil {
+				report.SystemUpdate = sample.capability
+				if sample.result != nil && r.systemUpdates.acked != sample.result.OperationID {
+					report.SystemUpdateResult = sample.result
+				}
+			}
+		}
+		return
+	}
+	r.prepareSystemUpdateIO(&r.systemUpdates, report)
+}
+
+func (r *Runner) prepareSystemUpdateIO(state *systemUpdateReports, report *protocol.Report) {
 	if !state.faultSet && report.HostHealth != nil && report.HostHealth.Disk.Status == protocol.DiskError {
 		marker := filepath.Join(filepath.Dir(r.config.StatePath), systemchecks.SystemUpdateDiskFault)
 		file, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -42,8 +59,19 @@ func (r *Runner) observeSystemUpdate(report protocol.Report, response protocol.R
 	if report.SystemUpdateResult != nil && response.SystemUpdateAck == report.SystemUpdateResult.OperationID {
 		state.acked = response.SystemUpdateAck
 	}
-	request := response.SystemUpdateRequest
-	if request == nil || report.SystemUpdate != protocol.SystemUpdateAvailable || state.queued == request.OperationID {
+	if r.reportIO != nil {
+		input := systemUpdateInput{supported: state.supported, request: response.SystemUpdateRequest}
+		select {
+		case r.reportIO.updateInput <- input:
+		default:
+		}
+		return
+	}
+	r.queueSystemUpdate(state, report.SystemUpdate, response.SystemUpdateRequest)
+}
+
+func (r *Runner) queueSystemUpdate(state *systemUpdateReports, capability string, request *protocol.SystemUpdateRequest) {
+	if request == nil || capability != protocol.SystemUpdateAvailable || state.queued == request.OperationID {
 		return
 	}
 	if err := systemchecks.WriteSystemUpdateRequest(filepath.Dir(r.config.StatePath), *request); err != nil {

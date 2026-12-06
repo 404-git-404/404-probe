@@ -53,7 +53,7 @@ func TestDeleteOfflineAgentErasesHistory(t *testing.T) {
 		`INSERT INTO agent_country_code_lookups(agent_id,operation_id,status,requested_epoch,requested_session_id,active_epoch,active_session_id,created_at,updated_at) VALUES(?1,?1,'requested',1,'session',1,'session',1,1)`,
 		`INSERT OR REPLACE INTO agent_google_status_capabilities VALUES(?1,1,1)`,
 		`INSERT INTO agent_google_status(agent_id,youtube_status,search_status,signin_status,gemini_status,checked_at,unknown_streak,next_due_at) VALUES(?1,'not_cn','ok','reachable','available',1,0,10)`,
-		`INSERT OR REPLACE INTO agent_management_capabilities VALUES(?1,1,1,1,'session',1)`,
+		`INSERT OR REPLACE INTO agent_management_capabilities(agent_id,remote_removal,country_code_lookup,epoch,session_id,updated_at) VALUES(?1,1,1,1,'session',1)`,
 		`INSERT INTO groups(id,name,name_key,sort_order,revision) VALUES(?2,'group','group',0,1)`,
 		`INSERT OR REPLACE INTO agent_organization VALUES(?1,?2,1)`,
 		`INSERT INTO tags(id,name,name_key,revision,color) VALUES(?2,'tag','tag',1,'blue')`,
@@ -115,7 +115,7 @@ func TestDeleteOfflineAgentErasesHistory(t *testing.T) {
 		}
 	}
 	direct := deletionTableNames(t, s, `SELECT m.name FROM sqlite_schema m JOIN pragma_table_info(m.name) p ON p.name='agent_id'
-		WHERE m.type='table' AND m.name<>'server_local_agent'`)
+		WHERE m.type='table' AND m.name NOT IN ('server_local_agent','panel_agent_deletions','agent_disk_events','agent_reattach_tokens','agent_reattach_traffic')`)
 	indirect := []string{"probe_results", "quality_buckets", "quality_facts", "quality_fleet_dirty", "quality_fleet_rollups", "quality_receipts", "quality_retired"}
 	checkRows := func(want bool) {
 		for _, table := range direct {

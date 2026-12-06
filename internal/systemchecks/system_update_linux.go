@@ -86,17 +86,28 @@ func RunSystemUpdate(ctx context.Context, local bool) error {
 	if err := writeSystemUpdateResult(root, result); err != nil {
 		return err
 	}
+	attempted := false
 	errCode := executeSystemUpdate(ctx, &result, updateEnvironment{
-		now: now, major: major, state: state, root: root, run: runAPT,
+		now: now, major: major, state: state, root: root, run: func(ctx context.Context, output io.Writer, args ...string) error {
+			attempted = true
+			return runAPT(ctx, output, args...)
+		},
 		hasFreeSpace: updateHasFreeSpace, upgrading: func() bool { return agentUpgradeInProgress(local) },
 	})
 	result.State = "succeeded"
 	if errCode != "" {
 		result.State, result.ErrorCode = "failed", &errCode
+		if errCode == "rate_limited" {
+			result.State = "skipped"
+		}
 	}
 	finished := max(started, time.Now().UnixMilli())
 	result.FinishedAt = &finished
 	result.RebootRequired = pathExists("/var/run/reboot-required")
+	if attempted {
+		check := readPackageCheck(ctx, "/var/lib/apt/lists", time.Now, runAPT, runCommand)
+		result.PackageCheck = &check
+	}
 	return writeSystemUpdateResult(root, result)
 }
 
@@ -163,7 +174,7 @@ type updateEnvironment struct {
 func executeSystemUpdate(ctx context.Context, result *protocol.SystemUpdateResult, env updateEnvironment) string {
 	var lastAttempt int64
 	stamp := filepath.Join(env.root, SystemUpdateAttemptFile)
-	if readJSON(stamp, 1024, &lastAttempt) == nil && env.now.UnixMilli()-lastAttempt < (10*time.Minute).Milliseconds() {
+	if readJSON(stamp, 1024, &lastAttempt) == nil && env.now.UnixMilli()-lastAttempt < protocol.SystemUpdateCooldown.Milliseconds() {
 		return "rate_limited"
 	}
 	if _, err := os.Lstat(filepath.Join(env.state, SystemUpdateDiskFault)); !errors.Is(err, os.ErrNotExist) {
@@ -305,6 +316,8 @@ type updateSimulation struct {
 	names       []string
 	major       int
 	count       int
+	security    int
+	upgrades    map[string]struct{}
 	majorChange bool
 }
 
@@ -332,14 +345,33 @@ func (s *updateSimulation) consumeLine() {
 	if !protocol.ValidPackageName(name) {
 		return
 	}
+	_, candidate, ok := strings.Cut(line, "(")
+	if pkg, _, _ := strings.Cut(name, ":"); pkg == "base-files" && s.major != 0 {
+		s.majorChange = s.majorChange || !ok || baseFilesMajor(candidate) != s.major
+	}
+	if !strings.HasPrefix(fields[2], "[") || !strings.HasSuffix(fields[2], "]") {
+		return // A new dependency has no installed version.
+	}
 	s.count++
 	if len(s.names) < protocol.MaxUpdatePackages {
 		s.names = append(s.names, name)
 	}
-	if pkg, _, _ := strings.Cut(name, ":"); pkg == "base-files" {
-		_, version, ok := strings.Cut(line, "(")
-		s.majorChange = s.majorChange || !ok || baseFilesMajor(version) != s.major
+	if s.upgrades == nil {
+		return
 	}
+	detail, _, _ := strings.Cut(candidate, ")")
+	source := strings.Fields(detail)
+	var arch string
+	if len(source) > 1 {
+		last := source[len(source)-1]
+		if strings.HasPrefix(last, "[") && strings.HasSuffix(last, "]") {
+			arch = last[1 : len(last)-1]
+		}
+		if strings.Contains(strings.Join(source[1:], " "), "-security") {
+			s.security++
+		}
+	}
+	s.upgrades[aptPackageKey(name, arch)] = struct{}{}
 }
 
 func baseFilesMajor(version string) int {

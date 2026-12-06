@@ -182,6 +182,9 @@ func versionCommand(args []string) error {
 }
 
 func databaseCommand(args []string) error {
+	if len(args) != 0 && args[0] == "backup-now" {
+		return backupNowCommand(args[1:], os.Stdout)
+	}
 	if len(args) != 0 && args[0] == "restore-backup" {
 		return restoreBackupCommand(args[1:], os.Stdin, os.Stdout)
 	}
@@ -526,7 +529,7 @@ func agentCommand(args []string) error {
 		fmt.Printf("Agent ID: %s\nToken: %s\n\nSave this token now; the server stores only its SHA-256 hash.\n", id, plain)
 		return nil
 	case "local-id":
-		id, err := store.ServerLocalAgent(ctx)
+		id, err := store.RegisteredServerLocalAgent(ctx)
 		if err == nil {
 			_, err = fmt.Fprintln(os.Stdout, id)
 		}

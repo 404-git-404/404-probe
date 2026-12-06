@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"time"
 
 	"404-probe/internal/protocol"
@@ -31,4 +32,16 @@ func newWebHostHealth(state *storage.HostHealthState, stale bool, now int64) *we
 		view.Disk = protocol.DiskHealth{Status: protocol.DiskUnknown, CheckedAt: disk.CheckedAt, Container: disk.Container}
 	}
 	return view
+}
+
+func webDiskAlert(alert storage.DiskAlert, online bool) storage.DiskAlert {
+	if !online {
+		alert.Active = slices.DeleteFunc(alert.Active, func(e storage.DiskEvent) bool { return !e.StartupFailure })
+	}
+	alert.NeedsAttention = len(alert.Active) > 0 || alert.Last != nil
+	if alert.Active == nil {
+		alert.Active = []storage.DiskEvent{}
+	}
+
+	return alert
 }

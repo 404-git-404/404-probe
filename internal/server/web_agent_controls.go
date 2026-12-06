@@ -64,18 +64,15 @@ func (a *App) handleAcknowledgeWebDiskFault(w http.ResponseWriter, r *http.Reque
 	if !readWebAgentControl(w, r, id, "/disk-fault-acknowledgement", &request) {
 		return
 	}
-	if request.FaultAt <= 0 {
-		writeJobError(w, http.StatusBadRequest, "invalid_request", "fault_at must be a positive timestamp")
-		return
-	}
-	if err := a.store.AcknowledgeDiskFault(r.Context(), id, request.FaultAt, a.now(), a.offlineTimeout); err != nil {
+	now := a.now()
+	if err := a.store.AcknowledgeDiskEvents(r.Context(), id, now); err != nil {
 		a.writeAgentControlError(w, id, err)
 		return
 	}
 	a.publishDashboardChange(id, "disk-fault-acknowledgement", false)
 	writeJSON(w, http.StatusOK, struct {
 		AcknowledgedAt int64 `json:"disk_fault_acknowledged_at"`
-	}{request.FaultAt})
+	}{now.UnixMilli()})
 }
 
 func (a *App) writeAgentControlError(w http.ResponseWriter, id string, err error) {

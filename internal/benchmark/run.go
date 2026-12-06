@@ -10,7 +10,7 @@ import (
 	"404-probe/internal/protocol"
 )
 
-const HardLimit = 20 * time.Second
+const HardLimit = protocol.BenchmarkMaxDurationMS * time.Millisecond
 const ManualCooldown = time.Hour
 
 func Run(ctx context.Context, stateDir, trigger string, highLoad bool) protocol.BenchmarkResult {
@@ -20,7 +20,8 @@ func Run(ctx context.Context, stateDir, trigger string, highLoad bool) protocol.
 func runBounded(ctx context.Context, limit time.Duration, stateDir, trigger string, highLoad bool, measure func(context.Context, string, protocol.BenchmarkResult) protocol.BenchmarkResult) protocol.BenchmarkResult {
 	start := time.Now()
 	base := protocol.BenchmarkResult{
-		RunID: hex.EncodeToString(randBytes()), MeasuredAt: start.UnixMilli(), Trigger: trigger,
+		Format: protocol.BenchmarkFormat,
+		RunID:  hex.EncodeToString(randBytes()), MeasuredAt: start.UnixMilli(), Trigger: trigger,
 		Container: hosthealth.InContainer(), HighLoad: highLoad, Skipped: []string{},
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)

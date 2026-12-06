@@ -181,6 +181,8 @@ func handleConnection(connection net.Conn, engine *Engine, allowedUID uint32, ma
 		return
 	case ActionRemove:
 		err = engine.StartAgentRemoval(request)
+	case ActionLifecycleCaps, ActionUninstall, ActionDisable:
+		err = engine.runAgentLifecycle(request.Action)
 	}
 	response := Response{Accepted: err == nil, State: state}
 	if err != nil {

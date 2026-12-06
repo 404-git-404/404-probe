@@ -17,17 +17,17 @@ func testBatchWork(t *testing.T, count int) ([]batchItem, batchRunner, <-chan st
 		items = append(items, batchItem{AgentID: id, Name: id, Status: "queued"})
 		results[id] = make(chan bool, 1)
 	}
-	run := func(ctx context.Context, id string) (string, *string) {
+	run := func(ctx context.Context, id string) batchResult {
 		started <- id
 		select {
 		case failed := <-results[id]:
 			if failed {
 				reason := "sample_failure"
-				return "failed", &reason
+				return batchResult{status: "failed", reason: &reason}
 			}
-			return "succeeded", nil
+			return batchResult{status: "succeeded"}
 		case <-ctx.Done():
-			return "canceled", nil
+			return batchResult{status: "canceled"}
 		}
 	}
 	return items, run, started, results

@@ -60,12 +60,26 @@ INSTALL_TRANSACTION_SECURITY_STATE_CREATED=0
 INSTALL_TRANSACTION_AGENT_SBIN_CREATED=0
 INSTALL_TRANSACTION_PATHS=()
 
+oneclick_consumed_hint() {
+  if [[ -n "${ONECLICK_REATTACH:-}" ]]; then
+    printf '404-probe installer: 重新接入命令已使用，请在面板重新生成。\n' >&2
+  else
+    printf '404-probe installer: 注册 token 已被使用，请在面板重新生成命令 (the registration token was already used; generate a new command in the panel).\n' >&2
+  fi
+}
+
+oneclick_die() {
+  local enrollment_message="$1" reattach_message="$2"
+  if [[ -n "${ONECLICK_REATTACH:-}" ]]; then die "${reattach_message}"; fi
+  die "${enrollment_message}"
+}
+
 die() {
   printf '404-probe installer: %s\n' "$*" >&2
   # A one-click registration token that was redeemed is spent, whatever happens next; outside the install
   # transaction (which prints the same hint when it rolls back) say so here.
   if [[ "${ONECLICK_REDEEMED:-0}" == 1 && "${INSTALL_TRANSACTION_ACTIVE:-0}" != 1 ]]; then
-    printf '404-probe installer: 注册 token 已被使用，请在面板重新生成命令 (the registration token was already used; generate a new command in the panel).\n' >&2
+    oneclick_consumed_hint
   fi
   exit 1
 }
@@ -274,10 +288,12 @@ target_version() {
 
 bootstrap_latest_installer() (
   local effective latest release_base temporary_directory installer checksum_line status
+  local supplied_token="${PROBE_404_ENROLL_TOKEN:-}" supplied_file="${PROBE_404_ENROLL_TOKEN_FILE:-}"
+  unset PROBE_404_ENROLL_TOKEN PROBE_404_ENROLL_TOKEN_FILE
   if [[ -n "${PROBE_404_VERSION:-}" ]]; then
     latest="${PROBE_404_VERSION}"
     release_version "${latest}" || die "explicit target version must be stable or beta.N/rc.N"
-  elif [[ -z "${1:-}" && -n "${PROBE_404_ROLE:-}${PROBE_404_ENROLL_TOKEN:-}${PROBE_404_ENROLL_TOKEN_FILE:-}" ]]; then
+  elif [[ "${1:-}" == --reattach || ( -z "${1:-}" && -n "${PROBE_404_ROLE:-}${supplied_token}${supplied_file}" ) ]]; then
     # The panel's command fetches this installer from the Server's own release; keep that version.
     latest="${DEFAULT_VERSION}"
   else
@@ -309,6 +325,8 @@ bootstrap_latest_installer() (
     die "latest release installer contains carriage returns"
   fi
   bash -n "${installer}" || die "latest release installer failed syntax validation"
+  if [[ -n "${supplied_token}" ]]; then export PROBE_404_ENROLL_TOKEN="${supplied_token}"; fi
+  if [[ -n "${supplied_file}" ]]; then export PROBE_404_ENROLL_TOKEN_FILE="${supplied_file}"; fi
   PROBE_404_INSTALLER_BOOTSTRAPPED=1 PROBE_404_BOOTSTRAP_SHA256SUMS="${temporary_directory}/SHA256SUMS" \
     PROBE_404_VERSION="${latest}" bash "${installer}" "$@"
   status=$?
@@ -320,6 +338,7 @@ usage() {
 Usage:
   404-probe-install                 install, or offer a protected existing-Server upgrade
   404-probe-install agent --server <origin>
+  PROBE_404_ROLE=agent PROBE_404_SERVER=<origin> PROBE_404_ENROLL_TOKEN=<token> bash install.sh --reattach
   404-probe-install setup-local-agent      monitor this Server over loopback
   404-probe-install setup-root-collector   enable Debian root checks
   404-probe-install setup-security  enable V0.9 local security audit on an existing Agent
@@ -328,6 +347,7 @@ Usage:
   404-probe-install oneclick-token <name> [--output <absolute-path>]
                                     test machines: one-click registration token into a root-only file
   404-probe-install database verify
+  404-probe-install backup-now
   404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]
     --r2-config PATH reads R2 connection settings from a private JSON file for --from-r2 only.
     If omitted, restore reads the saved R2 settings from /var/lib/404-probe/404-probe.db.
@@ -937,7 +957,7 @@ rollback_install_transaction() {
   fi
   printf '\n404-probe installer: installation failed; rolling back new artifacts...\n' >&2
   if [[ "${ONECLICK_REDEEMED:-0}" == 1 ]]; then
-    printf '404-probe installer: the registration token was already used by this attempt; generate a new command in the panel (token 已被使用，请在面板重新生成命令).\n' >&2
+    oneclick_consumed_hint
   fi
   if [[ "${INSTALL_INIT:-systemd}" == openrc ]]; then
     if [[ -n "${INSTALL_TRANSACTION_UNIT}" ]]; then openrc_stop "${INSTALL_TRANSACTION_ROLE}"; fi
@@ -1252,9 +1272,12 @@ EOF
 uninstall_root_collector() {
   local state="$1" group="$2" name="${1##*/}"
   local update=404-probe-system-update request_dir="${STATE_DIRECTORY}"
+  local media_unit=404-probe-disk-media.service media_binary="${AGENT_BINARY}" media_known=0
   if [[ "${state}" == "${LOCAL_ROOT_STATE}" ]]; then
     update=404-probe-local-system-update
     request_dir="${LOCAL_AGENT_STATE}"
+    media_unit=404-probe-local-disk-media.service
+    media_binary="${LOCAL_AGENT_BINARY}"
   fi
   validate_local_agent_directory "${state}" "root:${group}:750"
   if [[ -e "/etc/systemd/system/${update}.path" || -L "/etc/systemd/system/${update}.path" || -e "/etc/systemd/system/${update}.service" || -L "/etc/systemd/system/${update}.service" ]]; then
@@ -1274,6 +1297,14 @@ uninstall_root_collector() {
     systemctl stop "${name}.timer" "${name}.service" || die "could not stop root collector"
     systemctl disable "${name}.timer" >/dev/null 2>&1 || true
     rm -f -- "/etc/systemd/system/${name}.timer" "/etc/systemd/system/${name}.service"
+  fi
+  if systemctl is-active --quiet "${media_unit}"; then
+    media_known=1
+    systemctl stop "${media_unit}" || die "could not stop disk media test"
+  fi
+  if (( media_known != 0 )) || { [[ -f "${state}/disk-media.json" ]] && grep -Eq '"version"[[:space:]]*:[[:space:]]*2' "${state}/disk-media.json"; }; then
+    validate_installed_binary "${media_binary}" || die "disk media cleanup requires the installed Agent"
+    "${media_binary}" disk-media-cleanup || die "could not clean up disk media test files"
   fi
   rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}/disk-media.json" "${state}"/.system-checks-*
   if [[ -d "${state}" ]]; then rmdir --ignore-fail-on-non-empty -- "${state}"; fi
@@ -1376,6 +1407,7 @@ server_residue_exists() {
 }
 usage() {
   printf 'Usage: 404-probe-install enroll <name> | oneclick-token <name> [--output /absolute/path] | domains [list|add|remove|disable] | web-password reset | selector-order <sing-box-config.json> | setup-security | setup-local-agent | setup-root-collector | uninstall <server|agent|local-agent> [--confirm-delete-data] | recover-agent-removal\n'
+  printf '       404-probe-install backup-now\n'
   printf '       404-probe-install database verify [--timeout DURATION]\n'
   printf '       404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]\n'
   printf '         --r2-config PATH reads R2 connection settings from a private JSON file for --from-r2 only.\n'
@@ -1930,6 +1962,10 @@ case "${1:-}" in
   oneclick-token) shift; oneclick_token "$@" ;;
   domains) shift; domains "$@" ;;
   web-password) shift; reset_web_password "$@" ;;
+  backup-now)
+    [[ $# -eq 1 ]] || die "usage: 404-probe-install backup-now"
+    exec runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" database backup-now --db "${SERVER_DATABASE}" --config "${CONFIG_DIRECTORY}"
+    ;;
   database)
     shift
     case "${1:-}" in
@@ -2495,7 +2531,7 @@ sandbox_probe() {
   first_batch=("${SANDBOX_BATCH_RESULT[@]}")
   if (( index_net_raw >= 0 )) && [[ "${first_batch[index_net_raw]:-1}" == 0 ]]; then net_raw_ok=0; fi
   [[ "${first_batch[0]:-1}" == 0 ]] \
-    || die "systemd cannot start even a minimally hardened service on this machine; nothing was installed and no registration token was used"
+    || oneclick_die "systemd cannot start even a minimally hardened service on this machine; nothing was installed and no registration token was used" "systemd 无法启动 Agent 服务。重新接入命令尚未使用。"
   if [[ "${first_batch[1]:-1}" != 0 ]]; then
     index=2
     for option in "${all[@]}"; do
@@ -2514,7 +2550,7 @@ sandbox_probe() {
         [[ " ${SANDBOX_REMOVED} " == *" ${key} "* ]] || kept+=("${option}")
       done
       sandbox_trial "${base[@]}" "${kept[@]}" "${rest[@]}" \
-        || die "no usable systemd hardening set was found on this machine; nothing was installed and no registration token was used"
+        || oneclick_die "no usable systemd hardening set was found on this machine; nothing was installed and no registration token was used" "找不到可用的 systemd 加固方案。重新接入命令尚未使用。"
     fi
   fi
   # ICMP: the Agent service is granted CAP_NET_RAW as a non-root user.
@@ -3114,8 +3150,10 @@ ONECLICK_SERVER=""
 ONECLICK_TOKEN=""
 ONECLICK_NAME=""
 ONECLICK_REDEEMED=0
+ONECLICK_REATTACH=""
 
 oneclick_variables_present() {
+  [[ -z "${ONECLICK_REATTACH}" ]] || return 0
   local name
   for name in PROBE_404_ROLE PROBE_404_SERVER PROBE_404_ENROLL_TOKEN PROBE_404_ENROLL_TOKEN_FILE PROBE_404_AGENT_NAME; do
     [[ -z "${!name+x}" ]] || return 0
@@ -3128,7 +3166,7 @@ current_euid() { printf '%s' "${EUID}"; }
 # The one-click path needs root and says so before anything else, so the token is never spent on a refused run.
 oneclick_require_root() {
   [[ "$(current_euid)" == 0 ]] \
-    || die "请以 root 执行（非 root 先 sudo -i）。Run this as root (non-root users: sudo -i first). The registration token was not used."
+    || oneclick_die "请以 root 执行（非 root 先 sudo -i）。Run this as root (non-root users: sudo -i first). The registration token was not used." "请以 root 执行（非 root 先 sudo -i）。重新接入命令尚未使用。"
 }
 
 # Returns 1 when no one-click variable is set (interactive install); exits on partial or unsupported input.
@@ -3141,11 +3179,13 @@ oneclick_agent_requested() {
   [[ "${PROBE_404_ROLE:-}" == agent ]] || missing+=("PROBE_404_ROLE=agent")
   [[ -n "${PROBE_404_SERVER:-}" ]] || missing+=(PROBE_404_SERVER)
   [[ -n "${PROBE_404_ENROLL_TOKEN:-}" || -n "${PROBE_404_ENROLL_TOKEN_FILE:-}" ]] || missing+=("PROBE_404_ENROLL_TOKEN (or PROBE_404_ENROLL_TOKEN_FILE)")
-  [[ -n "${PROBE_404_AGENT_NAME:-}" ]] || missing+=(PROBE_404_AGENT_NAME)
+  if [[ -z "${ONECLICK_REATTACH}" ]]; then
+    [[ -n "${PROBE_404_AGENT_NAME:-}" ]] || missing+=(PROBE_404_AGENT_NAME)
+  fi
   if (( ${#missing[@]} != 0 )); then
     local joined
     joined="$(printf '%s, ' "${missing[@]}")"
-    die "incomplete non-interactive Agent install; missing or invalid: ${joined%, }"
+    oneclick_die "incomplete non-interactive Agent install; missing or invalid: ${joined%, }" "重新接入命令不完整，缺少或无效：${joined%, }"
   fi
   [[ -z "${PROBE_404_ENROLL_TOKEN:-}" || -z "${PROBE_404_ENROLL_TOKEN_FILE:-}" ]] \
     || die "provide only one of PROBE_404_ENROLL_TOKEN and PROBE_404_ENROLL_TOKEN_FILE"
@@ -3161,46 +3201,62 @@ valid_oneclick_agent_name() {
 oneclick_load_inputs() {
   local token="${PROBE_404_ENROLL_TOKEN:-}" token_file="${PROBE_404_ENROLL_TOKEN_FILE:-}"
   ONECLICK_SERVER="${PROBE_404_SERVER}"
-  ONECLICK_NAME="${PROBE_404_AGENT_NAME}"
+  ONECLICK_NAME="${PROBE_404_AGENT_NAME:-}"
   unset PROBE_404_ENROLL_TOKEN PROBE_404_ENROLL_TOKEN_FILE
   if [[ -n "${token_file}" ]]; then
     [[ -f "${token_file}" && ! -L "${token_file}" && -r "${token_file}" ]] || die "PROBE_404_ENROLL_TOKEN_FILE must be a readable regular file"
-    (( $(stat -c '%s' "${token_file}") <= 256 )) || die "the enrollment token file is too large"
-    IFS= read -r token <"${token_file}" || [[ -n "${token}" ]] || die "the enrollment token file is empty"
+    (( $(stat -c '%s' "${token_file}") <= 256 )) || oneclick_die "the enrollment token file is too large" "重新接入命令的凭证文件过大"
+    IFS= read -r token <"${token_file}" || [[ -n "${token}" ]] || oneclick_die "the enrollment token file is empty" "重新接入命令的凭证文件为空"
   fi
-  [[ "${token}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "the enrollment token is not in the expected format"
+  [[ "${token}" =~ ^[A-Za-z0-9_-]{43}$ ]] || oneclick_die "the enrollment token is not in the expected format" "重新接入命令已失效，请在面板重新生成"
   ONECLICK_TOKEN="${token}"
   token=""
   valid_agent_server_url "${ONECLICK_SERVER}" \
     || die "PROBE_404_SERVER must be an HTTPS origin, or loopback HTTP, without credentials, path, query, or fragment"
   ONECLICK_SERVER="${ONECLICK_SERVER%/}"
-  valid_oneclick_agent_name "${ONECLICK_NAME}" || die "PROBE_404_AGENT_NAME must be 1-128 characters without control characters or surrounding spaces"
+  [[ -n "${ONECLICK_REATTACH}" ]] || valid_oneclick_agent_name "${ONECLICK_NAME}" || die "PROBE_404_AGENT_NAME must be 1-128 characters without control characters or surrounding spaces"
+}
+
+oneclick_token_body() {
+  if [[ -n "${ONECLICK_REATTACH}" ]]; then
+    printf '{"token":"%s"}' "${ONECLICK_TOKEN}"
+  else
+    local name_json="${ONECLICK_NAME//\\/\\\\}"
+    name_json="${name_json//\"/\\\"}"
+    printf '{"token":"%s","name":"%s"}' "${ONECLICK_TOKEN}" "${name_json}"
+  fi
 }
 
 # Exchanges the registration token for the new Agent's identity and credential. The token travels
 # only on curl's stdin. Prints "<agent_id>\n<agent_token>"; the token is consumed even if later steps fail.
 oneclick_redeem_token() {
-  local name_json="${ONECLICK_NAME//\\/\\\\}" response status body code message
-  name_json="${name_json//\"/\\\"}"
-  response="$(printf '{"token":"%s","name":"%s"}' "${ONECLICK_TOKEN}" "${name_json}" | \
+  local response status body code message endpoint=enroll
+  [[ -z "${ONECLICK_REATTACH}" ]] || endpoint=reattach
+  response="$(oneclick_token_body | \
     curl --silent --show-error --connect-timeout 10 --max-time 30 --request POST \
       --header 'Content-Type: application/json' --data-binary @- --write-out $'\n%{http_code}' \
-      "${ONECLICK_SERVER}/api/v1/agent/enroll")" || die "could not reach the Server to register this Agent (if the Server did answer, the registration token may already have been used; generate a new command in the panel if the next attempt says so)"
+      "${ONECLICK_SERVER}/api/v1/agent/${endpoint}")" || oneclick_die "could not reach the Server to register this Agent (if the Server did answer, the registration token may already have been used; generate a new command in the panel if the next attempt says so)" "连接 Server 失败。若重新接入命令已使用，请在面板重新生成。"
   unset ONECLICK_TOKEN
   ONECLICK_TOKEN=""
   status="${response##*$'\n'}"
   body="${response%$'\n'*}"
   if [[ "${status}" == 200 ]]; then
     local agent_id agent_token
-    [[ "${body}" =~ \"agent_id\":\"([0-9a-f]{32})\" ]] || die "the Server returned an unexpected registration response; the registration token may already have been used; generate a new command in the panel (注册 token 可能已被使用，请在面板重新生成命令)"
+    [[ "${body}" =~ \"agent_id\":\"([0-9a-f]{32})\" ]] || oneclick_die "the Server returned an unexpected registration response; the registration token may already have been used; generate a new command in the panel (注册 token 可能已被使用，请在面板重新生成命令)" "Server 返回了无法识别的响应。若重新接入命令已使用，请在面板重新生成。"
     agent_id="${BASH_REMATCH[1]}"
-    [[ "${body}" =~ \"agent_token\":\"([A-Za-z0-9_-]{43})\" ]] || die "the Server returned an unexpected registration response; the registration token may already have been used; generate a new command in the panel (注册 token 可能已被使用，请在面板重新生成命令)"
+    [[ "${body}" =~ \"agent_token\":\"([A-Za-z0-9_-]{43})\" ]] || oneclick_die "the Server returned an unexpected registration response; the registration token may already have been used; generate a new command in the panel (注册 token 可能已被使用，请在面板重新生成命令)" "Server 返回了无法识别的响应。若重新接入命令已使用，请在面板重新生成。"
     agent_token="${BASH_REMATCH[1]}"
     printf '%s\n%s\n' "${agent_id}" "${agent_token}"
     return 0
   fi
   code=""
   [[ "${body}" =~ \"code\":\"([a-z_]+)\" ]] && code="${BASH_REMATCH[1]}"
+  if [[ -n "${ONECLICK_REATTACH}" ]]; then
+    case "${code}" in
+      reattach_used|reattach_expired|reattach_revoked|reattach_invalid) die "重新接入命令已失效，请在面板重新生成" ;;
+      *) die "Server 拒绝重新接入（HTTP ${status:-unknown}）。若重新接入命令已使用，请在面板重新生成。" ;;
+    esac
+  fi
   case "${code}" in
     enrollment_used) message="this registration token was already used; generate a new command in the panel" ;;
     enrollment_expired) message="this registration token has expired (tokens last 30 minutes); generate a new command in the panel" ;;
@@ -3219,7 +3275,7 @@ install_agent() {
   if [[ -e "${AGENT_UNIT}" || -e "${CONFIG_DIRECTORY}/agent.env" || -e "${AGENT_BINARY}" \
     || -e "${AGENT_REMOVAL_WORKER_UNIT}" || -e "${AGENT_REMOVAL_FINALIZER_UNIT}" || -e "${AGENT_REMOVAL_WORKER_BINARY}" ]]; then
     [[ -z "${ONECLICK_SERVER}" ]] \
-      || die "a 404-probe Agent is already installed on this machine; refusing the one-click install (upgrade it from the panel or with the existing upgrade flow). The registration token was not used"
+      || oneclick_die "a 404-probe Agent is already installed on this machine; refusing the one-click install (upgrade it from the panel or with the existing upgrade flow). The registration token was not used" "本机已有 404-probe Agent，请先卸载。重新接入命令尚未使用。"
     [[ -e "${AGENT_UNIT}" && -e "${CONFIG_DIRECTORY}/agent.env" && -e "${AGENT_BINARY}" ]] \
       || die "conflicting partial Agent installation found; no files were changed"
     bootstrap_existing_agent
@@ -3241,7 +3297,11 @@ install_agent() {
     agent_id="${credentials%%$'\n'*}"
     agent_token="${credentials#*$'\n'}"
     unset credentials
-    note "This Agent was registered with the Server as \"${ONECLICK_NAME}\"."
+    if [[ -n "${ONECLICK_REATTACH}" ]]; then
+      note "已使用重新接入命令绑定原设备。"
+    else
+      note "This Agent was registered with the Server as \"${ONECLICK_NAME}\"."
+    fi
   else
     if [[ -z "${server_url}" ]]; then
       printf 'Server URL: ' >/dev/tty
@@ -3364,7 +3424,7 @@ install_agent_oneclick() {
   oneclick_load_inputs
   ! server_residue_exists || die "a Server installation or stale Server residue exists; this machine cannot also become an Agent"
   ! agent_residue_exists \
-    || die "a 404-probe Agent (or its leftovers) is already installed on this machine; refusing the one-click install. Upgrade it from the panel, or run the uninstall command first. The registration token was not used"
+    || oneclick_die "a 404-probe Agent (or its leftovers) is already installed on this machine; refusing the one-click install. Upgrade it from the panel, or run the uninstall command first. The registration token was not used" "本机已有 404-probe Agent 或残留，请先卸载。重新接入命令尚未使用。"
   install_agent ""
   if [[ "${PROBE_404_SETUP_ROOT_COLLECTOR:-}" == 1 ]]; then
     if [[ "${INSTALL_INIT}" == systemd ]]; then
@@ -3676,20 +3736,20 @@ identify_installed_server_version() {
   if version_json="$("${SERVER_BINARY}" version --json 2>/dev/null)"; then
     version="$(json_string_field "${version_json}" version)"
     release_version "${version}" && [[ "${version_json}" == *'"dirty":false'* ]] \
-      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
     printf '%s\n' "${version}"
     return
   fi
-  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 # Update before each release according to the supported upgrade window.
 require_supported_server_version() {
   local comparison
-  comparison="$(compare_versions "$1" v1.6.0)" \
-    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  comparison="$(compare_versions "$1" v1.7.0)" \
+    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
   [[ "${comparison}" != -1 ]] \
-    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.6.0 (PROBE_404_VERSION=v1.6.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 write_server_upgrade_state() {
@@ -4253,13 +4313,19 @@ main() {
       return
       ;;
   esac
-  if [[ -z "${1:-}" ]] && oneclick_variables_present; then oneclick_require_root; fi
+  if [[ "${1:-}" == --reattach ]]; then
+    ONECLICK_REATTACH=1
+    oneclick_require_root
+    [[ $# -eq 1 ]] || die "用法：通过 PROBE_404_ENROLL_TOKEN 或 PROBE_404_ENROLL_TOKEN_FILE 提供重新接入命令的凭证，--reattach 无参数。"
+  elif [[ -z "${1:-}" ]] && oneclick_variables_present; then
+    oneclick_require_root
+  fi
   reject_deferred_command_on_host "${1:-}"
   require_root_linux_systemd
   case "${1:-}" in setup-security) reject_openrc_deferred setup-security ;; esac
   # A one-click request is validated before anything is downloaded; a partial one fails here.
   local oneclick=0
-  if [[ -z "${1:-}" ]] && oneclick_agent_requested; then oneclick=1; fi
+  if [[ -z "${1:-}" || "${1:-}" == --reattach ]] && oneclick_agent_requested; then oneclick=1; fi
   if [[ -z "${PROBE_404_LOCAL_ASSET_DIRECTORY:-}" && -z "${PROBE_404_INSTALLER_BOOTSTRAPPED:-}" ]]; then
     bootstrap_latest_installer "$@"
     exit $?
@@ -4300,7 +4366,7 @@ main() {
     -h|--help|help)
       usage
       ;;
-    "")
+    ""|--reattach)
       if (( oneclick != 0 )); then
         install_agent_oneclick
       else

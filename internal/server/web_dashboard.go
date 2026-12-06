@@ -56,6 +56,7 @@ type dashboardNetworkEntry struct {
 type dashboardSummary struct {
 	SystemUpdate    webSystemUpdateSummary          `json:"system_update"`
 	LostContactDays *int                            `json:"lost_contact_days"`
+	UnusedDiskCount int                             `json:"unused_disk_count"`
 	DiskCount       int                             `json:"disk_count"`
 	NetworkSlots    [3]storage.DashboardNetworkSlot `json:"network_slots"`
 	webAgentSummaryView
@@ -300,6 +301,11 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		a.organizationError(w, err)
 		return
 	}
+	alerts, err := a.store.ReadDiskAlerts(r.Context(), "", now)
+	if err != nil {
+		a.organizationError(w, err)
+		return
+	}
 	for _, raw := range data.Records {
 		id := raw.Snapshot.Agent.ID
 		if selected != nil && !selected[id] {
@@ -310,6 +316,7 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		v := dashboardSummary{webAgentSummaryView: newWebAgentSummaryView(record), Lifecycle: "unknown", CountryCode: raw.CountryCode, CountrySource: raw.CountrySource, TagIDs: []string{}, OrganizationRevision: data.Catalog.Revision, Plan: raw.Plan, MaskedIPs: []string{}, SearchFields: []string{record.Agent.Name}, Renewal: renewalSummary(raw.Plan, now), Traffic: dashboardTraffic{QuotaState: "unconfigured", Stale: true}}
 		v.AgentControls = raw.AgentControls
 		v.ServerLocal = localID == id
+		v.DiskAlert = webDiskAlert(alerts[id], record.Online)
 		v.SystemAttention = checkAttention(a.currentSystemChecks(record, now), now, raw.SystemCheckIgnores)
 		v.SecurityBaseline = summarizeSecurityBaseline(raw.SecurityBaseline, now)
 		v.StartupDiskFailure = raw.StartupDiskFailure
@@ -325,7 +332,7 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Resources = dashboardResources{Stale: true, MaxAgeMS: a.offlineTimeout.Milliseconds()}
 		v.LostContactDays = lostContactDays(record, now)
-		v.SystemUpdate = newWebSystemUpdate(record.State, raw.SystemUpdateAllowed, raw.SystemUpdateRunning).webSystemUpdateSummary
+		v.SystemUpdate = newWebSystemUpdate(record.State, raw.SystemUpdateAllowed, raw.SystemUpdateRunning, storage.NextSystemUpdateAllowedAt(raw.LastSystemUpdateRequest, now)).webSystemUpdateSummary
 		v.NetworkSlots = raw.NetworkSlots
 		v.AccumulatedTraffic = raw.TrafficTotals
 		v.Outbounds = webOutboundsView{Selectors: []protocol.OutboundSelector{}}
@@ -353,6 +360,9 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			v.State = newWebAgentStateView(copy, false, now)
 			v.State.Stale = stale
 			v.DiskCount = len(state.Disks)
+			if raw.PhysicalDiskCount != nil {
+				v.DiskCount, v.UnusedDiskCount = *raw.PhysicalDiskCount, raw.UnusedDiskCount
+			}
 			if stale {
 				v.State.DiskUsageAlert = nil
 			}

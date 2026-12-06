@@ -15,6 +15,10 @@ const RootInventoryHeader = "X-404-Probe-Root-Inventory"
 const AgentPausedReportInterval = time.Minute
 
 type Report struct {
+	MachineIDHash      string               `json:"machine_id_sha256,omitempty"`
+	RAMAvailable       *uint64              `json:"ram_available_bytes,omitempty"`
+	VolumeUsage        []VolumeUsage        `json:"volume_usage,omitempty"`
+	DiskStalls         []DiskStall          `json:"disk_stalls,omitempty"`
 	SystemUpdate       string               `json:"system_update,omitempty"`
 	SystemUpdateResult *SystemUpdateResult  `json:"system_update_result,omitempty"`
 	Disks              []DiskUsage          `json:"disks,omitempty"`
@@ -84,10 +88,28 @@ type NetworkInterfaceCounter struct {
 // advertises support for management capability reports.
 type AgentManagementCapabilities struct {
 	RemoteRemoval     bool `json:"remote_removal"`
+	RemoteUninstall   bool `json:"remote_uninstall,omitempty"`
 	CountryCodeLookup bool `json:"country_code_lookup"`
 }
 
 func (r Report) Validate() error {
+	if r.MachineIDHash != "" && !validLowerHexIdentifier(r.MachineIDHash, 64) {
+		return errors.New("invalid machine ID hash")
+	}
+	if r.RAMAvailable != nil && *r.RAMAvailable > r.RAMTotal || len(r.VolumeUsage) > 128 || len(r.DiskStalls) > 128 {
+		return errors.New("invalid hardware telemetry")
+	}
+	for _, volume := range r.VolumeUsage {
+		if !strings.HasPrefix(volume.Mount, "/") || !hardwareText(volume.Mount, 4096) || volume.TotalBytes == 0 || volume.UsedBytes > volume.TotalBytes {
+			return errors.New("invalid volume usage")
+		}
+	}
+	for _, stall := range r.DiskStalls {
+		if !hardwareText(stall.Device, 128) || !validReportTimestamp(stall.StartedAt) || stall.EndedAt != 0 &&
+			(!validReportTimestamp(stall.EndedAt) || stall.EndedAt < stall.StartedAt) || stall.DurationSeconds < 0 {
+			return errors.New("invalid disk stall")
+		}
+	}
 	switch r.SystemUpdate {
 	case "", SystemUpdateAvailable, SystemUpdateNeedsSetup, SystemUpdateUnsupported:
 	default:
@@ -233,22 +255,24 @@ func validID(s string, max int) bool {
 func validText(s string, max int) bool { return validID(s, max) }
 
 type ReportResponse struct {
-	SystemUpdateRequest  *SystemUpdateRequest  `json:"system_update_request,omitempty"`
-	SystemUpdateAck      string                `json:"system_update_ack,omitempty"`
-	HardwareRequested    bool                  `json:"hardware_requested,omitempty"`
-	BenchmarkEnabled     *bool                 `json:"benchmark_enabled,omitempty"`
-	BenchmarkRequest     *BenchmarkRequest     `json:"benchmark_request,omitempty"`
-	BenchmarkAck         string                `json:"benchmark_ack,omitempty"`
-	RootInventoryRequest *RootInventoryRequest `json:"root_inventory_request,omitempty"`
-	SystemServerTime     int64                 `json:"system_server_time,omitempty"`
-	SystemCheckSettings  *SystemCheckSettings  `json:"system_check_settings,omitempty"`
-	NetworkQuality       *QualityConfig        `json:"network_quality,omitempty"`
-	Accepted             bool                  `json:"accepted"`
-	Reason               string                `json:"reason,omitempty"`
-	Capabilities         ReportCapabilities    `json:"capabilities,omitempty"`
+	UninstallRequest     *AgentUninstallRequest `json:"uninstall_request,omitempty"`
+	SystemUpdateRequest  *SystemUpdateRequest   `json:"system_update_request,omitempty"`
+	SystemUpdateAck      string                 `json:"system_update_ack,omitempty"`
+	HardwareRequested    bool                   `json:"hardware_requested,omitempty"`
+	BenchmarkEnabled     *bool                  `json:"benchmark_enabled,omitempty"`
+	BenchmarkRequest     *BenchmarkRequest      `json:"benchmark_request,omitempty"`
+	BenchmarkAck         string                 `json:"benchmark_ack,omitempty"`
+	RootInventoryRequest *RootInventoryRequest  `json:"root_inventory_request,omitempty"`
+	SystemServerTime     int64                  `json:"system_server_time,omitempty"`
+	SystemCheckSettings  *SystemCheckSettings   `json:"system_check_settings,omitempty"`
+	NetworkQuality       *QualityConfig         `json:"network_quality,omitempty"`
+	Accepted             bool                   `json:"accepted"`
+	Reason               string                 `json:"reason,omitempty"`
+	Capabilities         ReportCapabilities     `json:"capabilities,omitempty"`
 }
 
 type ReportCapabilities struct {
+	AgentV180             bool `json:"agent_v180,omitempty"`
 	SystemUpdate          bool `json:"system_update,omitempty"`
 	HardwareReport        bool `json:"hardware_report,omitempty"`
 	RootInventory         bool `json:"root_inventory,omitempty"`

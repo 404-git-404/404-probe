@@ -62,3 +62,44 @@ func TestStaleReportAlsoHidesNormalDiskStatusInSSE(t *testing.T) {
 		t.Fatalf("stale SSE view: %+v", view.State.HostHealth)
 	}
 }
+
+func TestWebDiskAlertFiltersOfflineAndPaused(t *testing.T) {
+	for _, lifecycle := range []string{"offline", "paused"} {
+		t.Run(lifecycle, func(t *testing.T) {
+			app, store, id, token := testApp(t)
+			t.Cleanup(func() { app.Shutdown(); store.Close() })
+			now := time.Now()
+			app.now = func() time.Time { return now }
+			report := reportFor(id, 1)
+			report.DiskStalls = []protocol.DiskStall{{Device: "sda", StartedAt: now.Add(-time.Minute).UnixMilli()}}
+			w := postReport(t, app, token, report)
+			if w.Code != http.StatusOK || !decodeReportResponse(t, w).Accepted {
+				t.Fatalf("report: %d %s", w.Code, w.Body)
+			}
+			dashboard := func() dashboardSummary {
+				t.Helper()
+				var out dashboardResponse
+				w := organizationHTTP(t, app, http.MethodGet, "/api/v1/web/dashboard?ids="+id, "", true, false)
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Items) != 1 {
+					t.Fatalf("dashboard: %d %s", w.Code, w.Body)
+				}
+				return out.Items[0]
+			}
+			if got := dashboard(); !got.Online || len(got.DiskAlert.Active) != 1 || !got.DiskAlert.NeedsAttention {
+				t.Fatalf("online event: %+v", got.DiskAlert)
+			}
+			if lifecycle == "paused" {
+				if _, err := store.DisableAgent(t.Context(), id, now); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				now = now.Add(app.offlineTimeout + time.Second)
+			}
+			got := dashboard()
+			alert := got.DiskAlert
+			if got.Lifecycle != lifecycle || len(alert.Active) != 0 || alert.Last != nil || alert.NeedsAttention || alert.Count30d != 1 {
+				t.Fatalf("%s: lifecycle=%s, alert=%+v", lifecycle, got.Lifecycle, alert)
+			}
+		})
+	}
+}

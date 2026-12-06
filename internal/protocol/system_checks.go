@@ -108,10 +108,30 @@ type Fail2banCheck struct {
 }
 
 type PackageCheck struct {
-	Names      []string `json:"names,omitempty"`
-	Status     string   `json:"status"`
-	Upgradable int      `json:"upgradable"`
-	Security   int      `json:"security"`
+	Names          []string `json:"names,omitempty"`
+	Status         string   `json:"status"`
+	Upgradable     int      `json:"upgradable"`
+	Security       int      `json:"security"`
+	HeldBack       int      `json:"held_back,omitempty"`
+	HeldBackNames  []string `json:"held_back_names,omitempty"`
+	ListsUpdatedAt int64    `json:"lists_updated_at,omitempty"`
+	CheckedAt      int64    `json:"checked_at,omitempty"`
+}
+
+func (p PackageCheck) Validate() error {
+	if p.Upgradable < 0 || p.Security < 0 || p.Security > p.Upgradable || p.HeldBack < 0 ||
+		!validPackageNames(p.Names, MaxUpgradableNames) || len(p.Names) > p.Upgradable ||
+		!validPackageNames(p.HeldBackNames, MaxHeldBackNames) || len(p.HeldBackNames) > p.HeldBack {
+		return errors.New("invalid package check counters or names")
+	}
+	if p.ListsUpdatedAt < 0 || (p.CheckedAt != 0 && !validReportTimestamp(p.CheckedAt)) {
+		return errors.New("invalid package check timestamp")
+	}
+	switch p.Status {
+	case "", CheckOK, CheckError, CheckUnsupported, CheckDisabled, CheckNotInstalled, CheckNotRunning:
+		return nil
+	}
+	return errors.New("invalid package check status")
 }
 
 type SystemChecks struct {
@@ -146,8 +166,8 @@ const MaxRebootPackages = 20
 const MaxRebootPackageBytes = 128
 
 func (s SystemChecks) Validate() error {
-	if !validPackageNames(s.Packages.Names, MaxUpgradableNames) || len(s.Packages.Names) > s.Packages.Upgradable {
-		return errors.New("invalid upgradable package names")
+	if err := s.Packages.Validate(); err != nil {
+		return err
 	}
 	if err := ValidateDiskMedia(s.DiskMedia); err != nil {
 		return err
@@ -218,7 +238,7 @@ func (s SystemChecks) Validate() error {
 			}
 		}
 	}
-	for _, status := range []string{s.ServiceStatus, s.NTPStatus, s.RebootStatus, s.RootStatus, s.Packages.Status, s.Fail2ban.Status} {
+	for _, status := range []string{s.ServiceStatus, s.NTPStatus, s.RebootStatus, s.RootStatus, s.Fail2ban.Status} {
 		switch status {
 		case "", CheckOK, CheckUnsupported, CheckError, CheckDisabled, CheckNotInstalled, CheckNotRunning:
 		default:

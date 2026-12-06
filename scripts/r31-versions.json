@@ -101,6 +101,14 @@
       "added_tables": [],
       "removed_tables": [],
       "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0", "v1.5.1", "v1.6.0", "v1.6.1"]
+    },
+    "v1.7.0": {
+      "commit": "e87a5c000a1188a0f37b910cd253c04ba645040d",
+      "schema": 51,
+      "previous_version": "v1.6.1",
+      "added_tables": ["agent_benchmark_requests", "agent_benchmarks", "agent_hardware", "agent_system_updates"],
+      "removed_tables": [],
+      "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0", "v1.5.1", "v1.6.0", "v1.6.1", "v1.7.0"]
     }
   }
 }

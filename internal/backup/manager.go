@@ -393,7 +393,7 @@ func (m *Manager) refreshCount(ctx context.Context) {
 func (m *Manager) run(parent context.Context, settings Settings) {
 	ctx, cancel := context.WithTimeout(parent, time.Hour)
 	defer cancel()
-	result := m.execute(ctx, settings)
+	result := m.execute(ctx, settings, true)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.running = false
@@ -420,12 +420,27 @@ func (m *Manager) run(parent context.Context, settings Settings) {
 }
 
 type jobResult struct {
-	size  int64
-	count *int
-	err   error
+	object string
+	size   int64
+	count  *int
+	err    error
 }
 
-func (m *Manager) execute(ctx context.Context, settings Settings) (result jobResult) {
+// UploadNow takes the same verified snapshot as the scheduled job. The
+// standalone command avoids overwriting the running Server's schedule state.
+func (m *Manager) UploadNow(ctx context.Context) (string, int64, error) {
+	m.mu.Lock()
+	settings := m.state.Settings
+	configured := m.state.configured()
+	m.mu.Unlock()
+	if !configured || settings.Recipient == "" {
+		return "", 0, errors.New("R2 backup is not configured. In the panel, open Settings > Offsite Backup, save the R2 connection settings and save an age key")
+	}
+	result := m.execute(ctx, settings, false)
+	return result.object, result.size, result.err
+}
+
+func (m *Manager) execute(ctx context.Context, settings Settings, prune bool) (result jobResult) {
 	client, err := newR2(settings.R2Config)
 	if err != nil {
 		return jobResult{err: err}
@@ -456,7 +471,10 @@ func (m *Manager) execute(ctx context.Context, settings Settings) (result jobRes
 	}); err != nil {
 		return jobResult{err: fmt.Errorf("upload backup: %w", err)}
 	}
-	result.size = archive.size
+	result.object, result.size = key, archive.size
+	if !prune {
+		return result
+	}
 	var count int
 	if err := m.retry(ctx, time.Minute, func(attempt context.Context) error {
 		var err error

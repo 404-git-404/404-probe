@@ -3,6 +3,10 @@ package benchmark
 import (
 	"compress/flate"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
@@ -23,11 +27,12 @@ import (
 )
 
 const (
-	mebibyte       = 1 << 20
-	flateChunkSize = 64 << 10
-	sortChunkSize  = 65_536
-	matrixSide     = 64
-	memoryCopySize = 4 * mebibyte
+	mebibyte         = 1 << 20
+	flateChunkSize   = 64 << 10
+	sortChunkSize    = 1_048_576
+	cpuPhaseDuration = 3 * time.Second
+	matrixSide       = 64
+	memoryCopySize   = 4 * mebibyte
 )
 
 var errBenchmarkPriority = errors.New("benchmark priority could not be set")
@@ -50,8 +55,8 @@ func measure(ctx context.Context, stateDir string, result protocol.BenchmarkResu
 		return result
 	}
 	var priorityFailed atomic.Bool
-	result.CPUSingle = cpuScore(ctx, 1, &priorityFailed)
-	result.CPUMulti = cpuScore(ctx, min(VisibleCores(), 16), &priorityFailed)
+	result.CPUSingle = cpuScore(ctx, 1, availableMemory(), &priorityFailed)
+	result.CPUMulti = cpuScore(ctx, min(VisibleCores(), 256), availableMemory(), &priorityFailed)
 	if priorityFailed.Load() {
 		addSkip(&result, "priority_unavailable")
 	}
@@ -71,21 +76,34 @@ func measure(ctx context.Context, stateDir string, result protocol.BenchmarkResu
 }
 
 func measureMemory(ctx context.Context, available uint64, result *protocol.BenchmarkResult, measure func(context.Context, int) *float64) {
-	if available < 128*mebibyte {
+	size := min(256*mebibyte, available/4) &^ 1
+	if size < 32*mebibyte {
 		addSkip(result, "mem_low")
 	} else if ctx.Err() == nil {
-		// Both the source and destination together obey the five percent limit.
-		result.MemGBPS = measure(ctx, int(min(32*mebibyte, available/40)))
+		// Source and destination share the reported allocation.
+		result.MemBufferBytes = size
+		result.MemGBPS = measure(ctx, int(size/2))
 	}
 }
 
 func randomData() *rand.Rand { return rand.New(rand.NewPCG(404, 170)) }
 
-func cpuScore(ctx context.Context, workers int, priorityFailed *atomic.Bool) *float64 {
-	// The three workloads split the same three-second window evenly in each mode.
+func sortElements(workers int, available uint64) int {
+	const intBytes = strconv.IntSize / 8
+	return int(min(sortChunkSize, available/4/(uint64(workers)*intBytes)))
+}
+
+func cpuScore(ctx context.Context, workers int, available uint64, priorityFailed *atomic.Bool) *float64 {
+	elements := sortElements(workers, available)
+	if elements < 2 {
+		return nil
+	}
+	workloads := [...]func() func(){
+		flateWork, func() func() { return sortWork(elements) }, matrixWork, aesGCMWork, sha256Work,
+	}
 	// Start timing after worker setup so phase timing excludes scratch allocation.
 	var logTotal float64
-	for _, newWork := range []func() func(){flateWork, sortWork, matrixWork} {
+	for _, newWork := range workloads {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -117,15 +135,15 @@ func cpuScore(ctx context.Context, workers int, priorityFailed *atomic.Bool) *fl
 			}()
 		}
 		ready.Wait()
-		until = time.Now().Add(time.Second)
+		until = time.Now().Add(cpuPhaseDuration)
 		close(start)
 		done.Wait()
 		if count.Load() == 0 || ctx.Err() != nil {
 			return nil
 		}
-		logTotal += math.Log(float64(count.Load()))
+		logTotal += math.Log(float64(count.Load()) / cpuPhaseDuration.Seconds())
 	}
-	score := math.Exp(logTotal / 3)
+	score := math.Exp(logTotal / float64(len(workloads)))
 	return &score
 }
 
@@ -144,8 +162,8 @@ func flateWork() func() {
 	}
 }
 
-func sortWork() func() {
-	values := make([]int, sortChunkSize)
+func sortWork(elements int) func() {
+	values := make([]int, elements)
 	return func() {
 		rng := randomData()
 		for i := range values {
@@ -173,6 +191,37 @@ func matrixWork() func() {
 			}
 		}
 		runtime.KeepAlive(product)
+	}
+}
+
+func cryptoBlock() []byte {
+	block := make([]byte, 64<<10)
+	for offset := range block {
+		block[offset] = byte(offset)
+	}
+	return block
+}
+
+func aesGCMWork() func() {
+	block, _ := aes.NewCipher(make([]byte, 32))
+	gcm, _ := cipher.NewGCM(block)
+	plain := cryptoBlock()
+	sealed := make([]byte, 0, len(plain)+gcm.Overhead())
+	var nonce [12]byte
+	var sequence uint64
+	return func() {
+		binary.LittleEndian.PutUint64(nonce[:], sequence)
+		sequence++
+		sealed = gcm.Seal(sealed[:0], nonce[:], plain, nil)
+		runtime.KeepAlive(sealed)
+	}
+}
+
+func sha256Work() func() {
+	block := cryptoBlock()
+	return func() {
+		sum := sha256.Sum256(block)
+		runtime.KeepAlive(sum)
 	}
 }
 

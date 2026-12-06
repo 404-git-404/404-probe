@@ -23,7 +23,12 @@ func migrateStartupDiskFailure40Tx(ctx context.Context, tx *sql.Tx) error {
 // clears it. Recheck the credential and lifecycle at the write boundary.
 func (s *Store) RecordStartupDiskFailure(ctx context.Context, agentID, token string, received time.Time) (bool, error) {
 	at := received.UnixMilli()
-	result, err := s.db.ExecContext(ctx, `INSERT INTO agent_startup_disk_failures(agent_id,received_at)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO agent_startup_disk_failures(agent_id,received_at)
 		SELECT a.id,? FROM agents a
 		WHERE a.id=? AND a.token_hash=? AND a.revoked=0 AND a.disabled_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM agent_state s WHERE s.agent_id=a.id AND s.last_seen>?)
@@ -32,5 +37,11 @@ func (s *Store) RecordStartupDiskFailure(ctx context.Context, agentID, token str
 		return false, err
 	}
 	n, err := result.RowsAffected()
-	return n == 1, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if err := insertDiskEventTx(ctx, tx, agentID, DiskEvent{Kind: "fault", Reason: "write_error", StartedAt: at, StartupFailure: true}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }

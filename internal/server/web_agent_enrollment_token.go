@@ -214,10 +214,20 @@ func webOneClickAvailable(info buildinfo.Info) bool {
 // variables are bash's own environment (assignments before the command on the right of the pipe), so
 // they appear in no process's argument list and in no sudo log; the user runs it as root.
 func webOneClickInstallCommand(origin, name, token string, info buildinfo.Info, rootCollector bool) string {
-	command := fmt.Sprintf("curl -fsSL %s/%s/install.sh | PROBE_404_ROLE=agent PROBE_404_SERVER=%s PROBE_404_ENROLL_TOKEN=%s PROBE_404_AGENT_NAME=%s",
-		webOneClickReleaseBaseURL, info.Version, shellWord(origin), shellWord(token), shellWord(name))
+	return webOneClickCommand(origin, name, token, info, rootCollector, false)
+}
+
+func webOneClickCommand(origin, name, token string, info buildinfo.Info, rootCollector, reattach bool) string {
+	command := fmt.Sprintf("curl -fsSL %s/%s/install.sh | PROBE_404_ROLE=agent PROBE_404_SERVER=%s PROBE_404_ENROLL_TOKEN=%s",
+		webOneClickReleaseBaseURL, info.Version, shellWord(origin), shellWord(token))
+	if !reattach {
+		command += " PROBE_404_AGENT_NAME=" + shellWord(name)
+	}
 	if rootCollector {
 		command += " PROBE_404_SETUP_ROOT_COLLECTOR=1"
+	}
+	if reattach {
+		return command + " bash -s -- --reattach"
 	}
 	return command + " bash"
 }

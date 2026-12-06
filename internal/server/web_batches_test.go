@@ -100,6 +100,7 @@ func TestWebSystemUpdatePermissionsReportAndStatus(t *testing.T) {
 	report.Sequence++
 	report.SystemUpdateResult = &protocol.SystemUpdateResult{
 		OperationID: history[0].OperationID, State: "succeeded", StartedAt: &now, FinishedAt: &now,
+		PackageCheck: &protocol.PackageCheck{Status: protocol.CheckOK, CheckedAt: now, ListsUpdatedAt: now - 1000, HeldBack: 1, HeldBackNames: []string{"held-pkg"}},
 	}
 	w := postReport(t, a, token, report)
 	var ack protocol.ReportResponse
@@ -115,6 +116,13 @@ func TestWebSystemUpdatePermissionsReportAndStatus(t *testing.T) {
 	w = organizationHTTP(t, a, "GET", "/api/v1/web/system-updates", "", true, false)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"last":{"operation_id":`) {
 		t.Fatalf("system update list: %d %s", w.Code, w.Body)
+	}
+	view, err = a.webAgentDetail(t.Context(), id)
+	if err != nil || view.SystemUpdate.HeldBack == nil || *view.SystemUpdate.HeldBack != 1 ||
+		len(view.SystemUpdate.HeldBackNames) != 1 || view.SystemUpdate.HeldBackNames[0] != "held-pkg" ||
+		view.SystemUpdate.ListsUpdatedAt == nil || *view.SystemUpdate.ListsUpdatedAt != now-1000 ||
+		view.SystemUpdate.NextAllowedAt == nil {
+		t.Fatalf("post-update package detail: %+v %v", view.SystemUpdate, err)
 	}
 }
 
@@ -241,7 +249,7 @@ func TestWebSystemUpdateSingleEndpointStatusAndErrorCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Available & online -> 202 with operation_id, second call -> 409 busy.
+	// Available & online -> 202 with operation_id, second call -> 409 cooldown.
 	report.Sequence++
 	report.SystemUpdate = protocol.SystemUpdateAvailable
 	if w := postReport(t, a, token, report); w.Code != http.StatusOK {
@@ -251,7 +259,20 @@ func TestWebSystemUpdateSingleEndpointStatusAndErrorCodes(t *testing.T) {
 	if op, _ := created["operation_id"].(string); len(op) != 32 {
 		t.Fatalf("invalid operation_id: %+v", created)
 	}
-	assertPost(id, http.StatusConflict, "busy")
+	blocked := assertPost(id, http.StatusConflict, "system_update_cooldown")
+	_, history, err := store.ReadSystemUpdateHistory(t.Context(), id, a.now())
+	if err != nil || len(history) != 1 || blocked["next_allowed_at"] != float64(history[0].RequestedAt+protocol.SystemUpdateCooldown.Milliseconds()) {
+		t.Fatalf("unexpected cooldown=%+v history=%+v err=%v", blocked, history, err)
+	}
+	body := `{"agent_ids":["` + id + `"]}`
+	w := organizationHTTP(t, a, "POST", "/api/v1/web/system-updates/batch", body, true, true)
+	var batch batchStatus
+	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &batch) != nil || len(batch.Items) != 1 ||
+		batch.FailedCount != 0 || batch.Items[0].Status != "skipped" || batch.Items[0].Reason == nil ||
+		*batch.Items[0].Reason != "system_update_cooldown" || batch.Items[0].NextAllowedAt == nil ||
+		float64(*batch.Items[0].NextAllowedAt) != blocked["next_allowed_at"] {
+		t.Fatalf("batch cooldown: %d %s", w.Code, w.Body)
+	}
 
 	// Revoked agent -> 404 agent_not_found.
 	if _, err := store.RevokeAgent(t.Context(), id, now); err != nil {
@@ -287,9 +308,9 @@ func TestUpgradeAllActiveSingleUpgradeSkippedInPreviewAndDispatch(t *testing.T) 
 		t.Fatalf("preview items: %+v", preview.Items)
 	}
 	// Dispatch path encountering operation_conflict must return skipped/upgrading and not increment failed_count.
-	status, reason := a.runBatchUpgrade(t.Context(), id)
-	if status != "skipped" || reason == nil || *reason != "upgrading" {
-		t.Fatalf("runBatchUpgrade conflict: status=%q reason=%v", status, reason)
+	result := a.runBatchUpgrade(t.Context(), id)
+	if result.status != "skipped" || result.reason == nil || *result.reason != "upgrading" {
+		t.Fatalf("runBatchUpgrade conflict: %+v", result)
 	}
 	batch, ok := a.batches.start(a.shutdown, a.now, batchStatus{
 		BatchID: "conflict-batch", Kind: batchUpgradeAll, TargetVersion: "v1.7.0",

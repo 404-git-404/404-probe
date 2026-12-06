@@ -28,6 +28,9 @@ const (
 	ActionCapabilities   Action = "capabilities"
 	ActionRCCapabilities Action = "capabilities_rc"
 	ActionRemove         Action = "remove"
+	ActionLifecycleCaps  Action = "lifecycle_capabilities"
+	ActionUninstall      Action = "uninstall"
+	ActionDisable        Action = "disable"
 	ActionHealth         Action = "health"
 )
 
@@ -51,6 +54,11 @@ func (r Request) Validate() error {
 		return errors.New("unexpected health nonce")
 	}
 	switch r.Action {
+	case ActionLifecycleCaps, ActionUninstall, ActionDisable:
+		if r.ProtocolVersion != 1 || r.OperationID != "" || r.TargetVersion != "" || r.ReceiptToken != "" || r.Channel != "" || r.TargetCommit != "" {
+			return errors.New("invalid Agent lifecycle request")
+		}
+		return nil
 	case ActionHealth:
 		if r.ProtocolVersion != 1 || !validOperationID(r.Nonce) || r.OperationID != "" || r.TargetVersion != "" || r.ReceiptToken != "" || r.Channel != "" || r.TargetCommit != "" || r.ServerVersion != "" {
 			return errors.New("invalid health probe")

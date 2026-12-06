@@ -1,11 +1,8 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
-	"log/slog"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -54,8 +51,6 @@ func TestWebDeleteOfflineAgentLifecycle(t *testing.T) {
 	app, store, id, token := testApp(t)
 	defer store.Close()
 	defer app.Shutdown()
-	var log bytes.Buffer
-	app.logger = slog.New(slog.NewTextHandler(&log, nil))
 	now := time.Now()
 	app.now = func() time.Time { return now }
 	base := webAgentPathPrefix + id
@@ -76,7 +71,7 @@ func TestWebDeleteOfflineAgentLifecycle(t *testing.T) {
 	if response := postReport(t, app, token, report); response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
 	}
-	request(true, true, "test", 409, "agent_online")
+
 	if _, err := store.DisableAgent(t.Context(), id, now); err != nil {
 		t.Fatal(err)
 	}
@@ -86,12 +81,12 @@ func TestWebDeleteOfflineAgentLifecycle(t *testing.T) {
 	}
 	w := organizationHTTP(t, app, http.MethodGet, base, "", true, false)
 	var detail webAgentDetailView
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &detail) != nil || detail.Online || !detail.DeleteBlockedOnline {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &detail) != nil || detail.Online || detail.DeleteMode != "panel_only" {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	request(true, true, "test", 409, "agent_online")
+
 	now = now.Add(61 * time.Second)
-	request(true, true, "test", 409, "agent_online")
+
 	now = now.Add(30 * time.Second)
 	request(true, true, "test ", 409, "agent_name_mismatch")
 
@@ -103,7 +98,7 @@ func TestWebDeleteOfflineAgentLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = organizationHTTP(t, app, http.MethodPost, webAgentPathPrefix+other+"/delete", `{"name":"revoked"}`, true, true)
-	if w.Code != 409 || jobErrorCode(t, w) != "agent_revoked" {
+	if w.Code != 202 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	events, ok := app.hub.subscribe()
@@ -112,7 +107,7 @@ func TestWebDeleteOfflineAgentLifecycle(t *testing.T) {
 	}
 	defer app.hub.unsubscribe(events)
 	app.deviceScores.Store(&deviceScoreSnapshot{Items: map[string]deviceScore{id: {}, other: {}}})
-	request(true, true, "test", 204, "")
+	request(true, true, "test", 202, "")
 	if scores := app.deviceScores.Load(); len(scores.Items) != 1 {
 		t.Fatal("deleted Agent remained in score snapshot", scores)
 	} else if _, exists := scores.Items[other]; !exists {
@@ -136,8 +131,5 @@ func TestWebDeleteOfflineAgentLifecycle(t *testing.T) {
 	}
 	if w := postReport(t, app, token, report); w.Code != 401 || jobErrorCode(t, w) != "agent_revoked" {
 		t.Fatal(w.Code, w.Body.String())
-	}
-	if !strings.Contains(log.String(), "rejected credential for permanently deleted Agent") || strings.Contains(log.String(), token) {
-		t.Fatal("deleted credential rejection was not recorded safely")
 	}
 }

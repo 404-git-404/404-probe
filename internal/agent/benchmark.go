@@ -25,6 +25,7 @@ const benchmarkRetry = 30 * time.Minute
 const benchmarkIdleWindow = 5 * time.Minute
 
 type benchmarkState struct {
+	Format       int                       `json:"format,omitempty"`
 	LastRun      time.Time                 `json:"last_run"`
 	LastManual   time.Time                 `json:"last_manual"`
 	ManualNonce  string                    `json:"manual_nonce,omitempty"`
@@ -52,7 +53,9 @@ func (b *benchmarkReports) open(path string) error {
 	if raw, err := os.ReadFile(path); err == nil && len(raw) <= 8192 {
 		var state benchmarkState
 		if json.Unmarshal(raw, &state) == nil && (state.Pending == nil || state.Pending.Validate() == nil) {
-			b.state = state
+			if state.Format == protocol.BenchmarkFormat {
+				b.state = state
+			}
 		}
 	}
 	return cleanupErr
@@ -67,7 +70,9 @@ func (r *Runner) openBenchmarkState() {
 }
 
 func (b *benchmarkReports) save() error {
-	data, err := json.Marshal(b.state)
+	state := b.state
+	state.Format = protocol.BenchmarkFormat
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -167,12 +172,26 @@ func (r *Runner) collectFinishedBenchmark() {
 }
 
 func (r *Runner) observeBenchmark(ctx context.Context, report protocol.Report, response protocol.ReportResponse, now time.Time) {
+	if r.reportIO != nil {
+		if !response.Capabilities.AgentV180 {
+			return
+		}
+		select {
+		case r.reportIO.benchInput <- benchmarkInput{report.CPUPercent, report.Load1, response, now}:
+		default:
+		}
+		return
+	}
+	r.updateBenchmark(ctx, report.CPUPercent, report.Load1, response, now)
+}
+
+func (r *Runner) updateBenchmark(ctx context.Context, cpuPercent, load float64, response protocol.ReportResponse, now time.Time) {
 	if !response.Capabilities.HardwareReport || r.config.StatePath == "" {
 		return
 	}
 	b := &r.benchmark
 	r.openBenchmarkState()
-	b.observeCPU(now, report.CPUPercent)
+	b.observeCPU(now, cpuPercent)
 	if pending := b.pending(); pending != nil && pending.RunID == response.BenchmarkAck {
 		b.state.Pending = nil
 		if err := b.save(); err != nil {
@@ -183,7 +202,7 @@ func (r *Runner) observeBenchmark(ctx context.Context, report protocol.Report, r
 		return
 	}
 	manual := b.state.acceptManual(now, response.BenchmarkRequest)
-	idle := b.idle(now, report.Load1)
+	idle := b.idle(now, load)
 	next := b.state
 	due, highLoad, changed := next.scheduled(now, idle, benchmarkJitter)
 	if !manual && !due && !changed {
@@ -193,7 +212,7 @@ func (r *Runner) observeBenchmark(ctx context.Context, report protocol.Report, r
 	if manual {
 		trigger, runID = "manual", response.BenchmarkRequest.Nonce
 		next.LastManual, next.ManualNonce = now, runID
-		highLoad = b.highLoad(report.Load1)
+		highLoad = b.highLoad(load)
 	}
 	if manual || due {
 		next.LastRun, next.ScheduledFor, next.RetryAt = now, now.Add(benchmarkCadence+benchmarkJitter()), time.Time{}
@@ -228,7 +247,7 @@ func executeBenchmark(ctx context.Context, dir, trigger, runID string, highLoad 
 			if ctx.Err() != nil {
 				reason = "timeout"
 			}
-			result = protocol.BenchmarkResult{MeasuredAt: started.UnixMilli(), DurationMS: min(time.Since(started), benchmark.HardLimit).Milliseconds(),
+			result = protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, MeasuredAt: started.UnixMilli(), DurationMS: min(time.Since(started), benchmark.HardLimit).Milliseconds(),
 				Skipped: []string{reason}, Container: hosthealth.InContainer()}
 		}
 	}

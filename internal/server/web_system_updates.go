@@ -12,10 +12,14 @@ import (
 )
 
 type webSystemUpdateSummary struct {
-	Capability string `json:"capability"`
-	Allowed    bool   `json:"allowed"`
-	Upgradable *int   `json:"upgradable"`
-	Running    bool   `json:"running"`
+	Capability     string   `json:"capability"`
+	Allowed        bool     `json:"allowed"`
+	Upgradable     *int     `json:"upgradable"`
+	Running        bool     `json:"running"`
+	HeldBack       *int     `json:"held_back"`
+	HeldBackNames  []string `json:"held_back_names"`
+	ListsUpdatedAt *int64   `json:"lists_updated_at"`
+	NextAllowedAt  *int64   `json:"next_allowed_at"`
 }
 
 type webSystemUpdateDetail struct {
@@ -26,19 +30,29 @@ type webSystemUpdateDetail struct {
 	History           []storage.SystemUpdateStatus `json:"history"`
 }
 
-func newWebSystemUpdate(state *storage.State, allowed, running bool) webSystemUpdateDetail {
+func newWebSystemUpdate(state *storage.State, allowed, running bool, nextAllowedAt *int64) webSystemUpdateDetail {
 	view := webSystemUpdateDetail{
-		webSystemUpdateSummary: webSystemUpdateSummary{Capability: protocol.SystemUpdateUnsupported, Allowed: allowed, Running: running},
-		Packages:               []string{}, History: []storage.SystemUpdateStatus{},
+		webSystemUpdateSummary: webSystemUpdateSummary{Capability: protocol.SystemUpdateUnsupported, Allowed: allowed, Running: running,
+			HeldBackNames: []string{}, NextAllowedAt: nextAllowedAt},
+		Packages: []string{}, History: []storage.SystemUpdateStatus{},
 	}
 	if state == nil || state.SystemUpdate.Capability == "" {
 		return view
 	}
 	view.Capability = state.SystemUpdate.Capability
-	if p := state.SystemUpdate.Packages; p != nil && p.Status == protocol.CheckOK {
-		view.Upgradable, view.Security = &p.Upgradable, &p.Security
-		view.Packages = append(view.Packages, p.Names...)
-		view.PackagesTruncated = len(p.Names) != p.Upgradable
+	if p := state.SystemUpdate.Packages; p != nil {
+		if p.ListsUpdatedAt != 0 {
+			view.ListsUpdatedAt = &p.ListsUpdatedAt
+		}
+		if p.Status == protocol.CheckOK {
+			view.Upgradable, view.Security = &p.Upgradable, &p.Security
+			view.Packages = append(view.Packages, p.Names...)
+			view.PackagesTruncated = len(p.Names) != p.Upgradable
+			if p.CheckedAt != 0 {
+				view.HeldBack = &p.HeldBack
+				view.HeldBackNames = append(view.HeldBackNames, p.HeldBackNames...)
+			}
+		}
 	}
 	return view
 }
@@ -46,7 +60,11 @@ func newWebSystemUpdate(state *storage.State, allowed, running bool) webSystemUp
 func (a *App) readWebSystemUpdate(ctx context.Context, record storage.AgentSnapshot, now time.Time) (webSystemUpdateDetail, error) {
 	allowed, history, err := a.store.ReadSystemUpdateHistory(ctx, record.Agent.ID, now)
 	running := len(history) > 0 && history[0].Active()
-	view := newWebSystemUpdate(record.State, allowed, running)
+	var next *int64
+	if len(history) > 0 {
+		next = storage.NextSystemUpdateAllowedAt(history[0].RequestedAt, now)
+	}
+	view := newWebSystemUpdate(record.State, allowed, running, next)
 	view.History = history
 	return view, err
 }
@@ -105,7 +123,12 @@ func (a *App) handleRequestSystemUpdate(w http.ResponseWriter, r *http.Request) 
 	operation, err := a.requestSystemUpdate(r.Context(), id)
 	if err != nil {
 		status, code := systemUpdateError(err)
-		writeJSON(w, status, map[string]any{"error_code": code, "error": map[string]string{"code": code, "message": "could not request system update"}})
+		body := map[string]any{"error_code": code, "error": map[string]string{"code": code, "message": "could not request system update"}}
+		var cooldown storage.SystemUpdateCooldownError
+		if errors.As(err, &cooldown) {
+			body["next_allowed_at"] = cooldown.NextAllowedAt
+		}
+		writeJSON(w, status, body)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"operation_id": operation})
@@ -121,9 +144,12 @@ func (a *App) requestSystemUpdate(ctx context.Context, id string) (string, error
 
 func systemUpdateError(err error) (status int, code string) {
 	var conflict storage.SystemUpdateConflict
+	var cooldown storage.SystemUpdateCooldownError
 	switch {
 	case errors.Is(err, storage.ErrAgentNotFound):
 		return http.StatusNotFound, "agent_not_found"
+	case errors.As(err, &cooldown):
+		return http.StatusConflict, "system_update_cooldown"
 	case errors.As(err, &conflict):
 		return http.StatusConflict, string(conflict)
 	default:
@@ -132,14 +158,12 @@ func systemUpdateError(err error) (status int, code string) {
 }
 
 type webSystemUpdateListItem struct {
-	AgentID           string                      `json:"agent_id"`
-	Name              string                      `json:"name"`
-	ServerLocal       bool                        `json:"server_local"`
-	Online            bool                        `json:"online"`
-	Paused            bool                        `json:"paused"`
-	Capability        string                      `json:"capability"`
-	Allowed           bool                        `json:"allowed"`
-	Upgradable        *int                        `json:"upgradable"`
+	AgentID     string `json:"agent_id"`
+	Name        string `json:"name"`
+	ServerLocal bool   `json:"server_local"`
+	Online      bool   `json:"online"`
+	Paused      bool   `json:"paused"`
+	webSystemUpdateSummary
 	Security          *int                        `json:"security"`
 	Packages          []string                    `json:"packages"`
 	PackagesTruncated bool                        `json:"packages_truncated"`
@@ -166,14 +190,13 @@ func (a *App) handleWebSystemUpdates(w http.ResponseWriter, r *http.Request) {
 	items := []webSystemUpdateListItem{}
 	for _, row := range data.Records {
 		record := row.Snapshot
-		view := newWebSystemUpdate(record.State, row.SystemUpdateAllowed, row.SystemUpdateRunning)
+		view := newWebSystemUpdate(record.State, row.SystemUpdateAllowed, row.SystemUpdateRunning, storage.NextSystemUpdateAllowedAt(row.LastSystemUpdateRequest, now))
 		if view.Capability == protocol.SystemUpdateUnsupported {
 			continue
 		}
 		id := record.Agent.ID
 		items = append(items, webSystemUpdateListItem{AgentID: id, Name: record.Agent.Name, ServerLocal: id == local,
-			Online: record.Online, Paused: record.Agent.DisabledAt != nil, Capability: view.Capability,
-			Allowed: view.Allowed, Upgradable: view.Upgradable, Security: view.Security,
+			Online: record.Online, Paused: record.Agent.DisabledAt != nil, webSystemUpdateSummary: view.webSystemUpdateSummary, Security: view.Security,
 			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated, Last: last[id]})
 	}
 	writeJSON(w, http.StatusOK, items)

@@ -47,7 +47,7 @@ func readDiskMounts(r io.Reader) []diskMount {
 	}
 	result := make([]diskMount, 0, len(mounts))
 	for path, mount := range mounts {
-		if path == "/" || supportedDiskFS(mount.fs) {
+		if path == "/" || supportedDiskFS(mount.fs) || strings.HasPrefix(mount.source, "/dev/") {
 			result = append(result, mount)
 		}
 	}
@@ -117,6 +117,7 @@ func physicalDisk(sys string, mount diskMount) string {
 
 type diskSample struct {
 	disks       []protocol.DiskUsage
+	volumes     []protocol.VolumeUsage
 	used, total uint64
 	percent     float64
 }
@@ -157,6 +158,7 @@ func (s diskSampler) sample(ctx context.Context, mounts []diskMount) diskSample 
 		}
 	}
 	selected := make(map[string]protocol.DiskUsage)
+	var volumes []protocol.VolumeUsage
 	var root protocol.DiskUsage
 	for _, mount := range mounts {
 		p := s.probes[mount]
@@ -168,6 +170,7 @@ func (s diskSampler) sample(ctx context.Context, mounts []diskMount) diskSample 
 		if d.FS == "" {
 			d.FS = p.usage.Fstype
 		}
+		volumes = append(volumes, protocol.VolumeUsage{Mount: d.Mount, TotalBytes: d.Total, UsedBytes: d.Used})
 		if mount.mount == "/" {
 			root = d
 		}
@@ -187,6 +190,15 @@ func (s diskSampler) sample(ctx context.Context, mounts []diskMount) diskSample 
 		}
 	}
 	var sample diskSample
+	sort.Slice(volumes, func(i, j int) bool { return shorterMount(volumes[i].Mount, volumes[j].Mount) })
+	var mountBytes int
+	for _, volume := range volumes {
+		if mountBytes+len(volume.Mount) > 8192 || len(sample.volumes) == 128 {
+			break
+		}
+		mountBytes += len(volume.Mount)
+		sample.volumes = append(sample.volumes, volume)
+	}
 	for _, d := range selected {
 		sample.disks = append(sample.disks, d)
 	}
