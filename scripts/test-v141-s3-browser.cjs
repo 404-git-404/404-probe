@@ -43,7 +43,7 @@ test('S3 offline delete confirms the exact name and removes the Agent live in a 
   const {page, f, context} = panel;
   page.setDefaultTimeout(10000);
   const agent = f.state.items[0];
-  Object.assign(agent, {online: true, disabled_at: null, name: 'S3 测试设备'});
+  Object.assign(agent, {online: true, disabled_at: null, name: 'S3 测试设备', delete_mode: 'panel_only'});
   await page.evaluate(() => dashboardData.reload());
   await openDetail(page, '管理');
   const management = page.locator('#details-pane-management');
@@ -51,24 +51,19 @@ test('S3 offline delete confirms the exact name and removes the Agent live in a 
   await management.getByText('管理脚本未更新：下载 install.sh 失败', {exact: true}).waitFor();
   await remove.waitFor();
   await remove.scrollIntoViewIfNeeded();
-  assert.equal(await remove.isDisabled(), true);
-  assert.equal(await remove.getAttribute('title'), '设备在线时不能删除。先在机器上卸载 Agent 或等它离线');
-  await capture(page, '01-在线时禁止删除');
+  assert.equal(await remove.isEnabled(), true);
 
-  Object.assign(agent, {online: false, disabled_at: Date.now(), delete_blocked_online: true});
+  Object.assign(agent, {online: false, disabled_at: Date.now(), delete_mode: 'panel_only'});
   f.publish('dashboard', {agent_id: ID(0), kind: 'disabled', revoked: false});
-  await page.waitForFunction(() => agents.values().next().value.delete_blocked_online === true);
-  assert.equal(await remove.isDisabled(), true);
-  Object.assign(agent, {delete_blocked_online: false});
-  f.publish('dashboard', {agent_id: ID(0), kind: 'paused-test-update', revoked: false});
-  await page.waitForFunction(() => !document.querySelector('[data-focus-key=detail-delete-agent]').disabled);
+  await page.waitForFunction(() => agents.values().next().value.online === false);
+  assert.equal(await remove.isEnabled(), true);
 
   const other = await context.newPage();
   await other.goto(f.base, {waitUntil: 'domcontentloaded'});
   await other.waitForFunction(() => document.querySelector('#stream')?.classList.contains('live') && agents.size === 1);
 
   await remove.click();
-  const dialog = page.getByRole('dialog', {name: '彻底删除设备'});
+  const dialog = page.getByRole('dialog', {name: '彻底删除'});
   const input = dialog.locator('input');
   const confirm = dialog.getByRole('button', {name: '彻底删除', exact: true});
   assert.equal(await confirm.isDisabled(), true);
@@ -82,7 +77,7 @@ test('S3 offline delete confirms the exact name and removes the Agent live in a 
   await confirm.click();
   await dialog.waitFor({state: 'hidden'});
   await other.waitForFunction(() => agents.size === 0, null, {timeout: 3500});
-  assert.deepEqual(requests, [{method: 'POST', csrf: 'synthetic-csrf', body: {name: agent.name}}]);
+  assert.deepEqual(requests, [{method: 'POST', csrf: 'synthetic-csrf', body: {name: agent.name, delete_mode: 'panel_only'}}]);
   assert.deepEqual(panel.errors, []);
 });
 
@@ -135,19 +130,19 @@ test('S4 Server-local Agent shows a permanent delete restriction even when offli
   await page.evaluate(() => dashboardData.reload());
   await openDetail(page, '管理');
   const management = page.locator('#details-pane-management');
-  const remove = management.getByRole('button', {name: '彻底删除', exact: true});
+  const remove = management.locator('.delete-agent');
+  const localNote = management.locator('.details-server-local-note');
   const revoke = management.getByRole('button', {name: '撤销…', exact: true});
-  const message = '这是 Server 本机的 Agent，不能彻底删除';
+  const message = '这是 Server 本机的 Agent，不能删除';
   for (const online of [false, true]) {
     agent.online = online;
     f.publish('dashboard', {agent_id: ID(0), kind: 'server-local-test-update', revoked: false});
     await page.waitForFunction(online => agents.values().next().value.online === online, online);
-    assert.equal(await remove.isDisabled(), true);
+    assert.equal(await remove.isVisible(), false);
+    assert.equal(await localNote.isVisible(), true);
+    assert.equal((await localNote.textContent()).trim(), message);
     assert.equal(await revoke.isEnabled(), true);
-    assert.equal(await remove.getAttribute('title'), message);
-    assert.equal(await remove.locator('..').getAttribute('title'), message);
     if (!online) {
-      await remove.hover();
       await capture(page, '06-Server-本机离线禁止彻底删除');
     }
   }

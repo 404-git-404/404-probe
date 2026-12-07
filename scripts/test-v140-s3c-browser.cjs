@@ -228,6 +228,9 @@ test('v1.7.0 score popup supports hover stay, 200ms close delay, clickable detai
 
     await firstStamp.waitFor();
     await secondStamp.waitFor();
+    await firstStamp.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(160);
+    await page.waitForFunction(() => !document.documentElement.classList.contains('score-scrolling'));
 
     // 1. Move mouse from stamp across the gap into popup -> popup stays open
     const stampBox = await firstStamp.boundingBox();
@@ -441,6 +444,8 @@ test('switching views closes a score popup while the pointer stays on it', async
     for (const [from, to] of [['cards', 'list'], ['list', 'cards']]) {
       const switchView = page.locator(`[data-view=${to}]`);
       await switchView.focus();
+      await badges[from].scrollIntoViewIfNeeded();
+      await page.waitForTimeout(160);
       await page.waitForFunction(() => !document.documentElement.classList.contains('score-scrolling'));
       await badges[from].hover();
       await popup.hover();

@@ -125,7 +125,7 @@ for(const theme of ['dark','light']){
       await page.locator('#dashboard-direction').click();
       await settle(page);
       assert.equal(await page.locator('.agent-card h2').first().getAttribute('aria-label'),'Synthetic-001');
-      assert(await card(page,0).locator('.dashboard-disk-warning').isVisible());
+      assert(await card(page,0).locator('.c7-ring-alert').isVisible());
       assert.equal(await card(page,0).locator('.c7-ring').first().getAttribute('data-tone'),'warn');
       assert.equal(await card(page,0).locator('.c7-quota').getAttribute('data-tone'),'warn');
       assert(await card(page,0).locator('.dashboard-version-upgrade').isVisible());
@@ -145,7 +145,7 @@ for(const theme of ['dark','light']){
       await resetDevices();
       await page.locator('[data-view=list]').click();
       await settle(page);
-      assert.equal(await row(page,0).locator('[data-column=disk] .banner-metric').getAttribute('data-tone'),'warn');
+      assert.equal(await row(page,0).locator('[data-column=disk] .banner-metric').getAttribute('data-tone'),'crit');
       assert.equal(await row(page,0).locator('[data-column=traffic] .banner-metric').getAttribute('data-tone'),'warn');
       assert(await row(page,1).locator('.banner-network-warning').isVisible());
       assert(await row(page,2).locator('[data-due=overdue]').isVisible());
