@@ -140,6 +140,9 @@ type Runner struct {
 	reportV180                   bool
 	lifecycleSupported           atomic.Bool
 	uninstalling                 atomic.Pointer[uninstallAttempt]
+	reportReboot                 bool
+	rebootMu                     sync.Mutex
+	rebootOperation              string
 	preserveDiskProbe            bool
 	diskStallReports             diskStallReports
 	hardware                     hardwareReports
@@ -525,6 +528,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			RemoteRemoval:     updaterSample.removal,
 			RemoteUninstall:   r.reportV180 && updaterSample.uninstall,
 			CountryCodeLookup: true,
+			Reboot:            r.reportReboot && !r.config.LocalServerAgent && updaterSample.health.Status == "healthy",
 		}
 	}
 	hardwareCores := measurement.CPUCores
@@ -638,6 +642,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		measurement.RAMAvailable, measurement.VolumeUsage, measurement.DiskStalls = nil, nil, nil
 		if measurement.Management != nil {
 			measurement.Management.RemoteUninstall = false
+			measurement.Management.Reboot = false
 		}
 		measurement.SystemUpdate, measurement.SystemUpdateResult = "", nil
 		response, err = r.post(ctx, measurement) // Once only; the rejected report was not committed.
@@ -706,6 +711,10 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	r.lifecycleSupported.Store(response.Capabilities.AgentV180)
 	if r.reportV180 && measurement.Management != nil && measurement.Management.RemoteUninstall && response.UninstallRequest != nil {
 		r.acceptUninstall(ctx, *response.UninstallRequest)
+	}
+	r.reportReboot = response.Capabilities.Reboot
+	if measurement.Management != nil && measurement.Management.Reboot && response.RebootRequest != nil {
+		r.acceptReboot(ctx, *response.RebootRequest)
 	}
 	wasHardwareSupported := r.hardware.supported
 	wasSystemUpdateSupported := r.systemUpdates.supported
@@ -838,6 +847,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	}
 	var wire struct {
 		UninstallRequest     *protocol.AgentUninstallRequest `json:"uninstall_request"`
+		RebootRequest        *protocol.RebootRequest         `json:"reboot_request"`
 		SystemUpdateRequest  *protocol.SystemUpdateRequest   `json:"system_update_request"`
 		SystemUpdateAck      string                          `json:"system_update_ack"`
 		HardwareRequested    bool                            `json:"hardware_requested"`
@@ -860,7 +870,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	}
 	response = protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
 	response.SystemUpdateRequest, response.SystemUpdateAck = wire.SystemUpdateRequest, wire.SystemUpdateAck
-	response.UninstallRequest = wire.UninstallRequest
+	response.UninstallRequest, response.RebootRequest = wire.UninstallRequest, wire.RebootRequest
 	response.HardwareRequested = wire.HardwareRequested
 	response.BenchmarkEnabled, response.BenchmarkRequest, response.BenchmarkAck = wire.BenchmarkEnabled, wire.BenchmarkRequest, wire.BenchmarkAck
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {

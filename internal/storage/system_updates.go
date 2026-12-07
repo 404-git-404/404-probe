@@ -14,11 +14,13 @@ import (
 const SystemUpdateTimeout = 35 * time.Minute
 
 const systemUpdateColumns = `operation_id,state,requested_at,started_at,finished_at,
-	COALESCE(upgraded_count,0),COALESCE(packages_json,'[]'),COALESCE(reboot_required,0),COALESCE(log_tail,''),error_code`
+	COALESCE(upgraded_count,0),COALESCE(packages_json,'[]'),COALESCE(reboot_required,0),COALESCE(log_tail,''),error_code,` + rebootColumns
 
 type SystemUpdateStatus struct {
 	protocol.SystemUpdateResult
 	RequestedAt int64 `json:"requested_at"`
+	// Reboot is the panel reboot that followed this update, if any.
+	Reboot *RebootStatus `json:"reboot,omitempty"`
 }
 
 func (s SystemUpdateStatus) Active() bool { return s.State == "requested" || s.State == "running" }
@@ -116,6 +118,17 @@ func (s *Store) RequestSystemUpdate(ctx context.Context, id string, now time.Tim
 		return "", SystemUpdateConflict("not_allowed")
 	case capability != protocol.SystemUpdateAvailable:
 		return "", SystemUpdateConflict("not_available")
+	}
+	// A machine waiting for a panel reboot gets no new update first.
+	if err := expireRebootsTx(ctx, tx, now, id); err != nil {
+		return "", err
+	}
+	var rebooting bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_system_updates WHERE agent_id=? AND reboot_state IN ('requested','rebooting'))`, id).Scan(&rebooting); err != nil {
+		return "", err
+	}
+	if rebooting {
+		return "", SystemUpdateConflict("rebooting")
 	}
 	nowMS := now.UnixMilli()
 	var lastRequested int64
@@ -217,14 +230,18 @@ func updateSystemUpdateReport(ctx context.Context, tx *sql.Tx, state *State, rep
 	return err
 }
 
-func scanSystemUpdate(row dashboardScanner) (SystemUpdateStatus, error) {
+// scanSystemUpdate reads systemUpdateColumns after any prefix columns.
+func scanSystemUpdate(row dashboardScanner, prefix ...any) (SystemUpdateStatus, error) {
 	var update SystemUpdateStatus
 	var packages string
-	err := row.Scan(&update.OperationID, &update.State, &update.RequestedAt, &update.StartedAt, &update.FinishedAt,
+	var reboot rebootScan
+	targets := append(prefix, &update.OperationID, &update.State, &update.RequestedAt, &update.StartedAt, &update.FinishedAt,
 		&update.UpgradedCount, &packages, &update.RebootRequired, &update.LogTail, &update.ErrorCode)
+	err := row.Scan(append(targets, reboot.targets()...)...)
 	if err != nil {
 		return update, err
 	}
+	update.Reboot = reboot.status()
 	if err := json.Unmarshal([]byte(packages), &update.Packages); err != nil {
 		return update, err
 	}
@@ -248,6 +265,9 @@ func systemUpdateResultState(state string, code *string) string {
 
 func systemUpdateAt(update SystemUpdateStatus, now time.Time) SystemUpdateStatus {
 	update.State = systemUpdateResultState(update.State, update.ErrorCode)
+	if update.Reboot != nil {
+		update.Reboot = rebootAt(*update.Reboot, now)
+	}
 	deadline := update.RequestedAt + SystemUpdateTimeout.Milliseconds()
 	if update.Active() && now.UnixMilli() >= deadline {
 		timeout := "timeout"
@@ -283,7 +303,15 @@ func (s *Store) ReadSystemUpdateHistory(ctx context.Context, id string, now time
 }
 
 func (s *Store) LatestSystemUpdates(ctx context.Context, now time.Time) (map[string]*SystemUpdateStatus, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT agent_id,`+systemUpdateColumns+` FROM (
+	return latestSystemUpdates(ctx, s.db, now)
+}
+
+type systemUpdateQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func latestSystemUpdates(ctx context.Context, db systemUpdateQuerier, now time.Time) (map[string]*SystemUpdateStatus, error) {
+	rows, err := db.QueryContext(ctx, `SELECT agent_id,`+systemUpdateColumns+` FROM (
 		SELECT u.*,ROW_NUMBER() OVER (PARTITION BY u.agent_id ORDER BY u.requested_at DESC,u.id DESC) AS rank
 		FROM agent_system_updates u JOIN agents a ON a.id=u.agent_id WHERE a.revoked=0
 	) WHERE rank=1`)
@@ -293,17 +321,10 @@ func (s *Store) LatestSystemUpdates(ctx context.Context, now time.Time) (map[str
 	defer rows.Close()
 	last := make(map[string]*SystemUpdateStatus)
 	for rows.Next() {
-		var id, packages string
-		var update SystemUpdateStatus
-		if err := rows.Scan(&id, &update.OperationID, &update.State, &update.RequestedAt, &update.StartedAt,
-			&update.FinishedAt, &update.UpgradedCount, &packages, &update.RebootRequired, &update.LogTail, &update.ErrorCode); err != nil {
+		var id string
+		update, err := scanSystemUpdate(rows, &id)
+		if err != nil {
 			return nil, err
-		}
-		if err := json.Unmarshal([]byte(packages), &update.Packages); err != nil {
-			return nil, err
-		}
-		if update.Packages == nil {
-			update.Packages = []string{}
 		}
 		view := systemUpdateAt(update, now)
 		last[id] = &view

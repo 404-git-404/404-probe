@@ -20,6 +20,13 @@ type webSystemUpdateSummary struct {
 	HeldBackNames  []string `json:"held_back_names"`
 	ListsUpdatedAt *int64   `json:"lists_updated_at"`
 	NextAllowedAt  *int64   `json:"next_allowed_at"`
+	// RebootRequired is the Agent's current /run/reboot-required report.
+	RebootRequired bool `json:"reboot_required"`
+	// RebootAvailable shows the "立即重启" button; RebootBlocked names the
+	// first unmet condition otherwise.
+	RebootAvailable bool                  `json:"reboot_available"`
+	RebootBlocked   string                `json:"reboot_blocked,omitempty"`
+	Reboot          *storage.RebootStatus `json:"reboot"`
 }
 
 type webSystemUpdateDetail struct {
@@ -57,16 +64,26 @@ func newWebSystemUpdate(state *storage.State, allowed, running bool, nextAllowed
 	return view
 }
 
-func (a *App) readWebSystemUpdate(ctx context.Context, record storage.AgentSnapshot, now time.Time) (webSystemUpdateDetail, error) {
+func (a *App) readWebSystemUpdate(ctx context.Context, record storage.AgentSnapshot, serverLocal bool, now time.Time) (webSystemUpdateDetail, error) {
 	allowed, history, err := a.store.ReadSystemUpdateHistory(ctx, record.Agent.ID, now)
+	if err != nil {
+		return webSystemUpdateDetail{}, err
+	}
 	running := len(history) > 0 && history[0].Active()
 	var next *int64
+	var latest *storage.SystemUpdateStatus
 	if len(history) > 0 {
 		next = storage.NextSystemUpdateAllowedAt(history[0].RequestedAt, now)
+		latest = &history[0]
 	}
 	view := newWebSystemUpdate(record.State, allowed, running, next)
 	view.History = history
-	return view, err
+	capabilities, err := a.store.GetAgentManagementCapabilities(ctx, record.Agent.ID)
+	if err != nil {
+		return webSystemUpdateDetail{}, err
+	}
+	a.applyRebootView(&view.webSystemUpdateSummary, record, serverLocal, capabilities.Reboot, latest, now)
+	return view, nil
 }
 
 func (a *App) handleSetSystemUpdateAllowed(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +212,7 @@ func (a *App) handleWebSystemUpdates(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		id := record.Agent.ID
+		a.applyRebootView(&view.webSystemUpdateSummary, record, id == local, row.RebootCapable, row.LastSystemUpdate, now)
 		items = append(items, webSystemUpdateListItem{AgentID: id, Name: record.Agent.Name, ServerLocal: id == local,
 			Online: record.Online, Paused: record.Agent.DisabledAt != nil, webSystemUpdateSummary: view.webSystemUpdateSummary, Security: view.Security,
 			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated, Last: last[id]})

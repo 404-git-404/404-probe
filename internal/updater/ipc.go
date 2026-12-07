@@ -32,6 +32,9 @@ const (
 	ActionUninstall      Action = "uninstall"
 	ActionDisable        Action = "disable"
 	ActionHealth         Action = "health"
+	// ActionReboot schedules a reboot when /run/reboot-required exists. It
+	// takes no parameters.
+	ActionReboot Action = "reboot"
 )
 
 type Request struct {
@@ -54,7 +57,7 @@ func (r Request) Validate() error {
 		return errors.New("unexpected health nonce")
 	}
 	switch r.Action {
-	case ActionLifecycleCaps, ActionUninstall, ActionDisable:
+	case ActionLifecycleCaps, ActionUninstall, ActionDisable, ActionReboot:
 		if r.ProtocolVersion != 1 || r.OperationID != "" || r.TargetVersion != "" || r.ReceiptToken != "" || r.Channel != "" || r.TargetCommit != "" {
 			return errors.New("invalid Agent lifecycle request")
 		}

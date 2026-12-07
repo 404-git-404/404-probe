@@ -31,9 +31,14 @@ type DiskAlert struct {
 	NeedsAttention bool        `json:"needs_attention"`
 }
 
-func syncDiskEventsTx(ctx context.Context, tx *sql.Tx, report protocol.Report, previous *HostHealthState, received time.Time) error {
+func syncDiskEventsTx(ctx context.Context, tx *sql.Tx, report protocol.Report, previous, current *HostHealthState, received time.Time) error {
 	id, now := report.AgentID, received.UnixMilli()
 	cutoff := received.Add(-diskEventRetention).UnixMilli()
+	if current != nil && current.closeStallsAt != 0 {
+		if err := closeStallsBeforeRestartTx(ctx, tx, id, report.DiskStalls, current.closeStallsAt); err != nil {
+			return err
+		}
+	}
 	var disk *protocol.DiskHealth
 	if report.HostHealth != nil {
 		disk = &report.HostHealth.Disk
@@ -165,6 +170,35 @@ func syncDiskEventsTx(ctx context.Context, tx *sql.Tx, report protocol.Report, p
 		return err
 	}
 	return nil
+}
+
+// A restarted Agent no longer knows the stall intervals it was tracking. On
+// its first complete healthy probe, every stall interval that was still open
+// before the restart ends at the last report received before the restart,
+// unless the new process reports that device as stalled again.
+func closeStallsBeforeRestartTx(ctx context.Context, tx *sql.Tx, id string, stalls []protocol.DiskStall, closeAt int64) error {
+	live := []any{}
+	placeholders := ""
+	for _, stall := range stalls {
+		if stall.EndedAt != 0 {
+			continue
+		}
+		if stall.Device == "" {
+			// An unnamed live interval may belong to any device.
+			return nil
+		}
+		live = append(live, stall.Device)
+		placeholders += ",?"
+	}
+	query := `UPDATE agent_disk_events SET ended_at=MAX(started_at,?)
+		WHERE agent_id=? AND kind='stall' AND ended_at IS NULL AND started_at<=?`
+	args := []any{closeAt, id, closeAt}
+	if len(live) > 0 {
+		query += ` AND device NOT IN (` + placeholders[1:] + `)`
+		args = append(args, live...)
+	}
+	_, err := tx.ExecContext(ctx, query, args...)
+	return err
 }
 
 const rootDiskMountsSQL = `FROM agent_hardware h, json_each(h.payload_json,'$.details.physical_disks') p,

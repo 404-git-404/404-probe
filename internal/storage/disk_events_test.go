@@ -121,3 +121,83 @@ func TestMigration52ImportsLegacyDiskStallTimestamp(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskEventsCloseOpenStallsAfterAgentRestart(t *testing.T) {
+	for _, restart := range []string{"epoch", "boot"} {
+		t.Run(restart, func(t *testing.T) {
+			s, id, _ := testStore(t, ":memory:")
+			defer s.Close()
+			now := time.Now().Truncate(time.Millisecond)
+			start := now.Add(-time.Minute).UnixMilli()
+			post := func(epoch, sequence uint64, boot string, at time.Time, fill func(*protocol.Report)) {
+				t.Helper()
+				report := validReport(id, epoch, fmt.Sprintf("session-%d", epoch), boot, sequence, 100, 200)
+				report.CollectedAt = at.UnixMilli()
+				fill(&report)
+				if _, ok, reason, err := s.ProcessReport(t.Context(), id, report, at); err != nil || !ok {
+					t.Fatalf("report %d/%d: accepted=%t reason=%q err=%v", epoch, sequence, ok, reason, err)
+				}
+			}
+			ends := func(at time.Time) map[string]*int64 {
+				t.Helper()
+				events, err := s.ReadDiskEvents(t.Context(), id, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[string]*int64{}
+				for _, event := range events {
+					if event.Kind == "stall" {
+						got[event.Device] = event.EndedAt
+					}
+				}
+				return got
+			}
+			stalled := func(r *protocol.Report) {
+				r.DiskStalls = []protocol.DiskStall{{Device: "vda", StartedAt: start}, {Device: "vdb", StartedAt: start}}
+				r.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{
+					Status: protocol.DiskError, Reasons: []protocol.DiskHealthReason{protocol.DiskStalled},
+					StartedAt: start, StalledSince: start,
+				}}
+			}
+			post(1, 1, "boot-1", now, stalled)
+			lastBefore := now.Add(time.Second)
+			post(1, 2, "boot-1", lastBefore, stalled)
+			epoch, boot := uint64(2), "boot-1"
+			if restart == "boot" {
+				epoch, boot = 1, "boot-2"
+			}
+			sequence := uint64(1)
+			if restart == "boot" {
+				sequence = 3
+			}
+			// The first report after the restart has no complete probe yet.
+			post(epoch, sequence, boot, now.Add(3*time.Minute), func(r *protocol.Report) {
+				r.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{Status: protocol.DiskUnknown}}
+			})
+			if got := ends(now.Add(3 * time.Minute)); got["vda"] != nil || got["vdb"] != nil {
+				t.Fatalf("an unknown probe closed stalls: %+v", got)
+			}
+			healthyAt := now.Add(4 * time.Minute)
+			post(epoch, sequence+1, boot, healthyAt, func(r *protocol.Report) {
+				// The data disk is stalled again in the new process.
+				r.DiskStalls = []protocol.DiskStall{{Device: "vdb", StartedAt: healthyAt.Add(-20 * time.Second).UnixMilli()}}
+				r.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{Status: protocol.DiskOK, CheckedAt: healthyAt.UnixMilli(), ProbeMS: 5}}
+			})
+			got := ends(healthyAt)
+			if got["vda"] == nil || *got["vda"] != lastBefore.UnixMilli() {
+				t.Fatalf("vda interval end = %v, want %d", got["vda"], lastBefore.UnixMilli())
+			}
+			if got["vdb"] != nil {
+				t.Fatalf("a device the new process reports as stalled was closed: %v", *got["vdb"])
+			}
+			// The marker is consumed once: a later restart without open
+			// intervals from before it must not close the live vdb interval.
+			post(epoch, sequence+2, boot, healthyAt.Add(time.Minute), func(r *protocol.Report) {
+				r.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{Status: protocol.DiskOK, CheckedAt: healthyAt.Add(time.Minute).UnixMilli(), ProbeMS: 5}}
+			})
+			if got := ends(healthyAt.Add(time.Minute)); got["vdb"] != nil {
+				t.Fatalf("vdb closed without a restart: %v", *got["vdb"])
+			}
+		})
+	}
+}
