@@ -1302,12 +1302,35 @@ uninstall_root_collector() {
     media_known=1
     systemctl stop "${media_unit}" || die "could not stop disk media test"
   fi
-  if (( media_known != 0 )) || { [[ -f "${state}/disk-media.json" ]] && grep -Eq '"version"[[:space:]]*:[[:space:]]*2' "${state}/disk-media.json"; }; then
+  if (( media_known != 0 )) || { [[ -f "${state}/disk-media.json" ]] && grep -Eq '"version"[[:space:]]*:[[:space:]]*[23]([^0-9]|$)' "${state}/disk-media.json"; }; then
     validate_installed_binary "${media_binary}" || die "disk media cleanup requires the installed Agent"
     "${media_binary}" disk-media-cleanup || die "could not clean up disk media test files"
+  elif disk_media_cleanup_supported "${media_binary}"; then
+    # Test files can exist without a cache, for example left by a v1.8.0
+    # uninstall and not adopted since. Only files with our marker are removed.
+    "${media_binary}" disk-media-cleanup || note "Disk media test files could not be removed; run the uninstall again to retry." >&2
   fi
   rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}/disk-media.json" "${state}"/.system-checks-*
   if [[ -d "${state}" ]]; then rmdir --ignore-fail-on-non-empty -- "${state}"; fi
+}
+
+# Disk media test files (/.404-probe-disktype and the like) exist since v1.8.0,
+# whose Agent also has the disk-media-cleanup command.
+disk_media_cleanup_supported() {
+  local binary="$1" version
+  [[ -f "${binary}" && ! -L "${binary}" && "$(stat -c '%U:%G:%a' -- "${binary}")" == root:root:755 ]] || return 1
+  version="$("${binary}" version 2>/dev/null)" || return 1
+  [[ "${version}" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+ ]] || return 1
+  (( BASH_REMATCH[1] > 1 || ( BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 8 ) ))
+}
+
+# A fresh Agent without root collection never adopts test files an earlier
+# uninstall left behind (v1.8.0 did), so they are removed at install time.
+remove_disk_media_leftovers() {
+  [[ "${INSTALL_INIT:-systemd}" == systemd ]] || return 0
+  disk_media_cleanup_supported "$1" || return 0
+  "$1" disk-media-cleanup >/dev/null 2>&1 \
+    || note "Disk media test files left by an earlier installation could not be removed; the next uninstall retries."
 }
 
 remove_benchmark_temporary_files() {
@@ -1354,7 +1377,8 @@ render_local_helper() {
   declare -f note detect_architecture release_version target_version download_binary download_release_asset \
     download_to_file curl_with_retry forward_curl_progress report_download_failure \
     validate_local_agent_account validate_local_agent_directory validate_installed_binary prepare_local_agent_binary \
-    setup_local_agent setup_root_collector uninstall_root_collector uninstall_local_agent
+    setup_local_agent setup_root_collector uninstall_root_collector uninstall_local_agent \
+    disk_media_cleanup_supported remove_disk_media_leftovers
   declare -p REPOSITORY DEFAULT_VERSION LOCAL_AGENT_USER LOCAL_AGENT_BINARY LOCAL_AGENT_CONFIG LOCAL_AGENT_STATE \
     LOCAL_AGENT_UNIT LOCAL_ROOT_STATE ROOT_COLLECTOR_STATE DOWNLOAD_CONNECT_TIMEOUT_SECONDS \
     DOWNLOAD_STALL_SECONDS DOWNLOAD_SPEED_LIMIT DOWNLOAD_RETRY_MAX_SECONDS DOWNLOAD_RETRIES
@@ -3411,6 +3435,7 @@ PROBE_404_SECURITY_ACKS=${STATE_DIRECTORY}/agent.security-acks.json"
   verify_agent_authentication "${server_url}" "${agent_token}"
   unset agent_token
   commit_install_transaction
+  if [[ "${PROBE_404_SETUP_ROOT_COLLECTOR:-}" != 1 ]]; then remove_disk_media_leftovers "${AGENT_BINARY}"; fi
 
   note "404-probe Agent is installed, running, and authenticated to the Server."
   if [[ "${INSTALL_INIT:-systemd}" == openrc ]]; then rc-service 404-probe-agent status || true
@@ -3437,6 +3462,7 @@ install_agent_oneclick() {
         collector_status=$?
         if (( collector_status != 0 )); then
           note "root 采集启用失败（${collector_output:-退出码 ${collector_status}}），Agent 已安装。以后可运行 404-probe-install setup-root-collector 重试。" >&2
+          remove_disk_media_leftovers "${AGENT_BINARY}"
         elif [[ -n "${collector_output}" ]]; then
           printf '%s\n' "${collector_output}"
         fi

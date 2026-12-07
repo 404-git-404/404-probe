@@ -23,7 +23,7 @@ func installerRootCollectorPrelude(t *testing.T, source string) string {
 			prelude.WriteString(line + "\n")
 		}
 	}
-	for _, name := range []string{"validate_local_agent_directory", "uninstall_root_collector", "remove_benchmark_temporary_files"} {
+	for _, name := range []string{"validate_local_agent_directory", "uninstall_root_collector", "disk_media_cleanup_supported", "remove_benchmark_temporary_files"} {
 		signature := "\n" + name + "() {\n"
 		_, rest, found := strings.Cut(source, signature)
 		body, _, closed := strings.Cut(rest, "\n}\n")
