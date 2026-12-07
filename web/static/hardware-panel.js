@@ -376,6 +376,93 @@
     return map;
   }
 
+  function hasUsableCapacity(usage) {
+    return Boolean(usage && ((finite(usage.total) && usage.total > 0) || (finite(usage.used) && usage.used > 0)));
+  }
+
+  function pickVolumeMounts(mounts) {
+    const unique = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(mounts) ? mounts : []) {
+      if (typeof raw !== 'string' || !raw || seen.has(raw)) continue;
+      seen.add(raw);
+      unique.push(raw);
+    }
+    if (!unique.length) return {primary: null, others: []};
+    let primary = unique[0];
+    for (let i = 1; i < unique.length; i++) {
+      const m = unique[i];
+      if (m === '/') {
+        primary = m;
+        break;
+      }
+      if (primary !== '/' && m.length < primary.length) {
+        primary = m;
+      }
+    }
+    const others = unique.filter(m => m !== primary);
+    return {primary, others};
+  }
+
+  function findVolumeUsage(picked, usageByMount) {
+    if (!picked?.primary || !usageByMount) return null;
+    const ordered = [picked.primary, ...(picked.others || [])];
+    for (const m of ordered) {
+      const u = usageByMount.get(m);
+      if (hasUsableCapacity(u)) return u;
+    }
+    return usageByMount.get(picked.primary) || null;
+  }
+
+  function summarizeMountedUsage(physicalDisks, usageByMount) {
+    let used = 0;
+    let total = 0;
+    if (!usageByMount || typeof usageByMount.entries !== 'function' || usageByMount.size === 0) {
+      return {used, total};
+    }
+
+    const claimedMounts = new Set();
+    const disks = Array.isArray(physicalDisks) ? physicalDisks : [];
+    for (const disk of disks) {
+      const volumes = Array.isArray(disk?.volumes) ? disk.volumes : [];
+      for (const vol of volumes) {
+        if (!vol) continue;
+        const {primary, others} = pickVolumeMounts(vol.mounts);
+        if (!primary) continue;
+        const ordered = [primary, ...others];
+        let matched = null;
+        for (const m of ordered) {
+          if (claimedMounts.has(m)) continue;
+          const u = usageByMount.get(m);
+          if (hasUsableCapacity(u)) {
+            matched = u;
+            break;
+          }
+        }
+        for (const m of ordered) {
+          claimedMounts.add(m);
+        }
+        if (matched) {
+          if (finite(matched.used)) used += matched.used;
+          if (finite(matched.total)) total += matched.total;
+        }
+      }
+    }
+
+    const seenUnclaimed = new Set();
+    for (const [mount, u] of usageByMount.entries()) {
+      if (claimedMounts.has(mount)) continue;
+      if (!u || (!finite(u.used) && !finite(u.total))) continue;
+      const key = `${finite(u.used) ? u.used : ''}:${finite(u.total) ? u.total : ''}`;
+      if (seenUnclaimed.has(key)) continue;
+      seenUnclaimed.add(key);
+      if (finite(u.used)) used += u.used;
+      if (finite(u.total)) total += u.total;
+    }
+
+    return {used, total};
+  }
+
   function buildMediaMap(hw) {
     const map = new Map();
     const list = Array.isArray(hw?.disk_media) ? hw.disk_media : [];
@@ -700,14 +787,7 @@
       const headLeft = el(doc, 'div', 'hw-disks-head-left');
       headLeft.append(el(doc, 'h2', '', '磁盘'));
 
-      let totalUsed = 0;
-      let totalCap = 0;
-      if (usageByMount.size) {
-        for (const u of usageByMount.values()) {
-          if (finite(u.used)) totalUsed += u.used;
-          if (finite(u.total)) totalCap += u.total;
-        }
-      }
+      const {used: totalUsed, total: totalCap} = summarizeMountedUsage(physicalDisks, usageByMount);
       let summaryText = '暂无磁盘信息';
       if (physicalDisks.length) {
         const unusedCount = physicalDisks.filter(d => d.unused).length;
@@ -817,17 +897,20 @@
           const disk = physicalDisks[idx];
           const diskVol = (Array.isArray(disk.volumes) ? disk.volumes : []).find(v => v && v.kind === 'disk');
           const children = buildVolumeDepths(disk);
-          const directMounts = Array.isArray(diskVol?.mounts) ? diskVol.mounts : [];
-          const directOnly = directMounts.length > 0 && children.length === 0;
+          const directPick = pickVolumeMounts(diskVol?.mounts);
+          const directOnly = Boolean(directPick.primary) && children.length === 0;
 
           const tr = el(doc, 'tr', 'hw-disk-phys-row');
           if (idx > 0) tr.classList.add('hw-disk-group-start');
+          if (directOnly && directPick.others.length) {
+            tr.title = `同一分区还挂载在：${directPick.others.join('、')}`;
+          }
 
           const nameTd = el(doc, 'td', 'hw-disk-phys-name');
           const nameWrap = el(doc, 'span', 'hw-disk-name-wrap');
           nameWrap.append(el(doc, 'code', 'hw-disk-dev', disk.device || '—'));
           if (directOnly) {
-            nameWrap.append(el(doc, 'span', 'hw-disk-mount-path', directMounts[0]));
+            nameWrap.append(el(doc, 'span', 'hw-disk-mount-path', directPick.primary));
           }
           const stallEv = stallForDisk(disk);
           if (stallEv) {
@@ -846,7 +929,7 @@
             usedTd = el(doc, 'td', 'hw-disk-unused', unusedText);
             fsTd = el(doc, 'td', 'hw-muted', foundFS || '—');
           } else if (directOnly) {
-            const usage = usageByMount.get(directMounts[0]);
+            const usage = findVolumeUsage(directPick, usageByMount);
             const cell = renderUsageCell(doc, usage);
             usedTd = cell.td;
             if (cell.over) tr.dataset.overThreshold = 'true';
@@ -875,37 +958,39 @@
 
           // Child partition & LVM/dm volume rows
           for (const {vol, depth, hasChildren} of children) {
-            const mounts = Array.isArray(vol.mounts) && vol.mounts.length ? vol.mounts : [null];
-            for (const mount of mounts) {
-              const ctr = el(doc, 'tr', 'hw-disk-child-row');
-              const cNameTd = el(doc, 'td', 'hw-disk-child-name');
-              cNameTd.style.paddingLeft = `${9 + depth * 18}px`;
-              cNameTd.append(el(doc, 'span', 'hw-disk-tree-branch', `└ ${vol.device}`));
-              if (mount) {
-                cNameTd.append(el(doc, 'span', 'hw-disk-mount-path', ` ${mount}`));
-              }
-
-              const usage = mount ? usageByMount.get(mount) : null;
-              const cCapTd = el(doc, 'td', 'hw-num hw-muted', usage && finite(usage.total) ? formatBytes(usage.total) : '—');
-
-              let cUsedTd;
-              let cFsTd;
-              if (mount) {
-                const cell = renderUsageCell(doc, usage);
-                cUsedTd = cell.td;
-                if (cell.over) ctr.dataset.overThreshold = 'true';
-                cFsTd = el(doc, 'td', '', vol.fs || '—');
-              } else if (vol.fs === 'LVM2_member' || hasChildren) {
-                cUsedTd = el(doc, 'td', 'hw-muted', 'LVM 物理卷');
-                cFsTd = el(doc, 'td', '', '');
-              } else {
-                cUsedTd = el(doc, 'td', 'hw-muted', vol.fs ? `未挂载（${vol.fs}）` : '未挂载');
-                cFsTd = el(doc, 'td', 'hw-muted', vol.fs || '—');
-              }
-
-              ctr.append(cNameTd, cCapTd, cUsedTd, cFsTd, el(doc, 'td', ''), el(doc, 'td', ''));
-              tbody.append(ctr);
+            const picked = pickVolumeMounts(vol.mounts);
+            const mount = picked.primary;
+            const ctr = el(doc, 'tr', 'hw-disk-child-row');
+            if (picked.others.length) {
+              ctr.title = `同一分区还挂载在：${picked.others.join('、')}`;
             }
+            const cNameTd = el(doc, 'td', 'hw-disk-child-name');
+            cNameTd.style.paddingLeft = `${9 + depth * 18}px`;
+            cNameTd.append(el(doc, 'span', 'hw-disk-tree-branch', `└ ${vol.device}`));
+            if (mount) {
+              cNameTd.append(el(doc, 'span', 'hw-disk-mount-path', ` ${mount}`));
+            }
+
+            const usage = mount ? findVolumeUsage(picked, usageByMount) : null;
+            const cCapTd = el(doc, 'td', 'hw-num hw-muted', usage && finite(usage.total) ? formatBytes(usage.total) : '—');
+
+            let cUsedTd;
+            let cFsTd;
+            if (mount) {
+              const cell = renderUsageCell(doc, usage);
+              cUsedTd = cell.td;
+              if (cell.over) ctr.dataset.overThreshold = 'true';
+              cFsTd = el(doc, 'td', '', vol.fs || '—');
+            } else if (vol.fs === 'LVM2_member' || hasChildren) {
+              cUsedTd = el(doc, 'td', 'hw-muted', 'LVM 物理卷');
+              cFsTd = el(doc, 'td', '', '');
+            } else {
+              cUsedTd = el(doc, 'td', 'hw-muted', vol.fs ? `未挂载（${vol.fs}）` : '未挂载');
+              cFsTd = el(doc, 'td', 'hw-muted', vol.fs || '—');
+            }
+
+            ctr.append(cNameTd, cCapTd, cUsedTd, cFsTd, el(doc, 'td', ''), el(doc, 'td', ''));
+            tbody.append(ctr);
           }
         }
       } else {
@@ -1488,6 +1573,8 @@
     historyNote,
     scoreTooltipText,
     computeEntryScore,
+    pickVolumeMounts,
+    summarizeMountedUsage,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.HardwarePanel = api;
