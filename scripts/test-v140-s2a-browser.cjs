@@ -41,10 +41,10 @@ for (const theme of ['dark', 'light']) {
           kind = action.split('/').at(-1) + '-check';
           json({enabled: body.enabled});
         } else {
-          if (body.fault_at !== a.state.host_health.last_fault_at) { fail('disk_fault_changed', 409); return true; }
-          a.disk_fault_acknowledged_at = body.fault_at;
+          if (body.fault_at != null && body.fault_at !== a.state.host_health.last_fault_at) { fail('disk_fault_changed', 409); return true; }
+          a.disk_fault_acknowledged_at = body.fault_at ?? a.state.host_health.last_fault_at;
           kind = 'disk-fault-acknowledgement';
-          json({disk_fault_acknowledged_at: body.fault_at});
+          json({disk_fault_acknowledged_at: a.disk_fault_acknowledged_at});
         }
         fixture.publish('dashboard', {agent_id: a.agent_id, kind});
         return true;
@@ -159,25 +159,29 @@ for (const theme of ['dark', 'light']) {
       await second.route('**/*', request => new URL(request.request().url()).origin === f.base ? request.continue() : request.abort());
       const peer = await second.newPage();
       await peer.goto(f.base);
-      const peerAck = peer.locator(card(0)).getByRole('button', {name: '知道了', exact: true});
-      await setVisible(peerAck, true);
+      const peerRingAlert = peer.locator(card(0)).locator('.c7-ring-alert');
+      await setVisible(peerRingAlert, true);
       await detailsAck.click();
       await setVisible(detailsAck, false);
-      await setVisible(peerAck, false);
+      await setVisible(peerRingAlert, false);
       await close();
-      await setVisible(page.locator(card(0)).locator('.dashboard-disk-warning'), false);
+      await setVisible(page.locator(card(0)).locator('.c7-ring-alert'), false);
 
       a.state.host_health = {last_fault_at: now - 1, first_fault_at: now - 1, disk: {status: 'error', reasons: ['write_eio'], checked_at: now}};
       f.publish('agent', {agent_id: a.agent_id, state: a.state});
-      await page.locator(card(0)).getByText(/磁盘异常/).waitFor();
+      await page.locator(card(0)).locator('.c7-ring-alert[data-tone="crit"]').waitFor();
       a.state.host_health = {last_fault_at: now - 1, disk: {status: 'ok', checked_at: now}};
       f.publish('agent', {agent_id: a.agent_id, state: a.state});
-      const cardAck = page.locator(card(0)).getByRole('button', {name: '知道了', exact: true});
-      await setVisible(cardAck, true);
-      await setVisible(peerAck, true);
-      await cardAck.click();
-      await setVisible(cardAck, false);
-      await setVisible(peerAck, false);
+      const cardRingAlert = page.locator(card(0)).locator('.c7-ring-alert[data-tone="warn"]');
+      await setVisible(cardRingAlert, true);
+      await setVisible(peerRingAlert, true);
+      await openCard();
+      await setVisible(detailsAck, true);
+      await detailsAck.click();
+      await setVisible(detailsAck, false);
+      await setVisible(peerRingAlert, false);
+      await close();
+      await setVisible(cardRingAlert, false);
       assert.deepEqual(panel.errors, []);
     } finally {
       await second?.close();

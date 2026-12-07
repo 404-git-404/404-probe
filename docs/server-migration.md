@@ -22,3 +22,32 @@
 4. 用域名解析覆盖或测试请求验证新 Server 的 HTTPS 和面板登录，再把原域名的 DNS 指向新机器。待 Agent 重新连上后，核对设备数量、组和标签、网络目标、套餐、事件及历史图表。
 5. 如果新机器已有 Agent，等它上报后检查「Server」徽章和删除保护是否随之移到新机器。新机器需要安装本机 Agent 时，在恢复后执行 `sudo 404-probe-install setup-local-agent`，再核对该徽章。确认 R2 连接和下一次定时备份，根据需要在面板重新启用备份。
 6. 验收前保留旧 Server 的数据和最后一个备份对象。需要回退时先停新 Server，再将 DNS 指回旧机器并启动旧 Server。若新 Server 已写入需要保留的记录，先备份新 Server，再决定如何恢复。验收完成后再退役旧机器并清理两端临时凭据文件。
+
+## 使用 Cloudflare Tunnel 时
+
+通过 Cloudflare Tunnel 暴露面板时，边缘证书由 Cloudflare 管理，不需要修改 DNS，也不需要在新旧机器上放置 TLS 证书。
+
+> **注意**：新旧两台机器上的 `cloudflared` **不能同时启用**，否则 Cloudflare 会将同一条 Tunnel 的流量分流到两台机器。
+
+1. 在旧机器上同时停止 404-probe Server 和 `cloudflared`（可同时禁用自启，防止重启后与新机器抢流）：
+
+   ```sh
+   sudo systemctl stop 404-probe-server.service
+   sudo systemctl disable --now cloudflared
+   ```
+
+2. 在旧机器上立即上传最后一份备份，并记下输出中的完整 R2 对象名和字节数：
+
+   ```sh
+   sudo 404-probe-install backup-now
+   ```
+
+3. 在新机器上安装同版本（或支持该备份 schema）的 404-probe Server，并配置监听与旧机器完全一致的本机地址和端口（与 Tunnel 的 Service URL 保持一致）。按上文第 3 步从 R2 恢复备份并确认新 Server 正常启动。
+4. 在新机器上安装同一条 Tunnel 的连接器（在 Cloudflare 面板进入对应 Tunnel → 添加副本获取安装命令），并启用运行：
+
+   ```sh
+   sudo systemctl enable --now cloudflared
+   ```
+
+5. 通过原面板域名登录，确认所有 Agent 都重新连上、历史图表与配置完整、「Server」徽章已跟到新机器（如新机器尚未装本机 Agent，运行 `sudo 404-probe-install setup-local-agent`）。
+6. 确认一切正常后，卸载旧机器上的 `cloudflared`（如保留旧机器作为回退观察，在彻底退役前务必保持旧机器的 `cloudflared` 处于停用且禁用状态），并清理两端临时凭据文件。
