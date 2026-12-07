@@ -242,7 +242,7 @@ for fn in render_agent_unit install_agent_updater_unit install_agent_removal_wor
   [[ "$(body "${fn}")" == *sandbox_filter* ]] || { printf '%s writes a unit without sandbox_filter\n' "${fn}" >&2; exit 1; }
 done
 # A failed install after the token was spent says so.
-[[ "$(body rollback_install_transaction)" == *"generate a new command in the panel"* ]]
+[[ "$(body rollback_install_transaction)" == *"oneclick_consumed_hint"* && "$(body oneclick_consumed_hint)" == *"generate a new command in the panel"* ]]
 printf 'PASS probing precedes registration and every unit-writing path uses the result\n'
 
 # ---- 10. OpenRC has no such options and no probe ------------------------------------------------------------
