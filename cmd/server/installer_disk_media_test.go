@@ -91,12 +91,18 @@ mountpoint() { return 1; }
 die() { printf 'die: %s\n' "$*" >&2; exit 1; }
 note() { printf 'note\n' >>"$log"; }
 cache='` + tc.cache + `'
+mkdir -p "$ROOT_COLLECTOR_STATE"
 if [[ -n "$cache" ]]; then
-  mkdir -p "$ROOT_COLLECTOR_STATE"
   printf '%s\n' "$cache" >"$ROOT_COLLECTOR_STATE/disk-media.json"
 fi
 case '` + tc.entry + `' in
-  uninstall) uninstall_root_collector "$ROOT_COLLECTOR_STATE" "$SERVICE_USER" ;;
+  uninstall)
+    for file in checks.json security-baseline.json singbox-structure.json singbox-structure-cache.json; do
+      printf '{}\n' >"$ROOT_COLLECTOR_STATE/$file"
+    done
+    uninstall_root_collector "$ROOT_COLLECTOR_STATE" "$SERVICE_USER"
+    # Everything the root collector writes is removed, so its directory goes too.
+    [[ ! -e "$ROOT_COLLECTOR_STATE" ]] ;;
   install) remove_disk_media_leftovers "$AGENT_BINARY" ;;
   install-openrc) INSTALL_INIT=openrc remove_disk_media_leftovers "$AGENT_BINARY" ;;
 esac

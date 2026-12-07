@@ -1310,7 +1310,8 @@ uninstall_root_collector() {
     # uninstall and not adopted since. Only files with our marker are removed.
     "${media_binary}" disk-media-cleanup || note "Disk media test files could not be removed; run the uninstall again to retry." >&2
   fi
-  rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}/disk-media.json" "${state}"/.system-checks-*
+  rm -f -- "${state}/checks.json" "${state}/certificate-cache.json" "${state}/apt-refresh.json" "${state}/disk-media.json" \
+    "${state}/security-baseline.json" "${state}/singbox-structure.json" "${state}/singbox-structure-cache.json" "${state}"/.system-checks-*
   if [[ -d "${state}" ]]; then rmdir --ignore-fail-on-non-empty -- "${state}"; fi
 }
 
