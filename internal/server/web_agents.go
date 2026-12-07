@@ -323,7 +323,7 @@ func (a *App) webAgentDetail(ctx context.Context, agentID string) (webAgentDetai
 		return webAgentDetailView{}, err
 	}
 	view.DiskAlert = webDiskAlert(alerts[agentID], record.Online)
-	view.SystemUpdate, err = a.readWebSystemUpdate(ctx, record, now)
+	view.SystemUpdate, err = a.readWebSystemUpdate(ctx, record, view.ServerLocal, now)
 	if err != nil {
 		return webAgentDetailView{}, err
 	}

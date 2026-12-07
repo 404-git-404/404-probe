@@ -71,6 +71,7 @@ func rewindNetworkTargetsAndSkinsFixture(t *testing.T, db *sql.DB) {
 
 func rewindV180Fixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	rewindV181Fixture(t, db)
 	for _, statement := range []string{
 		"DROP VIEW IF EXISTS visible_agents", "DROP INDEX IF EXISTS idx_agents_machine_id",
 		"DROP TABLE IF EXISTS panel_uninstall_notices", "DROP TABLE IF EXISTS panel_agent_deletions",
@@ -109,6 +110,19 @@ func rewindV180Fixture(t *testing.T, db *sql.DB) {
 	} {
 		dropColumnIfPresent(t, db, column[0], column[1])
 	}
+}
+
+func rewindV181Fixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`DROP INDEX IF EXISTS idx_system_updates_reboot_operation;
+		DELETE FROM schema_migrations WHERE version=53`); err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"reboot_operation_id", "reboot_state", "reboot_requested_at", "reboot_acked_at",
+		"reboot_finished_at", "reboot_error_code", "reboot_boot_id"} {
+		dropColumnIfPresent(t, db, "agent_system_updates", column)
+	}
+	dropColumnIfPresent(t, db, "agent_management_capabilities", "reboot")
 }
 
 func rewindHardwareFixture(t *testing.T, db *sql.DB) {

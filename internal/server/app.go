@@ -162,6 +162,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/agent/removals/claim", a.handleClaimAgentRemoval)
 	mux.HandleFunc("POST /api/v1/agent/removals/{operation_id}/status", a.handleAgentRemovalStatus)
 	mux.HandleFunc("POST /api/v1/agent/removals/{operation_id}/receipt", a.handleAgentRemovalReceipt)
+	mux.HandleFunc("POST /api/v1/agent/reboots/{operation_id}/status", a.handleAgentRebootStatus)
 	mux.HandleFunc("POST /api/v1/agent/country-code-lookups/claim", a.handleClaimAgentCountryCodeLookup)
 	mux.HandleFunc("POST /api/v1/agent/country-code-lookups/{operation_id}/result", a.handleAgentCountryCodeLookupResult)
 	mux.HandleFunc("POST /api/v1/agent/jobs/{job_id}/result", a.handleJobResult)
@@ -372,6 +373,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		if state.SystemUpdateChanged {
 			a.publishDashboardChange(authenticatedID, "system-update", false)
 		}
+		if state.RebootChanged {
+			a.publishDashboardChange(authenticatedID, "system-update", false)
+		}
 		if state.DiskEventsChanged {
 			a.publishDashboardChange(authenticatedID, "disk-alert", false)
 		}
@@ -388,8 +392,10 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	response.Capabilities.HardwareReport = true
 	response.Capabilities.AgentV180 = true
 	response.Capabilities.SystemUpdate = true
+	response.Capabilities.Reboot = true
 	if accepted {
 		response.SystemUpdateRequest, response.SystemUpdateAck = state.SystemUpdateRequest, state.SystemUpdateAck
+		response.RebootRequest = state.RebootRequest
 		response.HardwareRequested = state.HardwareRequested
 		response.BenchmarkEnabled, response.BenchmarkRequest = &state.BenchmarkEnabled, state.BenchmarkRequest
 		if report.Benchmark != nil {
@@ -969,6 +975,7 @@ func (a *App) CleanupLoop() {
 			if err := a.store.ExpireSystemUpdates(a.shutdown, a.now()); err != nil && a.shutdown.Err() == nil {
 				a.logger.Warn("expire system updates", "error", err)
 			}
+			a.expireReboots()
 			a.cleanupQuality()
 		case <-networkStatusTicker.C:
 			a.sweepNetworkStatus()
