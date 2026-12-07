@@ -53,6 +53,59 @@
     const list = Array.isArray(names) ? names.filter(Boolean) : [];
     return list.length ? `${list.join('、')}\n${note}` : note;
   }
+
+  const REBOOT_CONFLICT_ERRORS = {
+    reboot_offline: '设备离线，不能重启',
+    reboot_busy: '系统更新或重启正在进行',
+    reboot_already_rebooted: '这次系统更新之后已经重启过',
+    reboot_not_required: '机器已经不需要重启',
+  };
+
+  function rebootConflictText(code) {
+    const c = typeof code === 'string' ? code.trim() : '';
+    if (c && Object.hasOwn(REBOOT_CONFLICT_ERRORS, c)) return REBOOT_CONFLICT_ERRORS[c];
+    return c ? `现在不能重启（${c}）` : '现在不能重启';
+  }
+
+  function formatRebootStatus(reboot, online) {
+    if (!reboot || typeof reboot !== 'object' || !reboot.state) return null;
+    const state = reboot.state;
+    const code = typeof reboot.error_code === 'string' ? reboot.error_code.trim() : '';
+    if (state === 'requested' || state === 'rebooting') {
+      return {text: '重启中，等待 Agent 重新连接', tone: 'neutral', state};
+    }
+    if (state === 'succeeded') {
+      const at = reboot.finished_at ? formatBaselineTime(reboot.finished_at) : '';
+      return {text: at ? `上次重启：成功 · ${at}` : '上次重启：成功', tone: 'ok', state};
+    }
+    if (state === 'timeout') {
+      return online
+        ? {text: '上次重启未完成：机器没有重启', tone: 'muted', state}
+        : {text: '重启后未恢复连接', tone: 'danger', state};
+    }
+    if (state === 'rejected') {
+      return {
+        text: code === 'not_required'
+          ? '上次重启被拒绝：机器已经不需要重启'
+          : (code ? `上次重启被拒绝（${code}）` : '上次重启被拒绝'),
+        tone: 'muted',
+        state,
+      };
+    }
+    if (state === 'failed') {
+      if (code === 'no_response') return {text: '上次重启失败：Agent 没有响应', tone: 'danger', state};
+      if (code === 'updater_failed') return {text: '上次重启失败：无法安排重启', tone: 'danger', state};
+      return {text: code ? `上次重启失败（${code}）` : '上次重启失败', tone: 'danger', state};
+    }
+    return null;
+  }
+
+  function formatHistoryRebootNote(reboot) {
+    if (!reboot || typeof reboot !== 'object' || !reboot.state) return '';
+    if (reboot.state === 'succeeded') return '已重启';
+    if (reboot.state === 'timeout') return '重启后未恢复连接';
+    return '重启未完成';
+  }
   const BASELINE_DISABLED_REASONS = new Set([
     '', 'disabled', 'not_enabled', 'not_collected',
     'root_collection_disabled', 'root_disabled', 'unsupported',
@@ -798,11 +851,12 @@
         const stable = agent.debian_stable_major, major = checks.debian_major;
         if (major) fact(packages, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
       }
-    } else if (su && su.capability !== 'unsupported') {
+    } else if (su && (su.capability !== 'unsupported' || su.reboot)) {
       const history = Array.isArray(su.history) ? su.history : [];
       const latest = history[0] || null;
       const isRunning = Boolean(su.running || latest?.state === 'running' || latest?.state === 'requested');
-      const headerBadge = isRunning ? pill(doc, '更新中', 'server') : null;
+      const isRebooting = su.reboot?.state === 'requested' || su.reboot?.state === 'rebooting';
+      const headerBadge = isRunning ? pill(doc, '更新中', 'server') : (isRebooting ? pill(doc, '重启中') : null);
       const packages = section('系统更新', false, headerBadge);
       packages.dataset.section = 'system-update';
       packages.dataset.capability = su.capability || '';
@@ -901,10 +955,22 @@
       actionRow.append(actionContent);
       packages.append(actionRow);
 
+      const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
+      const makeRebootBtn = () => {
+        const rebootBtn = element(doc, 'button', 'su-reboot-btn', '立即重启');
+        rebootBtn.type = 'button';
+        rebootBtn.dataset.focusKey = 'system-update-reboot';
+        rebootBtn.addEventListener('click', () => {
+          if (rebootBtn.disabled) return;
+          options.onOpenReboot?.(agent, rebootBtn);
+        });
+        return rebootBtn;
+      };
+      let rebootBtnRendered = false;
+
       if (latest && latest.state !== 'running' && latest.state !== 'requested') {
         const resultRow = element(doc, 'div', 'su-last-result');
         resultRow.dataset.state = latest.state || '';
-        const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
         const atStr = latest.finished_at || latest.started_at ? ` · ${formatBaselineTime(latest.finished_at || latest.started_at)}` : '';
         if (latest.state === 'unknown') {
           resultRow.append(element(doc, 'span', '', '结果未知（超过 35 分钟没有回报）'));
@@ -918,17 +984,70 @@
         if (latest.reboot_required) {
           resultRow.append(pill(doc, '需要重启', 'warning'));
         }
-        packages.append(resultRow);
-
-        if (typeof latest.log_tail === 'string' && latest.log_tail.length > 0) {
-          const logDetails = element(doc, 'details', 'su-log-details');
-          logDetails.append(element(doc, 'summary', '', '查看上次输出'));
-          const pre = element(doc, 'pre', 'su-log-tail');
-          const truncate = root.BatchOperations?.truncateLogTail || (s => s);
-          pre.append(element(doc, 'code', '', truncate(latest.log_tail)));
-          logDetails.append(pre);
-          packages.append(logDetails);
+        if (su.reboot_available === true) {
+          resultRow.append(makeRebootBtn());
+          rebootBtnRendered = true;
         }
+        packages.append(resultRow);
+      }
+
+      if (!rebootBtnRendered && su.reboot_available === true) {
+        const rebootActionRow = element(doc, 'div', 'su-last-result');
+        if (su.reboot_required) rebootActionRow.append(pill(doc, '需要重启', 'warning'));
+        rebootActionRow.append(makeRebootBtn());
+        packages.append(rebootActionRow);
+      }
+
+      const rebootStatus = formatRebootStatus(su.reboot, Boolean(agent?.online));
+      if (rebootStatus) {
+        const rebootRow = element(doc, 'div', 'su-reboot-status', rebootStatus.text);
+        rebootRow.dataset.tone = rebootStatus.tone;
+        rebootRow.dataset.state = rebootStatus.state;
+        packages.append(rebootRow);
+      }
+
+      if (latest && latest.state !== 'running' && latest.state !== 'requested' && typeof latest.log_tail === 'string' && latest.log_tail.length > 0) {
+        const logDetails = element(doc, 'details', 'su-log-details');
+        logDetails.append(element(doc, 'summary', '', '查看上次输出'));
+        const pre = element(doc, 'pre', 'su-log-tail');
+        const truncate = root.BatchOperations?.truncateLogTail || (s => s);
+        pre.append(element(doc, 'code', '', truncate(latest.log_tail)));
+        logDetails.append(pre);
+        packages.append(logDetails);
+      }
+
+      if (history.length > 0) {
+        const historyDetails = element(doc, 'details', 'su-history-details');
+        historyDetails.append(element(doc, 'summary', '', `最近 ${history.length} 次更新记录`));
+        const list = element(doc, 'ul', 'su-history-list');
+        for (const entry of history) {
+          const li = element(doc, 'li', 'su-history-item');
+          li.dataset.state = entry?.state || '';
+          const ts = entry?.finished_at || entry?.started_at || entry?.requested_at;
+          const entryAt = ts ? ` · ${formatBaselineTime(ts)}` : '';
+          let mainText = '';
+          if (entry?.state === 'succeeded') {
+            mainText = `成功（升级 ${entry.upgraded_count ?? 0} 个）${entryAt}`;
+          } else if (entry?.state === 'skipped') {
+            mainText = `已跳过（${errText(entry.error_code)}）${entryAt}`;
+          } else if (entry?.state === 'failed') {
+            mainText = `失败（${errText(entry.error_code)}）${entryAt}`;
+          } else if (entry?.state === 'unknown') {
+            mainText = `结果未知${entryAt}`;
+          } else if (entry?.state === 'running' || entry?.state === 'requested') {
+            mainText = `更新中${entryAt}`;
+          } else {
+            mainText = `${entry?.state || '未知'}${entryAt}`;
+          }
+          li.append(element(doc, 'span', 'su-history-main', mainText));
+          const rebootNote = formatHistoryRebootNote(entry?.reboot);
+          if (rebootNote) {
+            li.append(element(doc, 'span', 'su-history-reboot', rebootNote));
+          }
+          list.append(li);
+        }
+        historyDetails.append(list);
+        packages.append(historyDetails);
       }
 
       const stable = agent.debian_stable_major, major = checks?.debian_major;
@@ -1052,6 +1171,7 @@
   const api = {
     badges, systemPane, fail2banPane, settingsEditor, virtualization, clearSystemTimers,
     recordSystemUpdateCooldown, formatRemainingMinSec, formatMMDDHHMM, heldBackTooltip,
+    REBOOT_CONFLICT_ERRORS, rebootConflictText, formatRebootStatus, formatHistoryRebootNote,
     shortFingerprint, shortSHA256, isDisabledBaselineReason, describeBaselineError, formatBaselineTime,
     baselineChangeTone, formatBaselineChange, renderBaselineChange, baselineHoverLines,
     renderBaselineInventory, renderSecurityBaselineSection,

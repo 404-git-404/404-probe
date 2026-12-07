@@ -77,8 +77,8 @@
   const updateBenchmarkSwitch=checkSwitch(benchmarkRow,'性能测试','benchmark','benchmark_enabled','management',{
    read:a=>(a?.management?.benchmark_enabled??a?.hardware?.benchmark?.enabled)!==false,
   });
-  const sysUpdateRow=row(checks,'允许面板安装系统更新','systemUpdate');sysUpdateRow.classList.add('details-switch-only');sysUpdateRow.dataset.checkRow='system-update';
-  const updateSystemUpdateSwitch=checkSwitch(sysUpdateRow,'允许面板安装系统更新','system-update','system_update_allowed','system_update',{
+  const sysUpdateRow=row(checks,'允许面板安装系统更新和重启','systemUpdate');sysUpdateRow.classList.add('details-switch-only');sysUpdateRow.dataset.checkRow='system-update';
+  const updateSystemUpdateSwitch=checkSwitch(sysUpdateRow,'允许面板安装系统更新和重启','system-update','system_update_allowed','system_update',{
    read:a=>Boolean(a?.system_update?.capability==='available'&&a?.system_update?.allowed===true),
    disabled:a=>a?.system_update?.capability!=='available',
   });
@@ -281,7 +281,7 @@
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
     acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,canEditDisk=null,
-    requestBenchmark=null,openSystemUpdate=null,canWrite=()=>false}={}) {
+    requestBenchmark=null,openSystemUpdate=null,openReboot=null,canWrite=()=>false}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
     let query={hours:1},data=null,error='',metric='traffic',plot=null,resize=null,tap=null,plots=[],selected=0,savedCustom=['',''];
@@ -352,6 +352,7 @@
       panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{
         acknowledgeSecurityBaseline,baselineFeedback:feedback,readSecurityBaseline,baselineCache,inventoryOpenState,
         serverNow,onOpenManagement:()=>activate('management'),onOpenSystemUpdate:(a,trigger)=>openSystemUpdate?.(a,trigger),
+        onOpenReboot:(a,trigger)=>openReboot?.(a,trigger),
       }));
       if(pendingScrollTo){const target=pendingScrollTo;root.requestAnimationFrame?.(()=>{if(dialog.open&&tab==='system')panes.system.querySelector(target)?.scrollIntoView({block:'start'});});}}
     function renderSecurity(){const agent=agents.get(current),security=agent?.security,pane=panes.security,signature=JSON.stringify([current,security,agent?.online,agent?.system_checks?.fail2ban]);if(signature===securityIdentity)return;securityIdentity=signature;pane.replaceChildren();if(root.SystemChecks)pane.append(root.SystemChecks.fail2banPane(doc,agent));

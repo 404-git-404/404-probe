@@ -231,6 +231,32 @@
         reason: `设备已离线 ${lostDays} 天`,
       });
     }
+    if (!agent?.revoked && !agent?.disabled_at) {
+      const reboot = agent?.system_update?.reboot;
+      if (reboot?.state === 'requested' || reboot?.state === 'rebooting') {
+        faults.push({
+          kind: 'reboot',
+          attentionKind: 'reboot_in_progress',
+          label: '重启中',
+          tone: 'neutral',
+          agentId,
+          agentName,
+          items: [],
+          reason: '重启中，等待 Agent 重新连接',
+        });
+      } else if (reboot?.state === 'timeout' && !agent?.online) {
+        faults.push({
+          kind: 'reboot_timeout',
+          attentionKind: 'reboot_timeout',
+          label: '重启后未恢复连接',
+          tone: 'danger',
+          agentId,
+          agentName,
+          items: [],
+          reason: '重启后未恢复连接',
+        });
+      }
+    }
     if (M) {
       const networkWarn = warnings ? !!warnings.network : !!M.flags(agent, server, now).network;
       if (networkWarn) {
@@ -408,6 +434,22 @@
           event.stopPropagation();
           closePopover(false);
           actions.onOpenHardware(fault.agentId, button);
+        });
+        body.append(jump);
+      }
+      popover.append(body);
+    } else if (fault.kind === 'reboot' || fault.kind === 'reboot_timeout') {
+      const body = el(doc, 'div', 'fault-network-body');
+      body.append(el(doc, 'p', 'fault-network-desc', fault.kind === 'reboot'
+        ? '重启中，等待 Agent 重新连接。'
+        : '重启后超过 10 分钟未恢复连接，请检查机器状态。'));
+      if (actions?.onOpenSystem) {
+        const jump = el(doc, 'button', 'fault-network-action', '查看系统更新');
+        jump.type = 'button';
+        jump.addEventListener('click', event => {
+          event.stopPropagation();
+          closePopover(false);
+          actions.onOpenSystem(fault.agentId, button);
         });
         body.append(jump);
       }
@@ -701,9 +743,9 @@
     return node;
   }
 
-  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null, onAcknowledgeSecurityBaseline = null, onOpenSecurityBaseline = null, onOpenHardware = null} = {}) {
+  function create({document: doc = root.document, variant = 'card', onIgnore = null, onNavigateNetwork = null, onAcknowledgeSecurityBaseline = null, onOpenSecurityBaseline = null, onOpenHardware = null, onOpenSystem = null} = {}) {
     const rowId = ++rowSeq;
-    const actions = {onIgnore, onNavigateNetwork, onAcknowledgeSecurityBaseline, onOpenSecurityBaseline, onOpenHardware};
+    const actions = {onIgnore, onNavigateNetwork, onAcknowledgeSecurityBaseline, onOpenSecurityBaseline, onOpenHardware, onOpenSystem};
     const node = el(doc, 'div', 'status-row ' + (variant === 'list' ? 'banner-system-badges' : 'dashboard-card-tags'));
     node.dataset.variant = variant;
     node.dataset.empty = 'true';
@@ -854,7 +896,11 @@
       for (let i = 0; i < rightNodes.length; i++) rightNodes[i].hidden = i >= rFit.shown;
       if (rFit.hidden > 0) {
         const hiddenFaults = data.faults.slice(rFit.shown);
-        rightMore.dataset.tone = hiddenFaults.some(f => f.tone === 'danger') ? 'danger' : 'warning';
+        rightMore.dataset.tone = hiddenFaults.some(f => f.tone === 'danger')
+          ? 'danger'
+          : hiddenFaults.some(f => f.tone === 'warning')
+            ? 'warning'
+            : 'neutral';
         rightMore.textContent = '+' + rFit.hidden;
         rightMore.hidden = false;
         rightMore.setAttribute('aria-label', '查看全部 ' + rightNodes.length + ' 个故障徽章');

@@ -15,9 +15,10 @@
   };
 
   const SYSTEM_UPDATE_CONFLICT_ERRORS = {
-    not_allowed: '未允许：请先在“管理”中开启“允许面板安装系统更新”。',
+    not_allowed: '未允许：请先在“管理”中开启“允许面板安装系统更新和重启”。',
     not_available: '不可用：该机器未开启 root 采集或不支持面板系统更新。',
     busy: '正在进行：该机器已有正在执行的系统更新任务。',
+    rebooting: '正在重启，稍后再试',
     offline: '离线：机器当前离线，请恢复连接后再试。',
     paused: '已暂停：机器监控已暂停，请先恢复监控。',
     system_update_cooldown: '冷却中：距上次执行不足 10 分钟，请稍后再试。',
@@ -37,6 +38,7 @@
     not_allowed: '未允许',
     not_available: '不可用',
     busy: '正在进行',
+    rebooting: '正在重启，稍后再试',
     offline: '离线',
     paused: '已暂停',
   };
