@@ -22,7 +22,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 52
+const currentSchemaVersion = 53
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
 const minimumUpgradeSchemaVersion = 51
@@ -118,6 +118,8 @@ type State struct {
 	SystemUpdateRequest    *protocol.SystemUpdateRequest      `json:"-"`
 	SystemUpdateChanged    bool                               `json:"-"`
 	SystemUpdateAck        string                             `json:"-"`
+	RebootRequest          *protocol.RebootRequest            `json:"-"`
+	RebootChanged          bool                               `json:"-"`
 	DiskReadRate           *float64                           `json:"disk_read_rate,omitempty"`
 	DiskWriteRate          *float64                           `json:"disk_write_rate,omitempty"`
 	DiskBusyPercent        *float64                           `json:"disk_busy_percent,omitempty"`
@@ -1087,6 +1089,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 52: %w", err)
 		}
 	}
+	if version < 53 && !migration34Skip {
+		if err := migrateV181Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 53: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1531,6 +1538,9 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 			return State{}, false, "", err
 		}
 	}
+	if err := rebootReportTx(ctx, tx, &state, r, received); err != nil {
+		return State{}, false, "", err
+	}
 	state.HardwareRequested, err = saveHardwareTx(ctx, tx, r, received)
 	if err != nil {
 		return State{}, false, "", err
@@ -1595,7 +1605,7 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 		if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before); err != nil {
 			return State{}, false, "", err
 		}
-		if err := syncDiskEventsTx(ctx, tx, r, previous.HostHealth, received); err != nil {
+		if err := syncDiskEventsTx(ctx, tx, r, previous.HostHealth, state.HostHealth, received); err != nil {
 			return State{}, false, "", err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after); err != nil {
@@ -1654,10 +1664,14 @@ func calculateState(name string, old State, exists bool, r protocol.Report, rece
 	if osName == protocol.UnavailableSystemName || (r.HostHealth != nil && r.HostHealth.OSReadFailed) {
 		osName = old.OS
 	}
+	var restartedAfter int64
+	if exists && (r.Epoch != old.Epoch || r.BootID != old.BootID) {
+		restartedAfter = old.LastSeen
+	}
 	return State{
 		AgentID: r.AgentID, Name: name, Epoch: r.Epoch, SessionID: r.SessionID, Sequence: r.Sequence, BootID: r.BootID,
 		Hostname: r.Hostname, OS: osName, Arch: r.Arch, AgentVersion: agentVersion, AgentUpgradeCapable: r.AgentUpgradeCapable, AgentUpgradeV2: r.AgentUpgradeV2, AgentUpdaterHealth: r.AgentUpdaterHealth, Uptime: r.Uptime, CPUPercent: r.CPUPercent, CPUStealPercent: r.CPUStealPercent, CPUCores: r.CPUCores,
-		HostHealth: observeHostHealth(old.HostHealth, r.HostHealth, received.UnixMilli()),
+		HostHealth: observeHostHealth(old.HostHealth, r.HostHealth, received.UnixMilli(), restartedAfter),
 		Load1:      r.Load1, Load5: r.Load5, Load15: r.Load15, RAMUsed: r.RAMUsed, RAMTotal: r.RAMTotal, RAMPercent: r.RAMPercent,
 		SwapUsed: r.SwapUsed, SwapTotal: r.SwapTotal, SwapPercent: r.SwapPercent, DiskUsed: r.DiskUsed, DiskTotal: r.DiskTotal, DiskPercent: r.DiskPercent,
 		DiskReadRate: r.DiskReadRate, DiskWriteRate: r.DiskWriteRate, DiskBusyPercent: r.DiskBusyPercent, CountryCode: r.CountryCode,

@@ -33,7 +33,7 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT a.id,COALESCE(c.supported,0),COALESCE(j.pending,0),COALESCE(j.expired,0),COALESCE(y.region,''),`+agentControlColumns+`,
  (f.agent_id IS NOT NULL AND a.revoked=0 AND a.disabled_at IS NULL),
- COALESCE(m.remote_uninstall,0),
+ COALESCE(m.remote_uninstall,0),COALESCE(m.reboot,0),
  CASE WHEN json_type(h.payload_json,'$.details.physical_disks')='array' THEN json_array_length(h.payload_json,'$.details.physical_disks') END,
  (SELECT COUNT(*) FROM json_each(h.payload_json,'$.details.physical_disks') WHERE json_extract(value,'$.unused')=1),
  a.system_update_allowed,EXISTS(SELECT 1 FROM agent_system_updates u WHERE u.agent_id=a.id AND u.state IN ('requested','running') AND u.requested_at>?),
@@ -55,11 +55,11 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 		var supported, pending int
 		var expired, lastSystemUpdateRequest int64
 		var controls AgentControls
-		var startupDiskFailure, updateAllowed, updateRunning, remoteUninstall bool
+		var startupDiskFailure, updateAllowed, updateRunning, remoteUninstall, rebootCapable bool
 		var diskCount *int
 		var unusedCount int
 		if err = rows.Scan(&id, &supported, &pending, &expired, &manualRegion,
-			&controls.CountryLookupEnabled, &controls.YouTubeCheckEnabled, &controls.DiskFaultAcknowledgedAt, &startupDiskFailure, &remoteUninstall, &diskCount, &unusedCount, &updateAllowed, &updateRunning, &lastSystemUpdateRequest); err != nil {
+			&controls.CountryLookupEnabled, &controls.YouTubeCheckEnabled, &controls.DiskFaultAcknowledgedAt, &startupDiskFailure, &remoteUninstall, &rebootCapable, &diskCount, &unusedCount, &updateAllowed, &updateRunning, &lastSystemUpdateRequest); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -67,6 +67,7 @@ func readDashboardCards(ctx context.Context, tx *sql.Tx, now time.Time) (map[str
 		r.AgentControls = controls
 		r.StartupDiskFailure = startupDiskFailure
 		r.RemoteUninstall, r.PhysicalDiskCount, r.UnusedDiskCount = remoteUninstall, diskCount, unusedCount
+		r.RebootCapable = rebootCapable
 		r.SystemUpdateAllowed, r.SystemUpdateRunning, r.LastSystemUpdateRequest = updateAllowed, updateRunning, lastSystemUpdateRequest
 		r.GoogleSupported = supported == 1
 		r.YouTubeManualRegion = manualRegion

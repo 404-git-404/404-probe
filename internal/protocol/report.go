@@ -90,6 +90,8 @@ type AgentManagementCapabilities struct {
 	RemoteRemoval     bool `json:"remote_removal"`
 	RemoteUninstall   bool `json:"remote_uninstall,omitempty"`
 	CountryCodeLookup bool `json:"country_code_lookup"`
+	// Reboot is sent only to a Server that advertises the reboot capability.
+	Reboot bool `json:"reboot,omitempty"`
 }
 
 func (r Report) Validate() error {
@@ -256,6 +258,7 @@ func validText(s string, max int) bool { return validID(s, max) }
 
 type ReportResponse struct {
 	UninstallRequest     *AgentUninstallRequest `json:"uninstall_request,omitempty"`
+	RebootRequest        *RebootRequest         `json:"reboot_request,omitempty"`
 	SystemUpdateRequest  *SystemUpdateRequest   `json:"system_update_request,omitempty"`
 	SystemUpdateAck      string                 `json:"system_update_ack,omitempty"`
 	HardwareRequested    bool                   `json:"hardware_requested,omitempty"`
@@ -273,6 +276,7 @@ type ReportResponse struct {
 
 type ReportCapabilities struct {
 	AgentV180             bool `json:"agent_v180,omitempty"`
+	Reboot                bool `json:"reboot,omitempty"`
 	SystemUpdate          bool `json:"system_update,omitempty"`
 	HardwareReport        bool `json:"hardware_report,omitempty"`
 	RootInventory         bool `json:"root_inventory,omitempty"`

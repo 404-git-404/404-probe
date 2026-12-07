@@ -316,6 +316,7 @@ func (a *App) registerBatchRoutes(mux *http.ServeMux) {
 		method     string
 	}{
 		{"/api/v1/web/agents/{agent_id}/system-update", nil, a.handleRequestSystemUpdate, http.MethodPost},
+		{"/api/v1/web/agents/{agent_id}/reboot", nil, a.handleRequestReboot, http.MethodPost},
 		{"/api/v1/web/system-updates", a.handleWebSystemUpdates, nil, ""},
 		{"/api/v1/web/upgrade-all/preview", a.handleUpgradeAllPreview, nil, ""},
 	} {

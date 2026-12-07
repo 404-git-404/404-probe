@@ -15,6 +15,10 @@ type DashboardRecord struct {
 	UnusedDiskCount         int
 	SystemUpdateAllowed     bool
 	SystemUpdateRunning     bool
+	// RebootCapable is the current Agent session's reboot capability.
+	RebootCapable bool
+	// LastSystemUpdate is the latest panel system update with its reboot.
+	LastSystemUpdate *SystemUpdateStatus
 	AgentControls
 	SystemCheckIgnores             SystemCheckIgnores
 	SecurityBaseline               SecurityBaselineSummary
@@ -176,6 +180,10 @@ func (s *Store) ReadDashboardData(ctx context.Context, now time.Time, offlineTim
 	if err != nil {
 		return out, err
 	}
+	lastUpdates, err := latestSystemUpdates(ctx, tx, now)
+	if err != nil {
+		return out, err
+	}
 	for _, agent := range agents {
 		if agent.Revoked && !includeRevoked {
 			continue
@@ -184,6 +192,7 @@ func (s *Store) ReadDashboardData(ctx context.Context, now time.Time, offlineTim
 		record.SystemCheckIgnores = ignores[agent.ID]
 		record.SecurityBaseline = baselines[agent.ID]
 		record.NetworkSlots = networkSlots[agent.ID]
+		record.LastSystemUpdate = lastUpdates[agent.ID]
 		record.Snapshot = AgentSnapshot{Agent: agent, StateStale: true, RemoteUninstall: record.RemoteUninstall}
 		record.CountrySource = "unknown"
 

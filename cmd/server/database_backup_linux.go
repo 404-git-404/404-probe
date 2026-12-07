@@ -263,12 +263,13 @@ func startRestoredServer(ctx context.Context, init string) error {
 	if err := restoreService(ctx, init, "start"); err != nil {
 		return err
 	}
+	address := restoredServerProbeAddress(ctx, init)
 	deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	probe := &http.Client{Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	stable := 0
 	for deadline.Err() == nil {
-		r, _ := http.NewRequestWithContext(deadline, http.MethodPost, "http://127.0.0.1:8080/api/v1/agent/jobs/claim", nil)
+		r, _ := http.NewRequestWithContext(deadline, http.MethodPost, "http://"+address+"/api/v1/agent/jobs/claim", nil)
 		response, err := probe.Do(r)
 		if err == nil {
 			response.Body.Close()
@@ -285,7 +286,50 @@ func startRestoredServer(ctx context.Context, init string) error {
 		}
 		time.Sleep(time.Second)
 	}
-	return errors.New("Server HTTP readiness check timed out")
+	return fmt.Errorf("Server HTTP readiness check at %s timed out", address)
+}
+
+const restoreOpenRCWrapper = "/usr/local/sbin/404-probe-server-openrc"
+
+// restoredServerProbeAddress reads the listen address the service manager
+// will start the Server with. It falls back to the installer default.
+func restoredServerProbeAddress(ctx context.Context, init string) string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	listen, ok := "", false
+	if init == "openrc" {
+		if raw, err := os.ReadFile(restoreOpenRCWrapper); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				if strings.Contains(line, "404-probe-server") || strings.Contains(line, "serve ") {
+					if listen, ok = restoreListenFromExecStart(strings.Trim(strings.TrimSpace(line), "()"), nil); ok {
+						break
+					}
+				}
+			}
+		}
+	} else {
+		show := func(property string) string {
+			out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", property, "--value", "404-probe-server.service").Output()
+			if err != nil {
+				return ""
+			}
+			return string(out)
+		}
+		env := map[string]string{}
+		parseRestoreEnvironment(show("Environment"), env, false)
+		for _, path := range restoreEnvironmentFiles(show("EnvironmentFiles")) {
+			if raw, err := os.ReadFile(path); err == nil {
+				parseRestoreEnvironment(string(raw), env, true)
+			}
+		}
+		listen, ok = restoreListenFromExecStart(show("ExecStart"), env)
+	}
+	if ok {
+		if address, valid := restoreProbeAddress(listen); valid {
+			return address
+		}
+	}
+	return defaultRestoreProbeAddress
 }
 
 func captureRestore(ctx context.Context, previous string, paths []restoreFile) error {
