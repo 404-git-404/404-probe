@@ -269,7 +269,10 @@ func startRestoredServer(ctx context.Context, init string) error {
 	probe := &http.Client{Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	stable := 0
 	for deadline.Err() == nil {
-		r, _ := http.NewRequestWithContext(deadline, http.MethodPost, "http://"+address+"/api/v1/agent/jobs/claim", nil)
+		r, err := http.NewRequestWithContext(deadline, http.MethodPost, "http://"+address+"/api/v1/agent/jobs/claim", nil)
+		if err != nil {
+			return fmt.Errorf("Server HTTP readiness check at %s: %w", address, err)
+		}
 		response, err := probe.Do(r)
 		if err == nil {
 			response.Body.Close()

@@ -199,11 +199,6 @@ func (a *App) handleWebSystemUpdates(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not read Server-local Agent")
 		return
 	}
-	last, err := a.store.LatestSystemUpdates(ctx, now)
-	if err != nil {
-		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not read system update history")
-		return
-	}
 	items := []webSystemUpdateListItem{}
 	for _, row := range data.Records {
 		record := row.Snapshot
@@ -215,7 +210,7 @@ func (a *App) handleWebSystemUpdates(w http.ResponseWriter, r *http.Request) {
 		a.applyRebootView(&view.webSystemUpdateSummary, record, id == local, row.RebootCapable, row.LastSystemUpdate, now)
 		items = append(items, webSystemUpdateListItem{AgentID: id, Name: record.Agent.Name, ServerLocal: id == local,
 			Online: record.Online, Paused: record.Agent.DisabledAt != nil, webSystemUpdateSummary: view.webSystemUpdateSummary, Security: view.Security,
-			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated, Last: last[id]})
+			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated, Last: row.LastSystemUpdate})
 	}
 	writeJSON(w, http.StatusOK, items)
 }

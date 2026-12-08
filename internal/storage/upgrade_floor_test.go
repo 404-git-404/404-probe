@@ -23,7 +23,7 @@ func TestUpgradeSchemaFloor(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	for _, version := range []int{34, 35, 36, 37, 38, 39, 40, 50, 51, currentSchemaVersion, currentSchemaVersion + 1} {
+	for _, version := range []int{34, 35, 36, 37, 38, 39, 40, 50, 51, 52, currentSchemaVersion, currentSchemaVersion + 1} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "database.db")
 			store, err := Open(ctx, path)
@@ -32,6 +32,8 @@ func TestUpgradeSchemaFloor(t *testing.T) {
 			}
 			if version == 51 {
 				rewindV180Fixture(t, store.db)
+			} else if version == 52 {
+				rewindV181Fixture(t, store.db)
 			}
 			if version == 35 {
 				for _, table := range organizationTables {

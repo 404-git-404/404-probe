@@ -302,10 +302,6 @@ func (s *Store) ReadSystemUpdateHistory(ctx context.Context, id string, now time
 	return allowed, history, rows.Err()
 }
 
-func (s *Store) LatestSystemUpdates(ctx context.Context, now time.Time) (map[string]*SystemUpdateStatus, error) {
-	return latestSystemUpdates(ctx, s.db, now)
-}
-
 type systemUpdateQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
