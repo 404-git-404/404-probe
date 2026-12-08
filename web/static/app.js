@@ -22,6 +22,12 @@ const removeAgentError = document.querySelector('#remove-agent-error');
 const removeAgentDeleteDesc = document.querySelector('#remove-agent-delete-desc');
 const removeAgentDeleteCmdBox = document.querySelector('#remove-agent-delete-cmd-box');
 const removeAgentDeleteWarning = document.querySelector('#remove-agent-delete-warning');
+const rebootAgentDialog = document.querySelector('#reboot-agent-dialog');
+const rebootAgentForm = document.querySelector('#reboot-agent-form');
+const rebootAgentPrompt = document.querySelector('#reboot-agent-prompt');
+const rebootAgentInput = document.querySelector('#reboot-agent-input');
+const rebootAgentConfirm = document.querySelector('#reboot-agent-confirm');
+const rebootAgentError = document.querySelector('#reboot-agent-error');
 const reattachAgentDialog = document.querySelector('#reattach-agent-dialog');
 const reattachBody = document.querySelector('#reattach-body');
 const lifecycleToastsHost = document.querySelector('#lifecycle-toasts');
@@ -51,6 +57,7 @@ const planError = document.querySelector('#plan-error');
 const addShell = DialogShell.attach(addAgentDialog,{title:'添加 Agent',subtitle:'把一台新机器接入面板',onclose:clearEnrollmentDialog});
 const upgradeShell = DialogShell.attach(upgradeAgentDialog,{size:'small',title:'升级 Agent'});
 const removeShell = DialogShell.attach(removeAgentDialog,{size:'small',title:'撤销 Agent'});
+const rebootShell = rebootAgentDialog ? DialogShell.attach(rebootAgentDialog,{size:'small',title:'重启设备',guard:false}) : null;
 const reattachShell = reattachAgentDialog ? DialogShell.attach(reattachAgentDialog,{size:'medium',title:'重新接入',guard:false,onclose:()=>reattachController?.onClose()}) : null;
 const agentState = AgentState.create();
 const monitorCoordinator = NetworkQualityCore.coordinator();
@@ -90,6 +97,7 @@ const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinato
   canEditDisk: agent => canEditAgentControl(agent, 'disk'),
   requestBenchmark: id => requestAgentBenchmark(id),
   openSystemUpdate: (agent, trigger) => openSingleSystemUpdate(agent, trigger),
+  openReboot: (agent, trigger) => openRebootAgentDialog(agent, trigger),
   canWrite: agent => Boolean(mutationCSRFToken && agent && !agent.revoked && !agentState.blocked(agent.agent_id))});
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({
@@ -117,6 +125,8 @@ const agentActionErrors = new Map();
 let planEditGeneration = 0;
 let mutationCSRFToken = '';
 let pendingRemoveAgentID = '';
+let pendingRebootAgentID = '';
+let pendingRebootAgentName = '';
 let pendingUpgradeAgentID = '';
 let pendingPlanAgentID = '';
 let planQuotaSession;
@@ -287,6 +297,7 @@ let manualEnrollmentGeneration=0,manualCredential='',manualEnrollmentPending=fal
 addShell.setGuard({read:()=>[document.querySelector('#add-agent-choice-name').value,document.querySelector('#add-agent-choose-oneclick').getAttribute('aria-checked'),document.querySelector('#oneclick-root-collector').checked],busy:()=>manualEnrollmentPending||enrollmentDialog.busy});
 upgradeShell.setGuard({busy:()=>!!pendingUpgradeAgentID&&agentState.busy(pendingUpgradeAgentID,'upgrade')});
 removeShell.setGuard({busy:()=>removeAgentInput.disabled});
+rebootShell?.setGuard({busy:()=>Boolean(rebootAgentInput?.disabled),guard:false});
 for(const node of document.querySelectorAll('[data-agent-server]'))node.textContent=location.origin;
 document.querySelector('#show-enrollment').addEventListener('click',e=>{const show=e.currentTarget.getAttribute('aria-pressed')!=='true';createdEnrollment.textContent=show?manualCredential:'••••••••••••••••••••••••';e.currentTarget.setAttribute('aria-pressed',String(show));e.currentTarget.textContent=show?'隐藏':'显示';});
 function clearEnrollmentDialog() {
@@ -522,6 +533,96 @@ removeAgentForm.addEventListener('submit', async event => {
     }
   }
 });
+
+function clearRebootAgentDialog() {
+  pendingRebootAgentID = '';
+  pendingRebootAgentName = '';
+  if (rebootAgentError) {
+    rebootAgentError.textContent = '';
+    rebootAgentError.classList.add('hidden');
+  }
+  if (rebootAgentInput) {
+    rebootAgentInput.value = '';
+    rebootAgentInput.disabled = false;
+  }
+  if (rebootAgentConfirm) rebootAgentConfirm.disabled = true;
+}
+
+function matchesRebootName() {
+  return Boolean(pendingRebootAgentName) && rebootAgentInput?.value === pendingRebootAgentName;
+}
+
+function openRebootAgentDialog(agent, trigger = null) {
+  if (!agent || !rebootAgentDialog || !rebootShell) return;
+  clearRebootAgentDialog();
+  const deviceLabel = agent.name || '未命名 Agent';
+  pendingRebootAgentID = agent.agent_id;
+  pendingRebootAgentName = deviceLabel;
+  rebootShell.heading('重启 ' + deviceLabel, '');
+  rebootAgentPrompt.textContent = `输入设备名 ${deviceLabel} 确认`;
+  rebootShell.open(trigger);
+  rebootAgentInput.focus();
+}
+
+if (rebootAgentDialog && rebootAgentForm && rebootAgentInput && rebootAgentConfirm) {
+  rebootAgentInput.addEventListener('input', () => {
+    rebootAgentConfirm.disabled = rebootAgentInput.disabled || !matchesRebootName();
+  });
+  document.querySelector('#reboot-agent-cancel')?.addEventListener('click', () => rebootAgentDialog.close());
+  rebootAgentDialog.addEventListener('close', () => {
+    if (!rebootAgentDialog.open) clearRebootAgentDialog();
+  });
+  rebootAgentForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const agentID = pendingRebootAgentID;
+    if (!mutationCSRFToken || !agentID || rebootAgentInput.disabled || !matchesRebootName()) return;
+    rebootAgentConfirm.disabled = true;
+    rebootAgentInput.disabled = true;
+    rebootAgentError.textContent = '';
+    rebootAgentError.classList.add('hidden');
+    try {
+      const response = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentID)}/reboot`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
+        body: '{}',
+      });
+      if (response.status === 401) {
+        location.assign('/login');
+        return;
+      }
+      if (response.status === 202 || response.ok) {
+        rebootAgentInput.disabled = false;
+        if (pendingRebootAgentID === agentID && rebootAgentDialog.open) rebootAgentDialog.close();
+        reconciliation.notify(agentID);
+        hydrateActiveDetail(agentID);
+        return;
+      }
+      const detail = await response.json().catch(() => ({}));
+      if (pendingRebootAgentID === agentID) {
+        if (response.status === 409) {
+          const code = detail?.error_code || detail?.error?.code || '';
+          rebootAgentError.textContent = globalThis.SystemChecks?.rebootConflictText?.(code)
+            || (code ? `现在不能重启（${code}）` : '现在不能重启');
+          reconciliation.notify(agentID);
+          hydrateActiveDetail(agentID);
+        } else {
+          rebootAgentError.textContent = detail?.error?.message || '发起重启失败，请重试。';
+        }
+        rebootAgentError.classList.remove('hidden');
+        rebootAgentInput.disabled = false;
+        rebootAgentConfirm.disabled = !matchesRebootName();
+      }
+    } catch {
+      if (pendingRebootAgentID === agentID) {
+        rebootAgentError.textContent = '发起重启失败，请重试。';
+        rebootAgentError.classList.remove('hidden');
+        rebootAgentInput.disabled = false;
+        rebootAgentConfirm.disabled = !matchesRebootName();
+      }
+    }
+  });
+}
 
 /* ---- Bottom-right Deletion Progress & Reattach Toasts ---- */
 const lifecycleToasts = (() => {
@@ -2041,7 +2142,7 @@ let renderAll=false;
 const renderDirty=new Set();
 const groupViews=new Map();
 let bannerHost=null,bannerView=null;
-function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);}});}
+function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'system',trigger);}});}
 function render(ids){if(!ids)renderAll=true;else for(const id of ids)renderDirty.add(id);if(renderFrame)return;renderFrame=requestAnimationFrame(()=>{renderFrame=0;const dirty=renderAll?null:new Set(renderDirty);renderAll=false;renderDirty.clear();renderDashboard(dirty);});}
 function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
@@ -2417,7 +2518,7 @@ function createAgentCard(initialAgent) {
     head.append(mark, identity);
     card.classList.add(`state-${stateName}`);
     card.append(head);
-    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);}});
+    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'system',trigger);}});
     const tags=statusRow.node;
     let warnings=DashboardModel.flags(agent,serverBuild);
     const updateTags=()=>{
@@ -2847,7 +2948,7 @@ async function pollActiveDetail(){
  if(suspended)return;
  const generation=detailPollGeneration;
  const active=deviceDetails.snapshot(),agent=active.open&&!document.hidden&&agents.get(active.id);
- const pending=agent&&(['requested','delivered'].includes(agent.country_code_lookup_operation?.status)||agent.google_status?.pending||agent.system_update?.running||(active.tab==='management'&&agent.disabled_at));
+ const pending=agent&&(['requested','delivered'].includes(agent.country_code_lookup_operation?.status)||agent.google_status?.pending||agent.system_update?.running||['requested','rebooting'].includes(agent.system_update?.reboot?.state)||(active.tab==='management'&&agent.disabled_at));
  const results=pending?await hydrateActiveDetail(active.id):null;
  if(generation!==detailPollGeneration)return;
  detailPollDelay=results?.some(result=>result.status==='rejected')

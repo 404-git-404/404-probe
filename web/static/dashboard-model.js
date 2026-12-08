@@ -229,6 +229,7 @@
  const KNOWN_SYSTEM_KINDS=new Set(['certificate','service','service_restart','time','dns']);
  function securityBaselineChanged(a){return !a?.revoked&&!a?.disabled_at&&a?.security_baseline?.status==='changed';}
  function lostContactDays(a){return !a?.revoked&&!a?.disabled_at&&typeof a?.lost_contact_days==='number'&&Number.isFinite(a.lost_contact_days)&&a.lost_contact_days>=1?Math.floor(a.lost_contact_days):null;}
+ function isRebootTimeoutOffline(a){return !a?.revoked&&!a?.disabled_at&&!a?.online&&a?.system_update?.reboot?.state==='timeout';}
  function systemBadges(a, includeServer=true){
   const badges=[];
   if(includeServer&&a.server_local)badges.push(['Server','server']);
@@ -255,6 +256,7 @@
   }
   if(securityBaselineChanged(a))badges.push(['安全基线变化','danger']);
   if(!a?.revoked&&!a?.disabled_at&&a?.security_baseline?.collection_status==='error')badges.push(['安全基线采集出错','warning']);
+  if(isRebootTimeoutOffline(a))badges.push(['重启后未恢复连接','danger']);
   return badges;
  }
  function flags(a,server,now=Date.now()){
@@ -360,5 +362,5 @@
   }
   return {list,sections,segmented,youtubeFreeCount,summary:aggregate(agents,server,now)};
  }
- const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);
