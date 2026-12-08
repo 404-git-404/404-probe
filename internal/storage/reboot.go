@@ -249,13 +249,16 @@ func latestSystemUpdateTx(ctx context.Context, tx *sql.Tx, id string, now time.T
 }
 
 // rebootReportTx completes a reboot when the Agent reports from a new boot and
-// hands a pending request to an Agent that can execute it.
+// hands a pending request to an Agent that can execute it. A timed-out reboot
+// is only completed late on the Agent's latest system update; older history
+// keeps its timeout.
 func rebootReportTx(ctx context.Context, tx *sql.Tx, state *State, report protocol.Report, now time.Time) error {
 	id := state.AgentID
 	if report.BootID != "" {
 		result, err := tx.ExecContext(ctx, `UPDATE agent_system_updates SET reboot_state=?,reboot_finished_at=?
-			WHERE agent_id=? AND reboot_state IN ('rebooting','timeout') AND reboot_boot_id<>?`,
-			RebootSucceeded, now.UnixMilli(), id, report.BootID)
+			WHERE agent_id=? AND reboot_boot_id<>? AND (reboot_state='rebooting' OR (reboot_state='timeout' AND id=(
+				SELECT latest.id FROM agent_system_updates latest WHERE latest.agent_id=? ORDER BY latest.requested_at DESC,latest.id DESC LIMIT 1)))`,
+			RebootSucceeded, now.UnixMilli(), id, report.BootID, id)
 		if err != nil {
 			return err
 		}

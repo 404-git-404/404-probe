@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"net"
+	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -57,10 +59,12 @@ func restoreVariableName(value string) (string, bool) {
 }
 
 // restoreProbeAddress turns a listen address into a loopback address the
-// restore helper can reach. Wildcard listeners are probed on loopback.
+// restore helper can reach. Wildcard listeners are probed on loopback. The
+// port must be a decimal 1-65535 and the result must form the host of an
+// http:// URL unchanged; anything else falls back to the default address.
 func restoreProbeAddress(listen string) (string, bool) {
 	host, port, err := net.SplitHostPort(listen)
-	if err != nil || port == "" {
+	if err != nil || !validRestorePort(port) {
 		return "", false
 	}
 	switch host {
@@ -69,7 +73,25 @@ func restoreProbeAddress(listen string) (string, bool) {
 	case "::":
 		host = "::1"
 	}
-	return net.JoinHostPort(host, port), true
+	address := net.JoinHostPort(host, port)
+	parsed, err := url.Parse("http://" + address)
+	if err != nil || parsed.Host != address || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Port() != port {
+		return "", false
+	}
+	return address, true
+}
+
+func validRestorePort(port string) bool {
+	if port == "" || len(port) > 5 {
+		return false
+	}
+	for _, c := range port {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 // parseRestoreEnvironment reads systemd Environment= values (space separated,

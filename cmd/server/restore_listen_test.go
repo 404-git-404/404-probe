@@ -8,6 +8,7 @@ func TestRestoreProbeAddressFollowsServiceListen(t *testing.T) {
 	env := map[string]string{}
 	parseRestoreEnvironment(envText, env, false)
 	parseRestoreEnvironment(fileText, env, true)
+	parseRestoreEnvironment(`"BAD_HOST=bad host:80"`, env, false)
 	if env["QUOTED"] != "a b" || env["PROBE_404_LISTEN"] != "127.0.0.1:33444" || env["PROBE_404_WEB_PUBLIC_ORIGIN"] != "https://panel.example" {
 		t.Fatalf("environment = %#v", env)
 	}
@@ -30,6 +31,17 @@ func TestRestoreProbeAddressFollowsServiceListen(t *testing.T) {
 		{"argv[]=/usr/local/bin/404-probe-server serve --db x ;", defaultRestoreProbeAddress},
 		{"argv[]=/usr/local/bin/404-probe-server serve --listen 127.0.0.1 ;", defaultRestoreProbeAddress},
 		{"", defaultRestoreProbeAddress},
+		// Ports must be decimal 1-65535 and the host must form a valid URL.
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen 127.0.0.1:abc ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen 127.0.0.1:0 ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen 127.0.0.1:65536 ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen 127.0.0.1:+80 ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen 127.0.0.1:065535 ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen 127.0.0.1:65535 ;", "127.0.0.1:65535"},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen $BAD_HOST ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen user@127.0.0.1:80 ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen a/b:80 ;", defaultRestoreProbeAddress},
+		{"argv[]=/usr/local/bin/404-probe-server serve --listen a?b:80 ;", defaultRestoreProbeAddress},
 	} {
 		got := defaultRestoreProbeAddress
 		if listen, ok := restoreListenFromExecStart(tc.command, env); ok {

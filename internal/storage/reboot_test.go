@@ -190,3 +190,79 @@ func TestRebootConditionsLifecycleAndOneRebootPerUpdate(t *testing.T) {
 		t.Fatalf("updater failure = %+v", got)
 	}
 }
+
+func TestRebootTimeoutRecoveryOnlyCompletesLatestUpdate(t *testing.T) {
+	s, id, _ := testStore(t, filepath.Join(t.TempDir(), "reboot-history.db"))
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	var sequence uint64
+	epoch, session, boot := uint64(1), "session-1", "boot-1"
+	post := func(result *protocol.SystemUpdateResult) {
+		t.Helper()
+		sequence++
+		report := validReport(id, epoch, session, boot, sequence, 100, 200)
+		report.SystemUpdate, report.SystemUpdateResult = protocol.SystemUpdateAvailable, result
+		report.Management = &protocol.AgentManagementCapabilities{Reboot: true}
+		if _, accepted, reason, err := s.ProcessReport(ctx, id, report, now); err != nil || !accepted {
+			t.Fatalf("report: %v %q %v", accepted, reason, err)
+		}
+	}
+	update := func() {
+		t.Helper()
+		now = now.Add(protocol.SystemUpdateCooldown)
+		post(nil)
+		op, err := s.RequestSystemUpdate(ctx, id, now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, finished := now.UnixMilli(), now.UnixMilli()
+		post(&protocol.SystemUpdateResult{OperationID: op, State: "succeeded", StartedAt: &started, FinishedAt: &finished, RebootRequired: true})
+	}
+	history := func() []SystemUpdateStatus {
+		t.Helper()
+		_, list, err := s.ReadSystemUpdateHistory(ctx, id, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+
+	post(nil)
+	if err := s.SetSystemUpdateAllowed(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	update()
+	op, err := s.RequestReboot(ctx, id, now, time.Hour, RebootEligibility{RebootRequired: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRebootStatus(ctx, id, op, protocol.RebootStatusRequest{
+		ProtocolVersion: protocol.RebootProtocolVersion, AgentEpoch: epoch, SessionID: session, Status: protocol.RebootStatusRebooting,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(protocol.RebootRecoveryTimeout)
+	if _, err := s.ExpireReboots(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	// The machine comes back on the same boot: it never rebooted.
+	post(nil)
+	if got := history(); len(got) != 1 || got[0].Reboot == nil || got[0].Reboot.State != RebootTimeout {
+		t.Fatalf("timed-out reboot = %+v", got)
+	}
+
+	// A newer system update follows; a later reboot from a new boot must not
+	// rewrite the older update's timeout.
+	update()
+	now = now.Add(time.Minute)
+	epoch, session, boot, sequence = 2, "session-2", "boot-2", 0
+	post(nil)
+	got := history()
+	if len(got) != 2 || got[0].Reboot != nil {
+		t.Fatalf("latest update = %+v", got)
+	}
+	if got[1].Reboot == nil || got[1].Reboot.State != RebootTimeout || got[1].Reboot.FinishedAt != nil && *got[1].Reboot.FinishedAt == now.UnixMilli() {
+		t.Fatalf("older update's timeout was rewritten: %+v", got[1].Reboot)
+	}
+}
