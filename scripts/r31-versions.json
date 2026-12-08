@@ -109,6 +109,14 @@
       "added_tables": ["agent_benchmark_requests", "agent_benchmarks", "agent_hardware", "agent_system_updates"],
       "removed_tables": [],
       "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0", "v1.5.1", "v1.6.0", "v1.6.1", "v1.7.0"]
+    },
+    "v1.8.0": {
+      "commit": "0f9bb134224b2148a0ddeb6586cbce5100d7dd2f",
+      "schema": 52,
+      "previous_version": "v1.7.0",
+      "added_tables": ["agent_disk_events", "agent_reattach_tokens", "agent_reattach_traffic", "panel_agent_deletions", "panel_uninstall_notices"],
+      "removed_tables": [],
+      "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0", "v1.5.1", "v1.6.0", "v1.6.1", "v1.7.0", "v1.8.0"]
     }
   }
 }
