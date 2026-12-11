@@ -815,9 +815,9 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await card1.locator('.score-stamp-card').click();
         await details.waitFor();
         await details.locator('#details-tab-hardware').click();
-        await hwPane.locator('.hw-score-big.is-pending').waitFor();
+        await hwPane.locator('.hw-bench-scoring').waitFor();
         const pendingText = await hwPane.textContent();
-        assert.match(pendingText, /待测/);
+        assert.match(pendingText, /评分中，空闲时自动测试/);
         assert.match(pendingText, /AES/);
         assert.match(pendingText, /SHA2/);
         assert.doesNotMatch(pendingText, /AES-NI/);
@@ -850,8 +850,8 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         assert.match(contText, /Intel Xeon Gold 6248（宿主机）/);
         assert.match(contText, /容器/);
         assert.match(contText, /部分项未测/);
-        assert.match(contText, /未测 · 无法绕过缓存/);
-        assert.equal(await hwPane.locator('.hw-subscore-row[data-subitem="disk_rand_read"] .hw-subscore-track').count(), 0);
+        assert.equal(await hwPane.locator('.hw-subscore-row[data-subitem="disk_rand_read"] .hw-subscore-raw').textContent(), '未测');
+        assert.equal(await hwPane.locator('.hw-subscore-row[data-subitem="disk_rand_read"] .hw-subscore-val').textContent(), '—');
         await capture(page, `${theme}-07-hardware-container`);
 
         // System tab & Management tab: unsupported hides system update completely

@@ -11,6 +11,7 @@
     mem_low: '可用内存不足 32 MiB',
     disk_space: '剩余空间不足 1 GiB',
     direct_io_unsupported: '无法绕过缓存',
+    disk_rand_odirect_unsupported: '无法绕过缓存',
     disk_error: '磁盘读写出错',
     disk_rand_read_no_samples: '未能完成采样',
     disk_rand_read_timeout: '超时',
@@ -23,26 +24,32 @@
     unsupported: '当前系统不支持',
   };
 
-  const BENCH_WEIGHTS = {
-    cpu_single: 15,
-    cpu_multi: 25,
-    mem_size: 25,
-    mem_speed: 5,
-    disk_rand_read: 12,
-    disk_rand_write: 12,
-    disk_seq_read: 3,
-    disk_seq_write: 3,
+  const BENCH_FMT4_REF = {
+    cpu_single: 6749.0991822256965,
+    cpu_multi: 441112.9855707541,
+    mem_speed: 550,
+    disk_rand_read: 1500,
+    disk_rand_write: 1200,
+    disk_seq_read: 14000,
+    disk_seq_write: 12000,
   };
 
-  const BENCH_REF_INFO = {
-    cpu_single: {hardware: 'Ryzen 9 9950X', fallbackRef: 6749.0991822256965, unit: 'workloads/s'},
-    cpu_multi: {hardware: 'Threadripper PRO 9995WX', fallbackRef: 441112.9855707541, unit: 'workloads/s'},
-    mem_size: {hardware: '内存容量 256 GiB', fallbackRef: 274877906944, unit: 'bytes'},
-    mem_speed: {hardware: 'DDR5-6400 桌面平台', fallbackRef: 21.67630102953913, unit: 'GB/s'},
-    disk_rand_read: {hardware: 'PCIe 5.0 NVMe', fallbackRef: 0.05, unit: 'ms', lowerIsBetter: true},
-    disk_rand_write: {hardware: 'PCIe 5.0 NVMe', fallbackRef: 0.02, unit: 'ms', lowerIsBetter: true},
-    disk_seq_read: {hardware: 'PCIe 5.0 NVMe', fallbackRef: 14000, unit: 'MB/s'},
-    disk_seq_write: {hardware: 'PCIe 5.0 NVMe', fallbackRef: 12000, unit: 'MB/s'},
+  const DEFAULT_RADAR_AXES = [
+    {key: 'cpu_single', label: '单核'},
+    {key: 'cpu_multi', label: '多核'},
+    {key: 'cpu_stable', label: 'CPU 稳定'},
+    {key: 'memory', label: '内存'},
+    {key: 'disk_random', label: '4K 读写'},
+    {key: 'disk_seq', label: '顺序读写'},
+  ];
+
+  const RADAR_METRIC_MAP = {
+    cpu_single: ['cpu_single'],
+    cpu_multi: ['cpu_multi'],
+    cpu_stable: ['cpu_steal'],
+    memory: ['mem_speed'],
+    disk_random: ['disk_rand_read', 'disk_rand_write'],
+    disk_seq: ['disk_seq_read', 'disk_seq_write'],
   };
 
   const SWAP_TYPE_LABELS = {
@@ -100,9 +107,48 @@
     return `${n.toFixed(digits)} ${units[index]}`;
   }
 
+  function formatInt(value) {
+    if (!finite(value)) return '—';
+    return new Intl.NumberFormat('en-US', {maximumFractionDigits: 0}).format(Math.round(value));
+  }
+
   function formatOps(value) {
     if (!finite(value)) return '—';
-    return `${new Intl.NumberFormat('en-US', {maximumFractionDigits: 0}).format(Math.round(value))} 份/秒`;
+    return `${formatInt(value)} 份/秒`;
+  }
+
+  function formatIops(value) {
+    if (!finite(value)) return '—';
+    return `${formatInt(value)} IOPS`;
+  }
+
+  function formatMbps(value) {
+    if (!finite(value)) return '—';
+    const digits = Math.abs(value) < 10 ? 2 : 1;
+    return `${value.toFixed(digits)} MB/s`;
+  }
+
+  function formatSteal(value) {
+    if (!finite(value)) return '—';
+    return `${value.toFixed(1)}%`;
+  }
+
+  function formatDaysSuffix(days) {
+    if (!finite(days)) return '';
+    const rounded = Math.round(days * 10) / 10;
+    if (rounded >= 7) return '';
+    const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    return `（${text} 天）`;
+  }
+
+  function formatEfficiency(efficiency) {
+    if (!finite(efficiency)) return '';
+    return `效率 ${Math.round(efficiency * 100)}%`;
+  }
+
+  function formatIntScore(value) {
+    if (!finite(value)) return '—';
+    return String(Math.round(value));
   }
 
   function formatMs(ms) {
@@ -181,38 +227,105 @@
     return root.SystemChecks?.virtualization?.(raw) || String(raw);
   }
 
-  function formatReferenceValue(key, refValue) {
-    if (!finite(refValue) || refValue <= 0) return '—';
-    switch (key) {
-      case 'cpu_single':
-      case 'cpu_multi':
-        return formatOps(refValue);
-      case 'mem_size':
-        return formatBytes(refValue);
-      case 'mem_speed':
-        return formatFixed1(refValue, 'GB/s');
-      case 'disk_rand_read':
-      case 'disk_rand_write':
-        return formatMs(refValue);
-      case 'disk_seq_read':
-      case 'disk_seq_write':
-        return `${new Intl.NumberFormat('en-US', {maximumFractionDigits: 0}).format(Math.round(refValue))} MB/s`;
+  function formatCpuMultiMetric(metric) {
+    if (!finite(metric?.value)) return null;
+    const subParts = [];
+    if (finite(metric.threads) && metric.threads > 0) subParts.push(`${Math.round(metric.threads)} 线程`);
+    if (finite(metric.efficiency)) subParts.push(formatEfficiency(metric.efficiency));
+    return {
+      main: formatOps(metric.value),
+      sub: subParts.length ? ` · ${subParts.join(' · ')}` : '',
+    };
+  }
+
+  function formatDiskRandMetric(metric) {
+    if (metric?.status === 'timeout') return '超时';
+    if (metric?.status === 'unsupported' || metric?.status === 'no_data' || !finite(metric?.value)) return '未测';
+    const mbps = formatMbps(metric.value);
+    return finite(metric.iops) ? `${mbps} · ${formatIops(metric.iops)}` : mbps;
+  }
+
+  function formatDiskSeqMetric(metric) {
+    if (metric?.status === 'timeout') return '超时';
+    if (metric?.status === 'unsupported' || metric?.status === 'no_data' || !finite(metric?.value)) return '未测';
+    return formatMbps(metric.value);
+  }
+
+  function radarTooltipLines(axisKey, metrics) {
+    const m = metrics || {};
+    switch (axisKey) {
+      case 'cpu_single': {
+        const item = m.cpu_single;
+        if (item?.status === 'timeout') return ['超时'];
+        if (item?.status === 'unsupported' || item?.status === 'no_data' || !finite(item?.value)) return ['未测'];
+        return [formatOps(item.value)];
+      }
+      case 'cpu_multi': {
+        const item = m.cpu_multi;
+        if (item?.status === 'timeout') return ['超时'];
+        if (item?.status === 'unsupported' || item?.status === 'no_data' || !finite(item?.value)) return ['未测'];
+        const formatted = formatCpuMultiMetric(item);
+        return [formatted ? `${formatted.main}${formatted.sub}` : '未测'];
+      }
+      case 'cpu_stable': {
+        const item = m.cpu_steal;
+        if (item?.status === 'timeout') return ['超时'];
+        if (item?.status === 'unsupported' || item?.status === 'no_data' || !finite(item?.value)) return ['未测'];
+        return [`7 天平均 steal ${formatSteal(item.value)}${formatDaysSuffix(item.days)}`];
+      }
+      case 'memory': {
+        const item = m.mem_speed;
+        if (item?.status === 'timeout') return ['超时'];
+        if (item?.status === 'unsupported' || item?.status === 'no_data' || !finite(item?.value)) return ['未测'];
+        return [formatFixed1(item.value, 'GB/s')];
+      }
+      case 'disk_random':
+        return [
+          `读 ${formatDiskRandMetric(m.disk_rand_read)}`,
+          `写 ${formatDiskRandMetric(m.disk_rand_write)}`,
+        ];
+      case 'disk_seq':
+        return [
+          `读 ${formatDiskSeqMetric(m.disk_seq_read)}`,
+          `写 ${formatDiskSeqMetric(m.disk_seq_write)}`,
+        ];
       default:
-        return String(refValue);
+        return ['未测'];
     }
   }
 
-  function scoreTooltipText(key, metric) {
-    if (key !== 'mem_size') return '';
-    const info = BENCH_REF_INFO[key];
-    if (!info) return '';
-    const refVal = finite(metric?.reference) && metric.reference > 0 ? metric.reference : info.fallbackRef;
-    const refStr = formatReferenceValue(key, refVal);
-    const lines = [`参考：${refStr}`];
-    if (finite(metric?.top_percent) && metric.top_percent > 100) {
-      lines.push(`实测为顶级的 ${Math.round(metric.top_percent)}%`);
+  function resolveRadarAxes(bench) {
+    if (Array.isArray(bench?.radar) && bench.radar.length > 0) {
+      return bench.radar.map(axis => ({
+        key: String(axis?.key || ''),
+        label: String(axis?.label || ''),
+        score: finite(axis?.score) ? axis.score : null,
+        weight: finite(axis?.weight) ? axis.weight : 0,
+      }));
     }
-    return lines.join('\n');
+    const m = bench?.metrics || {};
+    const avgPair = (a, b) => {
+      const fa = finite(a);
+      const fb = finite(b);
+      if (fa && fb) return (a + b) / 2;
+      if (fa) return a;
+      if (fb) return b;
+      return null;
+    };
+    const scoreByKey = {
+      cpu_single: finite(m.cpu_single?.score) ? m.cpu_single.score : null,
+      cpu_multi: finite(m.cpu_multi?.score) ? m.cpu_multi.score : null,
+      cpu_stable: finite(m.cpu_steal?.score) ? m.cpu_steal.score : null,
+      memory: finite(m.mem_speed?.score) ? m.mem_speed.score : null,
+      disk_random: avgPair(m.disk_rand_read?.score, m.disk_rand_write?.score),
+      disk_seq: avgPair(m.disk_seq_read?.score, m.disk_seq_write?.score),
+    };
+    return DEFAULT_RADAR_AXES.map(axis => ({
+      key: axis.key,
+      label: axis.label,
+      score: scoreByKey[axis.key],
+      weight: 0,
+    }));
   }
 
   function mediaLabel(media) {
@@ -268,25 +381,6 @@
     return SKIP_REASONS[code] || String(code);
   }
 
-  function skipReasonForSubitem(key, skipped) {
-    const list = Array.isArray(skipped) ? skipped : [];
-    const directMap = {
-      cpu_single: ['cpu_single_no_samples', 'priority_unavailable', 'timeout'],
-      cpu_multi: ['cpu_multi_no_samples', 'priority_unavailable', 'timeout'],
-      mem_speed: ['mem_low', 'priority_unavailable', 'timeout'],
-      mem_size: ['mem_low'],
-      disk_rand_read: ['disk_rand_read_no_samples', 'disk_space', 'direct_io_unsupported', 'disk_error', 'priority_unavailable', 'timeout'],
-      disk_rand_write: ['disk_rand_write_no_samples', 'disk_space', 'direct_io_unsupported', 'disk_error', 'priority_unavailable', 'timeout'],
-      disk_seq_read: ['disk_seq_read_no_samples', 'disk_space', 'direct_io_unsupported', 'disk_error', 'priority_unavailable', 'timeout'],
-      disk_seq_write: ['disk_seq_write_no_samples', 'disk_space', 'direct_io_unsupported', 'disk_error', 'priority_unavailable', 'timeout'],
-    };
-    for (const candidate of directMap[key] || []) {
-      if (list.includes(candidate)) return describeSkip(candidate);
-    }
-    if (list.length > 0) return describeSkip(list[0]);
-    return '数据不可用';
-  }
-
   function historyNote(entry) {
     const notes = [];
     if (entry?.legacy) notes.push('旧测法 · 不计分');
@@ -298,43 +392,51 @@
   function isRandomDiskTimeout(entry, key) {
     const skipped = Array.isArray(entry?.skipped) ? entry.skipped : [];
     if (skipped.includes(`${key}_timeout`)) return true;
-    return (key === 'disk_rand_write' || finite(entry?.disk_seq_write_mbps)) && skipped.includes(`${key}_no_samples`);
+    return (!entry?.format || entry.format < 4) &&
+      (key === 'disk_rand_write' || finite(entry?.disk_seq_write_mbps)) &&
+      skipped.includes(`${key}_no_samples`);
   }
 
-  function computeEntryScore(entry, ramTotal, metricsRef) {
+  function linearScore(value, ref) {
+    if (!finite(value) || value <= 0 || !finite(ref) || ref <= 0) return null;
+    return Math.min(100, Math.max(0, 100 * (value / ref)));
+  }
+
+  function logScore(value, ref) {
+    if (!finite(value) || value <= 0 || !finite(ref) || ref <= 0) return null;
+    return Math.min(100, Math.max(0, 100 * (1 + Math.log10(value / ref) / 3)));
+  }
+
+  function computeEntryScore(entry) {
     if (!entry || entry.legacy) return null;
-    const refOf = key => {
-      const r = metricsRef?.[key]?.reference;
-      return finite(r) && r > 0 ? r : BENCH_REF_INFO[key].fallbackRef;
-    };
-    const pairs = [
-      ['cpu_single', entry.cpu_single, false],
-      ['cpu_multi', entry.cpu_multi, false],
-      ['mem_size', finite(ramTotal) && ramTotal > 0 ? ramTotal : null, false],
-      ['mem_speed', entry.mem_gbps, false],
-      ['disk_rand_read', finite(entry.disk_rand_read_p90_us) ? entry.disk_rand_read_p90_us / 1000 : null, true],
-      ['disk_rand_write', finite(entry.disk_rand_write_p90_us) ? entry.disk_rand_write_p90_us / 1000 : null, true],
-      ['disk_seq_read', entry.disk_seq_read_mbps, false],
-      ['disk_seq_write', entry.disk_seq_write_mbps, false],
+    const single = linearScore(entry.cpu_single, BENCH_FMT4_REF.cpu_single);
+    const multi = logScore(entry.cpu_multi, BENCH_FMT4_REF.cpu_multi);
+    const mem = logScore(entry.mem_gbps, BENCH_FMT4_REF.mem_speed);
+    const randRead = finite(entry.disk_rand_read_mbps)
+      ? logScore(entry.disk_rand_read_mbps, BENCH_FMT4_REF.disk_rand_read)
+      : (isRandomDiskTimeout(entry, 'disk_rand_read') ? 0 : null);
+    const randWrite = finite(entry.disk_rand_write_mbps)
+      ? logScore(entry.disk_rand_write_mbps, BENCH_FMT4_REF.disk_rand_write)
+      : (isRandomDiskTimeout(entry, 'disk_rand_write') ? 0 : null);
+    const seqRead = logScore(entry.disk_seq_read_mbps, BENCH_FMT4_REF.disk_seq_read);
+    const seqWrite = logScore(entry.disk_seq_write_mbps, BENCH_FMT4_REF.disk_seq_write);
+    const avg = (a, b) => (a != null && b != null ? (a + b) / 2 : (a ?? b));
+    const axes = [
+      [single, 20],
+      [multi, 25],
+      [mem, 10],
+      [avg(randRead, randWrite), 25],
+      [avg(seqRead, seqWrite), 10],
     ];
     let weighted = 0;
     let totalW = 0;
-    let measured = false;
-    for (const [key, val, lower] of pairs) {
-      const w = BENCH_WEIGHTS[key];
-      const ref = refOf(key);
-      if (finite(val) && val > 0 && ref > 0) {
-        const ratio = lower ? ref / val : val / ref;
-        const sc = Math.min(100, Math.max(0, ratio * 100));
-        weighted += w * sc;
+    for (const [score, w] of axes) {
+      if (score != null) {
+        weighted += score * w;
         totalW += w;
-        if (key !== 'mem_size') measured = true;
-      } else if (lower && isRandomDiskTimeout(entry, key)) {
-        totalW += w;
-        measured = true;
       }
     }
-    if (!measured || totalW <= 0) return null;
+    if (totalW <= 0) return null;
     return weighted / totalW;
   }
 
@@ -1098,7 +1200,7 @@
       return box;
     }
 
-    function renderBenchmarkHistory(bench, ramTotal) {
+    function renderBenchmarkHistory(bench) {
       const history = Array.isArray(bench.history) ? bench.history.slice(0, 8) : [];
       if (!history.length) return null;
       const details = el(doc, 'details', 'hw-history');
@@ -1107,7 +1209,7 @@
       const table = el(doc, 'table', 'hw-history-table');
       const thead = el(doc, 'thead');
       const htr = el(doc, 'tr');
-      for (const col of ['时间', '性能', '用时', 'CPU 单核', 'CPU 多核', '内存速度', '随机读', '随机写', '顺序读', '顺序写', '备注']) {
+      for (const col of ['时间', '性能', '用时', '单核', '多核', '内存带宽', '4K 读', '4K 写', '顺序读', '顺序写', '备注']) {
         const th = el(doc, 'th', '', col);
         th.scope = 'col';
         htr.append(th);
@@ -1118,9 +1220,19 @@
         const tr = el(doc, 'tr');
         const isLegacy = Boolean(entry.legacy);
         if (isLegacy) tr.classList.add('is-legacy');
-        const perfScore = isLegacy ? null : computeEntryScore(entry, ramTotal, bench.metrics);
+        const perfScore = isLegacy ? null : computeEntryScore(entry);
         const randReadUs = finite(entry.disk_rand_read_p90_us) ? entry.disk_rand_read_p90_us : entry.disk_rand_read_us;
         const randWriteUs = finite(entry.disk_rand_write_p90_us) ? entry.disk_rand_write_p90_us : entry.disk_rand_write_us;
+        const randReadText = finite(entry.disk_rand_read_mbps)
+          ? formatMbps(entry.disk_rand_read_mbps)
+          : finite(randReadUs)
+            ? formatMsFromUs(randReadUs)
+            : (isRandomDiskTimeout(entry, 'disk_rand_read') ? '超时' : '—');
+        const randWriteText = finite(entry.disk_rand_write_mbps)
+          ? formatMbps(entry.disk_rand_write_mbps)
+          : finite(randWriteUs)
+            ? formatMsFromUs(randWriteUs)
+            : (isRandomDiskTimeout(entry, 'disk_rand_write') ? '超时' : '—');
         const noteTd = el(doc, 'td', 'hw-history-note');
         if (isLegacy) {
           noteTd.append(el(doc, 'span', 'hw-legacy-pill', '旧测法 · 不计分'));
@@ -1138,10 +1250,10 @@
           el(doc, 'td', 'hw-num', finite(entry.cpu_single) ? formatOps(entry.cpu_single) : '—'),
           el(doc, 'td', 'hw-num', finite(entry.cpu_multi) ? formatOps(entry.cpu_multi) : '—'),
           el(doc, 'td', 'hw-num', finite(entry.mem_gbps) ? formatFixed1(entry.mem_gbps, 'GB/s') : '—'),
-          el(doc, 'td', 'hw-num', finite(randReadUs) ? formatMsFromUs(randReadUs) : (isRandomDiskTimeout(entry, 'disk_rand_read') ? '超时' : '—')),
-          el(doc, 'td', 'hw-num', finite(randWriteUs) ? formatMsFromUs(randWriteUs) : (isRandomDiskTimeout(entry, 'disk_rand_write') ? '超时' : '—')),
-          el(doc, 'td', 'hw-num', finite(entry.disk_seq_read_mbps) ? formatFixed1(entry.disk_seq_read_mbps, 'MB/s') : '—'),
-          el(doc, 'td', 'hw-num', finite(entry.disk_seq_write_mbps) ? formatFixed1(entry.disk_seq_write_mbps, 'MB/s') : '—'),
+          el(doc, 'td', 'hw-num', randReadText),
+          el(doc, 'td', 'hw-num', randWriteText),
+          el(doc, 'td', 'hw-num', finite(entry.disk_seq_read_mbps) ? formatMbps(entry.disk_seq_read_mbps) : '—'),
+          el(doc, 'td', 'hw-num', finite(entry.disk_seq_write_mbps) ? formatMbps(entry.disk_seq_write_mbps) : '—'),
           noteTd
         );
         tbody.append(tr);
@@ -1152,9 +1264,246 @@
       return details;
     }
 
+    function svgEl(tag, attrs) {
+      const node = doc.createElementNS('http://www.w3.org/2000/svg', tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v != null) node.setAttribute(k, String(v));
+        }
+      }
+      return node;
+    }
+
+    function renderBenchmarkRadar(bench, onAxisHover) {
+      const col = el(doc, 'div', 'hw-bench-radar-col');
+      const perfWrap = el(doc, 'div', 'hw-radar-perf');
+      perfWrap.append(
+        el(doc, 'div', 'hw-score-caption', '性能分'),
+        el(doc, 'div', 'hw-score-big', formatIntScore(bench.performance))
+      );
+      col.append(perfWrap);
+
+      const W = 360;
+      const H = 264;
+      const cx = 180;
+      const cy = 140;
+      const R = 82;
+      const axes = resolveRadarAxes(bench);
+      const count = axes.length || 6;
+      const angleAt = idx => -Math.PI / 2 + idx * ((Math.PI * 2) / count);
+      const pointAt = (idx, ratio) => {
+        const a = angleAt(idx);
+        return [cx + R * ratio * Math.cos(a), cy + R * ratio * Math.sin(a)];
+      };
+      const fmtPt = ([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`;
+
+      const svg = svgEl('svg', {
+        class: 'hw-radar-svg',
+        viewBox: `0 0 ${W} ${H}`,
+        role: 'img',
+        'aria-label': '性能雷达图',
+      });
+
+      const gridGroup = svgEl('g', {class: 'hw-radar-grids', 'aria-hidden': 'true'});
+      for (const level of [20, 40, 60, 80, 100]) {
+        const ratio = level / 100;
+        const pts = [];
+        for (let i = 0; i < count; i++) pts.push(fmtPt(pointAt(i, ratio)));
+        gridGroup.append(svgEl('polygon', {
+          class: level === 100 ? 'hw-radar-grid is-outer' : 'hw-radar-grid',
+          'data-level': level,
+          points: pts.join(' '),
+        }));
+      }
+      for (let i = 0; i < count; i++) {
+        const [ox, oy] = pointAt(i, 1);
+        gridGroup.append(svgEl('line', {
+          class: 'hw-radar-spoke',
+          x1: cx.toFixed(1),
+          y1: cy.toFixed(1),
+          x2: ox.toFixed(1),
+          y2: oy.toFixed(1),
+        }));
+      }
+      svg.append(gridGroup);
+
+      const polyCoords = axes.map((axis, i) => {
+        const ratio = finite(axis.score) ? Math.max(0, Math.min(100, axis.score)) / 100 : 0;
+        return pointAt(i, ratio);
+      });
+      const poly = svgEl('polygon', {
+        class: 'hw-radar-poly',
+        points: polyCoords.map(fmtPt).join(' '),
+      });
+      svg.append(poly);
+
+      const tooltip = el(doc, 'div', 'hw-radar-tooltip');
+      tooltip.setAttribute('role', 'tooltip');
+      tooltip.hidden = true;
+
+      let activeGroup = null;
+
+      function hideTooltip() {
+        if (activeGroup) {
+          activeGroup.classList.remove('is-active');
+          activeGroup = null;
+        }
+        tooltip.hidden = true;
+        onAxisHover?.(null);
+      }
+
+      function showTooltip(group, axis, anchorX, anchorY) {
+        if (activeGroup && activeGroup !== group) {
+          activeGroup.classList.remove('is-active');
+        }
+        activeGroup = group;
+        group.classList.add('is-active');
+
+        const head = el(doc, 'div', 'hw-radar-tip-head');
+        head.append(
+          el(doc, 'span', 'hw-radar-tip-label', axis.label),
+          el(doc, 'span', 'hw-radar-tip-score', formatIntScore(axis.score))
+        );
+        const lines = radarTooltipLines(axis.key, bench.metrics);
+        const body = el(doc, 'div', 'hw-radar-tip-body');
+        for (const line of lines) {
+          body.append(el(doc, 'div', 'hw-radar-tip-line', line));
+        }
+        tooltip.dataset.radarKey = axis.key;
+        tooltip.replaceChildren(head, body);
+        tooltip.hidden = false;
+
+        const colRect = col.getBoundingClientRect();
+        const svgRect = svg.getBoundingClientRect();
+        const tipRect = tooltip.getBoundingClientRect();
+        if (colRect.width > 0 && svgRect.width > 0 && svgRect.height > 0) {
+          const px = (svgRect.left - colRect.left) + (anchorX / W) * svgRect.width;
+          const py = (svgRect.top - colRect.top) + (anchorY / H) * svgRect.height;
+          const pad = 6;
+          const left = Math.max(pad, Math.min(px - tipRect.width / 2, colRect.width - tipRect.width - pad));
+          const above = py - tipRect.height - 12;
+          const below = py + 14;
+          const top = above >= pad
+            ? above
+            : Math.min(below, Math.max(pad, colRect.height - tipRect.height - pad));
+          tooltip.style.left = `${Math.round(left)}px`;
+          tooltip.style.top = `${Math.round(top)}px`;
+        }
+        onAxisHover?.(axis.key);
+      }
+
+      const axesGroup = svgEl('g', {class: 'hw-radar-axes'});
+      for (let i = 0; i < count; i++) {
+        const axis = axes[i];
+        const [ox, oy] = pointAt(i, 1);
+        const [vx, vy] = polyCoords[i];
+        const hasScore = finite(axis.score);
+        const group = svgEl('g', {
+          class: hasScore ? 'hw-radar-axis' : 'hw-radar-axis is-null',
+          'data-radar-key': axis.key,
+          'data-axis-index': i,
+          'data-score': hasScore ? String(Math.round(axis.score)) : 'null',
+          'data-vertex-x': vx.toFixed(1),
+          'data-vertex-y': vy.toFixed(1),
+          tabindex: '0',
+        });
+
+        let lx = ox;
+        let ly = oy;
+        let anchor = 'middle';
+        let rectX = ox - 48;
+        let rectY = oy - 16;
+        const rectW = 96;
+        const rectH = 24;
+        const cosA = Math.cos(angleAt(i));
+        const sinA = Math.sin(angleAt(i));
+        if (Math.abs(cosA) < 0.05) {
+          anchor = 'middle';
+          lx = cx;
+          ly = sinA < 0 ? cy - R - 14 : cy + R + 22;
+          rectX = lx - rectW / 2;
+          rectY = ly - 15;
+        } else if (cosA > 0) {
+          anchor = 'start';
+          lx = ox + 11;
+          ly = oy + 4;
+          rectX = lx - 4;
+          rectY = ly - 15;
+        } else {
+          anchor = 'end';
+          lx = ox - 11;
+          ly = oy + 4;
+          rectX = lx - rectW + 4;
+          rectY = ly - 15;
+        }
+
+        if (hasScore) {
+          group.append(svgEl('circle', {
+            class: 'hw-radar-hit',
+            cx: vx.toFixed(1),
+            cy: vy.toFixed(1),
+            r: '16',
+          }));
+        }
+        group.append(svgEl('circle', {
+          class: 'hw-radar-hit',
+          cx: ox.toFixed(1),
+          cy: oy.toFixed(1),
+          r: '18',
+        }));
+        group.append(svgEl('rect', {
+          class: 'hw-radar-hit',
+          x: rectX.toFixed(1),
+          y: rectY.toFixed(1),
+          width: String(rectW),
+          height: String(rectH),
+          rx: '4',
+        }));
+        if (hasScore) {
+          group.append(svgEl('circle', {
+            class: 'hw-radar-dot',
+            cx: vx.toFixed(1),
+            cy: vy.toFixed(1),
+            r: '3.4',
+          }));
+        }
+
+        const textEl = svgEl('text', {
+          class: 'hw-radar-axis-text',
+          x: lx.toFixed(1),
+          y: ly.toFixed(1),
+          'text-anchor': anchor,
+        });
+        const labelSpan = svgEl('tspan', {class: 'hw-radar-label'});
+        labelSpan.textContent = axis.label;
+        const scoreSpan = svgEl('tspan', {
+          class: hasScore ? 'hw-radar-score' : 'hw-radar-score is-null',
+        });
+        scoreSpan.textContent = ` ${formatIntScore(axis.score)}`;
+        textEl.append(labelSpan, scoreSpan);
+        group.append(textEl);
+
+        const tipAnchorX = hasScore ? (ox + vx) / 2 : ox;
+        const tipAnchorY = hasScore ? (oy + vy) / 2 : oy;
+        group.addEventListener('mouseenter', () => showTooltip(group, axis, tipAnchorX, tipAnchorY));
+        group.addEventListener('focus', () => showTooltip(group, axis, tipAnchorX, tipAnchorY));
+        group.addEventListener('mouseleave', () => {
+          if (activeGroup === group) hideTooltip();
+        });
+        group.addEventListener('blur', () => {
+          if (activeGroup === group) hideTooltip();
+        });
+        axesGroup.append(group);
+      }
+      svg.append(axesGroup);
+      col.append(svg, tooltip);
+      return col;
+    }
+
     function renderBenchmarkBox(agent, hw) {
-      const bench = hw.benchmark || {enabled: true, state: 'pending', history: []};
-      const state = bench.enabled === false ? 'disabled' : (bench.state || 'pending');
+      const bench = hw.benchmark || {enabled: true, state: 'scoring', history: []};
+      const rawState = bench.state || 'scoring';
+      const state = bench.enabled === false ? 'disabled' : (rawState === 'pending' ? 'scoring' : rawState);
       const box = el(doc, 'section', 'details-box hw-bench-box');
       box.dataset.benchState = state;
 
@@ -1214,7 +1563,6 @@
       box.append(head);
 
       const latest = bench.latest;
-      const ramTotal = agent?.state?.ram_total;
       if (state !== 'disabled' && latest && finite(latest.measured_at)) {
         const metaLine = el(
           doc,
@@ -1236,24 +1584,18 @@
         return box;
       }
 
-      if (state === 'pending') {
-        const pendingWrap = el(doc, 'div', 'hw-bench-pending');
-        pendingWrap.append(
-          el(doc, 'div', 'hw-score-big is-pending', '待测'),
-          el(doc, 'p', 'details-note hw-bench-pending-note', '评分中，空闲时自动测试')
-        );
-        box.append(pendingWrap);
-        const histNode = renderBenchmarkHistory(bench, ramTotal);
+      if (state === 'scoring') {
+        const scoringWrap = el(doc, 'div', 'hw-bench-empty hw-bench-scoring');
+        scoringWrap.append(el(doc, 'span', 'hw-bench-state-title', '评分中，空闲时自动测试'));
+        box.append(scoringWrap);
+        const histNode = renderBenchmarkHistory(bench);
         if (histNode) box.append(histNode);
         return box;
       }
 
       if (state === 'unsupported') {
         const unsupWrap = el(doc, 'div', 'hw-bench-empty');
-        unsupWrap.append(
-          el(doc, 'span', 'hw-bench-state-title', '此机器不支持'),
-          el(doc, 'span', 'details-note', '不支持性能测试')
-        );
+        unsupWrap.append(el(doc, 'span', 'hw-bench-state-title', '不支持性能测试'));
         box.append(unsupWrap);
         return box;
       }
@@ -1266,128 +1608,77 @@
           el(doc, 'span', 'details-note', `原因：${reasons}`)
         );
         box.append(failWrap);
-        const histNode = renderBenchmarkHistory(bench, ramTotal);
+        const histNode = renderBenchmarkHistory(bench);
         if (histNode) box.append(histNode);
         return box;
       }
 
       // state === 'ok'
       const body = el(doc, 'div', 'hw-bench-body');
-      const left = el(doc, 'div', 'hw-bench-score-col');
-      const perfValue = finite(bench.performance) ? formatScore(bench.performance) : '—';
-      left.append(
-        el(doc, 'div', 'hw-score-caption', '性能分'),
-        el(doc, 'div', 'hw-score-big', perfValue),
-        el(doc, 'div', 'details-note', '取最近 3 次的中位数')
-      );
-
-      const scoreModel = root.DeviceScores?.forAgent?.(agent);
-      const resPart = scoreModel?.overall?.parts?.find(p => p.key === 'resources');
-      const formula = el(doc, 'div', 'hw-score-formula');
-      if (finite(resPart?.score)) {
-        const resLine = el(doc, 'div', 'hw-formula-res');
-        resLine.append(el(doc, 'span', '', '资源 '), el(doc, 'strong', '', formatScore(resPart.score)));
-        formula.append(resLine);
-      }
-      formula.append(el(doc, 'div', 'hw-formula-rule', '= 性能 × 30% + 余量 × 70%'));
-      if (finite(resPart?.score) && finite(resPart?.performance) && finite(resPart?.headroom)) {
-        formula.append(el(
-          doc,
-          'div',
-          'hw-formula-calc',
-          `${formatScore(resPart.score)} = ${formatScore(resPart.performance)} × 30% + ${formatScore(resPart.headroom)} × 70%`
-        ));
-      }
-      left.append(formula);
+      const rowByKey = new Map();
+      const left = renderBenchmarkRadar(bench, hoveredAxisKey => {
+        const highlightKeys = hoveredAxisKey ? new Set(RADAR_METRIC_MAP[hoveredAxisKey] || []) : null;
+        for (const [key, row] of rowByKey.entries()) {
+          row.classList.toggle('is-radar-highlight', Boolean(highlightKeys && highlightKeys.has(key)));
+        }
+      });
 
       const right = el(doc, 'div', 'hw-bench-subscores');
       const headerRow = el(doc, 'div', 'hw-subscore-row hw-subscore-head');
       headerRow.append(
         el(doc, 'span', 'hw-subscore-colhead', '子项'),
         el(doc, 'span', 'hw-subscore-colhead hw-align-right', '实测值'),
-        el(doc, 'span', 'hw-subscore-colhead', ''),
         el(doc, 'span', 'hw-subscore-colhead hw-align-right', '分数')
       );
-      right.append(
-        headerRow,
-        el(doc, 'div', 'hw-subscore-note', '分数 = 相当于顶级硬件的百分比，最高 100')
-      );
+      right.append(headerRow);
 
       const metrics = bench.metrics || {};
-      const subscores = bench.subscores || {};
-      const threads = hw.details?.cpu_threads || hw.cpu_cores || agent?.state?.cpu_cores;
       const items = [
         {
           key: 'cpu_single',
-          label: 'CPU 单核',
-          raw: () => {
-            const v = metrics.cpu_single?.value ?? latest?.cpu_single;
-            return finite(v) ? {main: formatOps(v), sub: ''} : null;
-          },
+          label: '单核',
+          raw: m => (finite(m?.value) ? {main: formatOps(m.value), sub: ''} : null),
         },
         {
           key: 'cpu_multi',
-          label: 'CPU 多核',
-          raw: () => {
-            const v = metrics.cpu_multi?.value ?? latest?.cpu_multi;
-            return finite(v) ? {main: formatOps(v), sub: threads ? ` · ${threads} 线程` : ''} : null;
-          },
+          label: '多核',
+          raw: m => formatCpuMultiMetric(m),
         },
         {
-          key: 'mem_size',
-          label: '内存容量',
-          raw: () => {
-            const v = metrics.mem_size?.value ?? ramTotal;
-            return finite(v) && v > 0 ? {main: formatBytes(v), sub: ''} : null;
-          },
+          key: 'cpu_steal',
+          label: 'CPU 稳定',
+          raw: m => (finite(m?.value)
+            ? {main: formatSteal(m.value), sub: formatDaysSuffix(m.days)}
+            : null),
         },
         {
           key: 'mem_speed',
-          label: '内存速度',
-          raw: () => {
-            const v = metrics.mem_speed?.value ?? latest?.mem_gbps;
-            return finite(v) ? {main: formatFixed1(v, 'GB/s'), sub: ''} : null;
-          },
+          label: '内存带宽',
+          raw: m => (finite(m?.value) ? {main: formatFixed1(m.value, 'GB/s'), sub: ''} : null),
         },
         {
           key: 'disk_rand_read',
-          label: '随机读',
-          raw: () => {
-            const m = metrics.disk_rand_read;
-            const p90 = finite(m?.value) ? m.value : (finite(latest?.disk_rand_read_p90_us) ? latest.disk_rand_read_p90_us / 1000 : null);
-            const med = finite(latest?.disk_rand_read_us) ? formatMsFromUs(latest.disk_rand_read_us) : '';
-            if (p90 != null) return {main: `P90 ${formatMs(p90)}`, sub: med ? ` · 中位 ${med}` : ''};
-            if (med) return {main: med, sub: ''};
-            return null;
-          },
+          label: '4K 随机读',
+          raw: m => (finite(m?.value)
+            ? {main: formatMbps(m.value), sub: finite(m.iops) ? ` · ${formatIops(m.iops)}` : ''}
+            : null),
         },
         {
           key: 'disk_rand_write',
-          label: '随机写',
-          raw: () => {
-            const m = metrics.disk_rand_write;
-            const p90 = finite(m?.value) ? m.value : (finite(latest?.disk_rand_write_p90_us) ? latest.disk_rand_write_p90_us / 1000 : null);
-            const med = finite(latest?.disk_rand_write_us) ? formatMsFromUs(latest.disk_rand_write_us) : '';
-            if (p90 != null) return {main: `P90 ${formatMs(p90)}`, sub: med ? ` · 中位 ${med}` : ''};
-            if (med) return {main: med, sub: ''};
-            return null;
-          },
+          label: '4K 随机写',
+          raw: m => (finite(m?.value)
+            ? {main: formatMbps(m.value), sub: finite(m.iops) ? ` · ${formatIops(m.iops)}` : ''}
+            : null),
         },
         {
           key: 'disk_seq_read',
           label: '顺序读',
-          raw: () => {
-            const v = metrics.disk_seq_read?.value ?? latest?.disk_seq_read_mbps;
-            return finite(v) ? {main: formatFixed1(v, 'MB/s'), sub: ''} : null;
-          },
+          raw: m => (finite(m?.value) ? {main: formatMbps(m.value), sub: ''} : null),
         },
         {
           key: 'disk_seq_write',
           label: '顺序写',
-          raw: () => {
-            const v = metrics.disk_seq_write?.value ?? latest?.disk_seq_write_mbps;
-            return finite(v) ? {main: formatFixed1(v, 'MB/s'), sub: ''} : null;
-          },
+          raw: m => (finite(m?.value) ? {main: formatMbps(m.value), sub: ''} : null),
         },
       ];
 
@@ -1397,47 +1688,39 @@
         row.append(el(doc, 'span', 'hw-subscore-label', item.label));
 
         const metric = metrics[item.key] || null;
-        const isTimeout = metric?.status === 'timeout';
-        const score = finite(metric?.score) ? metric.score : (finite(subscores[item.key]) ? subscores[item.key] : null);
-        const raw = item.raw();
-        const tip = scoreTooltipText(item.key, metric);
+        const status = metric?.status || '';
+        const score = finite(metric?.score) ? metric.score : null;
+        const raw = item.raw(metric);
 
-        if (isTimeout) {
+        if (status === 'timeout') {
           row.classList.add('is-timeout');
-          const rawEl = el(doc, 'span', 'hw-subscore-raw is-timeout', '超时');
-          const track = el(doc, 'span', 'hw-subscore-track');
-          const fill = el(doc, 'i');
-          fill.style.width = '0%';
-          track.append(fill);
-          const valEl = el(doc, 'span', 'hw-subscore-val', '0');
-          if (tip) valEl.title = tip;
-          row.append(rawEl, track, valEl);
-        } else if (raw != null && finite(score)) {
-          const pct = Math.max(0, Math.min(100, score));
+          row.append(
+            el(doc, 'span', 'hw-subscore-raw is-timeout', '超时'),
+            el(doc, 'span', 'hw-subscore-val', '0')
+          );
+        } else if (status === 'unsupported' || status === 'no_data' || raw == null) {
+          row.classList.add('is-skipped');
+          row.append(
+            el(doc, 'span', 'hw-subscore-raw is-muted', '未测'),
+            el(doc, 'span', 'hw-subscore-val is-muted', '—')
+          );
+        } else {
           const rawEl = el(doc, 'span', 'hw-subscore-raw');
           rawEl.append(el(doc, 'span', '', raw.main));
           if (raw.sub) rawEl.append(el(doc, 'span', 'hw-subscore-raw-sub', raw.sub));
-          const track = el(doc, 'span', 'hw-subscore-track');
-          const fill = el(doc, 'i');
-          fill.style.width = `${pct.toFixed(1)}%`;
-          track.append(fill);
-          const valEl = el(doc, 'span', 'hw-subscore-val', formatScore(score));
-          if (tip) {
-            valEl.title = tip;
-            valEl.classList.add('has-tip');
-          }
-          row.append(rawEl, track, valEl);
-        } else {
-          row.classList.add('is-skipped');
-          row.append(el(doc, 'span', 'hw-subscore-skip', `未测 · ${skipReasonForSubitem(item.key, latest?.skipped)}`));
+          row.append(
+            rawEl,
+            el(doc, 'span', score != null ? 'hw-subscore-val' : 'hw-subscore-val is-muted', score != null ? formatScore(score) : '—')
+          );
         }
+        rowByKey.set(item.key, row);
         right.append(row);
       }
 
       body.append(left, right);
       box.append(body);
 
-      const histNode = renderBenchmarkHistory(bench, ramTotal);
+      const histNode = renderBenchmarkHistory(bench);
       if (histNode) box.append(histNode);
 
       return box;
@@ -1470,8 +1753,6 @@
         return;
       }
       const id = agent.agent_id;
-      const scoreModel = root.DeviceScores?.forAgent?.(agent);
-      const resPart = scoreModel?.overall?.parts?.find(p => p.key === 'resources');
       const editableDisk = typeof canEditDisk === 'function' ? canEditDisk(agent) : canWrite(agent);
       const sig = JSON.stringify([
         id,
@@ -1489,9 +1770,6 @@
         agent.system_checks?.virtualization,
         agent.system_checks?.root_status,
         agent.hardware,
-        resPart?.score,
-        resPart?.performance,
-        resPart?.headroom,
         manualNextAtMap.get(id) || 0,
         requestMessageMap.get(id) || null,
         requestingId === id,
@@ -1548,7 +1826,14 @@
     create,
     formatCPUFlag,
     formatBytes,
+    formatInt,
     formatOps,
+    formatIops,
+    formatMbps,
+    formatSteal,
+    formatDaysSuffix,
+    formatEfficiency,
+    formatIntScore,
     formatMs,
     formatMsFromUs,
     formatFixed1,
@@ -1560,7 +1845,8 @@
     mediaProbeDisplay,
     describeSkip,
     historyNote,
-    scoreTooltipText,
+    radarTooltipLines,
+    resolveRadarAxes,
     computeEntryScore,
     pickVolumeMounts,
     summarizeMountedUsage,

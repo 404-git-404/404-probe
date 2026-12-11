@@ -583,9 +583,10 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   assert.match(hwText, /已连接/);
   assert.match(hwText, /1 Gb\/s/);
   assert.match(hwText, /SeaBIOS · rel-1\.16\.3 · 2014-04-01/);
-  // Benchmark checks
-  assert.match(hwText, /= 性能 × 30% \+ 余量 × 70%/);
-  assert.match(hwText, /分数 = 相当于顶级硬件的百分比，最高 100/);
+  // Benchmark checks (updated for v1.8.2 radar chart)
+  assert.equal(await hwPane.locator('.hw-radar-svg').count(), 1);
+  assert.doesNotMatch(hwText, /= 性能 × 30% \+ 余量 × 70%/);
+  assert.doesNotMatch(hwText, /分数 = 相当于顶级硬件的百分比，最高 100/);
   assert.match(hwText, /超时/);
   assert.doesNotMatch(hwText, /相当于顶级.*封顶/);
   const cpuSingleTip = await hwPane.locator('[data-subitem="cpu_single"] .hw-subscore-val').getAttribute('title');
