@@ -137,3 +137,36 @@ func TestMeasurementTimestampsAllowAtMostOneDayOfClockSkew(t *testing.T) {
 		}
 	}
 }
+
+func TestBenchmarkFormat4AndLegacyValidation(t *testing.T) {
+	result := BenchmarkResult{RunID: "legacy", Trigger: "schedule", MeasuredAt: time.Now().UnixMilli()}
+	latency := 27.0
+	for _, format := range []int{0, 2, 3} {
+		result.Format, result.DiskRandReadUS, result.DurationMS = format, &latency, 20_000
+		if format == 3 {
+			result.DurationMS = BenchmarkMaxDurationMS
+		}
+		if err := result.Validate(); err != nil {
+			t.Errorf("format %d: %v", format, err)
+		}
+	}
+	result.Format = BenchmarkFormat
+	if err := result.Validate(); err == nil {
+		t.Fatal("format 4 accepted latency")
+	}
+	bandwidth, iops := 4.096, 1000.0
+	result.DiskRandReadUS = nil
+	result.DiskRandReadMBPS, result.DiskRandReadIOPS = &bandwidth, &iops
+	result.CPUThreads, result.MemThreads, result.DiskTestBytes = 2, 2, 64<<20
+	if err := result.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(result)
+	if err != nil || strings.Contains(string(data), "_us") || !strings.Contains(string(data), `"disk_rand_read_iops":1000`) {
+		t.Fatalf("format 4 JSON: %s, %v", data, err)
+	}
+	result.DiskTestBytes++
+	if err := result.Validate(); err == nil {
+		t.Fatal("accepted an unaligned test size")
+	}
+}

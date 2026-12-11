@@ -150,7 +150,7 @@ func ValidateDiskMedia(probes []DiskMediaProbe) error {
 	return nil
 }
 
-const BenchmarkFormat = 3
+const BenchmarkFormat = 4
 const BenchmarkMaxDurationMS = 60_000
 
 type BenchmarkResult struct {
@@ -160,12 +160,19 @@ type BenchmarkResult struct {
 	DurationMS         int64    `json:"duration_ms"`
 	CPUSingle          *float64 `json:"cpu_single"`
 	CPUMulti           *float64 `json:"cpu_multi"`
+	CPUThreads         int      `json:"cpu_threads,omitempty"`
 	MemGBPS            *float64 `json:"mem_gbps"`
+	MemThreads         int      `json:"mem_threads,omitempty"`
 	MemBufferBytes     uint64   `json:"mem_buffer_bytes,omitempty"`
-	DiskRandReadUS     *float64 `json:"disk_rand_read_us"`
-	DiskRandWriteUS    *float64 `json:"disk_rand_write_us"`
+	DiskRandReadUS     *float64 `json:"disk_rand_read_us,omitempty"`
+	DiskRandWriteUS    *float64 `json:"disk_rand_write_us,omitempty"`
 	DiskRandReadP90US  *float64 `json:"disk_rand_read_p90_us,omitempty"`
 	DiskRandWriteP90US *float64 `json:"disk_rand_write_p90_us,omitempty"`
+	DiskRandReadMBPS   *float64 `json:"disk_rand_read_mbps,omitempty"`
+	DiskRandWriteMBPS  *float64 `json:"disk_rand_write_mbps,omitempty"`
+	DiskRandReadIOPS   *float64 `json:"disk_rand_read_iops,omitempty"`
+	DiskRandWriteIOPS  *float64 `json:"disk_rand_write_iops,omitempty"`
+	DiskTestBytes      uint64   `json:"disk_test_bytes,omitempty"`
 	DiskSeqReadMBPS    *float64 `json:"disk_seq_read_mbps"`
 	DiskSeqWriteMBPS   *float64 `json:"disk_seq_write_mbps"`
 	Skipped            []string `json:"skipped"`
@@ -176,17 +183,24 @@ type BenchmarkResult struct {
 
 func (b BenchmarkResult) Validate() error {
 	maxDuration := int64(BenchmarkMaxDurationMS)
-	if b.Format != BenchmarkFormat {
+	if b.Format == 0 || b.Format == 2 {
 		maxDuration = 20_000
 	}
 	if !validID(b.RunID, 128) || !validReportTimestamp(b.MeasuredAt) || b.DurationMS < 0 || b.DurationMS > maxDuration || (b.Trigger != "schedule" && b.Trigger != "manual") || len(b.Skipped) > 16 {
 		return errors.New("invalid benchmark result")
 	}
-	if b.Format != 0 && b.Format != 2 && b.Format != BenchmarkFormat ||
+	if b.Format != 0 && b.Format != 2 && b.Format != 3 && b.Format != BenchmarkFormat ||
 		b.MemBufferBytes != 0 && (b.MemBufferBytes < 32<<20 || b.MemBufferBytes > 256<<20) {
 		return errors.New("invalid benchmark format or memory buffer")
 	}
-	for _, value := range []*float64{b.CPUSingle, b.CPUMulti, b.MemGBPS, b.DiskRandReadUS, b.DiskRandWriteUS, b.DiskRandReadP90US, b.DiskRandWriteP90US, b.DiskSeqReadMBPS, b.DiskSeqWriteMBPS} {
+	if b.CPUThreads < 0 || b.MemThreads < 0 ||
+		b.DiskTestBytes != 0 && (b.DiskTestBytes < 64<<20 || b.DiskTestBytes > 256<<20 || b.DiskTestBytes%4096 != 0) {
+		return errors.New("invalid benchmark threads or disk size")
+	}
+	if b.Format == BenchmarkFormat && (b.DiskRandReadUS != nil || b.DiskRandWriteUS != nil || b.DiskRandReadP90US != nil || b.DiskRandWriteP90US != nil) {
+		return errors.New("invalid benchmark latency fields")
+	}
+	for _, value := range []*float64{b.CPUSingle, b.CPUMulti, b.MemGBPS, b.DiskRandReadUS, b.DiskRandWriteUS, b.DiskRandReadP90US, b.DiskRandWriteP90US, b.DiskRandReadMBPS, b.DiskRandWriteMBPS, b.DiskRandReadIOPS, b.DiskRandWriteIOPS, b.DiskSeqReadMBPS, b.DiskSeqWriteMBPS} {
 		if value != nil && !positiveMetric(*value) {
 			return errors.New("invalid benchmark metric")
 		}

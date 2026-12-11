@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,10 +27,9 @@ func TestDiskBenchmarkRemovesOnlyStaleDiskFilesBeforeMeasurement(t *testing.T) {
 	if err := os.Symlink("benchmark.json", link); err != nil {
 		t.Fatal(err)
 	}
-	if f, syncFile, err := openDiskTest(dir); err == nil {
-		f.Close()
-		syncFile.Close()
-	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	measureDisk(ctx, dir, &protocol.BenchmarkResult{})
 	if _, err := os.Stat(filepath.Join(dir, ".benchmark-stale")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old disk scratch file: %v", err)
 	}
@@ -80,21 +80,21 @@ func BenchmarkCPUWorkChunks(b *testing.B) {
 
 func TestBenchmarkLowMemAvailableAndBufferLimit(t *testing.T) {
 	var result protocol.BenchmarkResult
-	measureMemory(context.Background(), 128*mebibyte-1, &result, func(context.Context, int) *float64 {
+	measureMemory(context.Background(), 128*mebibyte-1, 4, &result, func(context.Context, int, int, *atomic.Bool) *float64 {
 		t.Fatal("memory copying must not run below 128 MiB MemAvailable")
 		return nil
 	})
 	if result.MemGBPS != nil || !slices.Equal(result.Skipped, []string{"mem_low"}) {
 		t.Fatalf("low mem result: %+v", result)
 	}
-	measureMemory(context.Background(), 128*mebibyte, &result, func(_ context.Context, size int) *float64 {
-		if size*2 != 32*mebibyte {
-			t.Fatalf("the two %d-byte buffers should use 25%% of MemAvailable", size)
+	measureMemory(context.Background(), 128*mebibyte, 4, &result, func(_ context.Context, size, workers int, _ *atomic.Bool) *float64 {
+		if size*2 != 32*mebibyte || workers != 4 {
+			t.Fatalf("the two %d-byte buffers should use 25%% of MemAvailable and be split between four workers, got %d", size, workers)
 		}
 		value := 1.0
 		return &value
 	})
-	if result.MemGBPS == nil || result.MemBufferBytes != 32*mebibyte {
+	if result.MemGBPS == nil || result.MemBufferBytes != 32*mebibyte || result.MemThreads != 4 {
 		t.Fatal("exactly 128 MiB should permit a scaled copy")
 	}
 }
@@ -113,16 +113,18 @@ func TestSortElementsStaysWithinWorkerBudget(t *testing.T) {
 	}
 }
 
-func TestDiskLatencyP90NearestRank(t *testing.T) {
-	samples := []time.Duration{10, 1, 2, 9, 3, 8, 4, 7, 5, 6}
-	for i := range samples {
-		samples[i] *= time.Microsecond
-	}
-	if p90 := diskP90(samples); *p90 != 9 {
-		t.Fatalf("P90 = %v, want 9 microseconds", *p90)
-	}
-	if p90 := diskP90([]time.Duration{0}); *p90 != .001 {
-		t.Fatalf("zero sample P90 = %v", *p90)
+func TestRandomDiskTestSize(t *testing.T) {
+	for _, tc := range []struct{ available, want uint64 }{
+		{0, 0},
+		{20*64*mebibyte - 1, 0},
+		{20*64*mebibyte + 19, 64 * mebibyte},
+		{20 * (100*mebibyte + blockio.Alignment + 7), 100*mebibyte + blockio.Alignment},
+		{20 * 256 * mebibyte, 256 * mebibyte},
+		{1 << 40, 256 * mebibyte},
+	} {
+		if got := randomDiskTestSize(tc.available); got != tc.want {
+			t.Errorf("available %d: size %d, want %d", tc.available, got, tc.want)
+		}
 	}
 }
 
@@ -131,7 +133,7 @@ func TestBenchmarkDiskSkipReasons(t *testing.T) {
 		err  error
 		want string
 	}{
-		{errDiskSpace, "disk_space"}, {unix.ENOSPC, "disk_space"}, {unix.EINVAL, "direct_io_unsupported"},
+		{unix.EDQUOT, "disk_space"}, {unix.ENOSPC, "disk_space"}, {unix.EINVAL, "direct_io_unsupported"},
 		{unix.EOPNOTSUPP, "direct_io_unsupported"}, {unix.EIO, "disk_error"},
 	} {
 		if got := diskSkip(tc.err); got != tc.want {
@@ -139,64 +141,64 @@ func TestBenchmarkDiskSkipReasons(t *testing.T) {
 		}
 	}
 	var result protocol.BenchmarkResult
-	if value := diskLatency(&result, "disk_rand_read", nil, nil); value != nil || !slices.Contains(result.Skipped, "disk_rand_read_no_data") {
+	if value, iops := randomDiskRates(&result, "disk_rand_read", 0, nil); value != nil || iops != nil || !slices.Contains(result.Skipped, "disk_rand_read_no_data") {
 		t.Fatalf("empty slice result %+v", result)
 	}
-	if value := diskRate(&result, "disk_seq_write", []time.Duration{time.Millisecond}, time.Second, unix.EIO); value != nil || !slices.Contains(result.Skipped, "disk_error") {
+	if value := diskRate(&result, "disk_seq_write", 1, time.Second, unix.EIO); value != nil || !slices.Contains(result.Skipped, "disk_error") {
 		t.Fatalf("I/O error result %+v", result)
 	}
-	_ = diskMissing(&result, "disk_seq_read", nil, errBenchmarkPriority)
+	_ = diskMissing(&result, "disk_seq_read", 0, errBenchmarkPriority)
 	if !slices.Contains(result.Skipped, "priority_unavailable") {
 		t.Fatalf("missing priority result %+v", result)
 	}
 }
 
-func TestBenchmarkRandomDiskTimeoutRequiresAnExpiredSlice(t *testing.T) {
+func TestBenchmarkRandomDiskStartsSixteenRequestsAndBoundsTimeout(t *testing.T) {
 	blocked := make(chan struct{})
 	defer close(blocked)
-	op := func(int) (int, error) {
+	var pending atomic.Int32
+	op := func(buffer []byte, offset int64) (int, error) {
+		if len(buffer) != blockio.Alignment || offset%blockio.Alignment != 0 || offset < 0 || offset >= 100*blockio.Alignment {
+			return 0, unix.EINVAL
+		}
+		pending.Add(1)
 		<-blocked
-		return blockio.Alignment, nil
+		return len(buffer), nil
 	}
 	result := protocol.BenchmarkResult{}
-	samples, _, err := diskTimeSlice(t.Context(), 40*time.Millisecond, 1, op, blockio.Alignment)
+	count, drained, err := randomDiskTimeSlice(t.Context(), 100*time.Millisecond, 100, nil, op)
 	if errors.Is(err, errBenchmarkPriority) {
 		t.Skip("benchmark requires permission to lower worker priorities")
 	}
-	if !errors.Is(err, errDiskSliceTimeout) || diskLatency(&result, "disk_rand_write", samples, err) != nil ||
-		!slices.Equal(result.Skipped, []string{"disk_rand_write_timeout"}) {
-		t.Fatalf("local slice: err=%v samples=%v reasons=%v", err, samples, result.Skipped)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
-	defer cancel()
-	samples, _, err = diskTimeSlice(ctx, time.Second, 1, op, blockio.Alignment)
-	if err != nil || len(samples) != 0 {
-		t.Fatalf("parent deadline: err=%v samples=%v", err, samples)
+	mbps, iops := randomDiskRates(&result, "disk_rand_write", count, err)
+	if pending.Load() != 16 || drained || count != 0 || !errors.Is(err, errDiskSliceTimeout) ||
+		mbps != nil || iops != nil || !slices.Equal(result.Skipped, []string{"disk_rand_write_timeout"}) {
+		t.Fatalf("requests=%d drained=%t count=%d err=%v reasons=%v", pending.Load(), drained, count, err, result.Skipped)
 	}
 }
 
 func TestBenchmarkDiskTimeSliceUsesPartialSamples(t *testing.T) {
 	blocked := make(chan struct{})
 	defer close(blocked)
-	count, elapsed, err := diskTimeSlice(context.Background(), 50*time.Millisecond, 4, func(index int) (int, error) {
+	count, elapsed, err := diskTimeSlice(context.Background(), 50*time.Millisecond, 4, func(index int) error {
 		if index == 1 {
 			<-blocked
 		}
-		return mebibyte, nil
-	}, mebibyte)
+		return nil
+	})
 	if errors.Is(err, errBenchmarkPriority) {
 		t.Skip("benchmark requires permission to lower worker priorities")
 	}
-	if err != nil || len(count) != 1 {
-		t.Fatalf("slice recorded %d completions, elapsed %v, error %v", len(count), elapsed, err)
+	if err != nil || count != 1 {
+		t.Fatalf("slice recorded %d completions, elapsed %v, error %v", count, elapsed, err)
 	}
 	var result protocol.BenchmarkResult
 	value := diskRate(&result, "disk_seq_write", count, elapsed, nil)
 	if value == nil || *value < 20 || *value > 22 || len(result.Skipped) != 0 {
 		t.Fatalf("partial 1 MiB throughput %v skipped %v", value, result.Skipped)
 	}
-	median := diskLatency(&result, "disk_rand_read", []time.Duration{3 * time.Millisecond, 5 * time.Millisecond}, nil)
-	if median == nil || *median != 4000 || len(result.Skipped) != 0 {
-		t.Fatalf("partial latency %v skipped %v", median, result.Skipped)
+	mbps, iops := randomDiskRates(&result, "disk_rand_read", 2000, nil)
+	if mbps == nil || *mbps != 4.096 || iops == nil || *iops != 1000 || len(result.Skipped) != 0 {
+		t.Fatalf("random read MB/s=%v IOPS=%v skipped %v", mbps, iops, result.Skipped)
 	}
 }

@@ -112,8 +112,18 @@ func rewindV180Fixture(t *testing.T, db *sql.DB) {
 	}
 }
 
+func rewindV182Fixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	dropColumnIfPresent(t, db, "minute_metrics", "steal_sum")
+	dropColumnIfPresent(t, db, "minute_metrics", "steal_samples")
+	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version=54`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func rewindV181Fixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	rewindV182Fixture(t, db)
 	if _, err := db.Exec(`DROP INDEX IF EXISTS idx_system_updates_reboot_operation;
 		DELETE FROM schema_migrations WHERE version=53`); err != nil {
 		t.Fatal(err)

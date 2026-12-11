@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,7 @@ func TestHardwareMigrationFromSchema50PreservesLatestReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(t.Context()); err != nil || version != currentSchemaVersion || minimumUpgradeSchemaVersion != 51 {
+	if version, err := s.SchemaVersion(t.Context()); err != nil || version != currentSchemaVersion || minimumUpgradeSchemaVersion != 53 {
 		t.Fatalf("schema = %d floor = %d, %v", version, minimumUpgradeSchemaVersion, err)
 	}
 	state, err := s.GetAgentSnapshot(t.Context(), id, now, time.Minute)
@@ -44,7 +45,7 @@ func TestHardwareMigrationFromSchema50PreservesLatestReport(t *testing.T) {
 	}
 }
 
-func TestReadDeviceScoreBenchmarksBatchesThreePerAgentAndHonorsSwitch(t *testing.T) {
+func TestReadDeviceScoreBenchmarksBatchesScoringWindowPerAgentAndHonorsSwitch(t *testing.T) {
 	s, first, _ := testStore(t, filepath.Join(t.TempDir(), "score-benchmarks.db"))
 	defer s.Close()
 	ctx := t.Context()
@@ -72,7 +73,7 @@ func TestReadDeviceScoreBenchmarksBatchesThreePerAgentAndHonorsSwitch(t *testing
 	}
 	for _, id := range []string{first, second} {
 		entry := results[id]
-		if !entry.Enabled || len(entry.History) != 3 || entry.History[0].RunID != "run-4" || entry.History[1].RunID != "run-3" || entry.History[2].RunID != "run-2" {
+		if !entry.Enabled || len(entry.History) != 4 || entry.History[0].RunID != "run-4" || entry.History[1].RunID != "run-3" || entry.History[2].RunID != "run-2" || entry.History[3].RunID != "run-1" {
 			t.Fatalf("agent batch = %+v", entry)
 		}
 	}
@@ -101,5 +102,79 @@ func TestBenchmarkHistoryKeepsEightUniqueLatestMeasurementsPerAgent(t *testing.T
 	_, benchmarks, err := s.ReadAgentHardware(t.Context(), id, now.Add(time.Second))
 	if err != nil || len(benchmarks.History) != 8 || benchmarks.History[0].RunID != "run-10" || benchmarks.History[7].RunID != "run-03" {
 		t.Fatalf("benchmark history %+v, error %v", benchmarks.History, err)
+	}
+}
+
+func TestBenchmarkStealSchema54AndSampleWeightedWindow(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "steal.db")
+	s, id, _ := testStore(t, path)
+	now := time.Now().Truncate(time.Minute)
+	rewindV182Fixture(t, s.db)
+	_, err := s.db.Exec(`INSERT INTO minute_metrics(agent_id,bucket,samples,cpu_sum,ram_sum,
+		swap_sum,disk_sum,load1_sum,load5_sum,load15_sum,rx_rate_sum,tx_rate_sum,rx_total,tx_total)
+		VALUES(?,?,1,30,0,0,0,0,0,0,0,0,0,0)`, id, now.Add(-time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var oldCPU, oldSteal float64
+	var oldSamples int
+	if err := s.db.QueryRow(`SELECT cpu_sum,steal_sum,steal_samples FROM minute_metrics`).Scan(&oldCPU, &oldSteal, &oldSamples); err != nil ||
+		oldCPU != 30 || oldSteal != 0 || oldSamples != 0 {
+		t.Fatalf("old row on migration: cpu=%v steal=%v samples=%d err=%v", oldCPU, oldSteal, oldSamples, err)
+	}
+	if _, hardware, err := s.ReadAgentHardware(ctx, id, now); err != nil || hardware.Steal.Average != nil || hardware.Steal.Days != 0 {
+		t.Fatalf("historical rows counted as steal samples: %+v, %v", hardware.Steal, err)
+	}
+	zero, twelve, three, outOfWindow := 0.0, 12.0, 3.0, 80.0
+	for i, sample := range []struct {
+		at    time.Time
+		value *float64
+	}{
+		{now.Add(-DeviceScoreWindow - time.Minute), &outOfWindow},
+		{now.Add(-time.Minute), &zero},
+		{now.Add(-time.Minute).Add(time.Second), &twelve},
+		{now.Add(-time.Minute).Add(2 * time.Second), nil},
+		{now, &three},
+		{now.Add(time.Minute), &outOfWindow},
+	} {
+		report := validReport(id, 1, "session", "boot", uint64(i+1), 100, 200)
+		report.CollectedAt = sample.at.UnixMilli()
+		report.CPUStealPercent = sample.value
+		if _, accepted, reason, err := s.ProcessReport(ctx, id, report, sample.at); err != nil || !accepted {
+			t.Fatalf("steal report %d: %v %q %v", i, accepted, reason, err)
+		}
+	}
+	check := func(steal BenchmarkSteal, err error) {
+		t.Helper()
+		if err != nil || steal.Average == nil || *steal.Average != 5 || steal.Days != 0 {
+			t.Fatalf("steal=%+v, err=%v, want average 5 across two minutes", steal, err)
+		}
+	}
+	_, hardware, err := s.ReadAgentHardware(ctx, id, now)
+	check(hardware.Steal, err)
+	inputs, err := s.ReadDeviceScoreInputs(ctx, id, now)
+	check(inputs.Steal, err)
+}
+
+func TestBenchmarkStealRoundsObservedMinuteCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		minutes int64
+		want    float64
+	}{
+		{71, 0}, {72, .1}, {1440 + 144, 1.1}, {7 * 1440, 7}, {7*1440 + 1, 7},
+	} {
+		got := benchmarkSteal(sql.NullFloat64{Float64: 0, Valid: true}, tc.minutes)
+		if got.Average == nil || *got.Average != 0 || got.Days != tc.want {
+			t.Errorf("%d minutes: %+v, want observed zero and %v days", tc.minutes, got, tc.want)
+		}
 	}
 }

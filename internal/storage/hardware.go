@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -32,6 +33,24 @@ type AgentBenchmarks struct {
 	Enabled      bool
 	NextManualAt int64
 	History      []protocol.BenchmarkResult
+	Container    *bool
+	Steal        BenchmarkSteal
+}
+
+type BenchmarkSteal struct {
+	Average *float64
+	Days    float64
+}
+
+const benchmarkStealSelect = `SUM(steal_sum)/NULLIF(SUM(steal_samples),0),
+	count(CASE WHEN steal_samples > 0 THEN 1 END)`
+
+func benchmarkSteal(average sql.NullFloat64, minutes int64) BenchmarkSteal {
+	if !average.Valid {
+		return BenchmarkSteal{}
+	}
+	days := float64(minutes) / (24 * 60)
+	return BenchmarkSteal{Average: &average.Float64, Days: min(7, math.Round(days*10)/10)}
 }
 
 func systemChecksAtReceipt(checks *protocol.SystemChecks, received time.Time) *protocol.SystemChecks {
@@ -153,11 +172,22 @@ func (s *Store) ReadAgentHardware(ctx context.Context, id string, now time.Time)
 		if err := json.Unmarshal([]byte(raw.String), hardware); err != nil {
 			return nil, benchmarks, err
 		}
+		benchmarks.Container = &hardware.Container
 	}
 	if requested.Valid {
 		benchmarks.NextManualAt = time.UnixMilli(requested.Int64).Add(benchmark.ManualCooldown).UnixMilli()
 	}
 	benchmarks.History, err = readBenchmarkHistory(ctx, tx, id, 0, 1<<63-1, benchmarkHistoryLimit)
+	if err != nil {
+		return nil, benchmarks, err
+	}
+	var average sql.NullFloat64
+	var minutes int64
+	err = tx.QueryRowContext(ctx, `SELECT `+benchmarkStealSelect+`
+		FROM minute_metrics WHERE agent_id=? AND bucket BETWEEN ? AND ?`,
+		id, now.Add(-DeviceScoreWindow).Truncate(time.Minute).UnixMilli(),
+		now.Truncate(time.Minute).UnixMilli()).Scan(&average, &minutes)
+	benchmarks.Steal = benchmarkSteal(average, minutes)
 	return hardware, benchmarks, err
 }
 

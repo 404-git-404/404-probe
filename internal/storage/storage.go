@@ -22,17 +22,17 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 53
+const currentSchemaVersion = 54
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
-const minimumUpgradeSchemaVersion = 51
+const minimumUpgradeSchemaVersion = 53
 
 var (
 	ErrUnauthorized             = errors.New("unauthorized")
 	ErrAgentRevoked             = fmt.Errorf("agent revoked: %w", ErrUnauthorized)
 	ErrAgentDisabled            = fmt.Errorf("agent disabled: %w", ErrUnauthorized)
 	ErrUnsupportedSchemaVersion = errors.New("unsupported newer schema version")
-	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
+	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.8.1 (PROBE_404_VERSION=v1.8.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
 	ErrUpgradeNotFound          = errors.New("upgrade operation not found")
 	ErrUpgradeConflict          = errors.New("agent already has an active upgrade")
 	ErrUpgradeTransition        = errors.New("invalid upgrade status transition")
@@ -1094,6 +1094,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 53: %w", err)
 		}
 	}
+	if version < 54 && !migration34Skip {
+		if err := migrateV182Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 54: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1917,9 +1922,13 @@ func aggregateMinuteTx(ctx context.Context, tx *sql.Tx, s State) error {
 		return err
 	}
 	bucket := (s.LastSeen / 60000) * 60000
-	_, err := tx.ExecContext(ctx, `INSERT INTO minute_metrics(agent_id,bucket,samples,cpu_sum,ram_sum,swap_sum,disk_sum,load1_sum,load5_sum,load15_sum,rx_rate_sum,tx_rate_sum,rx_total,tx_total,rate_samples) VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)
-	ON CONFLICT(agent_id,bucket) DO UPDATE SET samples=samples+1,cpu_sum=cpu_sum+excluded.cpu_sum,ram_sum=ram_sum+excluded.ram_sum,swap_sum=swap_sum+excluded.swap_sum,disk_sum=disk_sum+excluded.disk_sum,load1_sum=load1_sum+excluded.load1_sum,load5_sum=load5_sum+excluded.load5_sum,load15_sum=load15_sum+excluded.load15_sum,rx_rate_sum=rx_rate_sum+excluded.rx_rate_sum,tx_rate_sum=tx_rate_sum+excluded.tx_rate_sum,rate_samples=COALESCE(rate_samples,samples)+excluded.rate_samples,rx_total=excluded.rx_total,tx_total=excluded.tx_total`,
-		s.AgentID, bucket, s.CPUPercent, s.RAMPercent, s.SwapPercent, s.DiskPercent, s.Load1, s.Load5, s.Load15, s.RXRate, s.TXRate, int64(s.RXTotal), int64(s.TXTotal), boolInt(!s.RateUnavailable))
+	var steal float64
+	if s.CPUStealPercent != nil {
+		steal = *s.CPUStealPercent
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO minute_metrics(agent_id,bucket,samples,cpu_sum,ram_sum,swap_sum,disk_sum,load1_sum,load5_sum,load15_sum,rx_rate_sum,tx_rate_sum,rx_total,tx_total,rate_samples,steal_sum,steal_samples) VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(agent_id,bucket) DO UPDATE SET samples=samples+1,cpu_sum=cpu_sum+excluded.cpu_sum,ram_sum=ram_sum+excluded.ram_sum,swap_sum=swap_sum+excluded.swap_sum,disk_sum=disk_sum+excluded.disk_sum,load1_sum=load1_sum+excluded.load1_sum,load5_sum=load5_sum+excluded.load5_sum,load15_sum=load15_sum+excluded.load15_sum,rx_rate_sum=rx_rate_sum+excluded.rx_rate_sum,tx_rate_sum=tx_rate_sum+excluded.tx_rate_sum,rate_samples=COALESCE(rate_samples,samples)+excluded.rate_samples,steal_sum=steal_sum+excluded.steal_sum,steal_samples=steal_samples+excluded.steal_samples,rx_total=excluded.rx_total,tx_total=excluded.tx_total`,
+		s.AgentID, bucket, s.CPUPercent, s.RAMPercent, s.SwapPercent, s.DiskPercent, s.Load1, s.Load5, s.Load15, s.RXRate, s.TXRate, int64(s.RXTotal), int64(s.TXTotal), boolInt(!s.RateUnavailable), steal, boolInt(s.CPUStealPercent != nil))
 	return err
 }
 

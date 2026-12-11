@@ -41,7 +41,7 @@ type webBenchmark struct {
 	Container    *bool                      `json:"container"`
 	Latest       *webBenchmarkResult        `json:"latest"`
 	History      []webBenchmarkResult       `json:"history"`
-	Subscores    *performanceSubscores      `json:"subscores"`
+	Radar        []benchmarkRadarAxis       `json:"radar"`
 	Performance  *float64                   `json:"performance"`
 	Partial      bool                       `json:"partial"`
 	NextManualAt *int64                     `json:"next_manual_at"`
@@ -80,15 +80,14 @@ func hardwareString(value string) *string {
 
 func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchmarks, state *storage.State, now time.Time) *webHardware {
 	var disks []protocol.DiskUsage
-	var ramTotal uint64
 	if state != nil {
-		disks, ramTotal = state.Disks, state.RAMTotal
+		disks = state.Disks
 	}
 	if info == nil && len(disks) == 0 && len(benchmarks.History) == 0 {
 		return nil
 	}
 	view := &webHardware{}
-	benchmark := &webBenchmark{Enabled: benchmarks.Enabled, State: "pending", History: make([]webBenchmarkResult, 0, len(benchmarks.History))}
+	benchmark := &webBenchmark{Enabled: benchmarks.Enabled, State: "scoring", History: make([]webBenchmarkResult, 0, len(benchmarks.History))}
 	media := make(map[string]protocol.DiskMediaProbe)
 	if info != nil {
 		view.Details, view.DiskMedia = info.Details, info.DiskMedia
@@ -98,7 +97,7 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 		}
 		view.Vendor, view.Product = hardwareString(info.Vendor), hardwareString(info.Product)
 		view.Virtualization, view.CollectedAt = hardwareString(info.Virtualization), &info.UpdatedAt
-		benchmark.Container = &info.Container
+		benchmark.Container, benchmarks.Container = &info.Container, &info.Container
 		for _, probe := range info.DiskMedia {
 			media[probe.Device] = probe
 		}
@@ -119,27 +118,22 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 		if latest.Legacy {
 			continue
 		}
-		benchmark.Latest, benchmark.Container = latest, &latest.Container
-		var latestScore *float64
-		benchmark.Metrics, benchmark.Subscores, latestScore, benchmark.Partial = benchmarkMetrics(latest.BenchmarkResult, ramTotal)
-		switch {
-		case latestScore != nil:
-			benchmark.State = "ok"
-		case len(latest.Skipped) == 1 && latest.Skipped[0] == "unsupported":
-			benchmark.State = "unsupported"
-		default:
-			benchmark.State = "failed"
+		benchmark.Latest = latest
+		if benchmark.Container == nil {
+			benchmark.Container = &latest.Container
 		}
 		break
 	}
-	if benchmarks.Enabled {
-		var partial bool
-		benchmark.Performance, partial = benchmarkPerformance(benchmarks.History, ramTotal, now)
-		if benchmark.Performance != nil {
-			benchmark.Partial = partial
-		}
-	} else {
-		benchmark.State = "disabled"
+	benchmark.Metrics, benchmark.Radar, benchmark.Performance, benchmark.Partial = scoreBenchmarks(benchmarks, now)
+	switch {
+	case !benchmarks.Enabled:
+		benchmark.State = "unsupported"
+	case benchmark.Performance != nil:
+		benchmark.State = "ok"
+	case benchmark.Latest != nil && len(benchmark.Latest.Skipped) == 1 && benchmark.Latest.Skipped[0] == "unsupported":
+		benchmark.State = "unsupported"
+	case benchmark.Latest != nil && benchmark.Latest.MeasuredAt >= now.Add(-storage.BenchmarkScoreWindow).UnixMilli():
+		benchmark.State = "failed"
 	}
 	if benchmarks.NextManualAt > 0 {
 		benchmark.NextManualAt = &benchmarks.NextManualAt
