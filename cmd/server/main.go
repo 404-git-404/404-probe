@@ -188,6 +188,9 @@ func databaseCommand(args []string) error {
 	if len(args) != 0 && args[0] == "restore-backup" {
 		return restoreBackupCommand(args[1:], os.Stdin, os.Stdout)
 	}
+	if len(args) != 0 && args[0] == "restore-staged" {
+		return restoreStagedCommand(args[1:])
+	}
 	if len(args) == 0 || (args[0] != "verify" && args[0] != "migrate-copy" && args[0] != "migrate-protected") {
 		return errors.New("usage: 404-probe-server database <verify|migrate-copy|migrate-protected> --db path | database restore-backup --help")
 	}
@@ -421,6 +424,9 @@ func serve(args []string) error {
 			if err != nil {
 				slog.Warn("offsite backup settings unavailable")
 			} else {
+				if filepath.Clean(*dbPath) == installedDatabase {
+					manager.EnableInstalledRestore()
+				}
 				appOptions = append(appOptions, appserver.WithOffsiteBackup(manager))
 			}
 		}

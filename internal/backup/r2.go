@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -294,9 +295,11 @@ func randBytes() []byte {
 }
 
 type listedObject struct {
-	Key  string
-	ETag string
-	at   time.Time
+	Key          string
+	ETag         string
+	LastModified time.Time
+	size         int64
+	at           time.Time
 }
 
 func (c *r2Client) list(ctx context.Context) ([]listedObject, error) {
@@ -363,6 +366,7 @@ func (c *r2Client) listOwned(ctx context.Context) ([]listedObject, error) {
 		}
 		// Leave user objects alone even if their names match the format.
 		if hashPattern.MatchString(head.Get(archiveHash)) && object.ETag != "" && head.Get("ETag") == object.ETag {
+			object.size, _ = strconv.ParseInt(head.Get("Content-Length"), 10, 64)
 			owned = append(owned, object)
 		}
 	}
@@ -387,6 +391,72 @@ func (c *r2Client) prune(ctx context.Context, keep int, uploaded string) (int, e
 		count--
 	}
 	return count, nil
+}
+
+type Object struct {
+	Name         string `json:"name"`
+	Size         int64  `json:"size"`
+	LastModified int64  `json:"last_modified"`
+}
+
+func (m *Manager) Objects(ctx context.Context) ([]Object, error) {
+	m.mu.Lock()
+	config := m.state.R2Config
+	m.mu.Unlock()
+	if !config.configured() {
+		return nil, ErrR2NotConfigured
+	}
+	client, err := newR2(config)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	owned, err := client.listOwned(ctx)
+	if err != nil {
+		return nil, err
+	}
+	objects := make([]Object, 0, len(owned))
+	for _, object := range owned {
+		at := object.LastModified
+		if at.IsZero() {
+			at = object.at
+		}
+		objects = append(objects, Object{object.Key, object.size, at.UnixMilli()})
+	}
+	slices.SortFunc(objects, func(a, b Object) int {
+		if a.LastModified == b.LastModified {
+			return strings.Compare(b.Name, a.Name)
+		}
+		if a.LastModified > b.LastModified {
+			return -1
+		}
+		return 1
+	})
+	return objects, nil
+}
+
+func (c *r2Client) restoreObject(ctx context.Context, key string) (int64, string, error) {
+	name, inside := strings.CutPrefix(key, c.prefix())
+	if !inside || !objectPattern.MatchString(name) {
+		return 0, "", ErrRestoreObject
+	}
+	header, err := c.head(ctx, key)
+	if errors.Is(err, r2Error(404)) {
+		return 0, "", ErrRestoreObject
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	digest := header.Get(archiveHash)
+	if !hashPattern.MatchString(digest) {
+		return 0, "", ErrRestoreObject
+	}
+	size, err := strconv.ParseInt(header.Get("Content-Length"), 10, 64)
+	if err != nil || size <= 0 || size > maxObjectBytes {
+		return 0, "", errors.New("invalid R2 backup size")
+	}
+	return size, digest, nil
 }
 
 // Download opens the backup object as a stream. The caller owns the body.

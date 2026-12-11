@@ -33,6 +33,8 @@ const (
 
 var configNames = []string{EnvironmentName, ControlTokenName, PasswordHashName, UpdateCheckName}
 
+var ErrDecrypt = errors.New("the age private key cannot decrypt this backup")
+
 type archiveManifest struct {
 	Format int `json:"format"`
 	Schema int `json:"schema"`
@@ -146,6 +148,18 @@ func fileLimit(name string) int64 {
 	return maxConfigSize
 }
 
+// StagedFileLimit returns zero for files outside the restore archive's allowlist.
+func StagedFileLimit(name string) int64 {
+	if name == DatabaseName || slices.Contains(configNames, name) {
+		return fileLimit(name)
+	}
+	return 0
+}
+
+func RequiredStagedFiles() [4]string {
+	return [4]string{DatabaseName, EnvironmentName, ControlTokenName, PasswordHashName}
+}
+
 type workingWriter struct {
 	ctx     context.Context
 	dir     string
@@ -191,7 +205,7 @@ func Extract(ctx context.Context, src io.Reader, identity age.Identity, dir stri
 	if err != nil {
 		var noMatch *age.NoIdentityMatchError
 		if errors.As(err, &noMatch) {
-			return verification, errors.New("the age private key cannot decrypt this backup")
+			return verification, ErrDecrypt
 		}
 		return verification, errors.New("invalid or damaged age backup header")
 	}

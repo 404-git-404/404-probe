@@ -26,13 +26,14 @@ const benchmarkRetry = 30 * time.Minute
 const benchmarkIdleWindow = 5 * time.Minute
 
 type benchmarkState struct {
-	Format       int                       `json:"format,omitempty"`
-	LastRun      time.Time                 `json:"last_run"`
-	LastManual   time.Time                 `json:"last_manual"`
-	ManualNonce  string                    `json:"manual_nonce,omitempty"`
-	ScheduledFor time.Time                 `json:"scheduled_for"`
-	RetryAt      time.Time                 `json:"retry_at"`
-	Pending      *protocol.BenchmarkResult `json:"pending,omitempty"`
+	Format          int                       `json:"format,omitempty"`
+	ScheduledFormat int                       `json:"scheduled_format,omitempty"`
+	LastRun         time.Time                 `json:"last_run"`
+	LastManual      time.Time                 `json:"last_manual"`
+	ManualNonce     string                    `json:"manual_nonce,omitempty"`
+	ScheduledFor    time.Time                 `json:"scheduled_for"`
+	RetryAt         time.Time                 `json:"retry_at"`
+	Pending         *protocol.BenchmarkResult `json:"pending,omitempty"`
 }
 
 type cpuObservation struct {
@@ -55,7 +56,8 @@ func (b *benchmarkReports) open(path string) error {
 		var state benchmarkState
 		if json.Unmarshal(raw, &state) == nil && (state.Pending == nil || state.Pending.Validate() == nil) {
 			b.state = state
-			if state.Format != protocol.BenchmarkFormat {
+			if state.Format != protocol.BenchmarkFormat && state.ScheduledFormat != protocol.BenchmarkFormat {
+				b.state.ScheduledFormat = protocol.BenchmarkFormat
 				b.state.ScheduledFor = time.Now().Add(benchmarkJitter())
 				b.state.RetryAt = time.Time{}
 				return errors.Join(cleanupErr, b.save())
@@ -131,6 +133,7 @@ func (b benchmarkReports) highLoad(load float64) bool { return load >= 0.7*float
 
 func (s *benchmarkState) scheduled(now time.Time, idle bool, jitter func() time.Duration) (run, highLoad, changed bool) {
 	if s.ScheduledFor.IsZero() {
+		s.ScheduledFormat = protocol.BenchmarkFormat
 		s.ScheduledFor = now.Add(jitter())
 		if !s.LastRun.IsZero() {
 			s.ScheduledFor = s.LastRun.Add(benchmarkCadence + jitter())
@@ -168,6 +171,10 @@ func (r *Runner) collectFinishedBenchmark() {
 	case result := <-b.result:
 		b.result = nil
 		b.state.Pending = &result
+		if b.state.Format != protocol.BenchmarkFormat && result.Format == protocol.BenchmarkFormat {
+			b.state.ScheduledFor = time.UnixMilli(result.MeasuredAt).Add(benchmarkCadence + benchmarkJitter())
+			b.state.RetryAt = time.Time{}
+		}
 		b.state.Format = result.Format
 		if err := b.save(); err != nil {
 			r.logger.Warn("persist benchmark result", "error", err)
@@ -220,7 +227,10 @@ func (r *Runner) updateBenchmark(ctx context.Context, cpuPercent, load float64, 
 		highLoad = b.highLoad(load)
 	}
 	if manual || due {
-		next.LastRun, next.ScheduledFor, next.RetryAt = now, now.Add(benchmarkCadence+benchmarkJitter()), time.Time{}
+		next.LastRun = now
+		if next.Format == protocol.BenchmarkFormat {
+			next.ScheduledFor, next.RetryAt = now.Add(benchmarkCadence+benchmarkJitter()), time.Time{}
+		}
 	}
 	previous := b.state
 	b.state = next

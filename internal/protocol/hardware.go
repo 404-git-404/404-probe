@@ -193,7 +193,7 @@ func (b BenchmarkResult) Validate() error {
 		b.MemBufferBytes != 0 && (b.MemBufferBytes < 32<<20 || b.MemBufferBytes > 256<<20) {
 		return errors.New("invalid benchmark format or memory buffer")
 	}
-	if b.CPUThreads < 0 || b.MemThreads < 0 ||
+	if b.CPUThreads < 0 || b.CPUThreads > 1024 || b.MemThreads < 0 || b.MemThreads > 1024 ||
 		b.DiskTestBytes != 0 && (b.DiskTestBytes < 64<<20 || b.DiskTestBytes > 256<<20 || b.DiskTestBytes%4096 != 0) {
 		return errors.New("invalid benchmark threads or disk size")
 	}

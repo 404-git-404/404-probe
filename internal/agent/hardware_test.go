@@ -68,6 +68,13 @@ func TestLegacyBenchmarkStateSchedulesFromStartup(t *testing.T) {
 	if state.ScheduledFor.Before(now.Add(benchmarkDelayMin)) || state.ScheduledFor.After(time.Now().Add(benchmarkDelayMin+benchmarkDelayRange)) {
 		t.Fatalf("upgrade schedule = %v", state.ScheduledFor)
 	}
+	var beforeFirstResult benchmarkReports
+	if err := beforeFirstResult.open(path); err != nil {
+		t.Fatal(err)
+	}
+	if !beforeFirstResult.state.ScheduledFor.Equal(state.ScheduledFor) || beforeFirstResult.state.Format != 3 {
+		t.Fatal("restart while awaiting the first Format 4 result changed its schedule")
+	}
 	state.ScheduledFor = now.Add(benchmarkDelayMin)
 	if run, _, _ := state.scheduled(state.ScheduledFor, true, benchmarkJitter); run {
 		t.Fatal("upgrade ran during the last manual run's cooldown")
@@ -85,7 +92,8 @@ func TestLegacyBenchmarkStateSchedulesFromStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if restarted.state.Format != protocol.BenchmarkFormat || restarted.state.Pending.RunID != "new-run" ||
-		!restarted.state.ScheduledFor.Equal(reports.state.ScheduledFor) {
+		!restarted.state.ScheduledFor.Equal(runner.benchmark.state.ScheduledFor) ||
+		restarted.state.ScheduledFor.Before(now.Add(benchmarkCadence)) {
 		t.Fatalf("new result did not prevent rescheduling on restart: %+v", restarted.state)
 	}
 }

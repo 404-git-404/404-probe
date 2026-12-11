@@ -991,6 +991,9 @@ rollback_install_transaction() {
     systemctl disable "${INSTALL_TRANSACTION_UNIT}" >/dev/null 2>&1 || true
   fi
   if [[ "${INSTALL_TRANSACTION_ROLE}" == "server" ]]; then
+    if [[ -n "${INSTALL_TRANSACTION_UNIT}" ]]; then
+      systemctl disable --now 404-probe-server-restore.path >/dev/null 2>&1 || true
+    fi
     rm -f -- "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm"
     [[ -z "${INSTALL_TRANSACTION_UNIT}" ]] || remove_update_check_cache
   elif [[ "${INSTALL_TRANSACTION_ROLE}" == "agent" ]]; then
@@ -1829,7 +1832,7 @@ preflight_uninstall_trees() {
   if [[ "${role}" == agent ]]; then
     for path in "${AGENT_UPDATER_STATE}" "${AGENT_REMOVAL_STATE_DIRECTORY}" "${SECURITY_STATE_DIRECTORY}" /run/404-probe; do validate_owned_tree "${path}"; done
   else
-    for path in "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}"; do validate_owned_tree "${path}"; done
+    for path in "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}" "${STATE_DIRECTORY}/restore-staging"; do validate_owned_tree "${path}"; done
     if [[ "${2:-}" == "--confirm-delete-data" ]]; then validate_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   fi
 }
@@ -1863,6 +1866,20 @@ uninstall() {
   fi
   if [[ "${role}" == "server" ]]; then
     unit_path="${SERVER_UNIT}"; binary_path="${SERVER_BINARY}"
+    local restore_path="${SERVER_UNIT%/*}/404-probe-server-restore.path"
+    local restore_service="${SERVER_UNIT%/*}/404-probe-server-restore.service"
+    if [[ -e "${restore_path}" || -L "${restore_path}" || -e "${restore_service}" || -L "${restore_service}" ]]; then
+      systemctl stop 404-probe-server-restore.path || die "could not stop the Server restore watcher"
+      case "$(systemctl show -p ActiveState --value 404-probe-server-restore.service)" in
+        inactive|failed) ;;
+        *)
+          systemctl start 404-probe-server-restore.path || true
+          die "Server restore helper is busy; retry uninstall after it finishes"
+          ;;
+      esac
+      systemctl disable 404-probe-server-restore.path || die "could not disable the Server restore watcher"
+      rm -f -- "${restore_path}" "${restore_service}"
+    fi
   else
     unit_path="${AGENT_UNIT}"; binary_path="${AGENT_BINARY}"
   fi
@@ -1912,6 +1929,8 @@ uninstall() {
       "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" \
       /usr/local/bin/.404-probe-server.candidate /usr/local/bin/.404-probe-server.previous \
       /usr/local/sbin/404-probe-install.candidate
+    rm -f -- "${STATE_DIRECTORY}/restore-result.json"
+    remove_owned_tree "${STATE_DIRECTORY}/restore-staging"
     remove_update_check_cache
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"
     remove_owned_tree "${SERVER_UPGRADE_LOCK_DIRECTORY}"
@@ -2284,6 +2303,39 @@ agent_residue_exists() {
   return 1
 }
 
+install_server_restore_units() (
+  local unit_dir="${SERVER_UNIT%/*}" temporary
+  temporary="$(mktemp -d "${unit_dir}/.404-probe-restore.XXXXXXXX")" || return 1
+  trap 'rm -rf -- "${temporary}"' EXIT
+  cat >"${temporary}/404-probe-server-restore.path" <<EOF
+[Unit]
+Description=Watch for a verified 404-probe Server restore
+
+[Path]
+PathExists=${STATE_DIRECTORY}/restore-staging/request.json
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat >"${temporary}/404-probe-server-restore.service" <<EOF
+[Unit]
+Description=Apply a verified 404-probe Server restore
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStartPre=/bin/sleep 3
+ExecStart=${SERVER_BINARY} database restore-staged
+TimeoutStartSec=2h
+TimeoutStopSec=35min
+EOF
+  chmod 0644 "${temporary}/404-probe-server-restore.path" "${temporary}/404-probe-server-restore.service" || return 1
+  mv -fT -- "${temporary}/404-probe-server-restore.service" "${unit_dir}/404-probe-server-restore.service" || return 1
+  mv -fT -- "${temporary}/404-probe-server-restore.path" "${unit_dir}/404-probe-server-restore.path" || return 1
+  systemctl daemon-reload && systemctl enable --now 404-probe-server-restore.path
+)
+
 install_server() {
   ! agent_residue_exists \
     || die "an Agent installation or stale Agent residue exists; run the current official uninstall agent command before switching roles"
@@ -2390,6 +2442,9 @@ EOF
   systemctl daemon-reload
   systemctl enable --now 404-probe-server.service
   wait_for_server_readiness 404-probe-server.service
+  track_install_path "${SERVER_UNIT%/*}/404-probe-server-restore.path"
+  track_install_path "${SERVER_UNIT%/*}/404-probe-server-restore.service"
+  install_server_restore_units || die "could not install the Server restore helper"
   fi
   commit_install_transaction
 
@@ -3598,7 +3653,7 @@ preflight_uninstall_trees() {
   if [[ "${role}" == agent ]]; then
     for path in "${AGENT_UPDATER_STATE}" "${AGENT_REMOVAL_STATE_DIRECTORY}" "${SECURITY_STATE_DIRECTORY}" /run/404-probe; do validate_owned_tree "${path}"; done
   else
-    for path in "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}"; do validate_owned_tree "${path}"; done
+    for path in "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}" "${STATE_DIRECTORY}/restore-staging"; do validate_owned_tree "${path}"; done
     if [[ "${2:-}" == "--confirm-delete-data" ]]; then validate_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   fi
 }
@@ -3626,6 +3681,20 @@ uninstall_role() {
   if [[ "${role}" == "server" ]]; then
     unit_path="${SERVER_UNIT}"
     binary_path="${SERVER_BINARY}"
+    local restore_path="${SERVER_UNIT%/*}/404-probe-server-restore.path"
+    local restore_service="${SERVER_UNIT%/*}/404-probe-server-restore.service"
+    if [[ -e "${restore_path}" || -L "${restore_path}" || -e "${restore_service}" || -L "${restore_service}" ]]; then
+      systemctl stop 404-probe-server-restore.path || die "could not stop the Server restore watcher"
+      case "$(systemctl show -p ActiveState --value 404-probe-server-restore.service)" in
+        inactive|failed) ;;
+        *)
+          systemctl start 404-probe-server-restore.path || true
+          die "Server restore helper is busy; retry uninstall after it finishes"
+          ;;
+      esac
+      systemctl disable 404-probe-server-restore.path || die "could not disable the Server restore watcher"
+      rm -f -- "${restore_path}" "${restore_service}"
+    fi
   else
     unit_path="${AGENT_UNIT}"
     binary_path="${AGENT_BINARY}"
@@ -3679,6 +3748,8 @@ uninstall_role() {
       "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" \
       "${SERVER_UPGRADE_CANDIDATE}" /usr/local/bin/.404-probe-server.previous \
       "${SERVER_UPGRADE_HELPER_CANDIDATE}"
+    rm -f -- "${STATE_DIRECTORY}/restore-result.json"
+    remove_owned_tree "${STATE_DIRECTORY}/restore-staging"
     remove_update_check_cache
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"
     remove_owned_tree "${SERVER_UPGRADE_LOCK_DIRECTORY}"
@@ -4067,6 +4138,11 @@ server_upgrade_trap() {
   local status="$1"
   trap - EXIT HUP INT TERM
   if (( status != 0 )) && [[ -f "${SERVER_UPGRADE_STATE}" ]]; then
+    if (( ${restore_units_added:-0} )); then
+      systemctl disable --now 404-probe-server-restore.path >/dev/null 2>&1 || true
+      rm -f -- "${SERVER_UNIT%/*}/404-probe-server-restore.path" "${SERVER_UNIT%/*}/404-probe-server-restore.service"
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
     printf '\n404-probe installer: upgrade failed; restoring the pre-upgrade Server state...\n' >&2
     if ! restore_server_upgrade; then
       printf '404-probe installer: automatic recovery is incomplete. Leave the Server stopped and preserve %s.\n' "${SERVER_UPGRADE_DIRECTORY}" >&2
@@ -4111,7 +4187,7 @@ install_local_agent_upgrade() (
 
 upgrade_existing_server() (
   reject_openrc_deferred Server-upgrade
-  local local_candidate="" local_active=0
+  local local_candidate="" local_active=0 restore_units_added=0
   local target current comparison active=0 enabled=0 helper_existed=0 active_state enabled_state answer required_kb available_kb database_kb pid executable version_json listen origin
   # A pending transaction must recover before inspecting the interrupted binary.
   if [[ ! -e "${SERVER_UPGRADE_STATE}" ]]; then
@@ -4126,10 +4202,10 @@ upgrade_existing_server() (
   trap 'rm -f -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_UPGRADE_HELPER_CANDIDATE}"; [[ -z "${local_candidate}" ]] || rm -f -- "${local_candidate}"' EXIT
   if [[ -e "${SERVER_UPGRADE_DIRECTORY}" ]]; then
     [[ -d "${SERVER_UPGRADE_DIRECTORY}" && ! -L "${SERVER_UPGRADE_DIRECTORY}" \
-      && "$(stat -c '%U:%G:%a' "${SERVER_UPGRADE_DIRECTORY}")" == "root:root:700" ]] \
+      && "$(stat -c '%U:%G:%a' "${SERVER_UPGRADE_DIRECTORY}")" =~ ^root:root:(700|711)$ ]] \
       || die "Server upgrade directory is unsafe; no files were changed"
   else
-    install -d -m 0700 -o root -g root "${SERVER_UPGRADE_DIRECTORY}"
+    install -d -m 0711 -o root -g root "${SERVER_UPGRADE_DIRECTORY}"
   fi
   if [[ -e "${SERVER_UPGRADE_STATE}" ]]; then
     note "An interrupted Server upgrade was found; restoring its recorded pre-upgrade state first."
@@ -4287,6 +4363,11 @@ EOF
   if [[ -n "${local_candidate}" ]]; then
     install_local_agent_upgrade "${local_candidate}" "${local_active}" || die "local Agent upgrade failed"
   fi
+  chmod 0711 "${SERVER_UPGRADE_DIRECTORY}" || die "could not expose the Server upgrade pending marker"
+  if [[ ! -e "${SERVER_UNIT%/*}/404-probe-server-restore.path" && ! -e "${SERVER_UNIT%/*}/404-probe-server-restore.service" ]]; then
+    restore_units_added=1
+  fi
+  install_server_restore_units || die "could not install the Server restore helper"
   clear_server_upgrade_state || die "could not durably commit Server upgrade state"
   if [[ -n "${local_candidate}" && -f "/etc/systemd/system/404-probe-local-root-collector.timer" ]]; then
     "${LOCAL_AGENT_BINARY}" start-local-system-update-setup || note "Local Agent system update unit setup failed. Run setup-root-collector --local-agent to retry."

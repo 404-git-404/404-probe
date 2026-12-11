@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -22,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const restoreRecovery = "/var/lib/404-probe-backup-recovery"
+const restoreRecovery = backup.RestoreRecovery
 
 func privateRestoreFile(info os.FileInfo) bool { return info.Mode().Perm()&0077 == 0 }
 
@@ -40,28 +39,26 @@ func restoreWorkDirectory() (string, error) {
 	return os.MkdirTemp(restoreRecovery, ".verify-")
 }
 
-type restoreFile struct {
-	name, target             string
-	mode                     os.FileMode
-	uid, gid                 int
-	replacement              bool
-	existed                  bool
-	previousMode             os.FileMode
-	previousUID, previousGID int
-}
-
-func restoreInstalledBackup(ctx context.Context, dir, init string, version int, input *bufio.Reader, output io.Writer) error {
-	if os.Geteuid() != 0 || (init != "systemd" && init != "openrc") {
-		return errors.New("installed Server restore requires root and the installer service manager")
-	}
+func restoreServiceUser() (uid, gid int, err error) {
 	account, err := user.Lookup("404-probe")
 	if err != nil {
-		return errors.New("the installed 404-probe service user was not found")
+		return 0, 0, errors.New("the installed 404-probe service user was not found")
 	}
 	uid, uidErr := strconv.Atoi(account.Uid)
 	gid, gidErr := strconv.Atoi(account.Gid)
 	if uidErr != nil || gidErr != nil || uid <= 0 || gid <= 0 {
-		return errors.New("invalid installed 404-probe service user")
+		return 0, 0, errors.New("invalid installed 404-probe service user")
+	}
+	return uid, gid, nil
+}
+
+func restoreInstalledBackup(ctx context.Context, dir, init string, version int, hooks restoreInstallHooks, output io.Writer) error {
+	if os.Geteuid() != 0 || (init != "systemd" && init != "openrc") {
+		return errors.New("installed Server restore requires root and the installer service manager")
+	}
+	uid, gid, err := restoreServiceUser()
+	if err != nil {
+		return err
 	}
 	unit := "/etc/systemd/system/404-probe-server.service"
 	envMode, envOwner := os.FileMode(0400), uid
@@ -77,7 +74,7 @@ func restoreInstalledBackup(ctx context.Context, dir, init string, version int, 
 		return err
 	}
 	defer lock.Close()
-	if _, err := os.Lstat("/var/lib/404-probe-upgrade/pending"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(backup.UpgradePending); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("resolve the pending Server upgrade before restoring a backup")
 	}
 	for _, parent := range []string{filepath.Dir(installedDatabase), installedConfig} {
@@ -106,27 +103,15 @@ func restoreInstalledBackup(ctx context.Context, dir, init string, version int, 
 	if err := storage.PauseBackupForRestore(ctx, filepath.Join(dir, backup.DatabaseName), version); err != nil {
 		return fmt.Errorf("prepare offline recovery database: %w", err)
 	}
-	if _, err := fmt.Fprintln(output, "The Server will stop. Its current database, SQLite sidecars and configuration will be saved before replacement."); err != nil {
-		return err
-	}
-	for _, entry := range paths {
-		if entry.replacement {
-			fmt.Fprintln(output, "  Replace", entry.target)
-		} else {
-			fmt.Fprintln(output, "  Clear if present", entry.target)
+	if hooks.confirm != nil {
+		if err := hooks.confirm(paths); err != nil {
+			return err
 		}
-	}
-	if _, err := fmt.Fprint(output, "Scheduled backups will be paused after restore. Type RESTORE to continue: "); err != nil {
-		return err
-	}
-	answer, err := input.ReadString('\n')
-	if (err != nil && !errors.Is(err, io.EOF)) || strings.TrimSpace(answer) != "RESTORE" {
-		return errors.New("restore cancelled before stopping the Server")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return applyInstalledBackup(ctx, dir, init, paths, output)
+	return applyInstalledBackup(ctx, dir, init, paths, hooks, output)
 }
 
 func lockRestore() (*os.File, error) {
@@ -177,7 +162,18 @@ func validateRestoreConfig(dir string) error {
 	return nil
 }
 
-func applyInstalledBackup(ctx context.Context, dir, init string, paths []restoreFile, output io.Writer) (err error) {
+type restoreRollbackError struct {
+	previous string
+	cause    error
+}
+
+func (e *restoreRollbackError) Error() string {
+	return fmt.Sprintf("rollback failed; originals are in %s: %v", e.previous, e.cause)
+}
+
+func (e *restoreRollbackError) Unwrap() error { return e.cause }
+
+func applyInstalledBackup(ctx context.Context, dir, init string, paths []restoreFile, hooks restoreInstallHooks, output io.Writer) (err error) {
 	previous, err := os.MkdirTemp(restoreRecovery, "previous-")
 	if err != nil {
 		return err
@@ -196,17 +192,25 @@ func applyInstalledBackup(ctx context.Context, dir, init string, paths []restore
 		defer cancel()
 		if changed {
 			if rollbackErr := ensureRestoreStopped(rollbackCtx, init); rollbackErr != nil {
-				err = errors.Join(err, fmt.Errorf("rollback could not stop the Server; originals are in %s", previous))
+				err = errors.Join(err, &restoreRollbackError{previous, rollbackErr})
 				return
 			}
 			if rollbackErr := rollbackRestore(rollbackCtx, previous, paths); rollbackErr != nil {
-				err = errors.Join(err, fmt.Errorf("rollback failed; originals are in %s: %w", previous, rollbackErr))
+				err = errors.Join(err, &restoreRollbackError{previous, rollbackErr})
 				return
 			}
 		}
 		if wasActive {
+			if hooks.result != nil {
+				err = errors.Join(err, hooks.result("helper_failed", ""))
+			}
 			if startErr := startRestoredServer(rollbackCtx, init); startErr != nil {
-				err = errors.Join(err, fmt.Errorf("could not restart the original Server: %w", startErr))
+				cause := fmt.Errorf("could not restart the original Server: %w", startErr)
+				if saved {
+					err = errors.Join(err, &restoreRollbackError{previous, cause})
+				} else {
+					err = errors.Join(err, cause)
+				}
 			}
 		}
 		if !saved {
@@ -227,6 +231,11 @@ func applyInstalledBackup(ctx context.Context, dir, init string, paths []restore
 		}
 		if err != nil {
 			return fmt.Errorf("replace %s: %w", entry.target, err)
+		}
+	}
+	if hooks.result != nil {
+		if err := hooks.result("", ""); err != nil {
+			return err
 		}
 	}
 	if err := startRestoredServer(ctx, init); err != nil {

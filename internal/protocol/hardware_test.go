@@ -138,6 +138,20 @@ func TestMeasurementTimestampsAllowAtMostOneDayOfClockSkew(t *testing.T) {
 	}
 }
 
+func TestBenchmarkThreadsLimit(t *testing.T) {
+	now := time.Now().UnixMilli()
+	for _, threads := range []struct {
+		cpu, mem int
+		valid    bool
+	}{{0, 0, true}, {1024, 1024, true}, {1025, 1, false}, {1, 1025, false}} {
+		result := BenchmarkResult{Format: BenchmarkFormat, RunID: "threads", Trigger: "schedule",
+			MeasuredAt: now, CPUThreads: threads.cpu, MemThreads: threads.mem}
+		if (result.Validate() == nil) != threads.valid {
+			t.Fatalf("unexpected validation for CPU=%d MEM=%d: %v", threads.cpu, threads.mem, result.Validate())
+		}
+	}
+}
+
 func TestBenchmarkFormat4AndLegacyValidation(t *testing.T) {
 	result := BenchmarkResult{RunID: "legacy", Trigger: "schedule", MeasuredAt: time.Now().UnixMilli()}
 	latency := 27.0

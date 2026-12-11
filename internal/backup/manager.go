@@ -84,6 +84,7 @@ type Manager struct {
 	state       state
 	running     bool
 	testing     bool
+	restore     restoreControl
 	jobs        chan Settings
 	wake        chan struct{}
 	clock       func() time.Time
@@ -222,6 +223,9 @@ func mergeCredentials(candidate *R2Config, saved R2Config) error {
 func (m *Manager) Save(ctx context.Context, edit Edit) (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.restoreBusy() {
+		return Status{}, ErrRestoreRunning
+	}
 	current := m.state
 	if m.running || m.testing || edit.Revision != current.Revision {
 		return Status{}, ErrBusy
@@ -277,6 +281,10 @@ func (m *Manager) Save(ctx context.Context, edit Edit) (Status, error) {
 
 func (m *Manager) Test(ctx context.Context, config R2Config) error {
 	m.mu.Lock()
+	if m.restoreBusy() {
+		m.mu.Unlock()
+		return ErrRestoreRunning
+	}
 	if m.testing || m.running {
 		m.mu.Unlock()
 		return ErrBusy
@@ -305,6 +313,9 @@ func (m *Manager) Test(ctx context.Context, config R2Config) error {
 func (m *Manager) Start() (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.restoreBusy() {
+		return Status{}, ErrRestoreRunning
+	}
 	if m.running || m.testing {
 		return Status{}, ErrBusy
 	}
@@ -319,6 +330,12 @@ func (m *Manager) Start() (Status, error) {
 func (m *Manager) Run(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	defer func() {
+		// Synchronize with the last possible restore launch before waiting.
+		m.mu.Lock()
+		m.mu.Unlock()
+		m.restore.workers.Wait()
+	}()
 	var countChecked time.Time
 	for ctx.Err() == nil {
 		now := m.clock()
@@ -347,6 +364,7 @@ func (m *Manager) scheduled(ctx context.Context, now time.Time) (Settings, bool)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previous, _ := dailySlots(now, m.state.DailyAt)
+	restoring := m.restoreBusy()
 	if m.running || m.testing || !due(m.state, previous) {
 		return Settings{}, false
 	}
@@ -356,6 +374,9 @@ func (m *Manager) scheduled(ctx context.Context, now time.Time) (Settings, bool)
 		m.logger.Warn("could not record scheduled offsite backup")
 		return Settings{}, false
 	}
+	if restoring {
+		return Settings{}, false
+	}
 	m.running = true
 	return next.Settings, true
 }
@@ -363,7 +384,7 @@ func (m *Manager) scheduled(ctx context.Context, now time.Time) (Settings, bool)
 func (m *Manager) refreshCount(ctx context.Context) {
 	m.mu.Lock()
 	config := m.state.R2Config
-	busy := m.running || m.testing
+	busy := m.running || m.testing || m.restoreBusy()
 	m.mu.Unlock()
 	if busy || !config.configured() {
 		return
@@ -380,7 +401,7 @@ func (m *Manager) refreshCount(ctx context.Context) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.state.R2Config == config {
+	if m.state.R2Config == config && !m.restoreBusy() {
 		count := len(objects)
 		next := m.state
 		if next.ObjectCount == nil || *next.ObjectCount != count {

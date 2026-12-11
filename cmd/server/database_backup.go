@@ -26,6 +26,42 @@ const (
 	installedConfig   = "/etc/404-probe"
 )
 
+type restoreFile struct {
+	name, target             string
+	mode                     os.FileMode
+	uid, gid                 int
+	replacement              bool
+	existed                  bool
+	previousMode             os.FileMode
+	previousUID, previousGID int
+}
+
+type restoreInstallHooks struct {
+	confirm func([]restoreFile) error
+	result  func(code, previous string) error
+}
+
+func confirmInstalledRestore(input *bufio.Reader, output io.Writer, paths []restoreFile) error {
+	if _, err := fmt.Fprintln(output, "The Server will stop. Its current database, SQLite sidecars and configuration will be saved before replacement."); err != nil {
+		return err
+	}
+	for _, entry := range paths {
+		if entry.replacement {
+			fmt.Fprintln(output, "  Replace", entry.target)
+		} else {
+			fmt.Fprintln(output, "  Clear if present", entry.target)
+		}
+	}
+	if _, err := fmt.Fprint(output, "Scheduled backups will be paused after restore. Type RESTORE to continue: "); err != nil {
+		return err
+	}
+	answer, err := input.ReadString('\n')
+	if (err != nil && !errors.Is(err, io.EOF)) || strings.TrimSpace(answer) != "RESTORE" {
+		return errors.New("restore cancelled before stopping the Server")
+	}
+	return nil
+}
+
 func restoreBackupCommand(args []string, input io.Reader, output io.Writer) error {
 	flags := flag.NewFlagSet("database restore-backup", flag.ContinueOnError)
 	keyPath := flags.String("key", "", "age X25519 private key file")
@@ -104,7 +140,10 @@ func restoreBackupCommand(args []string, input io.Reader, output io.Writer) erro
 		_, err := fmt.Fprintf(output, "Extracted to %s.\n", dir)
 		return err
 	}
-	return restoreInstalledBackup(ctx, dir, *installedInit, verification.SchemaVersion, bufio.NewReader(input), output)
+	hooks := restoreInstallHooks{confirm: func(paths []restoreFile) error {
+		return confirmInstalledRestore(bufio.NewReader(input), output, paths)
+	}}
+	return restoreInstalledBackup(ctx, dir, *installedInit, verification.SchemaVersion, hooks, output)
 }
 
 func readRestoreR2(path string) (backup.R2Config, error) {

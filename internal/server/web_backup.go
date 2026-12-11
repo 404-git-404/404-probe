@@ -29,6 +29,17 @@ func (a *App) backupRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT "+backupSettingsPath, a.requireWebMutation(http.HandlerFunc(a.handleBackup)))
 	mux.Handle("POST "+backupSettingsPath+"/test", a.requireWebMutation(http.HandlerFunc(a.handleBackup)))
 	mux.Handle("POST "+backupSettingsPath+"/run", a.requireWebMutation(http.HandlerFunc(a.handleBackup)))
+	mux.Handle("GET /api/v1/web/backup/objects", a.requireWebSession(http.HandlerFunc(a.handleBackupObjects), true))
+	mux.Handle("POST /api/v1/web/backup/restore", a.requireWebMutation(http.HandlerFunc(a.handleRestore)))
+	status := a.requireWebSession(http.HandlerFunc(a.handleRestoreStatus), true)
+	mux.HandleFunc("GET /api/v1/web/backup/restore/status", func(w http.ResponseWriter, r *http.Request) {
+		if a.prepareRestoreSession() && a.validRestorePollingSession(r) {
+			setWebNoStore(w)
+			writeJobError(w, http.StatusServiceUnavailable, "restore_running", "Server is restarting")
+			return
+		}
+		status.ServeHTTP(w, r)
+	})
 }
 
 func (a *App) handleBackup(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +96,10 @@ func (a *App) handleBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		status = http.StatusBadRequest
+		if errors.Is(err, backup.ErrRestoreRunning) {
+			writeJobError(w, http.StatusConflict, "restore_running", err.Error())
+			return
+		}
 		if errors.Is(err, backup.ErrBusy) {
 			status = http.StatusConflict
 		}

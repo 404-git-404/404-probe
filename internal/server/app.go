@@ -58,6 +58,8 @@ type App struct {
 	buildInfo                     buildinfo.Info
 	updateCheck                   *updatecheck.Checker
 	offsiteBackup                 *backup.Manager
+	restoreSessionMu              sync.Mutex
+	restoreSessionShutdown        sync.Once
 	handler                       http.Handler
 	staticAssets                  *staticAssets
 	skinPalette                   skinPalette
@@ -885,6 +887,7 @@ func sessionDone(session *webSession) <-chan struct{} {
 
 func (a *App) Shutdown() {
 	if a.webAuth != nil {
+		a.restoreSessionShutdown.Do(a.checkpointRestoreSessions)
 		a.webAuth.shutdown()
 	}
 	a.cancel()

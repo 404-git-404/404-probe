@@ -20,7 +20,21 @@ sudo 404-probe-install database restore-backup \
 
 ## 恢复到已安装的 Server
 
-先安装支持备份中 schema 版本的 404-probe Server。运行下列其中一条命令。校验通过后，命令会列出目标路径。输入 `RESTORE` 才会停服务并保存原库、SQLite 辅助文件与配置，然后安装备份并启动 Server。
+先安装支持备份中 schema 版本的 404-probe Server。
+
+### 在面板里恢复
+
+适用于由安装器配置了恢复助手的 systemd Server。
+
+1. 登录面板，在「设置 → 备份」保存 R2 连接信息，使用存放备份时的对象前缀。
+2. 在「恢复」区点「列出备份」，选择要恢复的对象，粘贴与该备份对应的 age 私钥。
+3. 点「恢复」，再点一次确认。面板显示下载、校验和恢复进度。Server 重启后，用备份里的面板密码登录。
+
+Server 只在本次解密期间在内存中使用私钥。恢复前的数据库和配置保存在 `/var/lib/404-probe-backup-recovery/`。恢复后定时备份处于暂停状态，重新启用前检查 R2 前缀和私钥。
+
+### 从命令行恢复
+
+面板打不开、没有安装恢复助手、使用 OpenRC，或从本地文件恢复时，运行下列其中一条命令。校验通过后，命令会列出目标路径。输入 `RESTORE` 才会停服务并保存原库、SQLite 辅助文件与配置，然后安装备份并启动 Server。
 
 ```sh
 sudo 404-probe-install database restore-backup \
