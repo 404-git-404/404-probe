@@ -16,14 +16,12 @@
 .network-nav-arrow{
   margin-left:auto;
   width:.45rem;height:.45rem;
-  border:solid currentColor;border-width:0 1px 1px 0;
+  border:solid var(--color-text-muted);border-width:0 1.5px 1.5px 0;
   transform:rotate(-45deg);
 }
 #dashboard-network[aria-expanded=true] .network-nav-arrow{transform:rotate(45deg)}
-#dashboard-network[aria-pressed=true]{background:var(--color-accent-soft);color:var(--color-accent-text)}
 #dashboard-network-machines .net-machine-nav{padding-inline-start:.85rem}
 .net-machine-nav>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.net-machine-nav[aria-current=page]{background:var(--color-accent-soft);color:var(--color-accent-text)}
 .net-dot{
   --net-good:var(--color-net-good);
   display:inline-block;

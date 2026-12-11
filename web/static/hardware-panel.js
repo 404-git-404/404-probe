@@ -13,9 +13,9 @@
     direct_io_unsupported: '无法绕过缓存',
     disk_error: '磁盘读写出错',
     disk_rand_read_no_samples: '未能完成采样',
-    disk_rand_read_timeout: '超时（单次超过 750 ms）',
+    disk_rand_read_timeout: '超时',
     disk_rand_write_no_samples: '未能完成采样',
-    disk_rand_write_timeout: '超时（单次超过 750 ms）',
+    disk_rand_write_timeout: '超时',
     disk_seq_read_no_samples: '未能完成采样',
     disk_seq_write_no_samples: '未能完成采样',
     priority_unavailable: '无法降低进程优先级',
@@ -156,7 +156,7 @@
     const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
-    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')} 后可再测`;
+    return `${minutes}:${String(seconds).padStart(2, '0')}`;
   }
 
   function formatFrequency(mhz) {
@@ -203,15 +203,12 @@
   }
 
   function scoreTooltipText(key, metric) {
+    if (key !== 'mem_size') return '';
     const info = BENCH_REF_INFO[key];
     if (!info) return '';
     const refVal = finite(metric?.reference) && metric.reference > 0 ? metric.reference : info.fallbackRef;
     const refStr = formatReferenceValue(key, refVal);
-    const lines = [
-      key === 'mem_size'
-        ? `参考：${refStr}`
-        : `参考硬件：${info.hardware}（${refStr}）`,
-    ];
+    const lines = [`参考：${refStr}`];
     if (finite(metric?.top_percent) && metric.top_percent > 100) {
       lines.push(`实测为顶级的 ${Math.round(metric.top_percent)}%`);
     }
@@ -221,8 +218,8 @@
   function mediaLabel(media) {
     if (!media) return {text: '未开 root 采集', muted: true};
     const latency = `随机读 ${formatMsFromUs(media.median_us)}`;
-    if (media.kind === 'ssd') return {text: `固态（推测） · ${latency}`, muted: false};
-    if (media.kind === 'hdd') return {text: `机械盘（推测） · ${latency}`, muted: false};
+    if (media.kind === 'ssd') return {text: `固态 · ${latency}`, muted: false};
+    if (media.kind === 'hdd') return {text: `机械盘 · ${latency}`, muted: false};
     return {text: latency, muted: false};
   }
 
@@ -230,9 +227,9 @@
     if (probe) {
       switch (probe.status) {
         case 'ssd':
-          return {main: '固态（推测）', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
+          return {main: '固态', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
         case 'hdd':
-          return {main: '机械盘（推测）', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
+          return {main: '机械盘', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
         case 'latency_only':
           return {main: `延迟 ${formatMsFromUs(probe.median_us)}`, sub: '', muted: false};
         case 'unmounted':
@@ -249,10 +246,10 @@
           if (finite(probe.median_us) && probe.median_us > 0) {
             const seq = probe.seq_median_us;
             if (probe.median_us <= 1000) {
-              return {main: '固态（推测）', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
+              return {main: '固态', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
             }
             if (probe.median_us >= 10000 || (probe.median_us >= 3000 && finite(seq) && seq > 0 && probe.median_us / seq >= 8)) {
-              return {main: '机械盘（推测）', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
+              return {main: '机械盘', sub: ` · ${formatMsFromUs(probe.median_us)}`, muted: false};
             }
             return {main: `延迟 ${formatMsFromUs(probe.median_us)}`, sub: '', muted: false};
           }
@@ -597,7 +594,7 @@
         if (!dialog.isConnected) return;
         const items = Array.isArray(res?.items) ? res.items : [];
         if (!items.length) {
-          content.replaceChildren(el(doc, 'p', 'details-note', '最近 30 天内没有磁盘告警记录。'));
+          content.replaceChildren(el(doc, 'p', 'details-note', '近 30 天没有记录'));
           return;
         }
         const M = root.DashboardModel;
@@ -666,12 +663,15 @@
       const offlineOrBlocked = !agent?.online || !!agent?.disabled_at || !!agent?.revoked || !canWrite(agent);
 
       if (busy) {
+        delete btn.dataset.cooldown;
         btn.disabled = true;
         btn.textContent = '请求中…';
       } else if (remaining > 0) {
         btn.disabled = true;
+        btn.dataset.cooldown = 'true';
         btn.textContent = formatCountdown(remaining);
       } else {
+        delete btn.dataset.cooldown;
         btn.disabled = offlineOrBlocked;
         btn.textContent = '重新测试';
       }
@@ -871,7 +871,7 @@
       const thead = el(doc, 'thead');
       const headRow = el(doc, 'tr');
       const cols = physicalDisks.length
-        ? ['盘 / 挂载点', '容量', '已用', '文件系统', '型号 · 接口', '盘型（root 采集）']
+        ? ['盘 / 挂载点', '容量', '已用', '文件系统', '型号 · 接口', '盘型']
         : ['挂载点', '容量', '已用', '文件系统', '型号', '盘型'];
       for (const col of cols) {
         const th = el(doc, 'th', '', col);
@@ -1081,7 +1081,7 @@
       const grid = el(doc, 'div', 'hw-kv-grid');
       if (isContainer) {
         kvRow(grid, '虚拟化', virtText, {muted: virtText === '—'});
-        box.append(grid, el(doc, 'p', 'details-note hw-container-note', '容器内看不到主板信息'));
+        box.append(grid);
         return box;
       }
 
@@ -1163,7 +1163,7 @@
       titleGroup.append(el(doc, 'h2', '', '性能实测'));
 
       if (bench.container) {
-        titleGroup.append(el(doc, 'span', 'hw-badge hw-badge-muted', '容器，仅供参考'));
+        titleGroup.append(el(doc, 'span', 'hw-badge hw-badge-muted', '容器'));
       }
       if (state === 'ok' && bench.partial) {
         titleGroup.append(el(doc, 'span', 'hw-badge hw-badge-warn', '部分项未测'));
@@ -1177,7 +1177,7 @@
         feedbackNode = el(doc, 'span', 'hw-bench-feedback');
         feedbackNode.setAttribute('role', 'status');
         feedbackNode.setAttribute('aria-live', 'polite');
-        retestBtn = el(doc, 'button', 'hw-retest-btn', '重新测试');
+        retestBtn = el(doc, 'button', 'hw-retest-btn su-cooldown-btn', '重新测试');
         retestBtn.type = 'button';
         retestBtn.dataset.focusKey = 'hw-retest';
         retestBtn.addEventListener('click', async () => {
@@ -1192,9 +1192,9 @@
               manualNextAtMap.set(id, res.next_manual_at);
             }
             if (res?.ok) {
-              requestMessageMap.set(id, {text: '已请求，几分钟内更新', tone: 'ok'});
+              requestMessageMap.set(id, {text: '已请求', tone: 'ok'});
             } else if (res?.status === 429) {
-              requestMessageMap.set(id, {text: '每小时最多手动重测一次', tone: 'warn'});
+              requestMessageMap.set(id, {text: '每小时只能测一次', tone: 'warn'});
             } else {
               requestMessageMap.set(id, {text: res?.message || '请求失败，请稍后重试', tone: 'error'});
             }
@@ -1216,12 +1216,11 @@
       const latest = bench.latest;
       const ramTotal = agent?.state?.ram_total;
       if (state !== 'disabled' && latest && finite(latest.measured_at)) {
-        const nextDue = latest.measured_at + WEEK_MS;
         const metaLine = el(
           doc,
           'div',
           'details-note hw-bench-meta',
-          `最近测试 ${formatTime(latest.measured_at)} · 用时 ${formatDuration(latest.duration_ms)} · 下次约 ${formatTime(nextDue)}`
+          `${formatTime(latest.measured_at)} 测试 · 用时 ${formatDuration(latest.duration_ms)}`
         );
         box.append(metaLine);
       }
@@ -1241,7 +1240,7 @@
         const pendingWrap = el(doc, 'div', 'hw-bench-pending');
         pendingWrap.append(
           el(doc, 'div', 'hw-score-big is-pending', '待测'),
-          el(doc, 'p', 'details-note hw-bench-pending-note', 'Agent 启动或升级后会在负载较低时自动运行首次新版性能实测，也可点击右上角“重新测试”立即触发。')
+          el(doc, 'p', 'details-note hw-bench-pending-note', '评分中，空闲时自动测试')
         );
         box.append(pendingWrap);
         const histNode = renderBenchmarkHistory(bench, ramTotal);
@@ -1253,7 +1252,7 @@
         const unsupWrap = el(doc, 'div', 'hw-bench-empty');
         unsupWrap.append(
           el(doc, 'span', 'hw-bench-state-title', '此机器不支持'),
-          el(doc, 'span', 'details-note', '当前系统或运行环境不支持性能实测。')
+          el(doc, 'span', 'details-note', '不支持性能测试')
         );
         box.append(unsupWrap);
         return box;
@@ -1347,10 +1346,7 @@
           label: '内存速度',
           raw: () => {
             const v = metrics.mem_speed?.value ?? latest?.mem_gbps;
-            const buf = finite(latest?.mem_buffer_bytes) && latest.mem_buffer_bytes > 0
-              ? ` · 缓冲 ${formatBytes(latest.mem_buffer_bytes)}`
-              : '';
-            return finite(v) ? {main: formatFixed1(v, 'GB/s'), sub: buf} : null;
+            return finite(v) ? {main: formatFixed1(v, 'GB/s'), sub: ''} : null;
           },
         },
         {
@@ -1408,7 +1404,7 @@
 
         if (isTimeout) {
           row.classList.add('is-timeout');
-          const rawEl = el(doc, 'span', 'hw-subscore-raw is-timeout', '超时（单次超过 750 ms）');
+          const rawEl = el(doc, 'span', 'hw-subscore-raw is-timeout', '超时');
           const track = el(doc, 'span', 'hw-subscore-track');
           const fill = el(doc, 'i');
           fill.style.width = '0%';
@@ -1440,13 +1436,6 @@
 
       body.append(left, right);
       box.append(body);
-
-      box.append(el(
-        doc,
-        'p',
-        'details-note hw-bench-ref-note',
-        '参考硬件：单核 Ryzen 9 9950X · 多核 Threadripper PRO 9995WX · 内存 DDR5-6400 桌面平台（容量 256 GiB）· 磁盘 PCIe 5.0 NVMe。参考值为估算。'
-      ));
 
       const histNode = renderBenchmarkHistory(bench, ramTotal);
       if (histNode) box.append(histNode);
@@ -1520,7 +1509,7 @@
         const emptyBox = el(doc, 'section', 'details-box hw-empty-box');
         emptyBox.append(
           el(doc, 'h2', '', '硬件信息'),
-          el(doc, 'p', 'details-note', agent.detail_loaded ? '暂无硬件采集数据（需要支持硬件上报的 Agent 版本）' : '正在读取硬件信息…')
+          el(doc, 'p', 'details-note', agent.detail_loaded ? '暂无硬件数据（需升级 Agent）' : '正在读取硬件信息…')
         );
         container.replaceChildren(emptyBox);
         return;

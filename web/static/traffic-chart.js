@@ -35,13 +35,13 @@
     function draw(c) {
       const lifecycle=inactive(c.agent),v=c.data;
       c.svg.replaceChildren();
-      const text=lifecycle?'设备暂停/撤销':!v?c.error||(c.loading?'正在读取…':'等待数据'):!v.points.length?'近 24 小时没有分钟数据':'';
+      const text=lifecycle?'设备暂停/撤销':!v?c.error||(c.loading?'正在读取…':'等待数据'):!v.points.length?'暂无数据':'';
       c.status.textContent=text;c.status.hidden=!text;c.svg.parentNode.hidden=!!text;
-      if(!v||lifecycle||!v.points.length){c.peak.textContent='峰值 —';c.peak.title='峰值（分钟均值）';return;}
+      if(!v||lifecycle||!v.points.length){c.peak.textContent='峰值 —';c.peak.title='';c.peak.removeAttribute?.('title');return;}
       const {peak,rx,tx,rxFill,txFill}=paths(v.points,v.to-HOUR,v.to);
       for(const [d,cls] of [[rxFill,'tc7-rx-fill'],[txFill,'tc7-tx-fill'],[rx,'tc7-rx'],[tx,'tc7-tx']]){const p=doc.createElementNS(NS,'path');p.setAttribute('d',d);p.setAttribute('class',cls);p.setAttribute('vector-effect','non-scaling-stroke');c.svg.append(p);}
-      c.peak.textContent=`峰值 ${bytes(peak)}`;c.peak.title=`近 24 小时分钟均值的峰值 ${bytes(peak)}（不是瞬时峰值）${c.error?'；读取失败，显示上次结果':''}`;
-      c.svg.parentNode.title='近 24 小时 · 每点为一分钟算术均值；缺测断线，不补零';
+      c.peak.textContent=`峰值 ${bytes(peak)}`;c.peak.title=`近 24 小时峰值 ${bytes(peak)}`;
+      c.svg.parentNode.title='';c.svg.parentNode.removeAttribute?.('title');
     }
     function release(c,keep=false) {c.serial++;c.loading=false;queue.release(c.owner);if(!keep){c.data=null;c.updated=0;c.error='';}}
     async function refresh(c) {
@@ -77,7 +77,7 @@
           const rect=box.getBoundingClientRect(),fraction=Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width));
           const at=c.data.to-HOUR+fraction*HOUR;
           let point=c.data.points[0];for(const candidate of c.data.points)if(Math.abs(candidate.timestamp-at)<Math.abs(point.timestamp-at))point=candidate;
-          box.title=Math.abs(point.timestamp-at)<=MINUTE?`${new Date(point.timestamp).toLocaleString()} · 下行 ${bytes(point.rx_rate)} · 上行 ${bytes(point.tx_rate)}`:'此时没有分钟数据';
+          box.title=Math.abs(point.timestamp-at)<=MINUTE?`${new Date(point.timestamp).toLocaleString()} · 下行 ${bytes(point.rx_rate)} · 上行 ${bytes(point.tx_rate)}`:'无数据';
         };
         cards.set(c.id,c);observer?.observe(node);
       }

@@ -153,19 +153,19 @@
   function statusNotice(status,condition) {
     switch(status) {
       case 'active':return null;
-      case 'target_abnormal':return {key:'abnormal',text:'目标异常',detail:`目标异常（从本机看到）：${conditionText[condition]||condition||'地址不可用'}；不计入失败率`,measured:true};
-      case 'device_inactive':return {key:'device',text:'设备已撤销/暂停',detail:'设备已撤销或暂停，当前数据不可用'};
-      case 'excluded':return {key:'excluded',text:'平台不支持',detail:'当前平台不支持网络质量检测'};
-      case 'storage_pressure':return {key:'pressure',text:'存储压力，已暂停',detail:'Server 存储压力下暂停了检测'};
+      case 'target_abnormal':return {key:'abnormal',text:'目标异常',detail:`目标异常：${conditionText[condition]||condition||'地址不可用'}`,measured:true};
+      case 'device_inactive':return {key:'device',text:'设备已撤销/暂停',detail:'设备已暂停或撤销'};
+      case 'excluded':return {key:'excluded',text:'平台不支持',detail:'不支持'};
+      case 'storage_pressure':return {key:'pressure',text:'存储压力，已暂停',detail:'Server 存储紧张，已暂停检测'};
       case 'agent_unavailable':
-        if(condition==='upgrade_required')return {key:'upgrade',text:'需升级 Agent',detail:'需升级 Agent 才能使用自定义目标'};
-        if(condition==='negotiating')return {key:'negotiating',text:'正在连接…',detail:'Agent 刚重启，正在完成协商，约一个上报周期'};
-        return {key:'unsupported',text:'Agent 不支持',detail:'Agent 没有上报网络质量能力'};
-      case 'disabled':return {key:'off',text:'已关闭',detail:'检测总开关已关闭'};
-      case 'unset':return {key:'unset',text:'未配置目标',detail:'这个卡槽还没有填写目标地址'};
-      case 'inactive':return {key:'inactive',text:'未启用',detail:'这个卡槽或子项没有勾选'};
-      case 'no_ipv6':return {key:'no_ipv6',text:'本机无 IPv6',detail:'Agent 检测到本机网卡没有可用的 IPv6 地址，有地址后会自动开始'};
-      case 'icmp_unsupported':return {key:'no_icmp',text:'不支持 ICMP',detail:'当前环境没有 ICMP 权限（例如容器内没有 CAP_NET_RAW）；TCP 不受影响'};
+        if(condition==='upgrade_required')return {key:'upgrade',text:'需升级 Agent',detail:'需升级 Agent'};
+        if(condition==='negotiating')return {key:'negotiating',text:'正在连接…',detail:'Agent 刚重启，稍候'};
+        return {key:'unsupported',text:'Agent 不支持',detail:'需升级 Agent'};
+      case 'disabled':return {key:'off',text:'已关闭',detail:'检测已关闭'};
+      case 'unset':return {key:'unset',text:'未配置目标',detail:'未设置目标'};
+      case 'inactive':return {key:'inactive',text:'未启用',detail:'未勾选'};
+      case 'no_ipv6':return {key:'no_ipv6',text:'本机无 IPv6',detail:'本机无 IPv6'};
+      case 'icmp_unsupported':return {key:'no_icmp',text:'不支持 ICMP',detail:'本机不能测 ICMP'};
       default:return {key:'unknown',text:'未知',detail:status};
     }
   }
@@ -295,7 +295,7 @@
   }
   function blockText(block,protocol) {
     const r=ratio(block,protocol);
-    return `${time(block.start)} — ${time(block.end)}${block.in_progress||block.provisional?' · 未最终封存':''}${block.gap?' · 缺测/未执行':''}\nP50 ${ms(block.p50_ms)} · P95 ${ms(block.p95_ms)} · Jitter ${ms(block.jitter_ms??block.delay_variation_ms)} · 配对 ${block.jitter_pairs||0}\n${r.label} ${percent(r.value)} (${r.fraction}) · 样本 ${block.count} · 完整探测 ${block.probe_attempts??block.attempts} · 未执行 ${block.not_executed} · 发送/接收 ${block.sent}/${block.received}\n${block.completeness||'unknown'} · ${block.execution_coverage||'unverified'}\n分类 ${JSON.stringify(block.categories||{})}`;
+    return `${time(block.start)} — ${time(block.end)}${block.gap?' · 缺测':''}\nP50 ${ms(block.p50_ms)} · P95 ${ms(block.p95_ms)} · Jitter ${ms(block.jitter_ms??block.delay_variation_ms)} · 配对 ${block.jitter_pairs||0}\n${r.label} ${percent(r.value)} (${r.fraction}) · 样本 ${block.count} · 完整探测 ${block.probe_attempts??block.attempts} · 未执行 ${block.not_executed} · 发送/接收 ${block.sent}/${block.received}\n${block.completeness||'unknown'} · ${block.execution_coverage||'unverified'}\n分类 ${JSON.stringify(block.categories||{})}`;
   }
   function columns(blocks,protocol,kind) {
     const ordered=[...(blocks||[])].sort((a,b)=>a.start-b.start);
@@ -345,16 +345,15 @@
   }
   const clock=v=>new Date(v).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false});
   const peak=v=>v>=1000?String(Math.round(v)):v>=100?v.toFixed(0):v.toFixed(1);
-  const cellReasons={normal:'绿：延迟、丢包和错误均未超过门槛',no_data:'灰：没有可用数据',
-    latency_red:'红：中位延迟超过红色门槛',loss_red:'红：丢包率达到 20%',error_red:'红：错误率达到 20%',
-    latency_yellow:'黄：中位延迟超过黄色门槛',loss_yellow:'黄：存在丢包',error_yellow:'黄：存在错误'};
+  const cellReasons={normal:'',no_data:'无数据',
+    latency_red:'延迟高',loss_red:'丢包 ≥ 20%',error_red:'错误 ≥ 20%',
+    latency_yellow:'延迟偏高',loss_yellow:'有丢包',error_yellow:'有错误'};
   function cellDetails(m){
     const ratio=(count,attempts,value)=>attempts>0?`${count}/${attempts}（${percent(value)}）`:'—';
     const loss=m.old_tcp&&m.packet_loss_percent==null?'旧口径':ratio(m.loss_count,m.loss_attempts,m.packet_loss_percent);
     return [`样本 ${m.samples}`,m.p50_ms!=null?`中位 ${peak(m.p50_ms)} ms`:'',m.max_ms!=null?`最高约 ${peak(m.max_ms)} ms`:'',
       '丢包 '+loss,m.error_attempts>0?'错误 '+ratio(m.error_count,m.error_attempts,m.error_percent):'',
-      m.old_tcp&&m.packet_loss_percent!=null?'含旧口径样本，丢包率只计新口径':'',
-      m.relaxed_tcp?'高延迟线路，丢包判断放宽':'',cellReasons[m.reason]||''].filter(Boolean).join(' · ');
+      cellReasons[m.reason]||''].filter(Boolean).join(' · ');
   }
   function alertOverlapMS(blockStart, blockEnd, alertRuns, now) {
     if(!finite(blockStart)||!finite(blockEnd)||blockEnd<=blockStart||!Array.isArray(alertRuns)||!alertRuns.length)return 0;
@@ -395,22 +394,19 @@
     const lines=[`${label?label+' · ':''}${clock(b.start)}–${clock(b.start+blockMS)} · ${m?{green:"绿",yellow:"黄",red:"红",gray:"灰"}[b.state]:STATE_TEXT[b.state]}`];
     if(m)lines.push(cellDetails(m));
     else if(b.judged>0)lines.push(`本格 ${b.judged} 个样本：慢 ${b.slow} · 失败 ${b.failed}${b.max_ms!=null?` · 最高约 ${peak(b.max_ms)} ms`:''}${b.unjudged?` · 未判断 ${b.unjudged}`:''}`);
-    else if(b.state==='gray')lines.push(b.unjudged?`本格没有可判断的样本（${b.unjudged} 个未判断）`:'本格没有可用样本');
-    if(!m&&b.state==='gray'&&b.judged>0)lines.push('样本不足，不判断');
-    if(b.state==='gray'&&intervalMS>=240000)lines.push('检测间隔较长，部分方块没有样本');
+    else if(b.state==='gray')lines.push('无数据');
+    if(!m&&b.state==='gray'&&b.judged>0)lines.push('无数据');
     lines.push(`门槛 ${threshold} ms`);
-    if(b.partial)lines.push('含配置变更或缺测，部分分钟未计入');
-    if(b.in_progress)lines.push('数据仍在到达');
     return {state:b.state,alert:overlapMS>0,overlapMS,text:lines.join('\n')};
   }
   // The number at the right of a lane: ICMP loss when ICMP runs, else the TCP failure rate. TCP never says "loss".
   function rightView(right) {
     const icmp=right.kind==='icmp_loss';
     if(right.kind==='none'||right.samples==='none'||right.percent==null)
-      return {text:'—',tone:'muted',title:right.kind==='none'?'没有可显示的数字':icmp?'近 1 小时没有完整的 ICMP 检测':'近 1 小时 TCP 样本太少'};
+      return {text:'—',tone:'muted',title:right.kind==='none'||icmp?'无数据':'样本太少'};
     const value=right.percent===0?'0%':`${right.percent.toFixed(1)}%`,few=right.samples==='few';
-    const title=icmp?`近 1 小时 ${right.denominator} 个 Echo，丢 ${right.numerator} 个`:`近 1 小时 ${right.numerator} / ${right.denominator} 次连接失败`;
-    return {text:`${icmp?'丢包':'失败'} ${value}${few?' ·少':''}`,tone:right.percent>=10?'crit':right.percent>=1?'warn':'muted',title:title+(few?'；样本较少，仅供参考':'')};
+    const title=icmp?`近 1 小时丢包 ${right.numerator}/${right.denominator}`:`近 1 小时失败 ${right.numerator}/${right.denominator}`;
+    return {text:`${icmp?'丢包':'失败'} ${value}${few?' ·少':''}`,tone:right.percent>=10?'crit':right.percent>=1?'warn':'muted',title};
   }
   // Sum the Server's disjoint judged blocks. This is the same window and cutoff as
   // qualityTCPRight, even when the legacy right field contains ICMP loss instead.
@@ -421,27 +417,25 @@
       const attempts=sum('loss_attempts'),loss=sum('loss_count'),errors=sum('error_count'),errorAttempts=sum('error_attempts');
       const value=attempts?loss/attempts*100:null;
       const text=value==null?(metrics.some(m=>m.old_tcp)?'旧口径':'—'):'丢包 '+percent(value);
-      const icmp=lane.right.kind==='icmp_loss'&&lane.right.percent!=null?' · ICMP 丢包 '+percent(lane.right.percent):'';
-      const relaxed=lane.tcp.relaxed_tcp?' · 高延迟线路，丢包判断放宽':'';
-      return {text,tone:value>=20?'crit':value>0?'warn':'muted',title:'近 1 小时 TCP '+text+
-        (attempts?`（${loss}/${attempts}）`:'')+(errorAttempts?` · 错误 ${errors}/${errorAttempts}（${percent(errors/errorAttempts*100)}）`:'')+icmp+relaxed};
+      return {text,tone:value>=20?'crit':value>0?'warn':'muted',title:'近 1 小时丢包 '+(value==null?'—':percent(value))+
+        (attempts?`（${loss}/${attempts}）`:'')+(errorAttempts?` · 错误 ${errors}/${errorAttempts}`:'')};
     }
     if(lane.icmp?.blocks)return rightView(lane.right);
     const blocks=lane.tcp.blocks||[],judged=blocks.reduce((n,b)=>n+b.judged,0),failed=blocks.reduce((n,b)=>n+b.failed,0);
     const latest=blocks.at(-1)?.state,tone=latest==='red'?'crit':latest==='yellow'?'warn':'muted';
-    if(lane.tcp.status!=='active'||judged<3)return {text:'—',tone,title:'近 1 小时 TCP 样本太少或未测 TCP'};
+    if(lane.tcp.status!=='active'||judged<3)return {text:'—',tone,title:'样本太少'};
     const rate=failed/judged*100,value=Number.isInteger(rate)?String(rate):rate.toFixed(1);
-    return {text:`失败 ${value}%`,tone,title:`近 1 小时 ${failed} / ${judged} 次 TCP 连接失败${judged<10?'；样本较少，仅供参考':''}`};
+    return {text:`失败 ${value}%`,tone,title:`近 1 小时失败 ${failed}/${judged}`};
   }
   // What a lane shows in place of the 20 blocks, or its blocks.
   function laneView(lane) {
     const tcp=lane.tcp,icmp=lane.icmp;
     if(tcp.status==='active') {
-      if(tcp.dns_failing&&!tcp.blocks?.some(b=>b.metrics))return {kind:'text',key:'dns',text:'解析失败',title:'最近的检测都在解析目标域名时失败；这些样本不计入慢 / 失败的判断'};
+      if(tcp.dns_failing&&!tcp.blocks?.some(b=>b.metrics))return {kind:'text',key:'dns',text:'解析失败',title:'域名解析失败'};
       return {kind:'blocks',blocks:tcp.blocks,red:tcp.red};
     }
     if(icmp.blocks)return {kind:'blocks',blocks:icmp.blocks,red:false};
-    if(tcp.status==='inactive'&&icmp.status==='active')return {kind:'text',key:'icmp-only',text:'未测 TCP（只开了 ICMP）',title:'这个卡槽只开了 ICMP，没有测 TCP；ICMP 丢包率见 B 面'};
+    if(tcp.status==='inactive'&&icmp.status==='active')return {kind:'text',key:'icmp-only',text:'只测 ICMP',title:''};
     const n=statusNotice(tcp.status,tcp.condition);
     return {kind:'text',key:n.key,text:n.text,title:n.detail};
   }

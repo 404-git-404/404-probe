@@ -172,7 +172,7 @@
   dialog.addEventListener('cancel',e=>{e.preventDefault();dismiss();});dialog.addEventListener('close',end);
   // Existing controllers may continue using showModal/close; no request logic moves here.
   dialog.showModal=()=>open();dialog.close=close;
-  function heading(text=title,device=subtitle){title=text;let head=dialog.querySelector(':scope > .shell-head');if(!head){head=doc.createElement('div');head.className='shell-head';const group=doc.createElement('div'),h=doc.createElement('h2'),p=doc.createElement('p');h.id=dialog.id+'-shell-title';dialog.setAttribute('aria-labelledby',h.id);group.append(h,p);head.append(group);dialog.prepend(head);}head.querySelector('h2').textContent=text;const caption=head.querySelector('p');caption.textContent=device;caption.title=device;caption.classList.toggle('dialog-device-name',!!device&&dialog.id!=='add-agent-dialog');}
+  function heading(text=title,device=subtitle){title=text;let head=dialog.querySelector(':scope > .shell-head');if(!head){head=doc.createElement('div');head.className='shell-head';const group=doc.createElement('div'),h=doc.createElement('h2'),p=doc.createElement('p');h.id=dialog.id+'-shell-title';dialog.setAttribute('aria-labelledby',h.id);group.append(h,p);head.append(group);dialog.prepend(head);}head.querySelector('h2').textContent=text;const caption=head.querySelector('p');caption.textContent=device;caption.title=device;caption.hidden=!device;caption.classList.toggle('dialog-device-name',!!device&&dialog.id!=='add-agent-dialog');}
   if(title&&decorate)heading();
   return dialog._shell={open,close,heading,requestClose:dismiss,markSaved,setGuard,setOrigin:n=>{origin=n;}};
  }
@@ -246,8 +246,8 @@
  function confirm({title,device='',message,messageTitle='',cancelText='取消',confirmText='确认',danger=false,doubleConfirm:useDoubleConfirm=danger,trigger=null}={}){
   const doc=root.document,d=doc.createElement('dialog');d.id='action-confirm';doc.body.append(d);
   let settle=()=>{};const shell=attach(d,{size:'small',title,subtitle:device,onclose:()=>settle()});
-  const body=doc.createElement('div');body.className='shell-content';const p=doc.createElement('p');p.textContent=message;p.title=messageTitle;body.append(p);
-  const actions=doc.createElement('div');actions.className='shell-actions';const cancel=doc.createElement('button'),yes=doc.createElement('button');cancel.type=yes.type='button';cancel.textContent=cancelText;yes.textContent=confirmText;yes.className=danger?'danger-action':'primary-action';actions.append(cancel,yes);d.append(body,actions);
+  const actions=doc.createElement('div');actions.className='shell-actions';const cancel=doc.createElement('button'),yes=doc.createElement('button');cancel.type=yes.type='button';cancel.textContent=cancelText;yes.textContent=confirmText;yes.className=danger?'danger-action':'primary-action';actions.append(cancel,yes);
+  if(message){const body=doc.createElement('div');body.className='shell-content';const p=doc.createElement('p');p.textContent=message;if(messageTitle)p.title=messageTitle;body.append(p);d.append(body,actions);}else{d.append(actions);}
   return new Promise(resolve=>{let accepted=false,dc=null;const accept=()=>{accepted=true;shell.close();};if(useDoubleConfirm){dc=doubleConfirm(yes,{dialog:d,label:confirmText,onConfirm:accept});}else{yes.addEventListener('click',accept);}cancel.addEventListener('click',shell.close);settle=()=>{dc?.destroy();resolve(accepted);d.remove();};shell.open(trigger);cancel.focus({preventScroll:true});});
  }
  const api={attach,confirm,doubleConfirm};if(typeof module==='object'&&module.exports)module.exports.DialogShell=api;else root.DialogShell=api;

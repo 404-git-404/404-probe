@@ -41,7 +41,7 @@ test('cancel closes changed inputs directly; shared guard preserves declined dra
  f.nodes.get('plan-dismiss').emit('click');assert.equal(f.editor.snapshot().open,false);assert.equal(f.asking(),false);
 });
 test('clear requires explicit inline confirmation and cancellation never calls the mutation',()=>{
- const f=fixture();f.open();f.nodes.get('plan-clear').emit('click');assert.equal(f.editor.snapshot().confirmation,'clear');assert.match(f.nodes.get('plan-confirm-note').textContent,/保留：流量配额、统计周期、计费方向、对账状态、时区和出口地区/);assert.equal(f.clears(),0);
+ const f=fixture();f.open();f.nodes.get('plan-clear').emit('click');assert.equal(f.editor.snapshot().confirmation,'clear');assert.match(f.nodes.get('plan-confirm-note').textContent,/清除价格、续费日期、到期日、带宽和续费网址，流量设置保留/);assert.equal(f.clears(),0);
  f.nodes.get('plan-continue').emit('click');assert.equal(f.clears(),0);f.nodes.get('plan-clear').emit('click');f.nodes.get('plan-discard').emit('click');assert.equal(f.clears(),1);assert.equal(f.editor.snapshot().open,true);
 });
 test('dirty device switch waits for shared consent and initializes next device once',async()=>{

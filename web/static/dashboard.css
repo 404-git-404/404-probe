@@ -27,13 +27,13 @@ body{background:var(--color-page);color:var(--color-text)}
 #panel-view-toggle svg{width:1.2rem;height:1.2rem;flex:none}
 #panel-view-toggle[data-current-view=cards] .view-icon-list,#panel-view-toggle[data-current-view=list] .view-icon-cards{display:none}
 .panel-scroll{flex:1 1 auto;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;min-height:0;padding:.3rem .6rem .7rem;border-top:1px solid var(--color-line)}
-.dashboard-panel :is(.panel-row,.panel-item){box-sizing:border-box;display:flex;align-items:center;width:100%;gap:.5rem;min-width:0;text-align:left;border:0;border-radius:.5rem;background:none;color:var(--color-text);padding:.38rem .55rem;line-height:1.35}
+.dashboard-panel :is(.panel-row,.panel-item){box-sizing:border-box;display:flex;align-items:center;width:100%;gap:.5rem;min-width:0;text-align:left;border:0;border-radius:.5rem;background:transparent;color:var(--color-text);padding:.38rem .55rem;line-height:1.35}
 .dashboard-panel .panel-row{font-weight:600;padding:.52rem .55rem;font-size:.95rem}
 .dashboard-panel summary,.dashboard-panel label.dashboard-option{cursor:pointer;list-style:none}
 .dashboard-panel summary::-webkit-details-marker,.dashboard-tagbar summary::-webkit-details-marker{display:none}
 .panel-row svg{width:1.2rem;height:1.2rem;flex:none;color:var(--color-text-muted)}
-.dashboard-panel :is(.panel-row,.panel-item):is(:hover,:focus-visible,[aria-current],[aria-pressed=true],:has(>input:checked)):not(:disabled){background:var(--color-surface-hover)}
-.dashboard-panel :is(.panel-row,.panel-item)[aria-pressed=true]{font-weight:650}
+.dashboard-panel :is(.panel-row,.panel-item):is(:hover,:focus-visible):not(:disabled){background:var(--color-panel-hover)}
+.dashboard-panel :is(.panel-row,.panel-item):is([aria-current=page],[aria-pressed=true],:has(>input:checked)):not(:disabled){background:var(--color-surface-hover);color:var(--color-text);font-weight:650}
 .panel-items{padding:.05rem 0 .3rem .9rem}
 .panel-drawer>.panel-items{padding-left:1.8rem}
 .panel-scroll details:not(#dashboard-settings)>.panel-items{border-left:1px solid var(--color-line-soft);margin-left:.5rem}

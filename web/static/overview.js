@@ -29,7 +29,7 @@
       get('online').textContent=s.online+' / '+s.registered;
       get('offline').textContent='离线 '+s.offline+' · 暂停 '+s.paused;
       get('upgrade').textContent='待升级 '+s.upgrade+' 台';
-      get('health-stat').textContent=s.health?s.health+' 台需要关注':s.insufficient?'暂无已知异常':s.registered?'✓ 全部正常':'尚无设备';
+      get('health-stat').textContent=s.health?s.health+' 台需要关注':s.registered?'✓ 全部正常':'尚无设备';
       get('renewal-stat').querySelector('strong').textContent=s.renewal;
       for(const id of ['health','renewal']) get(id+'-stat').classList.toggle('attention',s[id]>0);
       for(const id of filters){

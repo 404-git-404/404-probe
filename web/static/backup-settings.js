@@ -38,6 +38,23 @@
     return {recipient: encode('age', bytes(jwk.x)), identity: encode('age-secret-key-', bytes(jwk.d)).toUpperCase()};
   }
 
+  function translateBackupReasonLine(line) {
+    const text = String(line || '').trim();
+    if (!text) return '';
+    if (text === 'could not create backup working directory') return '无法创建备份工作目录';
+    if (text === 'could not remove backup working files') return '无法清理备份临时文件';
+    if (text === 'upload backup: could not reopen encrypted backup working file') return '上传失败：无法读取加密文件';
+    if (text.startsWith('prepare backup: ')) return '打包失败：' + text.slice('prepare backup: '.length);
+    if (text.startsWith('upload backup: ')) return '上传失败：' + text.slice('upload backup: '.length);
+    if (text.startsWith('apply R2 retention: ')) return '清理旧备份失败：' + text.slice('apply R2 retention: '.length);
+    return text;
+  }
+
+  function translateBackupReason(reason) {
+    if (!reason) return '';
+    return String(reason).split(/\r?\n/).map(translateBackupReasonLine).filter(Boolean).join('；');
+  }
+
   function attach({request, session, page, backupAvailable}) {
     const path = '/api/v1/web/settings/backup';
     const get = id => document.getElementById(id);
@@ -89,7 +106,7 @@
       field('credential-note').hidden = !view.credentials_saved;
       field('key-note').hidden = !view.recipient_saved;
       field('success').textContent = view.last_success ? `${localTime(view.last_success)} · ${sizeText(view.last_size)}` : '—';
-      field('last-failure').textContent = view.last_failure ? `${localTime(view.last_failure)} · ${view.reason}` : '—';
+      field('last-failure').textContent = view.last_failure ? `${localTime(view.last_failure)} · ${translateBackupReason(view.reason)}` : '—';
       field('last-failure').classList.toggle('settings-error', Boolean(view.last_failure));
       field('next').textContent = view.next ? `${localTime(view.next)}（浏览器本地时间）` : '—';
       field('count').textContent = view.object_count ?? '—';
@@ -187,7 +204,7 @@
       void mutate('', 'PUT', {...destination(), enabled: enabled.checked, keep: field('keep').valueAsNumber,
         daily_at: field('time').value, revision: formRevision, recipient: draftKey?.recipient || '', key_saved: field('key-saved').checked}, '已保存。');
     });
-    field('test').addEventListener('click', () => void mutate('/test', 'POST', destination(), '连接成功，测试对象已删除。'));
+    field('test').addEventListener('click', () => void mutate('/test', 'POST', destination(), '连接成功'));
     field('run').addEventListener('click', () => void mutate('/run', 'POST', {}, '已开始备份。'));
     document.addEventListener('dashboard:page', event => {
       if (event.detail === 'backup') {
@@ -212,5 +229,7 @@
     if (available || page() === 'backup') void refresh();
   }
 
-  globalThis.ProbeBackupSettings = {attach};
+  const api = {attach, translateBackupReason};
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  globalThis.ProbeBackupSettings = api;
 })();

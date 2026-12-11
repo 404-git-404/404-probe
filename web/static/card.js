@@ -5,7 +5,7 @@
   const CM=root.CardMetrics||(typeof require==='function'?require('./card-metrics.js'):null);
   const finite=v=>typeof v==='number'&&Number.isFinite(v);
   const DAY=86400000,FACE_KEY=id=>'404-probe:card-face:v1:'+id,FACE_PREFIX='404-probe:card-face:v1:';
-  const HINT='点击空白处切换 简要 / 详细';
+  const HINT='';
   const MODULES=['machine','traffic','network'];
 
   // ---- which face is shown ---------------------------------------------------------------------
@@ -70,7 +70,7 @@
       const has=o.status==='available'&&typeof o.ip==='string'&&o.ip.length>0,fresh=has&&!lifecycle&&!o.stale&&(!o.valid_until||o.valid_until>Date.now());
       parts.push(`${name} ${has?(fresh?mask(o.ip):'旧 '+mask(o.ip)):o.status==='unavailable'?'不可用':'未知'}`);
     }
-    if(!any)return agent.public_egress_check?.enabled?'公网 IP 尚未检测到':'未检测（公网 IP 检测未启用）';
+    if(!any)return agent.public_egress_check?.enabled?'未检测到':'未开启检测';
     return parts.join(' · ');
   }
   // observed: the sustained-load observation of card-metrics (cpu / io: 'critical' when it lasted); old: data is not current.
@@ -104,7 +104,7 @@
         tone='warn';
       }
       const name=['CPU','RAM','DISK'][i];
-      const note=[kind==='disk'&&diskCountText?diskCountText:'',kind==='cpu'&&hotCPU?'CPU 持续高负载':'',kind==='disk'&&hotIO?'磁盘 I/O 持续繁忙':'',kind==='disk'&&diskAlertTone==='crit'?'磁盘异常':kind==='disk'&&diskAlertTone==='warn'?'磁盘曾出错':'',high?'资源吃紧':'',old&&has?'旧数据，不是当前负载':''].filter(Boolean).join(' · ');
+      const note=[kind==='disk'&&diskCountText?diskCountText:'',kind==='cpu'&&hotCPU?'CPU 持续高负载':'',kind==='disk'&&hotIO?'磁盘 I/O 持续繁忙':'',kind==='disk'&&diskAlertTone==='crit'?'磁盘异常':kind==='disk'&&diskAlertTone==='warn'?'磁盘曾出错':'',high?'资源吃紧':'',old&&has?'旧数据':''].filter(Boolean).join(' · ');
       const diskTooltip=kind==='disk'&&M?.diskTooltipModel?M.diskTooltipModel(agent,{old:old||!has,pctText:CM.pct(value),usedText:has&&finite(s.disk_used)?CM.size(s.disk_used,false,true):'',totalText:has&&finite(s.disk_total)?CM.size(s.disk_total,false,true):''}):null;
       return {kind,name,tone,alertTone:kind==='disk'?diskAlertTone:'',dash:ringDash(value,old||!has),text:CM.pct(value),diskCount:kind==='disk'?diskCount:0,diskCountText:kind==='disk'?diskCountText:'',diskTooltip,old:old&&has,title:diskTooltip?.rich?diskTooltip.plain:`${name} ${CM.pct(value)}${note?' · '+note:''}`};
     });
@@ -125,7 +125,7 @@
   function unlimitedQuota(used){
     if(!finite(used))return {fill:0,tone:'neutral',title:'',usedText:'暂无用量'};
     const step=1000*1e9,scale=Math.max(1,Math.ceil(used/step))*step;
-    return {fill:used/scale*100,tone:'neutral',title:`流量条满格 ${scale/1e9} GB`,usedText:sig3(used)};
+    return {fill:used/scale*100,tone:'neutral',title:'',usedText:sig3(used)};
   }
   function cycleDays(plan,now) {
     if(!finite(plan.cycle_start)||!finite(plan.cycle_end)||plan.cycle_end<=plan.cycle_start)return null;
@@ -149,8 +149,8 @@
   // The first cycle after the upgrade may hold only part of the direction split: say since when.
   function basisMark(plan) {
     const since=dateText(plan.cycle_dir_since);
-    if(plan.cycle_dir_basis==='backfill')return {mark:'≈',title:`本周期的分方向数值由分钟数据回填，精度约一分钟，合计已与周期用量对齐${since?'（自 '+since+' 起）':''}`};
-    if(plan.cycle_dir_basis==='since')return {mark:'*',title:`${since?'自 '+since+' 起统计':'从校准或升级后起统计'}；此前的用量没有分方向记录`};
+    if(plan.cycle_dir_basis==='backfill')return {mark:'≈',title:'按分钟数据补算，约有一分钟误差'};
+    if(plan.cycle_dir_basis==='since')return {mark:'*',title:since?`${since} 起才分上下行`:'校准或升级后才分上下行'};
     return {mark:'',title:''};
   }
   function trafficView(agent,{old=false,now=Date.now(),quotaDisplay=null,quotaWarning=false}={}) {
@@ -172,7 +172,7 @@
     const used=Number(plan.usage_bytes||0),quota=Number(plan.quota_bytes),percent=quota>0?used/quota*100:0;
     const quotaText=quotaDisplay?`${quotaDisplay.value} ${quotaDisplay.unit}`:sig3(quota);
     return {...view,bar:{kind:'bar',left:`已用 ${sig3(used)} / ${quotaText} · `,percent:percent.toFixed(1)+'%',tone:quotaWarning?'warn':percent>=90?'crit':percent>=80?'warn':'ok',fill:Math.max(0,Math.min(100,percent)),right,time:days?days.elapsed:null,
-      title:plan.usage_status==='calibrated'?'人工校准值，不补齐历史':'仅统计可观测增量，存在缺测'}};
+      title:plan.usage_status==='calibrated'?'已按服务商校准':''}};
   }
   function trafficDetail(agent) {
     const plan=agent.plan||{},traffic=agent.traffic||{},u=agent.usage_24h;
@@ -207,7 +207,7 @@
   const hide=(node,hidden)=>{node.hidden=hidden;node.inert=hidden;};
   // A module owns two face nodes inside its host; switching only toggles hidden / inert, never the height.
   function createModule({document:doc=root.document,key,label,host,a,b,onFace=()=>{}}) {
-    host.classList.add('c7-mod');host.dataset.module=key;host.title=HINT;host.setAttribute('aria-label',label);
+    host.classList.add('c7-mod');host.dataset.module=key;host.setAttribute('aria-label',label);
     for(const [node,face] of [[a,'A'],[b,'B']]){node.classList.add('c7-face');node.dataset.face=face;if(node.parentNode!==host)host.append(node);}
     host.tabIndex=-1;
     let face=null;
@@ -333,14 +333,14 @@
     tot.append(totl,totr);b.append(spark,tot);
     return {a,b,emptyButton:empty,quotaButton:bar,update(view,detail){
       sides.forEach((s,i)=>{const rate=i?view.tx:view.rx;if(s.rate.textContent!==rate)s.rate.textContent=rate;s.label.textContent=view.label+' ';s.amount.textContent=i?view.up:view.down;s.mark.textContent=view.mark;s.mark.hidden=!view.mark;
-        s.side.title=view.mark?view.markTitle:(view.oldMetrics?'旧数据，速率不是当前值':'');s.side.dataset.old=String(view.oldMetrics);});
+        const sideTitle=view.mark?view.markTitle:(view.oldMetrics?'旧数据':'');if(sideTitle)s.side.title=sideTitle;else{s.side.title='';s.side.removeAttribute?.('title');}s.side.dataset.old=String(view.oldMetrics);});
       const kind=view.bar.kind;
       bar.hidden=kind==='none';empty.hidden=kind!=='none';
       if(kind==='none'){empty.textContent=view.bar.text;}
       else{
         bar.dataset.kind=kind;bar.dataset.tone=view.bar.tone||'ok';fill.style.width=kind==='bar'?view.bar.fill+'%':'0%';fill.hidden=kind!=='bar';
         tick.hidden=kind!=='bar'||view.bar.time==null;if(view.bar.time!=null)tick.style.left=(view.bar.time*100).toFixed(1)+'%';
-        left.textContent=view.bar.left;pctNode.textContent=kind==='bar'?view.bar.percent:'';right.textContent=view.bar.right;bar.title=view.bar.title||'';
+        left.textContent=view.bar.left;pctNode.textContent=kind==='bar'?view.bar.percent:'';right.textContent=view.bar.right;if(view.bar.title)bar.title=view.bar.title;else{bar.title='';bar.removeAttribute?.('title');}
       }
       const label=spark.querySelector('.tc7-label'),parts=detail.day24.split(/(?=↓|↑)/);
       label.replaceChildren(...parts.map((text,i)=>el('span',i===1?'c7-rx':i===2?'c7-tx':'',text)));
@@ -355,7 +355,7 @@
     if(minutes<1)return '刚刚';if(minutes<60)return `${minutes} 分钟前`;
     const hours=Math.floor(minutes/60);return hours<48?`${hours} 小时前`:`${Math.floor(hours/24)} 天前`;
   }
-  const statusHint=a=>'状态：'+(a.revoked?'未知（已撤销）':a.disabled_at?'未知（暂停）':a.online?'正常（在线）':a.state?'异常（离线）':'未知');
+  const statusHint=a=>a.revoked?'已撤销':a.disabled_at?'已暂停':a.online?'在线':a.state?'离线':'未知';
   const api={statusHint,agoText,HINT,MODULES,parseFaces,flipAll,createFaceStore,sig3,ringTone,ringDash,machineView,trafficView,trafficDetail,resetText,hasCycle,cycleDays,unlimitedQuota,basisMark,ipRow,attachFlip,createModule,machineFaces,trafficFaces,diskAlertSVG,showDiskTooltip,hideDiskTooltip,INTERACTIVE};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.Card=api;
 })(globalThis);

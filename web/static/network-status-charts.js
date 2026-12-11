@@ -48,7 +48,7 @@
           if(point.samples)available.add(point.start);
         }
         for(const change of line.changes)markers.set(change.at,{label:line.name+' 换过目标',className:'net-change'});
-        if(line.semanticsChange!=null)markers.set(line.semanticsChange,{label:line.name+' TCP 口径变更',className:'net-change net-semantics'});
+        if(line.semanticsChange!=null)markers.set(line.semanticsChange,{label:line.name+' 统计方式变更',className:'net-change net-semantics'});
 
       }
       const high=Math.ceil(largest/increment)*increment;

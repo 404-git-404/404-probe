@@ -5,9 +5,9 @@
   const SC = root.SystemChecks || (typeof require === 'function' ? require('./system-checks.js') : null);
   const VALID_TAG_COLORS = new Set(['blue', 'sky', 'cyan', 'teal', 'indigo', 'purple', 'pink', 'gray']);
   const KNOWN_KINDS = new Set(['certificate', 'service', 'service_restart', 'time', 'dns']);
-  const NETWORK_DESC = '这台机器有线路在持续丢包或延迟超过门槛';
-  const IGNORE_FOOTER_NOTE = '忽略后这一项不再提醒，可在 详情 → 系统 里取消。';
-  const SECURITY_BASELINE_NOTE = '确认是你自己做的修改后点“知道了”；如果不是你做的，请立即检查这台机器。';
+  const NETWORK_DESC = '有线路持续丢包或延迟过高';
+  const IGNORE_FOOTER_NOTE = '忽略后不再提醒，可在 详情 → 系统 取消';
+  const SECURITY_BASELINE_NOTE = '如果不是你改的，请立即检查这台机器';
   const observers = new WeakMap();
   const callbacks = new WeakMap();
   const copyTimers = new WeakMap();
@@ -35,6 +35,14 @@
     if (className) node.className = className;
     if (text != null) node.textContent = text;
     return node;
+  }
+
+  function formatSystemDetail(detail) {
+    if (!detail) return '';
+    return String(detail)
+      .replace(/^(.+) 处于 failed 状态$/, '$1 运行失败')
+      .replace(/^(.+) 处于 (.+) 状态$/, '$1 未运行（$2）')
+      .replace(/NTP 未同步/g, '时间未同步');
   }
 
   function formatHoverReason(list, fallback) {
@@ -91,7 +99,7 @@
             {label: '直接测试：', commands: [`dig @${v} cloudflare.com +short`]},
             {label: '查看谁在监听 53 端口：', commands: ["ss -lunpt 'sport = :53'"]},
           ],
-          note: '重启该 DNS 服务（如 smartdns）后再观察',
+          note: '重启 DNS 服务（如 smartdns）后再看',
         };
       default:
         return null;
@@ -159,7 +167,7 @@
           kind: entry.kind,
           item: entry.item,
           level: entry.level || 'warning',
-          detail: entry.detail || '',
+          detail: formatSystemDetail(entry.detail || ''),
         });
       }
       const maxLevel = k => (byKind.get(k) || []).some(i => i.level === 'danger') ? 'danger' : byKind.has(k) ? 'warning' : '';
@@ -242,7 +250,7 @@
           agentId,
           agentName,
           items: [],
-          reason: '重启中，等待 Agent 重新连接',
+          reason: '重启中…',
         });
       } else if (reboot?.state === 'timeout' && !agent?.online) {
         faults.push({
@@ -389,7 +397,6 @@
     const node = el(doc, 'span', cls, item.label);
     if (item.tone) node.dataset.tone = item.tone;
     if (item.kind === 'tag' && item.color) node.dataset.tagColor = item.color;
-    node.title = item.label;
     return node;
   }
 
@@ -425,7 +432,7 @@
       body.append(el(doc, 'p', 'fault-network-desc', fault.reason || fault.label));
       const notes = [];
       if (fault.count30d > 0) notes.push(`30 天内共 ${fault.count30d} 次`);
-      if (fault.event?.reason === 'stall') notes.push('Agent 心跳正常，只是磁盘没有响应');
+      if (fault.event?.reason === 'stall') notes.push('机器在线，磁盘无响应');
       if (notes.length) body.append(el(doc, 'p', 'fault-remediation-note', notes.join(' · ')));
       if (actions?.onOpenHardware) {
         const jump = el(doc, 'button', 'fault-network-action', '查看硬件详情');
@@ -441,8 +448,8 @@
     } else if (fault.kind === 'reboot' || fault.kind === 'reboot_timeout') {
       const body = el(doc, 'div', 'fault-network-body');
       body.append(el(doc, 'p', 'fault-network-desc', fault.kind === 'reboot'
-        ? '重启中，等待 Agent 重新连接。'
-        : '重启后超过 10 分钟未恢复连接，请检查机器状态。'));
+        ? '重启中…'
+        : '重启后 10 分钟未恢复，请检查机器'));
       if (actions?.onOpenSystem) {
         const jump = el(doc, 'button', 'fault-network-action', '查看系统更新');
         jump.type = 'button';
@@ -457,8 +464,8 @@
     } else if (fault.kind === 'lost_contact') {
       const body = el(doc, 'div', 'fault-network-body');
       body.append(
-        el(doc, 'p', 'fault-network-desc', `这台机器已连续离线 ${fault.days} 天，且未暂停或撤销。`),
-        el(doc, 'p', 'fault-remediation-note', '请检查机器连接状态；如果已不再使用，可在“详情 → 管理”中撤销或彻底删除。')
+        el(doc, 'p', 'fault-network-desc', `已离线 ${fault.days} 天`),
+        el(doc, 'p', 'fault-remediation-note', '不再使用的话，可在 详情 → 管理 撤销或删除')
       );
       popover.append(body);
     } else if (fault.kind === 'network') {
@@ -554,7 +561,7 @@
       const listEl = el(doc, 'div', 'fault-popover-list');
       const entries = fault.items || [];
       if (!entries.length) {
-        listEl.append(el(doc, 'p', 'fault-remediation-note', '暂无详细告警项目。'));
+        listEl.append(el(doc, 'p', 'fault-remediation-note', '暂无详情'));
       }
       for (const entry of entries) {
         const card = el(doc, 'div', 'fault-popover-item');

@@ -23,21 +23,21 @@ test('block text restates the Server numbers and nothing else',()=>{
  const red=C.blockView(block(2,'red',{judged:6,slow:3,failed:2,max_ms:1840,in_progress:true,partial:true}),{label:'上海电信',threshold:500});
  assert.equal(red.state,'red');
  assert.match(red.text,/上海电信 · .*持续（告警）/);assert.match(red.text,/慢 3 · 失败 2 · 最高约 1840 ms/);assert.match(red.text,/门槛|超过 500 ms/);
- assert.match(red.text,/数据仍在到达/);assert.match(red.text,/配置变更或缺测/);assert.doesNotMatch(red.text,/B 面曲线同一时间有对应标记|已持续/);
+ assert.doesNotMatch(red.text,/B 面曲线同一时间有对应标记|已持续/);
  assert.doesNotMatch(C.blockView(block(0)).text,/B 面|慢 =/);
  const gray=C.blockView(block(0,'gray',{judged:0}),{intervalMS:300000});
- assert.match(gray.text,/没有可用样本/);assert.match(gray.text,/检测间隔较长，部分方块没有样本/);
- assert.match(C.blockView(block(0,'gray',{judged:1})).text,/样本不足/);
+ assert.match(gray.text,/无数据/);
+ assert.match(C.blockView(block(0,'gray',{judged:1})).text,/无数据/);
 });
 
 test('the number at the right: ICMP loss, or TCP failure; TCP is never called loss',()=>{
- assert.deepEqual(C.rightView({kind:'icmp_loss',percent:0,numerator:0,denominator:360,samples:'ok'}),{text:'丢包 0%',tone:'muted',title:'近 1 小时 360 个 Echo，丢 0 个'});
+ assert.deepEqual(C.rightView({kind:'icmp_loss',percent:0,numerator:0,denominator:360,samples:'ok'}),{text:'丢包 0%',tone:'muted',title:'近 1 小时丢包 0/360'});
  assert.equal(C.rightView({kind:'icmp_loss',percent:3.33,numerator:12,denominator:360,samples:'ok'}).text,'丢包 3.3%');
  assert.equal(C.rightView({kind:'icmp_loss',percent:3.33,numerator:12,denominator:360,samples:'ok'}).tone,'warn');
  assert.equal(C.rightView({kind:'tcp_failure',percent:12,numerator:15,denominator:120,samples:'ok'}).text,'失败 12%'.replace('12%','12.0%'));
  assert.equal(C.rightView({kind:'tcp_failure',percent:12,numerator:15,denominator:120,samples:'ok'}).tone,'crit');
  const few=C.rightView({kind:'tcp_failure',percent:0,numerator:0,denominator:8,samples:'few'});
- assert.match(few.text,/·少$/);assert.match(few.title,/样本较少/);
+ assert.match(few.text,/·少$/);assert.match(few.title,/近 1 小时失败 0\/8/);
  for(const right of [{kind:'none',percent:null,numerator:0,denominator:0,samples:'none'},{kind:'icmp_loss',percent:null,numerator:0,denominator:0,samples:'none'}])assert.equal(C.rightView(right).text,'—');
 });
 
@@ -45,7 +45,7 @@ test('what stands in place of the blocks',()=>{
  const l=(tcp,icmp={status:'disabled'})=>({tcp,icmp,right:{kind:'none'}});
  assert.equal(C.laneView(l({status:'active',blocks:[block(0)],red:true})).kind,'blocks');
  assert.equal(C.laneView(l({status:'active',blocks:[block(0)],dns_failing:true})).text,'解析失败');
- assert.match(C.laneView(l({status:'inactive'},{status:'active'})).text,/^未测 TCP/);
+ assert.equal(C.laneView(l({status:'inactive'},{status:'active'})).text,'只测 ICMP');
  assert.equal(C.laneView(l({status:'inactive'},{status:'disabled'})).text,'未启用');
  assert.equal(C.laneView(l({status:'disabled'})).text,'已关闭');
  assert.equal(C.laneView(l({status:'unset'})).text,'未配置目标');

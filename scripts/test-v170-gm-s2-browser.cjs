@@ -683,11 +683,11 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
 
         await hoverStamp(page, card1.locator('.score-stamp-card'));
         await tooltip.locator('.score-resource-note').waitFor();
-        assert.equal(await tooltip.locator('.score-resource-note').textContent(), '性能待测 · 余量 78.4');
+        assert.equal(await tooltip.locator('.score-resource-note').textContent(), '性能评分中 · 余量 78.4');
 
         await hoverStamp(page, card2.locator('.score-stamp-card'));
         await tooltip.locator('.score-resource-note').waitFor();
-        assert.equal(await tooltip.locator('.score-resource-note').textContent(), '性能未测（已关闭）· 余量 72.1');
+        assert.equal(await tooltip.locator('.score-resource-note').textContent(), '性能未测 · 余量 72.1');
         await page.mouse.move(0, 0);
 
         // "需要关注" filter includes lost-contact device
@@ -733,8 +733,8 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         assert.match(hwText, /AVX2/);
         assert.match(hwText, /AVX-512/);
         assert.match(hwText, /4 块 · 已挂载合计/);
-        assert.match(hwText, /固态（推测） · 随机读 0\.18 ms/);
-        assert.match(hwText, /机械盘（推测） · 随机读 8\.4 ms/);
+        assert.match(hwText, /固态 · 随机读 0\.18 ms/);
+        assert.match(hwText, /机械盘 · 随机读 8\.4 ms/);
         assert.match(hwText, /随机读 2\.5 ms/);
         assert.match(hwText, /未开 root 采集/);
         assert.match(hwText, /11,021 份\/秒/);
@@ -754,8 +754,8 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         // Retest button: 202 then 429 countdown (test 429 on card1 after 202 on card0)
         ctl.resetBenchCalls();
         await hwPane.locator('.hw-retest-btn').click();
-        await hwPane.locator('.hw-bench-feedback').filter({hasText: '已请求，几分钟内更新'}).waitFor();
-        assert.match(await hwPane.locator('.hw-retest-btn').textContent(), /\d{2}:\d{2} 后可再测/);
+        await hwPane.locator('.hw-bench-feedback').filter({hasText: '已请求'}).waitFor();
+        assert.match(await hwPane.locator('.hw-retest-btn').textContent(), /^\d+:\d{2}$/);
         assert.equal(await hwPane.locator('.hw-retest-btn').isDisabled(), true);
 
         // ---- 3. Details -> System tab (图 4a) & Management tab (图 4b) ----
@@ -775,7 +775,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         const suConfirmText = await suDialog.textContent();
         assert.match(suConfirmText, /openssl/);
         assert.match(suConfirmText, /等 12 个/);
-        assert.equal(await suDialog.locator('.su-confirm-notes li').count(), 3);
+        assert.equal(await suDialog.locator('.su-confirm-notes li').count(), 0);
 
         for (const [code, expectedWord] of [
           ['not_allowed', '未允许'],
@@ -826,8 +826,8 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
 
         // Click retest on pending card1 -> mock returns 429 -> button disables with mm:ss countdown
         await hwPane.locator('.hw-retest-btn').click();
-        await hwPane.locator('.hw-bench-feedback').filter({hasText: /每小时最多/}).waitFor();
-        assert.match(await hwPane.locator('.hw-retest-btn').textContent(), /\d{2}:\d{2} 后可再测/);
+        await hwPane.locator('.hw-bench-feedback').filter({hasText: /每小时只能测一次/}).waitFor();
+        assert.match(await hwPane.locator('.hw-retest-btn').textContent(), /^\d+:\d{2}$/);
         assert.equal(await hwPane.locator('.hw-retest-btn').isDisabled(), true);
 
         // System tab: needs_setup command
@@ -848,7 +848,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await hwPane.locator('.hw-badge-muted').waitFor();
         const contText = await hwPane.textContent();
         assert.match(contText, /Intel Xeon Gold 6248（宿主机）/);
-        assert.match(contText, /容器，仅供参考/);
+        assert.match(contText, /容器/);
         assert.match(contText, /部分项未测/);
         assert.match(contText, /未测 · 无法绕过缓存/);
         assert.equal(await hwPane.locator('.hw-subscore-row[data-subitem="disk_rand_read"] .hw-subscore-track').count(), 0);
@@ -891,7 +891,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await card6.locator('.score-stamp-card').click();
         await details.waitFor();
         await details.locator('#details-tab-system').click();
-        assert.match(await sysPane.locator('[data-section="system-update"]').textContent(), /结果未知（超过 35 分钟没有回报）/);
+        assert.match(await sysPane.locator('[data-section="system-update"]').textContent(), /结果未知/);
         await page.keyboard.press('Escape');
         await details.waitFor({state: 'hidden'});
 
@@ -902,7 +902,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await upDialog.locator('.batch-preview-list').waitFor();
         await upDialog.locator('.batch-skipped summary').click();
         const previewText = await upDialog.textContent();
-        for (const reason of ['离线', '已暂停', 'Server 本机（随 Server 一起升级）', '已是最新', '不支持自助升级', '单台升级进行中']) {
+        for (const reason of ['离线', '已暂停', 'Server 本机（随 Server 升级）', '已是最新', '不支持自助升级', '单台升级进行中']) {
           assert.match(previewText, new RegExp(reason.replace(/[()（）]/g, '.')));
         }
         await capture(page, `${theme}-03-upgrade-all-preview`);
@@ -1025,7 +1025,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         assert.match(batchConfirmText, /Debian-BenchOff-03/);
         assert.match(batchConfirmText, /openssl/);
         assert.match(batchConfirmText, /tzdata/);
-        assert.equal(await batchDialog.locator('.su-confirm-notes li').count(), 3);
+        assert.equal(await batchDialog.locator('.su-confirm-notes li').count(), 0);
 
         await batchDialog.locator('button.primary-action', {hasText: '开始安装'}).click();
         await batchDialog.locator('.batch-progress-view').waitFor();
@@ -1142,7 +1142,7 @@ test('v1.7.0 GM-S2: S1-only backend compatibility (no S2 fields -> no S2 UI, zer
   const details = page.locator('#device-details[open]');
   await details.waitFor();
   await details.locator('#details-tab-system').click();
-  assert.match(await details.locator('#details-pane-system').textContent(), /仅显示/);
+  assert.match(await details.locator('#details-pane-system').textContent(), /待更新软件包/);
   assert.equal(await details.locator('#details-pane-system .su-install-btn').count(), 0);
   await details.locator('#details-tab-management').click();
   assert.equal(await details.locator('[data-check-row="benchmark"]').isVisible(), true);

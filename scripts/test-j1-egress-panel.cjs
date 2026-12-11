@@ -63,12 +63,11 @@ test('detail and history use closed reason labels, attempt count and source titl
   panel.update(agentWith({}, {ipv6:{checked_at:0, status:'unknown',reason:'timeout',tried:3}}));
   assert.equal(rowText(panel,'ipv6'),'IPv6：尚未检测');
   panel.update(agentWith({}, {ipv6:{checked_at,status:'unknown',reason:'timeout',tried:3}}));
-  assert.equal(rowText(panel,'ipv6'),'IPv6：未知 · 超时（3 个网站都失败）');
+  assert.equal(rowText(panel,'ipv6'),'IPv6：未知 · 超时（检测失败）');
   for(const [site,source] of [['ipify','ipify'],['icanhazip','icanhazip'],['cloudflare','Cloudflare'],['constructor','']]){
     panel.update(agentWith({}, {ipv6:{checked_at,status:'available',ip:'2001:db8::1',site}}));
-    const suffix=source?' · 来自 '+source:'';
-    assert.equal(panel.elements.rows.ipv6.source.textContent,suffix);
-    assert.equal(panel.elements.rows.ipv6.label.title,'IPv6：2001:db8:…'+suffix);
+    assert.equal(panel.elements.rows.ipv6.source.textContent,'');
+    assert.equal(panel.elements.rows.ipv6.label.title,'IPv6：2001:db8:…');
   }
   panel.split();
   panel.update(agentWith({}, {ipv6:{checked_at,status:'unavailable',reason:'no_route',tried:1}}));
@@ -164,21 +163,21 @@ test('J2: the last successful address follows the same rule', async () => {
     last_success: {ip: '198.18.7.7', checked_at: NOW - 86400000}}}));
   const last = panel.elements.rows.last_ipv4;
   assert.equal(last.r.hidden, false);
-  assert.match(last.text.textContent, /^最后成功 IPv4：198\.18\.\*\.\*（/);
+  assert.match(last.text.textContent, /^上次：198\.18\.\*\.\*（/);
   assert.doesNotMatch(panel.node.textContent, /198\.18\.7\.7/);
   await last.copy.fire('click');
   assert.deepEqual(copied, ['198.18.7.7']);
   await panel.elements.eye.fire('click');
-  assert.match(last.text.textContent, /^最后成功 IPv4：198\.18\.7\.7（/);
+  assert.match(last.text.textContent, /^上次：198\.18\.7\.7（/);
 });
 
 test('J1: every state of the switch and the button', () => {
   const cases = [
     ['ready', agentWith({next_check_at: NOW + 1000}), {checked: true, buttonDisabled: false, label: '立即检测', note: ''}],
-    ['cooldown', agentWith({cooldown_until: NOW + 3 * 3600000}), {checked: true, buttonDisabled: true, label: '立即检测', note: /^可在 \d{2}-\d{2} \d{2}:\d{2} 后再次检测$/}],
+    ['cooldown', agentWith({cooldown_until: NOW + 3 * 3600000}), {checked: true, buttonDisabled: true, label: '立即检测', note: /^\d{2}-\d{2} \d{2}:\d{2} 后可再测$/}],
     ['pending', agentWith({pending: true}), {checked: true, buttonDisabled: true, label: '检测中…', note: '检测中'}],
     ['off', agentWith({enabled: false}), {checked: false, buttonDisabled: true, label: '立即检测', note: '未启用'}],
-    ['unsupported', agentWith({supported: false}), {checked: true, buttonDisabled: true, label: '立即检测', note: 'Agent 版本不支持，升级 Agent 后可用'}],
+    ['unsupported', agentWith({supported: false}), {checked: true, buttonDisabled: true, label: '立即检测', note: '需升级 Agent'}],
     ['offline', agentWith({}, {}, {online: false}), {checked: true, buttonDisabled: true, label: '立即检测', note: 'Agent 离线'}],
     ['paused', agentWith({}, {}, {disabled_at: 5}), {checked: true, buttonDisabled: true, label: '立即检测', note: 'Agent 已暂停'}],
   ];
@@ -293,7 +292,7 @@ test('J1: an SSE update refreshes the panel live', () => {
   assert.equal(panel.elements.check.textContent, '检测中…');
   assert.equal(panel.elements.check.disabled, true);
   panel.update(agentWith({pending: false, cooldown_until: NOW + 7200000}));
-  assert.match(panel.elements.note.textContent, /^可在/);
+  assert.match(panel.elements.note.textContent, /后可再测$/);
   panel.update(agentWith({enabled: false}));
   assert.equal(panel.elements.note.textContent, '未启用');
   assert.match(panel.elements.times.textContent, /^$/);

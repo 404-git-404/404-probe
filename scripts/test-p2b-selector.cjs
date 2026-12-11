@@ -117,7 +117,7 @@ test('production recovery: pagination/failure truthfully blocks unverified write
   assert.equal(c.model('a').recoveryIncomplete, true); assert.equal(await c.submit('a', 'z-first', 'new'), false);
   await c.recover('a', async () => {throw Error('read failed');});
   assert.equal(c.group('a', 'z-first').feedback.message, 'trusted local'); assert.equal(f.calls.length, 0);
-  assert.match(c.model('a').recoveryMessage, /尚未核实/);
+  assert.match(c.model('a').recoveryMessage, /状态未核实/);
 });
 test('production recovery: overall budget bounds ignored abort and deletion retires read lifetime', async () => {
   const f = fixture(), c = f.controller; c.open('a');

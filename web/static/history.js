@@ -46,9 +46,11 @@ function renderOutbounds(agent) {
   outboundList.replaceChildren();
   const trigger = agent && selectorView.trigger(agent);
   if (trigger) outboundList.append(trigger);
-  outboundStatus.textContent = agent?.outbounds?.configured
-    ? Selector.reason(agent, mutationCSRFToken) || '点击查看各组当前出站'
+  const outStatusText = agent?.outbounds?.configured
+    ? Selector.reason(agent, mutationCSRFToken) || ''
     : '未配置出站发现';
+  outboundStatus.textContent = outStatusText;
+  outboundStatus.hidden = !outStatusText;
   selectorView.refresh(id);
   if (restoreTriggerFocus && trigger) trigger.focus({preventScroll: true});
 }
@@ -75,13 +77,15 @@ function renderAgentRuntime(agent) {
   agentRuntimeValues.replaceChildren();
   trafficReset.disabled = !mutationCSRFToken || !agent?.online || !state || !traffic || Boolean(state.stale) || Boolean(agent?.disabled_at) || Boolean(agent?.revoked) || agentState.busy(id, 'traffic') || agentState.blocked(id);
   trafficReset.textContent = trafficRequest ? '用原请求核实累计起点' : '重新开始累计统计';
-  trafficReset.title = !agent?.online ? '设备离线，不能重新起算' : agent?.disabled_at ? '设备已暂停' : !state || state.stale || !traffic ? '需要在线有效流量样本' : '只改变累计显示，不改历史或套餐周期用量';
+  const resetTitle = !agent?.online ? '设备离线' : agent?.disabled_at ? '设备已暂停' : !state || state.stale || !traffic ? '需要在线数据' : '';
+  if (resetTitle) trafficReset.title = resetTitle;
+  else trafficReset.removeAttribute('title');
   const rows = [
     ['主机名', state?.hostname || '—'],
     ['系统', [state?.os, state?.arch].filter(Boolean).join(' · ') || '—'],
     ['Agent 版本', agent?.version || '—'],
     ['CPU / 核心', state ? `${Number(state.cpu_percent || 0).toFixed(1)}%${state.cpu_cores ? ` · ${state.cpu_cores} 核` : ''}` : '—'],
-    ['CPU steal', state?.cpu_steal_percent == null ? '—' : `${Number(state.cpu_steal_percent).toFixed(1)}% · 等待宿主机 CPU`],
+    ['CPU steal', state?.cpu_steal_percent == null ? '—' : `${Number(state.cpu_steal_percent).toFixed(1)}%`],
     ['Load 1 / 5 / 15', state ? `${Number(state.load1 || 0).toFixed(2)} / ${Number(state.load5 || 0).toFixed(2)} / ${Number(state.load15 || 0).toFixed(2)}` : '—'],
     ['RAM', state ? `${detailBytes(state.ram_used)} / ${detailBytes(state.ram_total)} · ${Number(state.ram_percent || 0).toFixed(1)}%` : '—'],
     ['Swap', state ? `${detailBytes(state.swap_used)} / ${detailBytes(state.swap_total)} · ${Number(state.swap_percent || 0).toFixed(1)}%` : '—'],
@@ -103,7 +107,7 @@ function renderAgentRuntime(agent) {
 
 trafficReset.addEventListener('click', async () => {
   if (trafficReset.disabled || !currentAgent) return;
-  if (!await DialogShell.confirm({title:'重新开始设备累计',device:currentAgent.name,messageTitle:trafficRequest?'原请求编号：'+trafficRequest:'',message:trafficRequest ? '核实上次的重新开始是否已生效，不会创建新的重置。继续？' : '只重新开始页面累计入站/出站统计；历史与套餐周期用量不会改变。继续？',confirmText:'确认重新开始',danger:true,trigger:trafficReset})) return;
+  if (!await DialogShell.confirm({title:'重新开始设备累计',device:currentAgent.name,messageTitle:trafficRequest?'原请求编号：'+trafficRequest:'',message:trafficRequest ? '核实上次重新开始是否生效？' : '重新开始累计流量？套餐用量不变。',confirmText:'确认重新开始',danger:true,trigger:trafficReset})) return;
   const mutation = agentState.beginMutation(id, ['traffic']);
   if (!mutation) return;
   const verifying = Boolean(trafficRequest);
@@ -122,14 +126,14 @@ trafficReset.addEventListener('click', async () => {
     trafficRequest = null;
     currentAgent = agentState.agents.get(id);
     trafficResetFeedback.textContent = verifying
-      ? '已确认原请求执行；正在核对当前累计，不使用旧回执覆盖新样本或后续起点。'
-      : '累计统计已从当前有效样本重新开始；套餐周期用量未改变。';
+      ? '原请求已执行'
+      : '已重新开始累计';
   } catch (error) {
     if (controller.signal.aborted || agentState.blocked(id) || !agentState.agents.has(id)) return;
     const uncertain = !error.status || error.status >= 500;
     if (!uncertain) trafficRequest = null;
     trafficResetFeedback.textContent = uncertain
-      ? '结果未确认，保留原累计；可核实上次的重新开始是否已生效。'
+      ? '结果未确认，累计未变'
       : error.message || '无法重新开始累计统计';
   } finally {
     if (trafficWriteController === controller) trafficWriteController = null;
@@ -145,7 +149,7 @@ function renderGoogleStatus(agent) {
   googleRerun.disabled = !mutationCSRFToken || !agent?.online || Boolean(agent?.disabled_at) || agent?.revoked || !google?.supported || google?.pending;
   googleRerun.textContent = google?.pending ? '检测中…' : '重新检测';
   if (!google?.supported && !google?.manual_region) {
-    googleState.textContent = '当前 Agent 不支持检测';
+    googleState.textContent = 'Agent 不支持';
     return;
   }
   const observation=YouTubeStatus.view(agent);
@@ -207,22 +211,22 @@ function renderSecurity(agent) {
 	const security = agent?.security;
 	securitySources.replaceChildren();
 	if (!security?.supported) {
-	  securityState.textContent = 'Unsupported（需要 v0.9 Agent）';
+	  securityState.textContent = '需升级 Agent';
 	  securityWindow.textContent = '';
 	  return;
 	}
 	const labels = {unavailable: 'Setup required', no_data: '等待首次本地审计', complete: '完整', partial: '部分结果', failed: '采集失败'};
-	const unavailableReasons = {sandbox_unavailable: 'systemd 沙箱不可用（容器或受限环境），安全观察无法运行', collector_start_failed: '本地安全采集服务启动失败'};
+	const unavailableReasons = {sandbox_unavailable: '不可用（容器或受限环境）', collector_start_failed: '不可用：本地安全采集服务启动失败'};
 	const unavailableText = security.status === 'unavailable' ? unavailableReasons[security.reason] : '';
-	const neutral = security.status === 'no_data' && security.reason === 'no_sing_box_logs' ? '未发现 sing-box 日志（本机可能未安装或未运行 sing-box）' : '';
-	const statusLabel = neutral || (unavailableText ? `不可用：${unavailableText}` : security.status === 'unavailable' && security.reason === 'platform_unsupported' ? '此平台暂不支持（v1.1）' : labels[security.status] || security.status);
+	const neutral = security.status === 'no_data' && security.reason === 'no_sing_box_logs' ? '未发现 sing-box 日志' : '';
+	const statusLabel = neutral || unavailableText || (security.status === 'unavailable' && security.reason === 'platform_unsupported' ? '不支持' : labels[security.status] || security.status);
 	securityState.textContent = `${statusLabel}${security.stale ? ' · stale' : ''}${security.reason && !unavailableText && !neutral ? ` · ${security.reason}` : ''}`;
 	const batch = security.current;
 	if (!batch) {
 	  securityWindow.textContent = '';
 	  return;
 	}
-	securityWindow.textContent = `实际审计窗口：${new Date(batch.window_start).toLocaleString()} – ${new Date(batch.window_end).toLocaleString()} · ${batch.total_events} 条观察 · ${batch.tracked_sources} 个来源${security.delivery_gap ? ` · 历史缺口（上次已接收 ${new Date(security.previous_collected_at).toLocaleString()}）` : ''}`;
+	securityWindow.textContent = `实际审计窗口：${new Date(batch.window_start).toLocaleString()} – ${new Date(batch.window_end).toLocaleString()} · ${batch.total_events} 条观察 · ${batch.tracked_sources} 个来源${security.delivery_gap ? ' · 有缺口' : ''}`;
 	for (const source of batch.sources || []) {
 	  const row = document.createElement('div'); row.className = 'security-source';
 	  const identity = document.createElement('code'); identity.textContent = source.ip;
@@ -230,7 +234,7 @@ function renderSecurity(agent) {
 	  const detail = document.createElement('span'); detail.textContent = `${source.count} 次 · ${new Date(source.first_seen).toLocaleString()} – ${new Date(source.last_seen).toLocaleString()}`;
 	  row.append(identity, behavior, detail); securitySources.append(row);
 	}
-	if (!securitySources.children.length) securitySources.textContent = batch.status === 'complete' ? '本窗口未观察到匹配事件' : '没有可展示的完整来源数据';
+	if (!securitySources.children.length) securitySources.textContent = batch.status === 'complete' ? '没有记录' : '暂无完整数据';
 }
 
 function draw(canvas, points, key, color, format) {
@@ -312,7 +316,7 @@ async function load() {
     const points = history.points;
     empty.classList.toggle('hidden', points.length > 0);
     if (!points.length) {
-      empty.textContent = '最近 24 小时暂无数据';
+      empty.textContent = '暂无数据';
       return;
     }
     const render = () => {

@@ -239,20 +239,20 @@ test('R33 retains each lane curve colour and hover explanation without mark stri
  assert.deepEqual(solid(c).map(n=>n.attributes.stroke),['#3D6FA8','#8A5BB0','#4F5B62']);
  assert.equal(c.strip().length,0);assert.equal(c.tags().length,0);
  assert.equal(c.node.all().some(n=>n.className==='lm7-caption'),false);
- assert.ok(c.node.all().find(n=>n.className==='lm7-head').title.includes('缺测断线'));
+ assert.equal(c.node.all().find(n=>n.className==='lm7-head').title,undefined);
  assert.ok(c.node.all().find(n=>n.className==='lm7-tip').hidden);
  assert.ok(!c.requests.some(u=>u.includes('/v5/marks')));
 });
 
 test('the range slider drives the plotted window; the end handle at "now" means following',async()=>{
  const c=await card({series:{telecom:p=>line(p,1420,1428,()=>100)}});
- assert.match(caption(c),/跟随现在/);
+ assert.equal(caption(c),'');
  assert.equal(Number(c.plot.dataset.end)-Number(c.plot.dataset.start),3600000,'the last hour by default');
  const end=c.node.all().find(x=>x.dataset.thumb==='end');
  end.dispatch('keydown',{key:'ArrowLeft',shiftKey:true});
- assert.match(caption(c),/历史位置/);
+ assert.ok(Number(c.plot.dataset.end)<NOW);
  end.dispatch('keydown',{key:'End'});
- assert.match(caption(c),/跟随现在/);
+ assert.equal(caption(c),'');
 });
 
 test('B1 (R33): a slow-threshold-only save preserves raw RTT curves and never requests or recreates removed marks',async()=>{

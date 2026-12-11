@@ -14,15 +14,15 @@
     const expired=Boolean(g?.stale||(g?.next_due_at&&now>=g.next_due_at)||(!g?.next_due_at&&g?.checked_at&&now-g.checked_at>=86400000));
     const old=agent?.online===false||Boolean(agent?.disabled_at||agent?.revoked);
     let label,tone='unknown',state;
-    if(!g?.supported){label='不支持';state='当前 Agent 不支持检测';}
-    else if(g.pending){label='检测中';tone='pending';state='检测正在进行，上次记录不是本次结论';}
-    else if(!g.result){label='尚未检测';state='尚未检测';}
-    else if(old){label=`旧·${china?'CN':known?y.region:'未知'}`;tone='stale';state='Agent 离线或暂停，当前地区未知';}
-    else if(expired){label=`过期·${china?'CN':known?y.region:'未知'}`;tone='stale';state='结果已过期，当前地区未知';}
-    else if(china){label='地区 CN';tone='observed';state='本次检测显示 Google 把本机 IP 当作中国（送中）';}
-    else if(known){label=`地区 ${y.region}`;tone='observed';state='本次页面地区已识别';}
-    else if(consent){label='地区 EU';tone='observed';state='遇到欧盟隐私同意页，具体国家未知';}
-    else {label='未知';state='本次结果未知';}
+    if(!g?.supported){label='不支持';state='Agent 不支持';}
+    else if(g.pending){label='检测中';tone='pending';state='检测中';}
+    else if(!g.result){label='尚未检测';state='未检测';}
+    else if(old){label=`旧·${china?'CN':known?y.region:'未知'}`;tone='stale';state='Agent 离线或暂停';}
+    else if(expired){label=`过期·${china?'CN':known?y.region:'未知'}`;tone='stale';state='结果已过期';}
+    else if(china){label='地区 CN';tone='observed';state='Google 判定为中国（送中）';}
+    else if(known){label=`地区 ${y.region}`;tone='observed';state='已识别';}
+    else if(consent){label='地区 EU';tone='observed';state='遇到欧盟同意页，国家未知';}
+    else {label='未知';state='结果未知';}
     const reason=china?(pageRegion?'页面地区 '+pageRegion+'（送中时不可信）':'Google 把本机 IP 当作中国处理（送中）'):!known&&reasons[y?.error?.category]||'';
     const code=china?'CN':known?y.region:consent?'EU':null;
     return {label,code,tone,state,reason,known,expired:expired||old};

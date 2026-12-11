@@ -49,13 +49,13 @@ test('the card reads 24 hours once, draws both fills and lines and the minute-me
  const c=await mount(history(pts));
  assert.equal(c.requests.length,1);assert.match(c.requests[0],/\/resources\/history\?hours=24$/);
  assert.equal(c.paths().length,4);
- assert.equal(c.peak().textContent,'峰值 5.80 KB/s');assert.match(c.peak().title,/分钟均值/);
+ assert.equal(c.peak().textContent,'峰值 5.80 KB/s');assert.equal(c.peak().title,'近 24 小时峰值 5.80 KB/s');
  assert.equal(c.status().hidden,true);
 });
 
 test('no data, a failed read and a paused device say so and draw nothing',async()=>{
  const none=await mount(history([]));
- assert.equal(none.paths().length,0);assert.match(none.status().textContent,/没有分钟数据/);assert.equal(none.peak().textContent,'峰值 —');
+ assert.equal(none.paths().length,0);assert.match(none.status().textContent,/暂无数据/);assert.equal(none.peak().textContent,'峰值 —');
  const bad=await mount(new Error('boom'));
  assert.equal(bad.paths().length,0);assert.match(bad.status().textContent,/流量读取失败/);
  const paused=await mount(history([{timestamp:NOW-M,rx_rate:1,tx_rate:1}]),{agent_id:ID,online:true,disabled_at:1});

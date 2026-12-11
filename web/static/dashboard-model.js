@@ -203,7 +203,7 @@
   if(alert.active.length){
    const primary=alert.active[0];
    headline=diskEventHeadline(primary,a,{active:true,now});
-   footer=[countText,primary.reason==='stall'?'Agent 心跳正常，只是磁盘没有响应':''].filter(Boolean).join(' · ');
+   footer=[countText,primary.reason==='stall'?'机器在线，磁盘无响应':''].filter(Boolean).join(' · ');
   }else if(alert.last){
    headline=diskEventHeadline(alert.last,a,{active:false,now});
    footer=[countText,'去 详情 → 硬件 点「知道了」'].filter(Boolean).join(' · ');

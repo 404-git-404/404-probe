@@ -49,17 +49,17 @@
    get('edit').hidden=undoAsk;get('edit').disabled=busy||!!r.unknown||!canWrite(id);
    get('refresh').hidden=!!preview?.eligible||loading||!!r.unknown||undoAsk;get('refresh').disabled=busy||loading||!!r.unknown||!canWrite(id);
    field.disabled=busy||loading||!!r.unknown||undoAsk;
-   get('loading').textContent=loading?'正在读取…':!preview&&!r.unknown&&!undoAsk?'请重新预览后确认。':'';
+   get('loading').textContent=loading?'正在读取…':!preview&&!r.unknown&&!undoAsk?'请重新预览':'';
    get('dates').hidden=undoAsk?!r.latest:!preview?.eligible;
-   if(undoAsk&&r.latest){const other=fields.find(f=>f!==r.latest.field);field.value=r.latest.field;get('from').textContent=r.latest.to_date;get('to').textContent=r.latest.from_date;
-    get('detail').textContent=`撤销本次登记 · ${labels[r.latest.field]}恢复原日期 · 时区 ${agents.get(id)?.plan?.timezone||'UTC'}。${labels[other]} ${agents.get(id)?.plan?.[other]||'未设置'} 保持不变。`;
+   if(undoAsk&&r.latest){field.value=r.latest.field;get('from').textContent=r.latest.to_date;get('to').textContent=r.latest.from_date;
+    get('detail').textContent=`撤销后 ${labels[r.latest.field]} 恢复原日期`;
     get('warning').textContent='';get('anchor').textContent='';
    }else if(preview?.eligible){field.value=preview.field;get('from').textContent=preview.from_date;get('to').textContent=preview.to_date;
-    get('detail').textContent=`${labels[preview.field]} · ${({monthly:'每月顺延一期',quarterly:'每季顺延一期',semiannual:'每半年顺延一期',yearly:'每年顺延一期'})[preview.period]} · 时区 ${preview.timezone}。${labels[preview.unchanged_field]} ${preview.unchanged_date||'未设置'} 保持不变。`;
-    get('warning').textContent=preview.new_overdue?'新日期仍已过期；确认只从原日期顺延一期，不自动补齐。':preview.due_today?'新日期今天到期；仍从原日期顺延一期。':'';
-    get('anchor').textContent=preview.anchor_source==='current_date'?'以原当前日期为锚点；没有可兼容的购买日，不猜测未知历史月末。':'沿原购买日锚定，月末或闰日按服务端夹取。';
+    get('detail').textContent='';
+    get('warning').textContent=preview.new_overdue?'新日期仍已过期':preview.due_today?'新日期今天到期':'';
+    get('anchor').textContent='';
    }else{get('detail').textContent=preview?(reasons[preview.reason]+' 请编辑套餐后再登记。'):'';get('warning').textContent='';get('anchor').textContent='';}
-   if(preview?.eligible&&!undoAsk){get('detail').title=get('detail').textContent+' '+get('anchor').textContent;const label=preview.field==='renewal_date'?'下次续费日':'到期日';get('detail').textContent='';}get('anchor').hidden=true;
+   if(get('detail').removeAttribute)get('detail').removeAttribute('title');else get('detail').title='';get('anchor').hidden=true;
    confirm.textContent=undoAsk?'确认撤销此次登记':'确认已续费';
    confirm.disabled=busy||loading||!!r.unknown||!canWrite(id)||(undoAsk?!undoAvailable(r):!preview?.eligible);
    get('undo-note').hidden=!undoAsk;place();
@@ -74,7 +74,7 @@
    try{const value=validPreview(await write(`/api/v1/web/agents/${encodeURIComponent(key)}/plan/renewal/preview`,{csrf:csrf(),payload:selected?{field:selected}:{},signal:controller.signal,unauthorized:()=>root.location.assign('/login')}));
     if(!live(key,serial))return;
     preview=value;previewFacts=facts(agents.get(key)?.plan);r.error='';if(!r.latest)r.message='';
-    if(r.latest&&value.expected_revision!==r.revision){r.latest=null;r.serverUndo=null;r.message='套餐已被其他编辑改变，原登记不再可撤销。';}
+    if(r.latest&&value.expected_revision!==r.revision){r.latest=null;r.serverUndo=null;r.message='套餐已改动，不能撤销';}
    }catch(error){if(live(key,serial)&&error.name!=='AbortError')r.error=error.message||'预览失败，请显式重新预览。';}
    finally{if(live(key,serial)){loading=false;previewController=null;draw();}}
   }
@@ -91,7 +91,7 @@
     else if(pending.kind==='undo'||result.undo.operation_id!==r.latest?.request_id)r.latest=null;
     completed=finish(mutation,{plan:result.current_plan,renewal:result.renewal});
     if(!completed)return;
-    r.unknown=null;r.error='';r.message=`${pending.kind==='undo'?'撤销已确认':'登记已确认'}：${labels[result.operation.field]} ${result.operation.from_date} → ${result.operation.to_date}。当前套餐以服务器返回资料为准。`;
+    r.unknown=null;r.error='';r.message=`已${pending.kind==='undo'?'撤销':'登记'}：${labels[result.operation.field]} ${result.operation.from_date} → ${result.operation.to_date}`;
     if(live(key,serial)){preview=null;undoAsk=false;}
    }catch(error){if(dead||records.get(key)!==r||!agents.has(key))return;
     const certain=[400,403,404,409,413,415,429].includes(error.status);
@@ -104,7 +104,7 @@
    }
   }
   function confirmAction(){if(!id||confirm.disabled)return;const r=record(id);let dto,kind;
-   try{if(undoAsk){if(!undoAvailable(r)){r.message='撤销已失效或超时，请核对当前套餐。';draw();return;}kind='undo';dto={request_id:requestID(crypto),operation_id:r.latest.request_id,expected_revision:r.revision};}
+   try{if(undoAsk){if(!undoAvailable(r)){r.message='撤销已失效，请核对套餐';draw();return;}kind='undo';dto={request_id:requestID(crypto),operation_id:r.latest.request_id,expected_revision:r.revision};}
     else{if(!preview?.eligible)return;kind='apply';dto={request_id:requestID(crypto),expected_revision:preview.expected_revision,field:preview.field,from_date:preview.from_date,to_date:preview.to_date,new_overdue:preview.new_overdue,due_today:preview.due_today};}
    }catch(error){r.error=error.message;draw();return;}
    return submit(kind,dto);
@@ -113,7 +113,7 @@
   get('refresh').addEventListener('click',()=>load(field.value));
   // Undo is the inverse immutable receipt, not another forward calendar preview.
   // A same-value external PUT is fenced by the server's undo revision CAS.
-  get('undo').addEventListener('click',()=>{const r=id&&record(id);if(r&&undoAvailable(r)&&!r.unknown&&!r.owner&&canWrite(id)){previewController?.abort();previewController=null;generation++;loading=false;preview=null;undoAsk=true;draw();}else if(r){r.message='撤销窗口已结束或资格已改变；以服务器最终裁定为准。';draw();}});
+  get('undo').addEventListener('click',()=>{const r=id&&record(id);if(r&&undoAvailable(r)&&!r.unknown&&!r.owner&&canWrite(id)){previewController?.abort();previewController=null;generation++;loading=false;preview=null;undoAsk=true;draw();}else if(r){r.message='已不能撤销';draw();}});
   get('verify').addEventListener('click',()=>{const p=id&&record(id).unknown;if(p)return submit(p.kind,p.dto);});
   get('copy').addEventListener('click',async()=>{const key=id,serial=generation,p=key&&record(key).unknown;if(!p)return;try{await win.navigator.clipboard.writeText(p.dto.request_id);(root.PublicEgressCheck||Copy).copyFeedback(get('copy'),true);}catch(_){(root.PublicEgressCheck||Copy).copyFeedback(get('copy'),false);if(live(key,serial)){record(key).error='复制失败，请展开核实信息后手动复制。';draw();}}});
   get('edit').addEventListener('click',()=>{const key=id,trigger=origin;if(!key||record(key).unknown||record(key).owner)return;close();edit(key,trigger);});
@@ -121,9 +121,9 @@
   // Native close events are queued: an earlier close must not end a reopened modal.
   if(!root.DialogShell)dialog.addEventListener('cancel',e=>{e.preventDefault();close();});dialog.addEventListener('close',()=>{if(!dialog.open)end();});win.addEventListener('resize',place);
   return {open,close,load,confirm:confirmAction,verify(){const p=id&&record(id).unknown;return p?submit(p.kind,p.dto):undefined;},unconfirmed:key=>!!records.get(key)?.unknown,
-   invalidate(key){const r=records.get(key);if(r){const hadReceipt=!!r.latest;r.latest=null;r.serverUndo=null;r.revision='';r.message=hadReceipt?'套餐已编辑，原登记不再可撤销。':id===key?'套餐资料已改变，请重新预览。':'';}if(id===key){preview=null;undoAsk=false;draw();}},
+   invalidate(key){const r=records.get(key);if(r){const hadReceipt=!!r.latest;r.latest=null;r.serverUndo=null;r.revision='';r.message=hadReceipt?'套餐已改动，不能撤销':id===key?'套餐已改动，请重新预览':'';}if(id===key){preview=null;undoAsk=false;draw();}},
    sync(){for(const key of records.keys())if(!agents.has(key)){records.get(key).controller?.abort();records.delete(key);if(id===key)close();}
-    if(id&&agents.has(id)){const r=record(id);if(r.latest&&facts(agents.get(id)?.plan)!==r.facts&&!r.owner)this.invalidate(id);if(preview&&previewFacts!==facts(agents.get(id)?.plan)&&!r.owner){preview=null;undoAsk=false;r.message='套餐资料已改变，请重新预览。';}if(agents.get(id)?.revoked){preview=null;r.latest=null;r.serverUndo=null;}draw();}},
+    if(id&&agents.has(id)){const r=record(id);if(r.latest&&facts(agents.get(id)?.plan)!==r.facts&&!r.owner)this.invalidate(id);if(preview&&previewFacts!==facts(agents.get(id)?.plan)&&!r.owner){preview=null;undoAsk=false;r.message='套餐已改动，请重新预览';}if(agents.get(id)?.revoked){preview=null;r.latest=null;r.serverUndo=null;}draw();}},
    shutdown(){dead=true;close();for(const r of records.values())r.controller?.abort();records.clear();win.removeEventListener?.('resize',place);},
    snapshot:()=>({id,open:dialog.open,generation,loading,undoAsk,preview:preview?{...preview}:null,records:Array.from(records,([key,r])=>({id:key,unknown:r.unknown?{kind:r.unknown.kind,dto:{...r.unknown.dto}}:null,latest:r.latest?{...r.latest}:null,error:r.error,message:r.message,busy:!!r.owner}))})};
  }

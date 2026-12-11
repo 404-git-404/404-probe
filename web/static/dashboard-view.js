@@ -64,7 +64,7 @@
       get('dashboard-settings-content').hidden = !settings.includes(page);
       paintDevicesActive();
       pressed(networkButton,page==='network');
-      if(outboundsButton) pressed(outboundsButton,outboundsPage());
+      if(outboundsButton) pressed(outboundsButton,page==='outbounds');
       for(const item of doc.querySelectorAll('[data-settings]')){
         const active = item.dataset.settings===page;
         get(item.dataset.settings).hidden = !active;
@@ -128,7 +128,7 @@
       for(const button of views) pressed(button,button.dataset.view===p.viewMode);
       if(viewToggle){
         const cards = p.viewMode==='cards';
-        const tip = cards ? '当前：卡片，点击切换到列表' : '当前：列表，点击切换到卡片';
+        const tip = cards ? '切换到列表' : '切换到卡片';
         viewToggle.title = tip;
         viewToggle.setAttribute('aria-label', tip);
         viewToggle.dataset.currentView = p.viewMode;
@@ -414,16 +414,6 @@
       pressed(allGroups,p.groups.includes(M.ALL_GROUPS));
       youtube.checked=p.youtubeRegions.includes(M.AD_FREE);
       text(get('dashboard-youtube-count'),model.youtubeFreeCount);
-      const summaries={
-        groups:p.groups.map(id=>id===M.ALL_GROUPS?'全部分组':groupNames.get(id)).filter(Boolean),
-        countries:[...p.countries.map(country),...(youtube.checked?['YouTube 无广告地区']:[])],
-        statuses:p.statuses.map(id=>M.STATUS[id]).filter(Boolean)
-      };
-      for(const [key,labels] of Object.entries(summaries)){
-        const summary=drawer(key).querySelector('.panel-summary');
-        text(summary,labels.join('、'));
-        summary.title=summary.textContent;
-      }
       return model;
     }
 

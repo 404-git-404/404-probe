@@ -53,7 +53,7 @@
   }
   const plain=v=>String(Number(v.toFixed(3)));
   const ms=v=>v===null?'—':plain(v)+'ms';
-  const figures=p=>`5 分钟 P50 ${ms(p.minuteFallback?null:p.value)} · 本分钟 P50 ${ms(p.p50)} · P95 ${ms(p.p95)}`+(p.minuteFallback?' · 曲线采用本分钟 P50':'');
+  const figures=p=>`5 分钟 P50 ${ms(p.minuteFallback?null:p.value)} · 本分钟 P50 ${ms(p.p50)} · P95 ${ms(p.p95)}`;
   // Worst colour wins where runs of different lanes overlap.
   function mergeRuns(runs){
     const edges=[...new Set(runs.flatMap(r=>[r.start,r.end]))].sort((a,b)=>a-b),out=[];
@@ -89,10 +89,10 @@
     function hideActiveTip(){if(activeTip)hideTip(activeTip);}
     // The hover card restates the minute under the pointer, per lane.
     function tipText(c,epoch){
-      const parts=[`${stamp(Math.floor(epoch/MINUTE)*MINUTE)} · 5 分钟滑动 P50 / 本分钟 P50、P95`];
+      const parts=[stamp(Math.floor(epoch/MINUTE)*MINUTE)];
       for(const t of selected(c)){
         const entry=c.cache.get(t.id),p=entry?.data?.points.find(p=>epoch>=p.start&&epoch<Math.max(p.start+1,p.end));
-        const text=p?(p.value===null?p.reason||'无有效 RTT':figures(p)+(p.value>CEIL?' · 超出刻度':'')+(p.partial?' · 该分钟覆盖不完整':'')):entry?.error||(!t.id?'没有匹配目标':!entry?.data?.supported?(t.protocol==='tcp'?'无匹配的 RTT 历史':'无 staged_probe_v2 历史'):'此时间无桶');
+        const text=p?(p.value===null?p.reason||'无有效 RTT':figures(p)+(p.value>CEIL?' · 超出刻度':'')):entry?.error||(!t.id?'没有匹配目标':!entry?.data?.supported?(t.protocol==='tcp'?'无匹配的 RTT 历史':'无 staged_probe_v2 历史'):'此时间无桶');
         parts.push(`${label(c,t.slot)}：${text}${t.status==='paused'?' · 检测暂停':''}`);
       }
       return parts.join('\n');
@@ -125,7 +125,7 @@
         // Minutes above the ruler are one dashed run on the top edge; the solid line joins it from, and back to, the scale.
         const flush=()=>{if(!run)return;const x1=x(run.first.start),x2=x(run.last.start)+Math.max(mw,3);
           const dash=add('path',{d:`M${x1.toFixed(2)},${topY}H${x2.toFixed(2)}`,fill:'none',stroke:color,'stroke-width':1.4,'stroke-dasharray':DASH,'data-boundary':'above-scale','data-start':run.first.start,'data-minutes':run.n});
-          const tip=doc.createElementNS(ns,'title');tip.textContent=run.n===1?`${name} ${stamp(run.first.start)} · ${figures(run.first)} · 超出刻度`:`${name} ${stamp(run.first.start)} — ${stamp(run.last.end)} · ${run.n} 分钟超出刻度，最高 P50 ${plain(run.max)}ms`;dash.append(tip);run=null;};
+          const tip=doc.createElementNS(ns,'title');tip.textContent=run.n===1?`${name} ${stamp(run.first.start)} 超出刻度`:`${name} ${stamp(run.first.start)}–${stamp(run.last.end)} 超出刻度，最高 ${plain(run.max)} ms`;dash.append(tip);run=null;};
         for(let i=0;i<points.length;i++){const p=points[i];
           if(p.value===null){flush();prev=null;continue;}
           const over=p.value>CEIL,consec=prev&&p.start-prev.start===MINUTE;
@@ -150,8 +150,7 @@
       c.plot.dataset.scale='fixed-sqrt';c.plot.dataset.start=String(start);c.plot.dataset.end=String(end);c.plot.dataset.pointCount=String(values.length);c.plot.dataset.axisLeft=String(left);
       c.plot.title='';
       c.plot.setAttribute('aria-label',`${stamp(start)} — ${stamp(end)} · 5 分钟滑动 P50（每分钟一个点）；固定平方根刻度 0–1000ms，超过 1000ms 用顶边虚线表示；左右方向键逐分钟查看${minuteFallback?'；5 分钟样本不足的 TCP 点采用本分钟 P50':''}${message?' · '+message:''}`);
-      const caption=`${rangeText(start,end)} · ${c.follow?'跟随现在':'历史位置'}`;
-      c.slider.element.title=`近 24 小时，拖动两端选择范围（当前：${caption}）；P50 线，固定平方根刻度 0–1000 ms`;
+      c.slider.element.title='';c.slider.element.removeAttribute?.('title');
       c.node.dataset.protocol=c.protocol;
       for(const [protocol,b]of c.protocols)b.setAttribute('aria-pressed',String(protocol===c.protocol));
       for(const [f,b]of c.families)b.setAttribute('aria-pressed',String(f===family(c.id)));
@@ -165,7 +164,7 @@
         n.textContent=v===undefined?'':number(v);
         const loss=c.legendNodes.get(slot).loss;
         loss.hidden=c.protocol!=='icmp';loss.textContent=sent?`丢包 ${Number(((sent-received)/sent*100).toFixed(1))}%`:'丢包 —';
-        loss.title=`当前框选范围 ${sent} 个 Echo，丢 ${sent-received} 个；无观测不计入分母`;
+        loss.title=`丢包 ${sent-received}/${sent}`;
         n.className='lm-num'+(v!==undefined&&v===lowest?' lm-lowest':'')+(v!==undefined&&v>CEIL?' lm-over':'');
         n.dataset.state=!on?'off':v===undefined?'none':v>CEIL?'over':v===lowest?'lowest':'value';
       }
@@ -214,7 +213,6 @@
         const settings=btn('设置',event=>openSettings(c.id,event.currentTarget),'lm7-btn');settings.dataset.focusKey='lm-settings';
         head.append(title,proto.group,fam.group,settings);
         const span=el('span','lm7-span','24h');rangeRow.append(span,c.slider.element);
-        head.title='每分钟一个点的 5 分钟滑动 P50；缺测断线；超过 1000 ms 用顶边虚线表示';
         node.append(head,legend,plot,rangeRow,output,tip);
         plot.addEventListener('pointermove',e=>{const r=plot.getBoundingClientRect(),left=32,{start,end}=view(c),at=start+Math.max(0,Math.min(1,(e.clientX-r.left-left)/Math.max(1,r.width-left)))*(end-start);c.cursor=Math.floor(at/MINUTE)*MINUTE;render(c);showTip(c,c.cursor,e.clientX);});
         plot.addEventListener('pointerleave',()=>{if(doc.activeElement!==plot){c.cursor=null;hideTip(c);render(c);}});

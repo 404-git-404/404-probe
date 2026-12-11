@@ -53,7 +53,7 @@ const planAgentName = document.querySelector('#plan-agent-name');
 const planTrafficEnabled = document.querySelector('#plan-traffic-enabled');
 const planTrafficFields = document.querySelector('#plan-traffic-fields');
 const planError = document.querySelector('#plan-error');
-const addShell = DialogShell.attach(addAgentDialog,{title:'添加 Agent',subtitle:'把一台新机器接入面板',onclose:clearEnrollmentDialog});
+const addShell = DialogShell.attach(addAgentDialog,{title:'添加 Agent',onclose:clearEnrollmentDialog});
 const upgradeShell = DialogShell.attach(upgradeAgentDialog,{size:'small',title:'升级 Agent'});
 const removeShell = DialogShell.attach(removeAgentDialog,{size:'small',title:'撤销 Agent'});
 const rebootShell = rebootAgentDialog ? DialogShell.attach(rebootAgentDialog,{size:'small',title:'重启设备',guard:false}) : null;
@@ -154,6 +154,18 @@ const duration = value => {
 const seen = value => value ? new Date(value).toLocaleString() : '从未上报';
 const pct = value => `${Number(value || 0).toFixed(1)}%`;
 const upgradeHint = agent => AgentState.upgradeButtonHint(agent, serverBuild, agentState.busy(agent.agent_id, 'upgrade'));
+function setUpgradeButtonTitle(button, agent) {
+  if (agent?.server_local) { button.title = '随 Server 一起升级'; return; }
+  const hint = upgradeHint(agent);
+  const ineligible = AgentState.upgradeReasonDisplay({reason_code: 'server_build_ineligible'}, agent);
+  if (hint && hint === ineligible) button.title = hint;
+  else button.removeAttribute('title');
+}
+function formatManualInstallMessage(message) {
+  if (!message) return '当前 Server 不能生成安装命令';
+  if (/development or unverifiable build/i.test(message)) return '这个 Server 不是正式版，不能生成安装命令';
+  return message;
+}
 
 async function readJSON(path, signal) {
   return AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: () => location.assign('/login')});
@@ -288,7 +300,7 @@ const enrollmentDialog = AgentEnrollment.createController({
   },
   csrf: () => mutationCSRFToken,
   available: () => Boolean(serverBuild.one_click_install),
-  unavailableReason: () => '此 Server 是开发构建或无法校验的构建，没有对应的正式 release，无法使用一键安装；请使用手动安装。',
+  unavailableReason: () => '这个 Server 不是正式版，只能手动安装',
   unauthorized: () => location.assign('/login'),
 });
 
@@ -347,7 +359,7 @@ addAgentForm.addEventListener('submit', async event => {
     if (!response.ok) throw new Error(response.statusText);
     const enrollment = await response.json();
     if(generation!==manualEnrollmentGeneration||!addAgentDialog.open)return;
-    createdInstallCommand.textContent = enrollment.install_available ? enrollment.install_command : (enrollment.install_message || '当前 Server 构建无法生成安全安装命令');
+    createdInstallCommand.textContent = enrollment.install_available ? enrollment.install_command : formatManualInstallMessage(enrollment.install_message);
     createdInstallCommand.dataset.root = enrollment.install_available ? 'true' : 'false';
 	copyInstallCommand.disabled = !enrollment.install_available;
     manualCredential = enrollment.enrollment_value;
@@ -394,18 +406,18 @@ function openRemoveAgentDialog(agent, permanent = false, notice = '') {
     if (removeAgentDeleteDesc) {
       removeAgentDeleteDesc.hidden = false;
       if (isRemote) {
-        removeAgentDeleteDesc.textContent = '这台机器上的 Agent 会自己卸载：停止服务，删除程序、数据目录、root 采集和测试文件。然后面板删除这台设备的全部历史。';
+        removeAgentDeleteDesc.textContent = 'Agent 会自己卸载，然后删除面板上的全部历史';
       } else if (!agent.online || agent.disabled_at || agent.revoked) {
-        removeAgentDeleteDesc.textContent = '这台 Agent 现在离线，只能删除面板数据。机器上的 Agent 以后再连上来会自动停用；要清理干净，请在那台机器上运行下面的命令。';
+        removeAgentDeleteDesc.textContent = 'Agent 离线，只能删除面板数据。要清理机器，请在机器上运行：';
       } else {
-        removeAgentDeleteDesc.textContent = '这台 Agent 不支持远程卸载，只能删除面板数据。机器上的 Agent 以后再连上来会自动停用；要清理干净，请在那台机器上运行下面的命令。';
+        removeAgentDeleteDesc.textContent = 'Agent 不支持远程卸载，只能删除面板数据。要清理机器，请在机器上运行：';
       }
     }
     if (removeAgentDeleteCmdBox) removeAgentDeleteCmdBox.hidden = isRemote;
     removeAgentDeleteWarning.hidden = false;
     removeAgentDeleteWarning.textContent = isRemote
-      ? '不能撤销。只想换机器或重装系统，请用「重新接入」，历史会保留。'
-      : '不能撤销。面板将永久删除这台设备的全部历史数据。';
+      ? '不能恢复。只是重装或换机器，请用「重新接入」'
+      : '不能恢复，全部历史会被删除';
     actionLabel = isRemote ? '卸载并删除' : '彻底删除';
   } else {
     removeShell.heading('撤销 Agent', deviceLabel);
@@ -813,8 +825,8 @@ const lifecycleToasts = (() => {
       }
       head.append(ackBtn);
       const descText = isDeleting
-        ? 'Agent 没有响应，正在删除面板数据。机器上的 Agent 已失效，需要手动卸载：'
-        : 'Agent 没有响应，已删除面板数据。机器上的 Agent 已失效，需要手动卸载：';
+        ? 'Agent 没有响应，正在删除面板数据。请在机器上手动卸载：'
+        : 'Agent 没有响应，已删除面板数据。请在机器上手动卸载：';
       const desc = el('span', 'lifecycle-toast-desc', descText);
       const cmdBox = el('div', 'copy-block');
       const cmdCode = el('code', '', notice.command || 'sudo 404-probe-install uninstall agent --confirm-delete-data');
@@ -1183,7 +1195,7 @@ const reattachController = (() => {
       if (agent?.online && !agent?.disabled_at) {
         const warn = el('div', 'reattach-online-warn');
         const span = el('span');
-        span.append('这台 Agent 目前', el('strong', 'alert-emphasis-warning', '在线'), '，重新接入以后旧的 Agent 会失效。');
+        span.append('旧 Agent ', el('strong', 'alert-emphasis-warning', '在线'), '，重新接入后会失效');
         warn.append(amberWarnSVG(), span);
         nodes.push(warn);
       }
@@ -1197,7 +1209,7 @@ const reattachController = (() => {
       nodes.push(kv);
       const rootOpt = rootOptionNode();
       if (rootOpt) nodes.push(rootOpt);
-      else nodes.push(el('p', 'details-note', '当前 Server 构建无法生成一键安装命令。'));
+      else nodes.push(el('p', 'details-note', '当前 Server 不能生成一键安装命令'));
       const actions = el('div', 'reattach-actions');
       const cancelBtn = el('button', '', '取消'); cancelBtn.type = 'button'; cancelBtn.disabled = busy;
       cancelBtn.addEventListener('click', () => reattachShell.close());
@@ -1208,7 +1220,7 @@ const reattachController = (() => {
       actions.append(cancelBtn, genBtn);
       nodes.push(actions);
     } else if (state === 'active') {
-      nodes.push(el('p', '', `这台设备有一条有效命令，${fmtExpiry(activeExpiresAt)} 前有效。命令只在生成时显示一次。`));
+      nodes.push(el('p', '', `已有一条命令，${fmtExpiry(activeExpiresAt)} 前有效`));
       const rootOpt = rootOptionNode();
       if (rootOpt) nodes.push(rootOpt);
       const actions = el('div', 'reattach-actions is-split');
@@ -1254,11 +1266,11 @@ const reattachController = (() => {
     } else if (state === 'success') {
       const wrap = el('div', 'reattach-success');
       const copy = el('div', 'reattach-success-copy');
-      const ver = agent?.version && agent.version !== 'unknown' ? `新 Agent ${agent.version} · ` : '';
+      const ver = agent?.version && agent.version !== 'unknown' ? `${agent.version} · ` : '';
       const atStr = fmtExpiry(agent?.reattached_at || Date.now());
       copy.append(
         el('strong', '', '已重新接入'),
-        el('span', '', `${ver}${atStr} · 旧 Agent 已失效 · 性能实测将在 1 小时内重测`)
+        el('span', '', `已接入新 Agent ${ver}${atStr}`)
       );
       const doneBtn = el('button', '', '完成'); doneBtn.type = 'button';
       doneBtn.addEventListener('click', () => reattachShell.close());
@@ -1413,7 +1425,7 @@ async function rerunGoogleStatus(agent, button, feedback) {
     button.disabled = false;
     const uncertain=!error.status||error.status>=500;
     button.disabled=uncertain;
-    feedback.textContent = uncertain?'提交结果未确认，正在核实；不会自动重发':YouTubeStatus.errorText(error);
+    feedback.textContent = uncertain?'结果未确认':YouTubeStatus.errorText(error);
     agentActionErrors.set(`${agent.agent_id}/google`, feedback.textContent);
   } finally {
     finishResource(mutation);
@@ -1509,8 +1521,8 @@ function openPlanDialog(agent, trigger = null, mode='plan') {
     document.querySelector('#plan-quota-unit').value = planQuotaSession.shown.unit;
   }
   const quotaNote = document.querySelector('#plan-quota-note');
-  quotaNote.title = planQuotaSession.legacy ? '旧额度已精确换算为十进制。未改额度保存时保留原字节定义；修改后的额度最多 3 位小数。' : '流量单位采用十进制：1 TB = 1000 GB；额度与校准最多 3 位小数。';
-  quotaNote.textContent='选“不限流量”时照样统计每期用量，卡片上不显示进度条和百分比。';
+  quotaNote.removeAttribute('title');
+  quotaNote.textContent='照常统计，不显示进度条';
   if (!plan.cycle_kind) document.querySelector('#plan-cycle-kind').value = 'monthly';if(!plan.cycle_anchor)document.querySelector('#plan-cycle-anchor').value=Management.planDate(Date.now(),document.querySelector('#plan-timezone').value||'UTC');document.querySelector('#quota-cycle-day').value=Number(document.querySelector('#plan-cycle-anchor').value.slice(-2))||1;document.querySelector('#quota-limit').value=plan.traffic_mode&&!plan.quota_value?'unlimited':'limited';syncPlanTimezone();const cycleMore=document.querySelector('.quota-cycle-more');cycleMore.open=plan.cycle_kind&&plan.cycle_kind!=='monthly'||Number(plan.cycle_count||1)!==1||!plan.timezone;document.querySelector('#quota-cycle-options').setAttribute('aria-expanded',String(cycleMore.open));const days=Card.cycleDays(plan,Date.now());document.querySelector('#quota-cycle-summary').textContent=plan.cycle_start&&plan.cycle_end?'当前周期 '+shortPlanDate(plan.cycle_start)+' – '+shortPlanDate(plan.cycle_end)+(days?'，已过 '+Math.max(0,days.day-1)+' 天':''):'';syncQuotaPresentation();
   planError.classList.add('hidden');
   planError.textContent = '';
@@ -1519,7 +1531,7 @@ function openPlanDialog(agent, trigger = null, mode='plan') {
 }
 
 const shortPlanDate=v=>{const d=new Date(v);return String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
-function syncQuotaPresentation(){const limit=document.querySelector('#quota-limit').value;document.querySelector('#quota-amount').hidden=limit==='unlimited';for(const group of document.querySelectorAll('[data-quota-segment]')){const value=group.dataset.quotaSegment==='limit'?limit:document.querySelector('#plan-traffic-mode').value;for(const b of group.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===value));}const kind=document.querySelector('#plan-cycle-kind').value,monthly=kind==='monthly';document.querySelector('#quota-cycle-count-label').textContent={monthly:'每隔几个月',yearly:'每隔几年',days:'每隔几天'}[kind];document.querySelector('#quota-cycle-help').textContent={monthly:'每月固定某日清零',yearly:'按年给流量的套餐',days:'从起点起每隔 N 天，不按日历月'}[kind];document.querySelector('#quota-cycle-day').hidden=document.querySelector('#quota-cycle-day-label').hidden=!monthly;}
+function syncQuotaPresentation(){const limit=document.querySelector('#quota-limit').value;document.querySelector('#quota-amount').hidden=limit==='unlimited';for(const group of document.querySelectorAll('[data-quota-segment]')){const value=group.dataset.quotaSegment==='limit'?limit:document.querySelector('#plan-traffic-mode').value;for(const b of group.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===value));}const kind=document.querySelector('#plan-cycle-kind').value,monthly=kind==='monthly';document.querySelector('#quota-cycle-count-label').textContent={monthly:'每隔几个月',yearly:'每隔几年',days:'每隔几天'}[kind];const cycleHelp=document.querySelector('#quota-cycle-help');if(cycleHelp){cycleHelp.textContent='';cycleHelp.hidden=true;}document.querySelector('#quota-cycle-day').hidden=document.querySelector('#quota-cycle-day-label').hidden=!monthly;}
 for(const group of document.querySelectorAll('[data-quota-segment]'))for(const b of group.querySelectorAll('button'))b.addEventListener('click',()=>{document.querySelector(group.dataset.quotaSegment==='limit'?'#quota-limit':'#plan-traffic-mode').value=b.dataset.value;planEditGeneration++;syncQuotaPresentation();});
 planTrafficEnabled.addEventListener('change',()=>{if(!planTrafficEnabled.checked&&agents.get(pendingPlanAgentID)?.plan?.traffic_mode){quotaOffConfirmed=false;document.querySelector('#quota-off-confirm').hidden=false;}else{quotaOffConfirmed=true;document.querySelector('#quota-off-confirm').hidden=true;togglePlanTrafficFields();}});
 document.querySelector('#quota-keep-on').addEventListener('click',()=>{planTrafficEnabled.checked=true;quotaOffConfirmed=true;document.querySelector('#quota-off-confirm').hidden=true;togglePlanTrafficFields();});
@@ -1790,6 +1802,14 @@ function systemLogo(os) {
   return logo;
 }
 
+let countryNameMap = null;
+function countryDisplayName(code) {
+  if (!countryNameMap) {
+    countryNameMap = new Map((globalThis.Management?.countries?.() || []).map(item => [item.code, item.zh || item.code]));
+  }
+  return countryNameMap.get(code) || code;
+}
+
 function countryMark(code, source, enabled=true) {
   const mark = document.createElement('span');
   mark.className = 'country-mark';
@@ -1798,9 +1818,9 @@ function countryMark(code, source, enabled=true) {
   const normalized = /^[A-Z]{2}$/.test(code || '') ? code : '';
   if (normalized) {
     mark.dataset.countryCode = normalized;
-    const sourceLabel = source === 'manual' ? '手动覆盖' : source === 'lookup' ? 'Agent 主动重取' : 'Agent 自动识别';
-    mark.title = `${normalized} · ${sourceLabel}`;
-    mark.setAttribute('aria-label', `出站国家或地区 ${normalized}，${sourceLabel}`);
+    const regionName = countryDisplayName(normalized);
+    mark.title = source === 'manual' ? `${regionName} · 手动设置` : regionName;
+    mark.setAttribute('aria-label', mark.title);
     const flag = document.createElement('img');
     flag.className = 'country-flag';
     flag.src = `/vendor/flag-icons/4x3/${normalized.toLowerCase()}.svg`;
@@ -1809,14 +1829,14 @@ function countryMark(code, source, enabled=true) {
     flag.addEventListener('error', () => {
       mark.replaceChildren('🌐');
       mark.removeAttribute('data-country-code');
-      mark.title = '出站国家/地区未知';
-      mark.setAttribute('aria-label', '出站国家或地区未知');
+      mark.title = '地区未知';
+      mark.setAttribute('aria-label', '地区未知');
     }, {once: true});
     mark.append(flag);
   } else {
     mark.textContent = '🌐';
-    mark.title = '出站国家/地区未知';
-    mark.setAttribute('aria-label', '出站国家或地区未知');
+    mark.title = '地区未知';
+    mark.setAttribute('aria-label', '地区未知');
   }
   return mark;
 }
@@ -1854,8 +1874,8 @@ async function refreshCountryCodeLookup(agent, button, feedback, newAfterVerific
     || ['requested', 'delivered'].includes(agent.country_code_lookup_operation?.status)) return;
   agentActionErrors.delete(`${agent.agent_id}/country`);render(new Set([agent.agent_id]));
   if (!await DialogShell.confirm({title:'重新识别出口地区',device:agent.name,trigger:button,message:newAfterVerification
-    ? '前请求结果仍不确定，服务器未见新的操作记录；是否明确发起一个新的单次识别？这不是原请求重试，前请求可能仍执行；服务器会拒绝已有待执行操作。取消可继续核实。'
-    : 'Agent 将向 ipwho.is 查询国家/地区，只回传两字母代码；查询失败时保留当前值。是否继续？',confirmText:'重新识别'})) return;
+    ? '上次请求结果不明，要重新识别吗？'
+    : '通过 ipwho.is 识别出口地区，失败时保留当前值',confirmText:'重新识别'})) return;
   const mutation = agentState.beginMutation(agent.agent_id, ['country']);
   if (!mutation) return;
   const controller = new AbortController(); countryWriteControllers.set(agent.agent_id, controller);
@@ -2003,22 +2023,24 @@ function countryCodeLookupControls(agent) {
   const pending = operation?.status === 'requested' || operation?.status === 'delivered';
   setCardText(button, !capable ? '升级 Agent 后可重新识别' : pending ? '识别中…' : uncertainCountryRequests.has(agent.agent_id) ? '核实前次识别请求' : '重新识别');
   button.disabled = !mutationCSRFToken || !capable || !agent.online || Boolean(agent.disabled_at) || agent.revoked || pending || countryWriteControllers.has(agent.agent_id) || agentState.busy(agent.agent_id, 'country') || agentState.blocked(agent.agent_id);
-  button.title = !capable ? '当前 Agent 版本不支持主动重取，需要升级' : !agent.online ? 'Agent 离线时不能触发' : pending ? '本次请求只会触发一次，等待结果或状态超时' : '手动触发一次 HTTPS 国家/地区识别';
-  if (!capable) statusText = '需要升级 Agent 后才能主动重新识别。';
-  else if (agent.revoked || agentState.blocked(agent.agent_id)) statusText = '设备已撤销或正在删除，不能触发识别。';
-  else if (agent.disabled_at) statusText = '设备已暂停，不能触发识别。';
-  else if (!agent.online) statusText = '设备离线，不能触发识别。';
-  else if (operation?.status === 'requested') statusText = '已排队，等待 Agent 领取。';
-  else if (operation?.status === 'delivered') statusText = 'Agent 已领取，等待一次性查询结果。';
-  else if (operation?.status === 'unknown') statusText = '识别等待超时，结果待核实；当前显示值未变。重新触发会创建新的单次请求。';
-  else if (operation?.status === 'failed') statusText = '上次识别失败，已保留此前国家/地区。';
+  if (!capable) statusText = '需升级 Agent';
+  else if (agent.revoked || agentState.blocked(agent.agent_id)) statusText = '设备已撤销';
+  else if (agent.disabled_at) statusText = '设备已暂停';
+  else if (!agent.online) statusText = '设备离线';
+  else if (operation?.status === 'requested') statusText = '排队中';
+  else if (operation?.status === 'delivered') statusText = '识别中';
+  else if (operation?.status === 'unknown') statusText = '超时，结果未知';
+  else if (operation?.status === 'failed') statusText = '上次识别失败';
   else if (operation?.status === 'succeeded') statusText = `上次识别成功${operation.result_code ? `：${operation.result_code}` : ''}。`;
-  else statusText = '不会自动查询；只有手动触发时才发起一次识别。';
-  if (agent.plan?.country_code_override) statusText += ' 当前启用了手动覆盖，识别结果不会改变当前显示。';
+  if (agent.plan?.country_code_override) statusText = statusText ? `${statusText} 已手动设置，识别结果不生效` : '已手动设置，识别结果不生效';
   if (agentActionErrors.has(`${agent.agent_id}/country`)) statusText = agentActionErrors.get(`${agent.agent_id}/country`);
-  if (uncertainCountryRequests.has(agent.agent_id)) statusText += ' 提交结果不确定，不会自动重试；请刷新状态核实，当前值保留。';
+  if (uncertainCountryRequests.has(agent.agent_id)) statusText = statusText ? `${statusText} 结果未确认，请刷新` : '结果未确认，请刷新';
     status.dataset.result=String(['succeeded','failed','unknown'].includes(operation?.status)||agentActionErrors.has(`${agent.agent_id}/country`));
-    setCardText(status, statusText);status.title=statusText;controls.title=statusText;button.title=statusText;status.dataset.attention=String(['failed','unknown'].includes(operation?.status)||agentActionErrors.has(`${agent.agent_id}/country`));
+    status.hidden = !statusText;
+    setCardText(status, statusText);
+    if (statusText) { status.title = statusText; controls.title = statusText; button.title = statusText; }
+    else { status.removeAttribute('title'); controls.removeAttribute('title'); button.removeAttribute('title'); }
+    status.dataset.attention=String(['failed','unknown'].includes(operation?.status)||agentActionErrors.has(`${agent.agent_id}/country`));
   }
   update(agent);
   button.addEventListener('click', () => uncertainCountryRequests.has(agent.agent_id)
@@ -2154,7 +2176,6 @@ function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
   const catalog=dashboardData.catalog(),model=dashboardUI.update(agents,catalog,serverBuild,overviewReady),prefs={...dashboardUI.preferences.value,viewMode:dashboardUI.effectiveView()};
   const devices=dashboardUI.page()==='devices';
-  document.querySelector('#phone-view-note').hidden=!(devices&&dashboardUI.preferences.value.viewMode==='list'&&prefs.viewMode==='cards');
   const cards=devices&&prefs.viewMode==='cards',list=devices&&prefs.viewMode==='list';
   container.hidden=!cards;
   if(list) ensureBanner();
@@ -2171,7 +2192,7 @@ function renderDashboard(dirty=null) {
   cardObservations.sync(allIds);selectorView.sync(allIds);cardFaces.sync(allIds);
   for(const [id,view]of detailViews)if(!agents.has(id)){view.management.remove();view.overview.remove();detailViews.delete(id);}
   selectorView.refreshActive();
-  empty.classList.toggle('hidden',model.list.length>0);empty.textContent=agents.size?'没有符合筛选的设备':'尚无活动 Agent';
+  empty.classList.toggle('hidden',model.list.length>0);empty.textContent=agents.size?'没有符合筛选的设备':'还没有设备';
   if(!devices)empty.classList.add('hidden');
   if(list)for(const id of bannerView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline}))deferred.add(id);
   const liveGroups=new Set(model.sections.map(g=>g.id)),layout=JSON.stringify([dashboardUI.page(),prefs.viewMode,model.segmented,model.sections.map(g=>[g.id,prefs.collapsed.includes(g.id),g.items.map(a=>a.agent_id)])]);
@@ -2213,10 +2234,9 @@ function renderDashboard(dirty=null) {
 
 function cardLifecycle(agent) {return agent.revoked?'revoked':agent.disabled_at?'paused':agent.online===true?'online':agent.online===false&&(agent.state||agent.last_seen)?'offline':'unknown';}
 function cardUptimeLabel(agent) {return cardLifecycle(agent)==='offline'?'上次运行':'运行时长';}
-function cardRuntimeText(agent, oldMetrics) {
-  if (!agent.state) return '— · 等待首次上报';
-  const label = cardLifecycle(agent)==='offline'?'上次运行':'运行';
-  return `${label} ${duration(agent.state.uptime)}${oldMetrics?` · 旧数据 · 最后上报 ${seen(agent.last_seen)}`:''}`;
+function cardRuntimeTitle(agent, oldMetrics) {
+  if (!agent.state) return '等待首次上报';
+  return oldMetrics ? `最后上报 ${seen(agent.last_seen)}` : '';
 }
 
 // The card shows the number of days (or hours) only; the full text, with the old-data note, is the tooltip.
@@ -2515,7 +2535,13 @@ function createAgentCard(initialAgent) {
     updateEgress(agent);
     const runtime = document.createElement('small');
     runtime.className = 'card-runtime c7-runtime';
-    setReadableText(runtime, cardRuntimeShort(agent, oldMetrics), cardRuntimeText(agent, oldMetrics)); runtime.title = cardRuntimeText(agent, oldMetrics);
+    const updateRuntime = (a, old) => {
+      const shortText = cardRuntimeShort(a, old), tip = cardRuntimeTitle(a, old);
+      setCardText(runtime, shortText);
+      if (tip) runtime.title = tip; else runtime.removeAttribute('title');
+      runtime.setAttribute('aria-label', tip && tip !== shortText ? `${shortText}，${tip}` : shortText);
+    };
+    updateRuntime(agent, oldMetrics);
     const version = document.createElement('small');
     sub.append(status, logo, systemText, systemFailure, egress, runtime, version);
     let nameControl = agentNameControl(agent, state);
@@ -2578,7 +2604,7 @@ function createAgentCard(initialAgent) {
     flip.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h14l-4-4"></path><path d="M20 16H6l4 4"></path></svg>';
     const describeFlip = () => {
       const faces = modules.map(m => m.face), allA = !faces.includes('B'), allB = !faces.includes('A');
-      flip.title = allB ? '切换这张卡的三个模块为简要' : '切换这张卡的三个模块为详细';
+      flip.title = allB ? '全部简要' : '全部详细';
       flip.setAttribute('aria-label', flip.title);
       flip.dataset.preset = allA ? 'A' : allB ? 'B' : 'mixed';
     };
@@ -2686,7 +2712,7 @@ function createAgentCard(initialAgent) {
         setCardText(nameControl.querySelector('.name-tooltip'), agent.name || state.hostname || '未命名 VPS');
         nameControl.querySelector('button').disabled = !mutationCSRFToken || agent.revoked || agentState.blocked(agent.agent_id);
       }
-      setReadableText(runtime, cardRuntimeShort(agent, oldMetrics), cardRuntimeText(agent, oldMetrics)); runtime.title = cardRuntimeText(agent, oldMetrics);
+      updateRuntime(agent, oldMetrics);
       machine.update(Card.machineView(agent, observed, oldMetrics, diskFault, warnings.resources));
       updateWarnings();
       updateTraffic();
@@ -2736,14 +2762,14 @@ function createAgentDetails(initial){
     upgrade.dataset.focusKey = 'upgrade';
     const newer = AgentState.compareStableVersions(agent.version, serverBuild.version) === -1;
     upgrade.disabled = Boolean(agent.server_local) || !mutationCSRFToken || !agent.online || Boolean(agent.disabled_at) || !agent.upgrade_capable || !serverBuild.upgrade_eligible || (!newer && !agent.upgrade_v2) || Boolean(agent.upgrade && !['succeeded', 'failed', 'rolled_back'].includes(agent.upgrade.status)) || agentState.busy(agent.agent_id, 'upgrade') || agentState.blocked(agent.agent_id);
-    upgrade.title = upgradeHint(agent);
+    setUpgradeButtonTitle(upgrade, agent);
     upgrade.addEventListener('click', () => openUpgradeAgentDialog(agent));
     const detailPanel = document.createElement('section');
     detailPanel.className = 'card-detail-panel';
     detailPanel.hidden = true;
     const historyLink = document.createElement('a');
     historyLink.href = `/history.html?id=${encodeURIComponent(agent.agent_id)}`;
-    historyLink.textContent = '旧版历史页面（兼容入口）';
+    historyLink.textContent = '旧版历史页面';
     historyLink.dataset.focusKey = 'history';
     const recheck = document.createElement('button');
     recheck.type = 'button';
@@ -2805,7 +2831,7 @@ function createAgentDetails(initial){
       setCardText(stateAction, agent.disabled_at ? '恢复监控' : '暂停…');
       stateAction.disabled = !mutationCSRFToken || agent.revoked || agentState.busy(agent.agent_id, 'lifecycle') || agentState.blocked(agent.agent_id);
       upgrade.disabled = Boolean(agent.server_local) || !mutationCSRFToken || !agent.online || Boolean(agent.disabled_at) || !agent.upgrade_capable || !serverBuild.upgrade_eligible || (!newer && !agent.upgrade_v2) || Boolean(agent.upgrade && !['succeeded', 'failed', 'rolled_back'].includes(agent.upgrade.status)) || agentState.busy(agent.agent_id, 'upgrade') || agentState.blocked(agent.agent_id);
-      upgrade.title = upgradeHint(agent);
+      setUpgradeButtonTitle(upgrade, agent);
       setCardText(recheck, agent.google_status?.pending ? '检测中…' : '重新检测');
       recheck.disabled = !mutationCSRFToken || !agent.online || Boolean(agent.disabled_at) || agent.revoked || !agent.google_status?.supported || agent.google_status?.pending || agentState.busy(agent.agent_id, 'google') || agentState.blocked(agent.agent_id);
       setCardText(checkFeedback, agentActionErrors.get(`${agent.agent_id}/google`) || '');
@@ -2826,7 +2852,7 @@ function canResetTraffic(agent) {
 async function resetAccumulatedTraffic(id) {
   const agent=agents.get(id);if(!canResetTraffic(agent))return;
   const oldRequest=trafficResetRequests.get(id);
-  if(!await DialogShell.confirm({title:'重新开始设备累计',device:agent.name,messageTitle:oldRequest?'原请求编号：'+oldRequest:'',message:oldRequest ? '核实上次的重新开始是否已生效，不会创建新的重置。继续？' : '只重新开始页面累计入站/出站统计；历史与套餐周期用量不会改变。继续？',confirmText:'确认重新开始',danger:true}))return;
+  if(!await DialogShell.confirm({title:'重新开始设备累计',device:agent.name,messageTitle:oldRequest?'原请求编号：'+oldRequest:'',message:oldRequest ? '核实上次重新开始是否生效？' : '重新开始累计流量？套餐用量不变。',confirmText:'确认重新开始',danger:true}))return;
   const mutation=agentState.beginMutation(id,['traffic']);if(!mutation)return;
   const verifying=Boolean(oldRequest),operationID=oldRequest||crypto.randomUUID().replaceAll('-','');trafficResetRequests.set(id,operationID);
   const controller=new AbortController();trafficResetControllers.set(id,controller);trafficResetFeedback.set(id,'正在记录新的累计起点…');render();
@@ -2834,11 +2860,11 @@ async function resetAccumulatedTraffic(id) {
     const traffic=await Management.write(`/api/v1/web/agents/${encodeURIComponent(id)}/traffic/reset`,{
       csrf:mutationCSRFToken,payload:{request_id:operationID},signal:controller.signal,unauthorized:()=>location.assign('/login')});
     if(!finishResource(mutation,verifying?{}:{traffic}))return;
-    trafficResetRequests.delete(id);trafficResetFeedback.set(id,verifying?'已确认原请求执行；正在核对当前累计，不使用旧回执覆盖新样本或后续起点。':'累计统计已从当前有效样本重新开始；套餐周期用量未改变。');
+    trafficResetRequests.delete(id);trafficResetFeedback.set(id,verifying?'原请求已执行':'已重新开始累计');
   } catch(error) {
     if(controller.signal.aborted||agentState.blocked(id)||!agents.has(id))return;
     const uncertain=!error.status||error.status>=500;if(!uncertain)trafficResetRequests.delete(id);
-    trafficResetFeedback.set(id,uncertain?'结果未确认，保留原累计；可核实上次的重新开始是否已生效。':error.message||'无法重新开始累计统计');
+    trafficResetFeedback.set(id,uncertain?'结果未确认，累计未变':error.message||'无法重新开始累计统计');
   } finally {
     if(trafficResetControllers.get(id)===controller)trafficResetControllers.delete(id);
     agentState.finishMutation(mutation);reconciliation.notify(id);if(!suspended)render();

@@ -57,18 +57,17 @@
     const hasIP=o.status==='available'&&validIP(o.ip);
     if(hasIP){
       const stale=o.stale||(o.valid_until&&o.valid_until<=now);
-      const source=Object.hasOwn(SITES,o.site)?` · 来自 ${SITES[o.site]}`:'';
-      return {text:`${name}：${stale?'旧数据 ':''}${show(o.ip)}`,ip:o.ip,source};
+      return {text:`${name}：${stale?'旧数据 ':''}${show(o.ip)}`,ip:o.ip,source:''};
     }
     const reason=Object.hasOwn(REASONS,o.reason)?REASONS[o.reason]:'';
     const status=reason&&o.status==='unavailable'?'不可用':'未知';
-    const attempts=o.tried===3?'（3 个网站都失败）':'';
+    const attempts=o.tried===3?'（检测失败）':'';
     return {text:`${name}：${status}${reason?' · '+reason:''}${attempts}`,ip:''};
   }
   function lastSuccess(name,o,now,reveal){
     const last=o?.last_success;
     if(!last||!validIP(last.ip)||(o.status==='available'&&o.ip===last.ip&&!o.stale))return null;
-    return {text:`最后成功 ${name}：${reveal?last.ip:maskIP(last.ip)}（${new Date(last.checked_at).toLocaleString()}）`,ip:last.ip,lastCheckedAt:last.checked_at};
+    return {text:`上次：${reveal?last.ip:maskIP(last.ip)}（${new Date(last.checked_at).toLocaleString()}）`,ip:last.ip,lastCheckedAt:last.checked_at};
   }
 
   function view(agent,now=Date.now(),{reveal=false}={}){
@@ -81,10 +80,10 @@
     if(!enabled){state='off';note='未启用';}
     else if(revoked){state='revoked';note='Agent 已撤销';}
     else if(paused){state='paused';note='Agent 已暂停';}
-    else if(!c.supported){state='unsupported';note='Agent 版本不支持，升级 Agent 后可用';}
+    else if(!c.supported){state='unsupported';note='需升级 Agent';}
     else if(offline){state='offline';note='Agent 离线';}
     else if(c.pending){state='pending';note='检测中';label='检测中…';}
-    else if(cooldownUntil){state='cooldown';note=`可在 ${cooldownClock(cooldownUntil,now)} 后再次检测`;}
+    else if(cooldownUntil){state='cooldown';note=`${cooldownClock(cooldownUntil,now)} 后可再测`;}
     const rows={ipv4:null,ipv6:null,last_ipv4:null,last_ipv6:null};
     const lines=[];
     if(!enabled){lines.push('公网 IP 检测：未启用');}
@@ -116,7 +115,7 @@
     const check=el('button','pe-check','立即检测');check.type='button';check.dataset.focusKey=`${idPrefix}-check`;
     head.append(eye,check);
     const switchLabel=el('label','pe-switch');const toggle=el('input');toggle.type='checkbox';toggle.dataset.focusKey=`${idPrefix}-switch`;
-    switchLabel.append(toggle,el('span','',' 启用公网 IP 检测（默认关闭）'));
+    switchLabel.append(toggle,el('span','',' 启用公网 IP 检测'));
     const note=el('p','pe-note','');note.setAttribute('aria-live','polite');
     const lines=el('div','pe-lines'),status=el('div','pe-status');
     const rowNodes={};
@@ -158,7 +157,7 @@
       eye.hidden=!model.hasAddress;
       eye.setAttribute('aria-pressed',String(revealed));
       const eyeText=splitMode?(revealed?'隐藏':'显示'):(revealed?'隐藏 IP':'显示完整 IP');if(eye.textContent!==eyeText)eye.textContent=eyeText;
-      const timeText=splitMode?(model.enabled?'公网 IP 每 7 天检测一次 · 上次 '+(model.times.last?shortDate(model.times.last):'尚无记录'):'公网 IP 检测：未启用'):model.enabled?[model.times.last?`上次检测：${new Date(model.times.last).toLocaleString()}`:'上次检测：尚无记录',
+      const timeText=splitMode?(model.enabled?'上次检测 '+(model.times.last?shortDate(model.times.last):'尚无'):'公网 IP 检测：未启用'):model.enabled?[model.times.last?`上次检测：${new Date(model.times.last).toLocaleString()}`:'上次检测：尚无记录',
         model.times.next?`下次检测：${model.times.next<=now()?'即将开始':new Date(model.times.next).toLocaleString()}`:'下次检测：等待调度'].join(' · '):'';
       if(times.textContent!==timeText)times.textContent=timeText;
       times.hidden=!timeText;times.title=model.times.last?new Date(model.times.last).toLocaleString():'';
@@ -192,8 +191,7 @@
       busy=true;say('');render();
       try{
         const result=await post('/public-egress',JSON.stringify({enabled:wanted}));
-        if(result){const {created,...patch}=result;finish(mutation,{public_egress_check:patch});
-          if(wanted&&!created)say(patch.cooldown_until?'冷却期内重新打开不会立即检测，将按计划检测。':'');}
+        if(result){const {created,...patch}=result;finish(mutation,{public_egress_check:patch});}
       }catch(error){say(error.message||'无法修改公网 IP 检测开关');}
       finally{busy=false;finish(mutation);render();}
     });

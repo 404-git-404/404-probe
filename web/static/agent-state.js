@@ -18,27 +18,27 @@
   }
   const upgradeReasons = Object.freeze({
     upgrade_in_progress: '正在升级，请等待完成',
-    rc_agent_required: '这台机器的旧版程序不能直接升级到候选测试版，升级按钮已停用。请先在机器上迁移到支持测试版升级的正式版，原有监控仍可使用。',
-    updater_unavailable: '这台机器的升级服务暂时不可用，升级按钮已停用。请先确认没有进行中的升级、恢复或移除，再按升级服务排查文档检查；如果这是 Alpine/OpenRC 机器，则不支持从面板升级。不用重装，原配置和历史都会保留。',
-    updater_socket_missing: '这台机器的升级服务连接文件丢失，升级按钮已停用。新版升级服务在目录安全时会尝试恢复；若未恢复，先确认没有进行中的升级、恢复或移除，再只执行一次 sudo systemctl restart 404-probe-agent-updater；仍不可用就停下并按升级服务排查文档检查，保留原配置和历史。',
-    updater_directory_missing: '这台机器的升级服务运行目录丢失，升级按钮已停用。请先确认没有进行中的升级、恢复或移除，再只执行一次 sudo systemctl restart 404-probe-agent-updater，让系统重建运行目录；仍不可用就停下并按升级服务排查文档检查，保留原配置和历史。',
-    updater_unreachable: '这台机器的升级服务无法连接或没有正确应答，升级按钮已停用。先确认没有进行中的升级、恢复或移除，再只执行一次 sudo systemctl restart 404-probe-agent-updater；仍不可用就停下并按升级服务排查文档检查，保留原配置和历史。',
-    updater_identity_mismatch: '这台机器的升级服务目录或连接文件被替换，或属主、权限不符合要求，升级按钮已停用。请保留现场并按升级服务排查文档检查；不要删除占位文件、改权限或反复重启，原配置和历史应保留。',
-    updater_unsupported: '这台机器的系统（如 Alpine/OpenRC）暂不支持从面板升级，升级按钮已停用，监控仍可使用。请保持现状，等待后续版本；不要为了启用按钮修改服务或重装。',
-    rc_updater_required: '这台机器的升级服务还不支持当前候选测试版，升级按钮已停用。请先按对应候选版的说明更新配套升级服务，保留原配置和历史。',
-    agent_unavailable: '这台机器当前离线、已暂停或已撤销，升级按钮已停用。请先恢复连接或监控；已撤销的机器需要重新添加。',
-    version_unrecognized: '面板无法识别这台机器当前的版本号，升级按钮已停用。请确认这台机器运行的是正式发布的程序（不用重装，原配置和历史会保留）。',
-    already_latest: '这台机器已与面板版本相同，无需升级。以后更新面板后可再检查。',
-    agent_newer_than_server: '这台机器的 Agent 比面板新，不能从面板降级；需要降级请在机器上重新安装。重装前请先确认是否需要保留配置和历史。',
-    rc_server_agent_required: '面板正在使用候选测试版，这台机器的旧版程序暂时不能从面板升级。请先在机器上更新配套程序，原有监控仍可使用。',
-    server_build_ineligible: '当前面板版本不能发起远程升级，升级按钮已停用。请先将面板更新为官方发布的可升级版本。',
+    rc_agent_required: '不能直接升级到测试版',
+    updater_unavailable: '升级服务不可用，见升级服务排查文档',
+    updater_socket_missing: '升级服务异常，在机器上运行一次：sudo systemctl restart 404-probe-agent-updater',
+    updater_directory_missing: '升级服务异常，在机器上运行一次：sudo systemctl restart 404-probe-agent-updater',
+    updater_unreachable: '升级服务异常，在机器上运行一次：sudo systemctl restart 404-probe-agent-updater',
+    updater_identity_mismatch: '升级服务文件被改动，见升级服务排查文档',
+    updater_unsupported: '这个系统不支持面板升级',
+    rc_updater_required: '升级服务太旧，不支持测试版',
+    agent_unavailable: '机器离线、已暂停或已撤销',
+    version_unrecognized: '无法识别当前版本',
+    already_latest: '已是最新',
+    agent_newer_than_server: 'Agent 比面板新，不能降级',
+    rc_server_agent_required: '面板是测试版，需先在机器上更新 Agent',
+    server_build_ineligible: '当前面板版本不能远程升级',
   });
   function upgradeReasonDisplay(target, agent) {
     const code=target?.reason_code;
     const order=compareReleaseVersions(agent?.version,'v1.0.1');
     // Display only: retain the Server's support decision and reason code.
     if (['updater_unavailable','updater_socket_missing','updater_directory_missing','updater_unreachable','updater_identity_mismatch','rc_agent_required','rc_updater_required','rc_server_agent_required'].includes(code) && agent && !agent.upgrade_v2 && order!==null && order<=0)
-      return '这台机器的 Agent 版本过旧，不能从面板升级，请在机器上重新安装';
+      return '版本太旧，请在机器上重装';
     return Object.hasOwn(upgradeReasons,target?.reason_code) ? upgradeReasons[target.reason_code] : target?.reason || '';
   }
   function updaterTroubleshootingURL(server) {
@@ -85,7 +85,7 @@
       : /-beta\./.test(agent.version) && !agent.upgrade_v2 ? 'updater_unavailable'
       : (server.required_protocol ?? 2) === 2 && !agent.upgrade_v2 ? 'updater_unavailable'
       : !server.upgrade_eligible ? 'server_build_ineligible' : '');
-    return upgradeReasonDisplay({reason_code: code}, agent) || '可从面板升级到与面板相同的版本';
+    return upgradeReasonDisplay({reason_code: code}, agent) || '';
   }
   const resource = key => ({
     name: 'name', revoked: 'lifecycle', disabled_at: 'lifecycle', created_at: 'lifecycle',

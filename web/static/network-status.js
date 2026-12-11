@@ -101,7 +101,7 @@
         const at=now(),range=state.custom||[lastResult?.start??at-windows[state.window],lastResult?.end??at];
         custom='<form class="net-custom"><label>从 <input name="start" type="datetime-local" required value="'+inputTime(range[0])+'"></label>'+
           '<label>到 <input name="end" type="datetime-local" required value="'+inputTime(range[1])+'"></label><button type="submit">应用</button>'+
-          '<small class="net-muted">北京时间，最多 30 天前。分辨率按起点距今自动选择。</small><span role="alert" class="net-custom-error">'+escape(customError)+'</span></form>';
+          '<small class="net-muted">北京时间，最多 30 天前</small><span role="alert" class="net-custom-error">'+escape(customError)+'</span></form>';
       }
       return '<div class="net-controls">'+win+family+proto+detail+'</div>'+custom;
     }
@@ -135,9 +135,8 @@
         return '<tr data-net-agent="'+id+'"><th scope="row"><button type="button" class="net-machine-link" data-net-agent="'+id+'">'+
           symbol(status)+escape(machine.name)+badge(machine)+'</button></th>'+quality+cell(pill(status,description),'')+cell(machine.alerts_30d||'—')+'</tr>';
       }).join('');
-      return title('网络状态','全部 '+machines.length+' 台 · 每格显示所选时间的 p50 延迟')+controls()+
-        (machines.length?table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet'):'<p class="net-empty">尚无活动 Agent。</p>')+
-        '<p class="net-note">颜色按格内中位延迟、丢包和错误判断。'+scopeNote+'点一行进入这台机器。</p>';
+      return title('网络状态','全部 '+machines.length+' 台')+controls()+
+        (machines.length?table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet'):'<p class="net-empty">还没有设备</p>');
     }
     function objectLines(result){
       const machine=result.machines[0],histories=result.histories;
@@ -150,7 +149,7 @@
       const machine=result.machines[0], loss=lossName(state.protocol),key=lossKey(state.protocol),lines=objectLines(result);
       const lastData=machine.last_seen??Math.max(0,...machine.lines.map(line=>line.latest_bucket_at??0));
       const seen=lastData?dateTime(lastData)+'（北京时间）':'—';
-      const skew=machine.quality_clock_skewed?' <small class="net-warn" title="Server 接收时间和 Agent 样本结束时间相差超过 1 分钟">Agent 时钟偏差超过 1 分钟</small>':'';
+      const skew=machine.quality_clock_skewed?' <small class="net-warn">Agent 时钟偏差超过 1 分钟</small>':'';
       const strip='<div class="net-strip">'+info('出口地区',escape(machine.country_code||'—'))+
         info('监测对象',lines.length+' 个 · '+(state.family==='ipv6'?'IPv6':'IPv4')+' · '+state.protocol.toUpperCase())+
         info('当前告警',machine.current_alerts?'<span class="net-danger">'+machine.current_alerts+'</span>':'0')+
@@ -165,12 +164,12 @@
         const status=machine.status==='paused'&&laneStatus!=='disabled'?'paused':laneStatus;
         const text=status==='alert'?'告警 · 已持续 '+duration(line.alert?.duration_ms||0):labels[status];
         return '<tr><th scope="row">'+swatch(color)+escape(name)+(days==null?'':'<small class="net-changed">'+(days<1?'今天':days+' 天前')+'换过目标</small>')+
-          '</th>'+cell(targetText(object,state.protocol)+(stats.relaxed_tcp?'<small class="net-changed">高延迟线路，丢包判断放宽</small>':''),'net-address')+cell(number(line?.latest_p50_ms))+cell(number(stats.p50_ms))+
+          '</th>'+cell(targetText(object,state.protocol),'net-address')+cell(number(line?.latest_p50_ms))+cell(number(stats.p50_ms))+
           cell(number(stats.p95_ms))+cell(number(stats.jitter_ms))+cell('<strong>'+number(evening)+'</strong>'+comparison)+
           cell(lossText(stats))+(state.protocol==='tcp'?cell(stats.error_attempts?stats.error_count+'（'+percent(stats.error_percent)+'）':'—'):'')+cell(pill(status,text),'')+'</tr>';
       }).join('');
-      const tableHTML=lines.length?table(['名称','目标','最近','p50','p95','抖动','晚高峰 p50',loss,...(state.protocol==='tcp'?['错误']:[]),'状态'],rows):'<p class="net-empty">这台机器还没有监测对象。</p>';
-      const note='<p class="net-note">单位 ms。抖动：TCP = 相邻两次连接耗时之差，ICMP = 同一次探测内相邻回包之差，两者不要相比。晚高峰 = 北京时间 20:00–23:00。'+scopeNote+'</p>';
+      const tableHTML=lines.length?table(['名称','目标','最近','p50','p95','抖动','晚高峰 p50',loss,...(state.protocol==='tcp'?['错误']:[]),'状态'],rows):'<p class="net-empty">还没有监测目标</p>';
+      const note='<p class="net-note">单位 ms，晚高峰 = 北京时间 20:00–23:00</p>';
       return title(escape(machine.name)+badge(machine),'网络状态')+controls()+strip+tableHTML+note+
         (lines.length?chartSection(lines,loss)+heatSection(lines):'')+alertSection(result,lines);
     }
@@ -184,11 +183,11 @@
     function chartSection(lines,loss){
       const resolution=lines.find(line=>line.history)?.history.resolution_ms;
       return '<section class="net-panel net-charts"><header class="net-panel-head">'+segment('chart','上图指标',[['latency','延迟'],['jitter','抖动']],state.chart)+chips(lines,false)+
-        '<span class="net-spacer"></span><small class="net-muted">分辨率 '+charts.resolutionLabel(resolution)+' · 拖动放大</small>'+
+        '<span class="net-spacer"></span><small class="net-muted">拖动放大</small>'+
         (state.zoom?'<button type="button" data-net-reset>重置</button>':'')+'</header>'+
         '<div class="net-chart" tabindex="0" role="group" aria-label="延迟或抖动图，方向键查看数据"></div>'+
         '<header class="net-panel-head"><h3>'+loss+'</h3></header><div class="net-chart" tabindex="0" role="group" aria-label="'+loss+'图，方向键查看数据"></div>'+
-        '<p class="net-note">竖虚线标记换目标和 TCP 口径变更，红线标记告警时段，悬停查看格子颜色原因。</p></section>';
+        '</section>';
     }
     function heatSection(lines){
       return '<section class="net-panel" aria-label="晚高峰热力图"><header class="net-panel-head"><h3>晚高峰 · 时段 × 日期</h3>'+
@@ -214,8 +213,7 @@
           return '<span class="net-heat-cell'+evening(j)+(i===heatResult.days.length-1?' net-heat-last':'')+'" title="'+escape(hint)+'"'+
             ' data-tone="'+tone+'">'+(overlapMS>0?'<span class="nq7-alert-run net-heat-alert"></span>':'')+'</span>';
         }).join('')).join('');
-      return '<div class="net-heat-scroll"><div class="net-heat"><span></span>'+hours+days+'</div></div>'+
-        '<div class="net-heat-legend"><span>框出的三列是 20:00–23:00，悬停查看数据和判色原因。</span></div>';
+      return '<div class="net-heat-scroll"><div class="net-heat"><span></span>'+hours+days+'</div></div>';
     }
     function alertSection(result,lines){
       const bySlot=new Map(lines.map(line=>[line.object.slot,line])),alerts=result.alerts;
@@ -235,7 +233,7 @@
         lines.map(line=>{
           const p=line.points.find(p=>p.start<=at&&p.end>at);
           const heading='<b>'+swatch(line.color)+escape(line.name)+'</b>';
-          if(!p?.samples)return '<div>'+heading+' <small>没有数据</small></div>';
+          if(!p?.samples)return '<div>'+heading+' <small>无数据</small></div>';
           const reasons=Object.entries(p.categories||{}).filter(([k,n])=>n>0&&!['success','ok'].includes(k))
             .map(([k,n])=>escape(reasonLabels[k]||k)+' '+n).join(' · ');
           return '<div>'+heading+'<small>'+escape(root.NetworkQualityCore.cellDetails(p))+'</small><small>p95 '+ms(p.p95_ms)+' · 抖动 '+ms(p.jitter_ms)+'</small>'+

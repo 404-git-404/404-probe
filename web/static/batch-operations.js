@@ -8,7 +8,7 @@
   const UPGRADE_SKIP_REASONS = {
     offline: '离线',
     paused: '已暂停',
-    server_local: 'Server 本机（随 Server 一起升级）',
+    server_local: 'Server 本机（随 Server 升级）',
     up_to_date: '已是最新',
     unsupported: '不支持自助升级',
     upgrading: '单台升级进行中',
@@ -43,13 +43,9 @@
     paused: '已暂停',
   };
 
-  const SYSTEM_UPDATE_CONFIRM_LEAD = '先刷新软件源，然后直接安装当前大版本内的所有可用更新';
+  const SYSTEM_UPDATE_CONFIRM_LEAD = '刷新软件源并安装所有更新，不升级大版本，不自动重启';
 
-  const SYSTEM_UPDATE_NOTES = [
-    '仅在当前 Debian 大版本内执行常规与安全更新（apt-get upgrade --with-new-pkgs），不会跨大版本升级，也不会删除现有软件包。',
-    '更新过程不会自动重启服务或重启机器；如更新了内核等组件，完成后会显示“需要重启”提示。',
-    '单台最长等待 30 分钟；若超过 35 分钟未收到结果回报，将标记为“结果未知”。',
-  ];
+  const SYSTEM_UPDATE_NOTES = [];
 
   function isCooldownSkippedEntry(entry) {
     if (!entry || entry.state !== 'skipped') return false;
@@ -81,7 +77,7 @@
   }
 
   function heldBackTooltip(names) {
-    const note = '这些包需要删除或替换其他软件包才能升级，自动更新不会处理';
+    const note = '需手动处理，面板不会安装';
     const list = Array.isArray(names) ? names.filter(Boolean) : [];
     return list.length ? `${list.join('、')}\n${note}` : note;
   }
@@ -172,9 +168,9 @@
     if (status === 'skipped' && kind === 'system_update' && item?.reason === 'system_update_cooldown') {
       if (typeof item.next_allowed_at === 'number' && Number.isFinite(item.next_allowed_at) && item.next_allowed_at > 0) {
         const rem = Math.max(0, item.next_allowed_at - now);
-        return {text: `冷却中，${formatRemainingMinSec(rem)} 后可执行`, tone: 'muted'};
+        return {text: `冷却中 ${formatRemainingMinSec(rem)}`, tone: 'muted'};
       }
-      return {text: '冷却中（距上次执行不足 10 分钟）', tone: 'muted'};
+      return {text: '冷却中', tone: 'muted'};
     }
     const reason = item?.reason
       ? (kind === 'system_update' ? systemUpdateErrorText(item.reason) : (UPGRADE_SKIP_REASONS[item.reason] || item.reason))
@@ -213,7 +209,7 @@
     const wrap = el(doc, 'div', 'su-pkg-list');
     const list = Array.isArray(packages) ? packages : [];
     if (!list.length) {
-      wrap.append(el(doc, 'span', 'details-note', '待执行时由 apt 计算可升级软件包'));
+      wrap.append(el(doc, 'span', 'details-note', '安装时计算'));
       return wrap;
     }
     for (const pkg of list) {
@@ -561,7 +557,7 @@
         frag.append(errorBox);
 
         if (toUpgrade.length) {
-          frag.append(el(doc, 'p', 'batch-section-title', `将升级以下 ${toUpgrade.length} 台设备（同时最多 2 台，累计失败 3 台自动停止派发）`));
+          frag.append(el(doc, 'p', 'batch-section-title', `将升级 ${toUpgrade.length} 台`));
           const list = el(doc, 'div', 'batch-preview-list');
           for (const item of toUpgrade) {
             const row = el(doc, 'div', 'batch-preview-row');
@@ -574,7 +570,7 @@
           frag.append(list);
           startBtn.disabled = !csrf();
         } else {
-          frag.append(el(doc, 'p', 'dashboard-dialog-note', '当前没有可直接升级的设备。'));
+          frag.append(el(doc, 'p', 'dashboard-dialog-note', '没有可升级的设备'));
           startBtn.disabled = true;
         }
 
@@ -703,16 +699,14 @@
     errorBox.setAttribute('role', 'alert');
     errorBox.hidden = true;
 
-    const listsUpdatedText = su.lists_updated_at ? ` · 软件源更新于 ${formatMMDDHHMM(su.lists_updated_at)}` : '';
     const countText = upgradable > 0
-      ? `待更新软件包：${upgradable} 个${security > 0 ? `（其中安全更新 ${security} 个）` : ''}${listsUpdatedText}`
-      : `待更新软件包：0 个${listsUpdatedText}`;
+      ? `待更新软件包：${upgradable} 个${security > 0 ? `（其中安全更新 ${security} 个）` : ''}`
+      : '待更新软件包：0 个';
     content.append(
       errorBox,
       el(doc, 'p', 'su-confirm-lead', SYSTEM_UPDATE_CONFIRM_LEAD),
       el(doc, 'p', 'batch-section-title', countText),
-      renderPackageList(doc, packages, truncated, upgradable),
-      renderSystemUpdateNotes(doc)
+      renderPackageList(doc, packages, truncated, upgradable)
     );
 
     const actions = el(doc, 'div', 'shell-actions');
@@ -842,7 +836,7 @@
     const headMain = el(doc, 'div', 'su-settings-head-main');
     const title = el(doc, 'h2', '', '系统更新');
     title.id = 'system-updates-title';
-    headMain.append(title, el(doc, 'p', 'settings-note', '集中查看所有支持 Debian 同大版本更新的机器，支持单台或批量安装（同时最多 2 台，Server 本机排在最后）。'));
+    headMain.append(title);
     const headActions = el(doc, 'div', 'su-settings-head-actions');
     const batchStatusBtn = el(doc, 'button', 'su-batch-status-btn', '');
     batchStatusBtn.type = 'button';
@@ -880,7 +874,7 @@
     table.append(thead, tbody);
     tableWrap.append(table);
 
-    const emptyBox = el(doc, 'div', 'targets-empty su-empty', '暂无支持系统更新的 Debian 机器。');
+    const emptyBox = el(doc, 'div', 'targets-empty su-empty', '没有支持的机器');
     emptyBox.hidden = true;
 
     const footerBar = el(doc, 'div', 'su-action-bar');
@@ -1143,9 +1137,6 @@
         } else {
           countMain.append(el(doc, 'span', 'details-note', '—'));
         }
-        if (item.lists_updated_at) {
-          countMain.append(el(doc, 'span', 'details-note su-lists-updated', ` · 软件源更新于 ${formatMMDDHHMM(item.lists_updated_at)}`));
-        }
         countTd.append(countMain);
         if (typeof item.held_back === 'number' && item.held_back > 0) {
           const heldSub = el(doc, 'div', 'su-held-back-sub', `另有 ${item.held_back} 个需要手动处理`);
@@ -1330,7 +1321,7 @@
         card.append(gHead, renderPackageList(doc, item.packages, item.packages_truncated, item.upgradable));
         groups.append(card);
       }
-      frag.append(groups, renderSystemUpdateNotes(doc));
+      frag.append(groups);
       batchContent.replaceChildren(frag);
       batchShell.open(installSelectedBtn);
     });

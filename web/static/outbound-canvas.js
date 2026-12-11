@@ -4,6 +4,7 @@
  const SVG_NS='http://www.w3.org/2000/svg';
  const LAYOUT_KEY_PREFIX='probe.outboundCanvas.layout.';
  const TOUR_DONE_KEY='probe.outboundCanvas.tourDone';
+ const ASIDE_COLLAPSED_KEY='probe.outboundCanvas.asideCollapsed';
  const LAYOUT_SCHEMA_VERSION=2;
  const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
  const MIN_ZOOM=0.5,MAX_ZOOM=2.0,ZOOM_STEP=0.1,DRAG_THRESHOLD=4;
@@ -272,12 +273,14 @@
  function clearSavedLayout(storage,agentId){try{if(storage&&agentId)storage.removeItem(storageKey(agentId));}catch{}}
  function readTourDone(storage){try{return Boolean(storage&&storage.getItem(TOUR_DONE_KEY)==='1');}catch{return false;}}
  function writeTourDone(storage){try{if(storage)storage.setItem(TOUR_DONE_KEY,'1');}catch{}}
+ function readAsideCollapsed(storage){try{return Boolean(storage&&storage.getItem(ASIDE_COLLAPSED_KEY)==='1');}catch{return false;}}
+ function writeAsideCollapsed(storage,collapsed){try{if(storage)storage.setItem(ASIDE_COLLAPSED_KEY,collapsed?'1':'0');}catch{}}
 
  const translateSwitchError=(code,fb)=>root.Selector?.translateError?root.Selector.translateError(code,fb):(fb||'切换失败');
  function translateUnavailableStatus(d){
   if(!d||!d.configured)return '这台机器没有配置 sing-box Clash API';
+  if(d.status==='auth_required')return 'Clash API 设置了密钥，请移除 secret';
   if(root.Selector?.statusText)return root.Selector.statusText(d)||'Clash API 当前不可用';
-  if(d.status==='auth_required')return '检测到 Clash API 鉴权；请移除 secret，404-probe 不读取密钥';
   if(d.status==='not_detected')return '未检测到 sing-box Clash API';
   return 'Clash API 当前不可用';
  }
@@ -339,8 +342,12 @@
   const toastEl=el('div','ob-toast');toastEl.setAttribute('role','status');toastEl.setAttribute('aria-live','polite');toastEl.hidden=true;
   stage.append(world,stateBox,toastEl);stageWrap.append(stage);
 
-  // Right sidebar
+  // Right collapsible drawer (keeps original S686-S694 legend & instructions)
   const aside=el('aside','ob-aside');aside.setAttribute('aria-label','图例与操作说明');
+  const asideToggle=el('button','ob-aside-toggle');asideToggle.type='button';
+  const asideToggleIcon=el('span','ob-aside-toggle-icon','›');asideToggleIcon.setAttribute('aria-hidden','true');
+  asideToggle.append(asideToggleIcon);
+  const asideBody=el('div','ob-aside-body');
   const legendSec=el('section','ob-aside-card');legendSec.append(el('h3','','图例'));
   const legendList=el('ul','ob-legend-list');
   const addLegendLine=(k,d)=>{const li=el('li','ob-legend-item'),s=svgEl('svg',{class:'ob-legend-line',viewBox:'0 0 28 10','aria-hidden':'true'});s.append(svgEl('line',{x1:1,y1:5,x2:27,y2:5,class:`ob-edge-${k}`}));li.append(s,el('span','ob-legend-text',d));legendList.append(li);};
@@ -362,7 +369,21 @@
    '拖动节点标题可自由摆放，“重置布局”恢复自动排列。',
    '滚轮上下平移，Shift + 滚轮左右平移，按住空白处拖动平移，Ctrl + 滚轮缩放。',
   ])helpList.append(el('li','ob-help-item',line));
-  helpSec.append(helpList);aside.append(legendSec,helpSec);
+  helpSec.append(helpList);
+  asideBody.append(legendSec,helpSec);
+  aside.append(asideToggle,asideBody);
+  let asideCollapsed=readAsideCollapsed(getStorage());
+  function applyAsideCollapsed({syncTransform=false}={}){
+   bodyGrid.classList.toggle('is-aside-collapsed',asideCollapsed);
+   aside.dataset.collapsed=String(asideCollapsed);
+   asideBody.hidden=asideCollapsed;
+   asideToggle.setAttribute('aria-expanded',String(!asideCollapsed));
+   const label=asideCollapsed?'展开图例与说明':'收起图例与说明';
+   asideToggle.setAttribute('aria-label',label);asideToggle.title=label;
+   asideToggleIcon.textContent=asideCollapsed?'‹':'›';
+   if(syncTransform)root.requestAnimationFrame(()=>{if(layout?.hasGroups)applyTransform();if(tourState)positionTourStep();});
+  }
+  applyAsideCollapsed();
 
   // Tour overlay
   const tourLayer=el('div','ob-tour-layer');tourLayer.hidden=true;
@@ -433,12 +454,17 @@
    const ts=data?.updated_at??data?.checked_at??null;
    const ok=Boolean(data&&data.graph_state==='ok'&&layout?.hasGroups);
    if(ok){
-    const ago=ts?formatAgo(ts,now()):'',ord=data.order_source==='config'?'顺序按配置文件':'顺序按名称';
-    setText(subtitleEl,ago?`当前选择更新于 ${ago} · ${ord}`:ord);
-   }else setText(subtitleEl,'sing-box 出站拓扑与切换');
+    const ago=ts?formatAgo(ts,now()):'';
+    const sub=ago?`更新于 ${ago}`:'';
+    setText(subtitleEl,sub);
+    subtitleEl.hidden=!sub;
+   }else{
+    setText(subtitleEl,'');
+    subtitleEl.hidden=true;
+   }
    const isStale=Boolean(ok&&data.stale);
    staleBanner.hidden=!isStale;
-   setText(staleBanner,isStale?`数据已过期，最后更新于 ${ts?formatAgo(ts,now()):'未知时间前'}`:'');
+   setText(staleBanner,isStale?`数据已过期，${ts?formatAgo(ts,now()):'未知时间前'}更新`:'');
    tourBtn.disabled=!ok;candidatesBtn.disabled=!ok;resetBtn.disabled=!ok;
    zoomOutBtn.disabled=!ok||zoom<=MIN_ZOOM+1e-6;zoomInBtn.disabled=!ok||zoom>=MAX_ZOOM-1e-6;zoomLabelBtn.disabled=!ok;
    setText(zoomLabelBtn,`${Math.round(zoom*100)}%`);
@@ -745,7 +771,7 @@
       head.classList.add('is-group-head');head.setAttribute('tabindex','0');head.setAttribute('role','button');head.setAttribute('aria-label',`选中分组 ${node.name}`);
       const op=el('span',`ob-out-port${node.type==='urltest'?' is-urltest':''}`);
       op.dataset.outPortGroup=node.name;op.dataset.outPortType=node.type;
-      op.title=node.type==='selector'?'拖出线，放到出口上切换':'urltest 自动选择，不能拖';
+      op.title=node.type==='selector'?'拖到出口上切换':'自动选择，不能拖';
       op.setAttribute('aria-hidden','true');head.append(op);outPortEls.set(node.name,op);
      }
      card.append(head);
@@ -839,14 +865,14 @@
    if(!layout?.hasGroups)return [];
    const steps=[];
    let first=(layout.columns[0]||[]).find(n=>n.type==='selector')||[...layout.nodes.values()].find(n=>n.type==='selector')||layout.columns[0]?.[0];
-   steps.push({id:'wire',title:'拖线切换出口',text:'从分组右侧的绿色圆点拖出一根线，放到亮起绿框的出口上，就切换到那个出口。放到别处，线会弹回去。',getRect:()=>rectForEl(first?outPortEls.get(first.name):null,8)});
+   steps.push({id:'wire',title:'拖线切换出口',text:'从分组右侧的绿点拖线到亮绿框的出口，就切换过去。',getRect:()=>rectForEl(first?outPortEls.get(first.name):null,8)});
    let firstDr=null;
    for(const n of layout.nodes.values())if(n.type==='selector'&&drawerRefs.has(n.name)){firstDr=drawerRefs.get(n.name).toggle;break;}
-   if(firstDr)steps.push({id:'drawer',title:'拖出子分组',text:'打开“子分组”，按住一个子分组拖到画布上松开，就切换到它。它会出现在画布上，可以继续往下套。点一下不会切换。',getRect:()=>rectForEl(firstDr,6)});
+   if(firstDr)steps.push({id:'drawer',title:'拖出子分组',text:'打开“子分组”，把子分组拖到画布上松开，就切换到它。',getRect:()=>rectForEl(firstDr,6)});
    let child=null;
    for(let c=1;c<layout.columns.length;c++)if(c!==layout.exitCol&&layout.columns[c]?.length){child=layout.columns[c][0];break;}
-   steps.push({id:'collapse',title:'自动收起',text:'切回出口以后，不再被任何分组使用的子分组和它的出口会自动收起；还被别的分组用着的不会收起。多个分组共用的子分组只画一个。',getRect:()=>child?rectForEl(nodeEls.get(child.name),6):(rectForExitCol()||rectForEl(stage,0))});
-   steps.push({id:'controls',title:'调整画面',text:'按住节点标题可以随意摆放，位置会记住；“重置布局”恢复自动排列。滚轮平移，Ctrl + 滚轮缩放。随时点右上角的“?”再看一遍。',getRect:()=>rectForEl(toolbar,6)});
+   steps.push({id:'collapse',title:'自动收起',text:'切回出口后，没人用的子分组会自动收起。',getRect:()=>child?rectForEl(nodeEls.get(child.name),6):(rectForExitCol()||rectForEl(stage,0))});
+   steps.push({id:'controls',title:'调整画面',text:'拖标题摆放节点，“重置布局”恢复。滚轮平移，Ctrl + 滚轮缩放。',getRect:()=>rectForEl(toolbar,6)});
    return steps;
   }
 
@@ -930,7 +956,7 @@
     throw new Error('画布尚未返回已确认的选择');
    }catch(err){
     if(controller!==fetchController||targetId!==activeId||controller.signal.aborted||err?.name==='AbortError')return;
-    setToast('warning','已切换，但刷新画布失败，30 秒后自动重试',{kind:'refresh-failed'});
+    setToast('warning','已切换，画布刷新失败，稍后重试',{kind:'refresh-failed'});
    }
   }
 
@@ -1008,7 +1034,7 @@
     updateAllSelectorInteractivity();
     if(ghostPos&&wasVisible){
      const tp=positions.get(confirmed);if(tp)startMergeAnimation(ghostPos.x,ghostPos.y,tp.x,tp.y,confirmed);
-     setToast('success',`已切换 ${groupName} → ${confirmed}（与画布上已有的 ${confirmed} 合并）`,{autoHideMs:3000,kind:'switch-success'});
+     setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
     }else setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
     onSwitched(targetId);void refreshAfterConfirmedSwitch(targetId,groupName,confirmed);
     return true;
@@ -1018,7 +1044,7 @@
    const re=edgeByKey.get(`${groupName}\0${choiceName}`);if(re)updateHighlights({edgesToUpdate:[re]});
    if(failErr?.name==='AbortError')return false;
    if(failErr?.definite)setToast('error',`切换失败：${failErr.message||'切换失败'}（已保持原出站）`,{kind:'switch-error'});
-   else setToast('warning','切换结果未知，正在刷新确认…',{kind:'switch-unknown'});
+   else setToast('warning','切换结果确认中…',{kind:'switch-unknown'});
    void load(false);
    return false;
   }
@@ -1047,6 +1073,7 @@
   // ---- Events ----
   const sig={signal:events.signal};
   nav?.addEventListener('click',e=>{const b=e.target.closest('[data-ob-agent]');if(b)select(b.dataset.obAgent);},sig);
+  asideToggle.addEventListener('click',()=>{asideCollapsed=!asideCollapsed;writeAsideCollapsed(getStorage(),asideCollapsed);applyAsideCollapsed({syncTransform:true});},sig);
   tourBtn.addEventListener('click',()=>openTour(),sig);
   tourBackdrop.addEventListener('click',()=>nextTour(),sig);
   tourNextBtn.addEventListener('click',()=>nextTour(),sig);
@@ -1170,7 +1197,7 @@
    if(subDrag){
     const {group,choice,moved,stageRect}=subDrag,pt=clientToWorld(e.clientX,e.clientY,stageRect);
     cancelSubDrag();
-    if(!moved)setToast('info',`把 ${choice} 拖到画布上松开，才会切换`,{autoHideMs:2200,kind:'sub-hint'});
+    if(!moved)setToast('info','拖到画布上松开才会切换',{autoHideMs:2200,kind:'sub-hint'});
     else if(stage.contains(doc.elementFromPoint(e.clientX,e.clientY)))void triggerSwitch(group,choice,pt);
     return;
    }
@@ -1238,7 +1265,7 @@
   return {show,updateAgents,refresh:()=>load(false),close,activeId:()=>activeId};
  }
 
- const api={create,computeLayout,sameTopology,resolvePositions,readSavedLayout,writeSavedLayout,navBadge,formatAgo,formatDelay,stateMessageFor,LAYOUT_KEY_PREFIX,TOUR_DONE_KEY,LAYOUT_SCHEMA_VERSION};
+ const api={create,computeLayout,sameTopology,resolvePositions,readSavedLayout,writeSavedLayout,navBadge,formatAgo,formatDelay,stateMessageFor,LAYOUT_KEY_PREFIX,TOUR_DONE_KEY,ASIDE_COLLAPSED_KEY,LAYOUT_SCHEMA_VERSION};
  if(typeof module==='object'&&module.exports)module.exports=api;
  else root.OutboundCanvas=api;
 })(typeof globalThis==='object'?globalThis:this);
