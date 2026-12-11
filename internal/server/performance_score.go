@@ -87,6 +87,15 @@ func benchmarkMetricStatus(history []protocol.BenchmarkResult, key string) strin
 	return "no_data"
 }
 
+func benchmarkMeasured(metrics map[string]benchmarkMetric) bool {
+	for _, metric := range metrics {
+		if metric.Score != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func benchmarkDiskScore(read, write *float64) *float64 {
 	if read == nil {
 		return write
@@ -170,7 +179,8 @@ func scoreBenchmarks(inputs storage.AgentBenchmarks, now time.Time) (map[string]
 	}
 	if inputs.Steal.Average != nil && !container {
 		steal.Status, steal.Value, steal.Days = "", inputs.Steal.Average, &inputs.Steal.Days
-		if len(current) > 0 {
+		// Steal alone must not turn a run that measured nothing into a performance score.
+		if benchmarkMeasured(metrics) {
 			steal.Score = floatValue(max(0, min(100, 100*(1-*steal.Value/20))))
 		}
 	}
