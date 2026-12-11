@@ -5,6 +5,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -53,8 +54,11 @@ func (b *benchmarkReports) open(path string) error {
 	if raw, err := os.ReadFile(path); err == nil && len(raw) <= 8192 {
 		var state benchmarkState
 		if json.Unmarshal(raw, &state) == nil && (state.Pending == nil || state.Pending.Validate() == nil) {
-			if state.Format == protocol.BenchmarkFormat {
-				b.state = state
+			b.state = state
+			if state.Format != protocol.BenchmarkFormat {
+				b.state.ScheduledFor = time.Now().Add(benchmarkJitter())
+				b.state.RetryAt = time.Time{}
+				return errors.Join(cleanupErr, b.save())
 			}
 		}
 	}
@@ -70,9 +74,7 @@ func (r *Runner) openBenchmarkState() {
 }
 
 func (b *benchmarkReports) save() error {
-	state := b.state
-	state.Format = protocol.BenchmarkFormat
-	data, err := json.Marshal(state)
+	data, err := json.Marshal(b.state)
 	if err != nil {
 		return err
 	}
@@ -135,7 +137,9 @@ func (s *benchmarkState) scheduled(now time.Time, idle bool, jitter func() time.
 		}
 		changed = true
 	}
-	if now.Before(s.ScheduledFor) || now.Before(s.RetryAt) && now.Before(s.ScheduledFor.Add(benchmarkMaxDelay)) {
+	if now.Before(s.ScheduledFor) ||
+		s.Format != protocol.BenchmarkFormat && now.Before(s.LastManual.Add(benchmark.ManualCooldown)) ||
+		now.Before(s.RetryAt) && now.Before(s.ScheduledFor.Add(benchmarkMaxDelay)) {
 		return false, false, changed
 	}
 	if idle || !now.Before(s.ScheduledFor.Add(benchmarkMaxDelay)) {
@@ -164,6 +168,7 @@ func (r *Runner) collectFinishedBenchmark() {
 	case result := <-b.result:
 		b.result = nil
 		b.state.Pending = &result
+		b.state.Format = result.Format
 		if err := b.save(); err != nil {
 			r.logger.Warn("persist benchmark result", "error", err)
 		}

@@ -48,19 +48,45 @@ func TestBenchmarkStartupRemovesTemporaryFilesAndKeepsState(t *testing.T) {
 func TestLegacyBenchmarkStateSchedulesFromStartup(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "benchmark.json")
 	now := time.Now()
-	if err := os.WriteFile(path, []byte(`{"last_run":"2026-12-01T00:00:00Z","scheduled_for":"2026-12-08T00:00:00Z"}`), 0600); err != nil {
+	old := benchmarkReports{path: path, state: benchmarkState{
+		Format: 3, LastRun: now.Add(-time.Minute), LastManual: now, ManualNonce: "old-manual",
+		ScheduledFor: now.Add(benchmarkCadence), RetryAt: now.Add(benchmarkCadence),
+		Pending: &protocol.BenchmarkResult{Format: 3, RunID: "old-run", Trigger: "manual", MeasuredAt: now.UnixMilli(), DurationMS: 41_000},
+	}}
+	if err := old.save(); err != nil {
 		t.Fatal(err)
 	}
 	var reports benchmarkReports
 	if err := reports.open(path); err != nil {
 		t.Fatal(err)
 	}
-	if !reports.state.LastRun.IsZero() || !reports.state.ScheduledFor.IsZero() {
-		t.Fatalf("legacy schedule leaked into the current format: %+v", reports.state)
+	state := reports.state
+	if state.Format != 3 || state.Pending == nil || !state.LastRun.Equal(old.state.LastRun) ||
+		!state.LastManual.Equal(now) || state.ManualNonce != "old-manual" || !state.RetryAt.IsZero() {
+		t.Fatalf("legacy result and manual cooldown were not preserved: %+v", state)
 	}
-	reports.state.scheduled(now, true, func() time.Duration { return benchmarkDelayMin })
-	if reports.state.ScheduledFor.Sub(now) != benchmarkDelayMin {
-		t.Fatalf("fresh schedule = %v", reports.state.ScheduledFor)
+	if state.ScheduledFor.Before(now.Add(benchmarkDelayMin)) || state.ScheduledFor.After(time.Now().Add(benchmarkDelayMin+benchmarkDelayRange)) {
+		t.Fatalf("upgrade schedule = %v", state.ScheduledFor)
+	}
+	state.ScheduledFor = now.Add(benchmarkDelayMin)
+	if run, _, _ := state.scheduled(state.ScheduledFor, true, benchmarkJitter); run {
+		t.Fatal("upgrade ran during the last manual run's cooldown")
+	}
+	if run, _, changed := state.scheduled(now.Add(time.Hour), false, benchmarkJitter); run || !changed {
+		t.Fatal("upgrade ignored idle gating after cooldown")
+	}
+
+	runner := Runner{benchmark: reports}
+	runner.benchmark.result = make(chan protocol.BenchmarkResult, 1)
+	runner.benchmark.result <- protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, RunID: "new-run", Trigger: "schedule", MeasuredAt: now.UnixMilli()}
+	runner.collectFinishedBenchmark()
+	var restarted benchmarkReports
+	if err := restarted.open(path); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.state.Format != protocol.BenchmarkFormat || restarted.state.Pending.RunID != "new-run" ||
+		!restarted.state.ScheduledFor.Equal(reports.state.ScheduledFor) {
+		t.Fatalf("new result did not prevent rescheduling on restart: %+v", restarted.state)
 	}
 }
 
@@ -189,6 +215,7 @@ func TestBenchmarkScheduleIdleRetryAndRestart(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "benchmark.json")
 	reports.open(path)
+	reports.state.Format = protocol.BenchmarkFormat
 	reports.state.LastRun = now
 	if err := reports.save(); err != nil {
 		t.Fatal(err)

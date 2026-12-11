@@ -12,21 +12,19 @@ import (
 type benchmarkMetric struct {
 	Value      *float64 `json:"value"`
 	Score      *float64 `json:"score"`
-	Reference  *float64 `json:"reference"`
-	TopPercent *float64 `json:"top_percent"`
 	Unit       string   `json:"unit"`
-	Status     string   `json:"status,omitempty"`
+	Status     string   `json:"status"`
+	Threads    *int     `json:"threads,omitempty"`
+	Efficiency *float64 `json:"efficiency,omitempty"`
+	Days       *float64 `json:"days,omitempty"`
+	IOPS       *float64 `json:"iops,omitempty"`
 }
 
-type performanceSubscores struct {
-	CPUSingle     *float64 `json:"cpu_single"`
-	CPUMulti      *float64 `json:"cpu_multi"`
-	MemSpeed      *float64 `json:"mem_speed"`
-	MemSize       *float64 `json:"mem_size"`
-	DiskRandRead  *float64 `json:"disk_rand_read"`
-	DiskRandWrite *float64 `json:"disk_rand_write"`
-	DiskSeqRead   *float64 `json:"disk_seq_read"`
-	DiskSeqWrite  *float64 `json:"disk_seq_write"`
+type benchmarkRadarAxis struct {
+	Key    string   `json:"key"`
+	Label  string   `json:"label"`
+	Score  *float64 `json:"score"`
+	Weight float64  `json:"weight"`
 }
 
 type ResourceScore struct {
@@ -38,116 +36,173 @@ type ResourceScore struct {
 
 func floatValue(v float64) *float64 { return &v }
 
-const (
-	cpuSingleWeight     = 15
-	cpuMultiWeight      = 25
-	memSizeWeight       = 25
-	memSpeedWeight      = 5
-	diskRandReadWeight  = 12
-	diskRandWriteWeight = 12
-	diskSeqReadWeight   = 3
-	diskSeqWriteWeight  = 3
-	performanceWeight   = cpuSingleWeight + cpuMultiWeight + memSizeWeight + memSpeedWeight +
-		diskRandReadWeight + diskRandWriteWeight + diskSeqReadWeight + diskSeqWriteWeight
-)
+func linearBenchmarkScore(value, reference float64) float64 {
+	return min(100, 100*(value/reference))
+}
 
-func benchmarkMetrics(result protocol.BenchmarkResult, ramTotal uint64) (map[string]benchmarkMetric, *performanceSubscores, *float64, bool) {
-	if result.Format != protocol.BenchmarkFormat {
-		return nil, nil, nil, false
-	}
-	var out performanceSubscores
-	var score float64
-	var weight int
-	inputs := [...]struct {
-		name, unit    string
-		input         *float64
-		output        **float64
-		weight        int
-		reference     float64
-		lowerIsBetter bool
-	}{
-		{"cpu_single", "workloads/s", result.CPUSingle, &out.CPUSingle, cpuSingleWeight, protocol.BenchmarkReferenceCPUSingle, false},
-		{"cpu_multi", "workloads/s", result.CPUMulti, &out.CPUMulti, cpuMultiWeight, protocol.BenchmarkReferenceCPUMulti, false},
-		{"mem_size", "bytes", floatValue(float64(ramTotal)), &out.MemSize, memSizeWeight, protocol.BenchmarkReferenceMemoryBytes, false},
-		{"mem_speed", "GB/s", result.MemGBPS, &out.MemSpeed, memSpeedWeight, protocol.BenchmarkReferenceMemoryGBPS, false},
-		{"disk_rand_read", "ms", benchmarkMillis(result.DiskRandReadP90US), &out.DiskRandRead, diskRandReadWeight, protocol.BenchmarkReferenceRandReadP90US / 1000.0, true},
-		{"disk_rand_write", "ms", benchmarkMillis(result.DiskRandWriteP90US), &out.DiskRandWrite, diskRandWriteWeight, protocol.BenchmarkReferenceRandWriteP90US / 1000.0, true},
-		{"disk_seq_read", "MB/s", result.DiskSeqReadMBPS, &out.DiskSeqRead, diskSeqReadWeight, protocol.BenchmarkReferenceSeqReadMBPS, false},
-		{"disk_seq_write", "MB/s", result.DiskSeqWriteMBPS, &out.DiskSeqWrite, diskSeqWriteWeight, protocol.BenchmarkReferenceSeqWriteMBPS, false},
-	}
-	metrics := make(map[string]benchmarkMetric, len(inputs))
-	measured := false
-	for _, part := range inputs {
-		m := benchmarkMetric{Unit: part.unit, Reference: floatValue(part.reference)}
-		switch {
-		case part.input != nil && *part.input > 0:
-			m.Value = part.input
-			ratio := *part.input / part.reference
-			if part.lowerIsBetter {
-				ratio = part.reference / *part.input
+func logarithmicBenchmarkScore(value, reference float64) float64 {
+	return max(0, min(100, 100*(1+math.Log10(value/reference)/3)))
+}
+
+func benchmarkMedian(history []protocol.BenchmarkResult, value func(protocol.BenchmarkResult) *float64) *float64 {
+	var newest [3]float64
+	n := 0
+	for _, result := range history {
+		if v := value(result); v != nil {
+			newest[n] = *v
+			n++
+			if n == len(newest) {
+				break
 			}
-			m.TopPercent = floatValue(min(math.MaxFloat64, 100*ratio))
-			m.Score = floatValue(min(100, *m.TopPercent))
-			*part.output = m.Score
-			score += float64(part.weight) * *m.Score
-			weight += part.weight
-			measured = measured || part.name != "mem_size"
-		case part.lowerIsBetter && randomDiskTimedOut(result, part.name):
-			m.Status, m.Score = "timeout", floatValue(0)
-			*part.output = m.Score
-			weight += part.weight
-			measured = true
 		}
-		metrics[part.name] = m
 	}
-	if !measured {
-		return metrics, &out, nil, true
-	}
-	return metrics, &out, floatValue(score / float64(weight)), weight != performanceWeight
-}
-
-func randomDiskTimedOut(result protocol.BenchmarkResult, name string) bool {
-	if slices.Contains(result.Skipped, name+"_timeout") {
-		return true
-	}
-	// Earlier format 3 reports used no_samples for expired slices and for
-	// random reads without any written blocks. A sequential write sample
-	// establishes that the historical random read had data to read.
-	return (name == "disk_rand_write" || result.DiskSeqWriteMBPS != nil) &&
-		slices.Contains(result.Skipped, name+"_no_samples")
-}
-
-func benchmarkMillis(us *float64) *float64 {
-	if us == nil {
+	if n == 0 {
 		return nil
 	}
-	return floatValue(*us / 1000)
+	slices.Sort(newest[:n])
+	lower, upper := newest[(n-1)/2], newest[n/2]
+	return floatValue(lower + (upper-lower)/2)
 }
 
-// Take the median of up to three current-format measurements in the scoring window.
-func benchmarkPerformance(history []protocol.BenchmarkResult, ramTotal uint64, now time.Time) (*float64, bool) {
-	cutoff := now.Add(-storage.BenchmarkScoreWindow).UnixMilli()
-	scores := make([]float64, 0, 3)
-	partial := false
-	considered := 0
+func benchmarkThreads(history []protocol.BenchmarkResult, value func(protocol.BenchmarkResult) int) *int {
 	for _, result := range history {
-		if result.Format != protocol.BenchmarkFormat || result.MeasuredAt < cutoff || result.MeasuredAt > now.UnixMilli() {
-			continue
-		}
-		considered++
-		_, _, score, missing := benchmarkMetrics(result, ramTotal)
-		if score != nil {
-			scores = append(scores, *score)
-			partial = partial || missing
-		}
-		if considered == 3 {
-			break
+		if threads := value(result); threads > 0 {
+			return &threads
 		}
 	}
-	if len(scores) == 0 {
-		return nil, false
+	return nil
+}
+
+func benchmarkMetricStatus(history []protocol.BenchmarkResult, key string) string {
+	for _, result := range history {
+		switch {
+		case slices.Contains(result.Skipped, key+"_timeout"):
+			return "timeout"
+		case slices.Contains(result.Skipped, "unsupported"),
+			(key == "disk_rand_read" || key == "disk_rand_write") && slices.Contains(result.Skipped, "disk_rand_odirect_unsupported"),
+			(key == "disk_seq_read" || key == "disk_seq_write") && slices.Contains(result.Skipped, "direct_io_unsupported"):
+			return "unsupported"
+		}
 	}
-	slices.Sort(scores)
-	median := (scores[len(scores)/2] + scores[(len(scores)-1)/2]) / 2
-	return &median, partial
+	return "no_data"
+}
+
+func benchmarkDiskScore(read, write *float64) *float64 {
+	if read == nil {
+		return write
+	}
+	if write == nil {
+		return read
+	}
+	return floatValue((*read + *write) / 2)
+}
+
+func scoreBenchmarks(inputs storage.AgentBenchmarks, now time.Time) (map[string]benchmarkMetric, []benchmarkRadarAxis, *float64, bool) {
+	current := make([]protocol.BenchmarkResult, 0, len(inputs.History))
+	if inputs.Enabled {
+		cutoff := now.Add(-storage.BenchmarkScoreWindow).UnixMilli()
+		for _, result := range inputs.History {
+			if result.Format == protocol.BenchmarkFormat && result.MeasuredAt >= cutoff && result.MeasuredAt <= now.UnixMilli() {
+				current = append(current, result)
+			}
+		}
+	}
+	specs := [...]struct {
+		key, unit string
+		reference float64
+		value     func(protocol.BenchmarkResult) *float64
+	}{
+		{"cpu_single", "workloads/s", protocol.BenchmarkReferenceCPUSingle, func(r protocol.BenchmarkResult) *float64 { return r.CPUSingle }},
+		{"cpu_multi", "workloads/s", protocol.BenchmarkReferenceCPUMulti, func(r protocol.BenchmarkResult) *float64 { return r.CPUMulti }},
+		{"mem_speed", "GB/s", protocol.BenchmarkReferenceMemoryGBPS, func(r protocol.BenchmarkResult) *float64 { return r.MemGBPS }},
+		{"disk_rand_read", "MB/s", protocol.BenchmarkReferenceRandReadMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandReadMBPS }},
+		{"disk_rand_write", "MB/s", protocol.BenchmarkReferenceRandWriteMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandWriteMBPS }},
+		{"disk_seq_read", "MB/s", protocol.BenchmarkReferenceSeqReadMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskSeqReadMBPS }},
+		{"disk_seq_write", "MB/s", protocol.BenchmarkReferenceSeqWriteMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskSeqWriteMBPS }},
+	}
+	metrics := make(map[string]benchmarkMetric, len(specs)+1)
+	for _, spec := range specs {
+		metric := benchmarkMetric{Unit: spec.unit, Value: benchmarkMedian(current, spec.value)}
+		switch {
+		case metric.Value == nil:
+			metric.Status = benchmarkMetricStatus(current, spec.key)
+			if metric.Status == "timeout" {
+				metric.Score = floatValue(0)
+			}
+		case spec.key == "cpu_single":
+			metric.Score = floatValue(linearBenchmarkScore(*metric.Value, spec.reference))
+		default:
+			metric.Score = floatValue(logarithmicBenchmarkScore(*metric.Value, spec.reference))
+		}
+		metrics[spec.key] = metric
+	}
+
+	single, multi := metrics["cpu_single"], metrics["cpu_multi"]
+	multi.Threads = benchmarkThreads(current, func(r protocol.BenchmarkResult) int { return r.CPUThreads })
+	if single.Value != nil && multi.Value != nil && multi.Threads != nil {
+		efficiency := *multi.Value / (*single.Value * float64(*multi.Threads))
+		if !math.IsInf(efficiency, 0) && !math.IsNaN(efficiency) {
+			multi.Efficiency = &efficiency
+		}
+	}
+	metrics["cpu_multi"] = multi
+
+	memory := metrics["mem_speed"]
+	memory.Threads = benchmarkThreads(current, func(r protocol.BenchmarkResult) int { return r.MemThreads })
+	metrics["mem_speed"] = memory
+
+	read, write := metrics["disk_rand_read"], metrics["disk_rand_write"]
+	read.IOPS = benchmarkMedian(current, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandReadIOPS })
+	write.IOPS = benchmarkMedian(current, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandWriteIOPS })
+	metrics["disk_rand_read"], metrics["disk_rand_write"] = read, write
+
+	steal := benchmarkMetric{Unit: "%", Status: "unsupported", Days: floatValue(0)}
+	container := false
+	if inputs.Container != nil {
+		container = *inputs.Container
+	} else {
+		for _, result := range inputs.History {
+			if result.Format == protocol.BenchmarkFormat {
+				container = result.Container
+				break
+			}
+		}
+	}
+	if inputs.Steal.Average != nil && !container {
+		steal.Status, steal.Value, steal.Days = "", inputs.Steal.Average, &inputs.Steal.Days
+		if len(current) > 0 {
+			steal.Score = floatValue(max(0, min(100, 100*(1-*steal.Value/20))))
+		}
+	}
+	metrics["cpu_steal"] = steal
+
+	radar := []benchmarkRadarAxis{
+		{"cpu_single", "单核", single.Score, 20},
+		{"cpu_multi", "多核", multi.Score, 25},
+		{"cpu_stable", "CPU 稳定", steal.Score, 10},
+		{"memory", "内存", memory.Score, 10},
+		{"disk_random", "4K 读写", benchmarkDiskScore(read.Score, write.Score), 25},
+		{"disk_seq", "顺序读写", benchmarkDiskScore(metrics["disk_seq_read"].Score, metrics["disk_seq_write"].Score), 10},
+	}
+	var weighted, weight float64
+	for i := range radar {
+		axis := &radar[i]
+		if axis.Score == nil {
+			axis.Weight = 0
+		} else {
+			weighted += axis.Weight * *axis.Score
+			weight += axis.Weight
+		}
+	}
+	if weight == 0 {
+		return metrics, radar, nil, false
+	}
+	for i := range radar {
+		radar[i].Weight = 100 * radar[i].Weight / weight
+	}
+	partial := false
+	for _, metric := range metrics {
+		partial = partial || metric.Score == nil
+	}
+	return metrics, radar, floatValue(weighted / weight), partial
 }

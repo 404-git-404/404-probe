@@ -42,6 +42,7 @@ readonly SERVER_UPGRADE_BACKUP="${SERVER_UPGRADE_DIRECTORY}/backup"
 readonly SERVER_UPGRADE_CANDIDATE="/usr/local/bin/.404-probe-server.candidate"
 readonly SERVER_UPGRADE_HELPER_CANDIDATE="${INSTALL_HELPER}.candidate"
 readonly SERVER_UPGRADE_LOCK_DIRECTORY="/run/404-probe-upgrade"
+readonly SERVER_BACKUP_RECOVERY_DIRECTORY="/var/lib/404-probe-backup-recovery"
 readonly SERVER_UPGRADE_LOCK="${SERVER_UPGRADE_LOCK_DIRECTORY}/server.lock"
 readonly DOWNLOAD_CONNECT_TIMEOUT_SECONDS=10
 readonly DOWNLOAD_STALL_SECONDS=60
@@ -726,7 +727,7 @@ openrc_uninstall() {
   if id "${SERVICE_USER}" >/dev/null 2>&1; then
     if declare -F validate_service_user >/dev/null; then validate_service_user; else validate_removable_service_user; fi
   fi
-  preflight_uninstall_trees "${role}"
+  preflight_uninstall_trees "${role}" "${2:-}"
   validate_owned_tree "/run/404-probe-${role}-openrc"
   validate_owned_tree /var/log/404-probe
   [[ ! -d "/run/404-probe-${role}-openrc" || "$(stat -c '%U:%G:%a' "/run/404-probe-${role}-openrc")" == root:root:755 ]] || die "unsafe runtime directory"
@@ -771,6 +772,7 @@ openrc_uninstall() {
   if [[ "${role}" == server ]]; then
     rm -f -- "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" "${CONFIG_DIRECTORY}/control.token" "${CONFIG_DIRECTORY}/web-password.hash"
     remove_update_check_cache
+    if [[ "${2:-}" == "--confirm-delete-data" ]]; then remove_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   else
     rm -f -- "${STATE_DIRECTORY}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/benchmark.json" "${SELECTOR_ORDER_FILE}"
     remove_benchmark_temporary_files "${STATE_DIRECTORY}"
@@ -1407,6 +1409,7 @@ readonly SECURITY_SERVICE_UNIT="/etc/systemd/system/404-probe-security-collect.s
 readonly SECURITY_TIMER_UNIT="/etc/systemd/system/404-probe-security-collect.timer"
 readonly SERVER_UPGRADE_DIRECTORY="/var/lib/404-probe-upgrade"
 readonly SERVER_UPGRADE_LOCK_DIRECTORY="/run/404-probe-upgrade"
+readonly SERVER_BACKUP_RECOVERY_DIRECTORY="/var/lib/404-probe-backup-recovery"
 readonly SERVER_UPGRADE_CANDIDATE="/usr/local/bin/.404-probe-server.candidate"
 readonly SERVER_UPGRADE_PREVIOUS="/usr/local/bin/.404-probe-server.previous"
 readonly SERVER_UPGRADE_HELPER_CANDIDATE="/usr/local/sbin/404-probe-install.candidate"
@@ -1827,6 +1830,7 @@ preflight_uninstall_trees() {
     for path in "${AGENT_UPDATER_STATE}" "${AGENT_REMOVAL_STATE_DIRECTORY}" "${SECURITY_STATE_DIRECTORY}" /run/404-probe; do validate_owned_tree "${path}"; done
   else
     for path in "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}"; do validate_owned_tree "${path}"; done
+    if [[ "${2:-}" == "--confirm-delete-data" ]]; then validate_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   fi
 }
 remove_update_check_cache() {
@@ -1848,7 +1852,7 @@ uninstall() {
   local role="$1" unit="404-probe-$1.service" unit_path binary_path removal_pending=0
   confirm_uninstall "${role}" "${2:-}"
   validate_removable_service_user
-	preflight_uninstall_trees "${role}"
+	preflight_uninstall_trees "${role}" "${2:-}"
   if [[ "${role}" == agent && ( -e "${AGENT_REMOVAL_REQUEST_FILE}" || -L "${AGENT_REMOVAL_REQUEST_FILE}" ) ]]; then
     [[ -d "${AGENT_REMOVAL_STATE_DIRECTORY}" && ! -L "${AGENT_REMOVAL_STATE_DIRECTORY}" \
       && "$(stat -c '%U:%G:%a' "${AGENT_REMOVAL_STATE_DIRECTORY}")" == "root:root:700" \
@@ -1911,6 +1915,7 @@ uninstall() {
     remove_update_check_cache
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"
     remove_owned_tree "${SERVER_UPGRADE_LOCK_DIRECTORY}"
+    if [[ "${2:-}" == "--confirm-delete-data" ]]; then remove_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   fi
   rmdir --ignore-fail-on-non-empty "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}" 2>/dev/null || true
   systemctl daemon-reload
@@ -3594,6 +3599,7 @@ preflight_uninstall_trees() {
     for path in "${AGENT_UPDATER_STATE}" "${AGENT_REMOVAL_STATE_DIRECTORY}" "${SECURITY_STATE_DIRECTORY}" /run/404-probe; do validate_owned_tree "${path}"; done
   else
     for path in "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}"; do validate_owned_tree "${path}"; done
+    if [[ "${2:-}" == "--confirm-delete-data" ]]; then validate_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   fi
 }
 
@@ -3608,7 +3614,7 @@ uninstall_role() {
   local unit_path binary_path removal_pending=0
   confirm_uninstall "${role}" "${2:-}"
   id "${SERVICE_USER}" >/dev/null 2>&1 && validate_service_user
-  preflight_uninstall_trees "${role}"
+  preflight_uninstall_trees "${role}" "${2:-}"
   if [[ "${role}" == agent && ( -e "${AGENT_REMOVAL_REQUEST_FILE}" || -L "${AGENT_REMOVAL_REQUEST_FILE}" ) ]]; then
     [[ -d "${AGENT_REMOVAL_STATE_DIRECTORY}" && ! -L "${AGENT_REMOVAL_STATE_DIRECTORY}" \
       && "$(stat -c '%U:%G:%a' "${AGENT_REMOVAL_STATE_DIRECTORY}")" == "root:root:700" \
@@ -3676,6 +3682,7 @@ uninstall_role() {
     remove_update_check_cache
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"
     remove_owned_tree "${SERVER_UPGRADE_LOCK_DIRECTORY}"
+    if [[ "${2:-}" == "--confirm-delete-data" ]]; then remove_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   fi
   rmdir --ignore-fail-on-non-empty "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}" 2>/dev/null || true
   systemctl daemon-reload
@@ -3763,20 +3770,20 @@ identify_installed_server_version() {
   if version_json="$("${SERVER_BINARY}" version --json 2>/dev/null)"; then
     version="$(json_string_field "${version_json}" version)"
     release_version "${version}" && [[ "${version_json}" == *'"dirty":false'* ]] \
-      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.8.1 (PROBE_404_VERSION=v1.8.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
     printf '%s\n' "${version}"
     return
   fi
-  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.8.1 (PROBE_404_VERSION=v1.8.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 # Update before each release according to the supported upgrade window.
 require_supported_server_version() {
   local comparison
-  comparison="$(compare_versions "$1" v1.7.0)" \
-    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  comparison="$(compare_versions "$1" v1.8.1)" \
+    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.8.1 (PROBE_404_VERSION=v1.8.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
   [[ "${comparison}" != -1 ]] \
-    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.7.0 (PROBE_404_VERSION=v1.7.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.8.1 (PROBE_404_VERSION=v1.8.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 write_server_upgrade_state() {

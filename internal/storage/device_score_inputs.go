@@ -27,12 +27,13 @@ type DeviceResourceAverage struct {
 }
 
 type DeviceScoreInputs struct {
-	Lines             []DeviceScoreLine
-	Resources         *DeviceResourceAverage
-	Presence          PresenceHistory
-	BenchmarkDisabled bool
-	Benchmarks        []protocol.BenchmarkResult
-	RAMTotal          uint64
+	Lines              []DeviceScoreLine
+	Resources          *DeviceResourceAverage
+	Presence           PresenceHistory
+	BenchmarkDisabled  bool
+	Benchmarks         []protocol.BenchmarkResult
+	BenchmarkContainer *bool
+	Steal              BenchmarkSteal
 }
 
 // ReadDeviceScoreInputs keeps long history reads off the report writer. Each
@@ -52,18 +53,20 @@ func (s *Store) ReadDeviceScoreInputs(ctx context.Context, id string, now time.T
 	if err != nil {
 		return out, err
 	}
-	var cpu, ram, disk sql.NullFloat64
+	var cpu, ram, disk, steal sql.NullFloat64
+	var stealMinutes int64
 	err = tx.QueryRowContext(ctx, `SELECT SUM(cpu_sum)/NULLIF(SUM(samples),0),
-		SUM(ram_sum)/NULLIF(SUM(samples),0),SUM(disk_sum)/NULLIF(SUM(samples),0)
-		FROM minute_metrics WHERE agent_id=? AND bucket>=? AND bucket<=?`,
+		SUM(ram_sum)/NULLIF(SUM(samples),0),SUM(disk_sum)/NULLIF(SUM(samples),0),
+		`+benchmarkStealSelect+` FROM minute_metrics WHERE agent_id=? AND bucket>=? AND bucket<=?`,
 		id, now.Add(-DeviceScoreWindow).Truncate(time.Minute).UnixMilli(),
-		now.Truncate(time.Minute).UnixMilli()).Scan(&cpu, &ram, &disk)
+		now.Truncate(time.Minute).UnixMilli()).Scan(&cpu, &ram, &disk, &steal, &stealMinutes)
 	if err != nil {
 		return out, err
 	}
 	if cpu.Valid && ram.Valid && disk.Valid {
 		out.Resources = &DeviceResourceAverage{cpu.Float64, ram.Float64, disk.Float64}
 	}
+	out.Steal = benchmarkSteal(steal, stealMinutes)
 	if err = tx.Commit(); err != nil {
 		return out, err
 	}
@@ -71,8 +74,8 @@ func (s *Store) ReadDeviceScoreInputs(ctx context.Context, id string, now time.T
 	return out, err
 }
 
-// ReadDeviceScoreBenchmarks loads enabled states and up to three results per
-// active Agent in one query for the score refresh.
+// ReadDeviceScoreBenchmarks loads the scoring window per active Agent, so
+// each metric can select its three newest observations independently.
 func (s *Store) ReadDeviceScoreBenchmarks(ctx context.Context, now time.Time) (map[string]AgentBenchmarks, error) {
 	tx, err := s.beginNetworkStatusRead(ctx)
 	if err != nil {
@@ -84,7 +87,9 @@ func (s *Store) ReadDeviceScoreBenchmarks(ctx context.Context, now time.Time) (m
 		FROM agent_benchmarks b JOIN agents a ON a.id=b.agent_id
 		WHERE b.measured_at BETWEEN ? AND ? AND json_extract(b.payload_json,'$.format')=? AND a.benchmark_enabled=1 AND a.revoked=0 AND a.disabled_at IS NULL
 	)
-	SELECT a.id,a.benchmark_enabled,r.payload_json FROM agents a LEFT JOIN recent r ON r.agent_id=a.id AND r.position<=3
+	SELECT a.id,a.benchmark_enabled,r.payload_json,json_extract(h.payload_json,'$.container')
+	FROM agents a LEFT JOIN recent r ON r.agent_id=a.id
+	LEFT JOIN agent_hardware h ON h.agent_id=a.id
 	WHERE a.revoked=0 AND a.disabled_at IS NULL ORDER BY a.id,r.position`, now.Add(-BenchmarkScoreWindow).UnixMilli(), now.UnixMilli(), protocol.BenchmarkFormat)
 	if err != nil {
 		return nil, err
@@ -95,11 +100,15 @@ func (s *Store) ReadDeviceScoreBenchmarks(ctx context.Context, now time.Time) (m
 		var id string
 		var enabled bool
 		var raw sql.NullString
-		if err := rows.Scan(&id, &enabled, &raw); err != nil {
+		var container sql.NullBool
+		if err := rows.Scan(&id, &enabled, &raw, &container); err != nil {
 			return nil, err
 		}
 		entry := out[id]
 		entry.Enabled = enabled
+		if container.Valid && entry.Container == nil {
+			entry.Container = &container.Bool
+		}
 		if raw.Valid {
 			var result protocol.BenchmarkResult
 			if err := json.Unmarshal([]byte(raw.String), &result); err != nil {

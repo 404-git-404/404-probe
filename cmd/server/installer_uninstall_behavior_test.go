@@ -56,6 +56,9 @@ func TestInstallerServerUpdateCheckCleanup(t *testing.T) {
 			if role == "generated-helper" {
 				source = installerGeneratedUninstallSource(t, source)
 			}
+			// Route the interactive confirmation's read and write to fixture files.
+			source = strings.ReplaceAll(source, "</dev/tty", "<"+root+"/tty-answer")
+			source = strings.ReplaceAll(source, "/dev/tty", root+"/tty-prompt")
 			path := filepath.Join(rootNative, "installer-fixture-go-installer-source.sh")
 			if err := os.WriteFile(path, []byte(installerFixtureSource(source, root)), 0600); err != nil {
 				t.Fatal(err)
@@ -193,12 +196,21 @@ if [[ "$mode" == openrc ]]; then
 fi
 uninstall_server() {
   if [[ "$mode" == generated-helper ]]; then
-    uninstall server --confirm-delete-data
+    uninstall server "$@"
   else
-    uninstall_role server --confirm-delete-data
+    uninstall_role server "$@"
   fi
 }
+mkdir -p "$SERVER_BACKUP_RECOVERY_DIRECTORY/previous"
+printf protected-database >"$SERVER_BACKUP_RECOVERY_DIRECTORY/previous/database.db"
+printf 'DELETE 404-probe server
+' >"$task_root/tty-answer"
+touch "$task_root/tty-prompt"
+uninstall_server
+[[ "$(cat "$SERVER_BACKUP_RECOVERY_DIRECTORY/previous/database.db")" == protected-database ]]
 for layout in clean unknown legacy directories symlinks; do
+  mkdir -p "$SERVER_BACKUP_RECOVERY_DIRECTORY/previous"
+  printf protected-database >"$SERVER_BACKUP_RECOVERY_DIRECTORY/previous/database.db"
   write_cache "$layout"
   touch "$task_root/account" "$task_root/group"
   if [[ "$layout" == legacy ]]; then
@@ -214,7 +226,8 @@ for layout in clean unknown legacy directories symlinks; do
     server_residue_exists
   fi
   if [[ "$layout" == unknown ]]; then printf preserve >"$STATE_DIRECTORY/unknown"; fi
-  uninstall_server
+  uninstall_server --confirm-delete-data
+  [[ ! -e "$SERVER_BACKUP_RECOVERY_DIRECTORY" ]]
   verify_cache_removed "$layout"
   [[ ! -e "$SERVER_DATABASE" && ! -e "$SERVER_DATABASE-wal" && ! -e "$SERVER_DATABASE-shm" ]]
   if [[ "$layout" == directories ]]; then
@@ -225,7 +238,7 @@ for layout in clean unknown legacy directories symlinks; do
   else
     [[ ! -e "$STATE_DIRECTORY" && ! -e "$task_root/account" && ! -e "$task_root/group" ]]
   fi
-  uninstall_server
+  uninstall_server --confirm-delete-data
   [[ ! -e "$STATE_DIRECTORY" && ! -e "$task_root/account" && ! -e "$task_root/group" ]]
 done
 `

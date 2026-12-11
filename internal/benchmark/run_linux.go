@@ -55,8 +55,10 @@ func measure(ctx context.Context, stateDir string, result protocol.BenchmarkResu
 		return result
 	}
 	var priorityFailed atomic.Bool
+	cores := VisibleCores()
 	result.CPUSingle = cpuScore(ctx, 1, availableMemory(), &priorityFailed)
-	result.CPUMulti = cpuScore(ctx, min(VisibleCores(), 256), availableMemory(), &priorityFailed)
+	result.CPUThreads = min(cores, 256)
+	result.CPUMulti = cpuScore(ctx, result.CPUThreads, availableMemory(), &priorityFailed)
 	if priorityFailed.Load() {
 		addSkip(&result, "priority_unavailable")
 	}
@@ -66,7 +68,7 @@ func measure(ctx context.Context, stateDir string, result protocol.BenchmarkResu
 	if ctx.Err() == nil && result.CPUMulti == nil {
 		addSkip(&result, "cpu_multi_no_samples")
 	}
-	measureMemory(ctx, availableMemory(), &result, memorySpeed)
+	measureMemory(ctx, availableMemory(), cores, &result, memorySpeed)
 	if ctx.Err() == nil {
 		measureDisk(ctx, stateDir, &result)
 	} else {
@@ -75,14 +77,19 @@ func measure(ctx context.Context, stateDir string, result protocol.BenchmarkResu
 	return result
 }
 
-func measureMemory(ctx context.Context, available uint64, result *protocol.BenchmarkResult, measure func(context.Context, int) *float64) {
+func measureMemory(ctx context.Context, available uint64, workers int, result *protocol.BenchmarkResult, measure func(context.Context, int, int, *atomic.Bool) *float64) {
 	size := min(256*mebibyte, available/4) &^ 1
 	if size < 32*mebibyte {
 		addSkip(result, "mem_low")
 	} else if ctx.Err() == nil {
 		// Source and destination share the reported allocation.
 		result.MemBufferBytes = size
-		result.MemGBPS = measure(ctx, int(size/2))
+		result.MemThreads = workers
+		var priorityFailed atomic.Bool
+		result.MemGBPS = measure(ctx, int(size/2), workers, &priorityFailed)
+		if priorityFailed.Load() {
+			addSkip(result, "priority_unavailable")
+		}
 	}
 }
 
@@ -234,12 +241,45 @@ func memoryBuffers(size int) (src, dst []byte) {
 	return src, dst
 }
 
-func memorySpeed(ctx context.Context, size int) *float64 {
-	src, dst := memoryBuffers(size)
+func memorySpeed(ctx context.Context, size, workers int, priorityFailed *atomic.Bool) *float64 {
+	var ready, done sync.WaitGroup
+	ready.Add(workers)
+	done.Add(workers)
+	start := make(chan struct{})
+	var until time.Time
+	counts := make([]uint64, workers)
+	for worker := range workers {
+		go func() {
+			defer done.Done()
+			if !lowerThreadPriority() {
+				priorityFailed.Store(true)
+				ready.Done()
+				return
+			}
+			chunkSize := size / workers
+			if worker < size%workers {
+				chunkSize++
+			}
+			src, dst := memoryBuffers(chunkSize)
+			ready.Done()
+			<-start
+			if !priorityFailed.Load() {
+				counts[worker] = memoryCopyWindow(ctx, src, dst, until)
+			}
+			runtime.KeepAlive(dst)
+		}()
+	}
+	ready.Wait()
 	started := time.Now()
-	bytes := memoryCopyWindow(ctx, src, dst, started.Add(time.Second))
+	until = started.Add(time.Second)
+	close(start)
+	done.Wait()
 	elapsed := time.Since(started)
-	runtime.KeepAlive(dst)
+
+	var bytes uint64
+	for _, count := range counts {
+		bytes += count
+	}
 	if bytes == 0 {
 		return nil
 	}

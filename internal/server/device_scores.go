@@ -321,7 +321,9 @@ func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, asOf ..
 		if len(asOf) != 0 {
 			now = asOf[0]
 		}
-		resource.Performance, resource.Partial = benchmarkPerformance(inputs.Benchmarks, inputs.RAMTotal, now)
+		_, _, resource.Performance, resource.Partial = scoreBenchmarks(storage.AgentBenchmarks{
+			Enabled: true, History: inputs.Benchmarks, Container: inputs.BenchmarkContainer, Steal: inputs.Steal,
+		}, now)
 		if resource.Performance != nil {
 			resource.PerformanceState = "ok"
 		}
@@ -385,9 +387,7 @@ func (a *App) calculateDeviceScores(ctx context.Context, now time.Time) (*device
 				return nil, err
 			}
 			inputs.BenchmarkDisabled, inputs.Benchmarks = !benchmark.Enabled, benchmark.History
-			if state := record.Snapshot.State; state != nil {
-				inputs.RAMTotal = state.RAMTotal
-			}
+			inputs.BenchmarkContainer = benchmark.Container
 		}
 		snapshot.Items[agent.ID] = scoreOverall(agent, inputs, now)
 	}

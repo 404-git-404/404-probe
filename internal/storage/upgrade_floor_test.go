@@ -17,13 +17,13 @@ func TestUpgradeSchemaFloor(t *testing.T) {
 	if !strings.Contains(ErrSchemaTooOld.Error(), "if that installer also reports that your version is too old, follow its instructions to upgrade step by step") {
 		t.Fatal("schema floor rejection is missing step-by-step upgrade guidance")
 	}
-	for _, version := range []string{"v1.7.0"} {
+	for _, version := range []string{"v1.8.1"} {
 		if !strings.Contains(ErrSchemaTooOld.Error(), "PROBE_404_VERSION="+version) {
 			t.Fatalf("schema floor rejection is missing supported version %s", version)
 		}
 	}
 	ctx := context.Background()
-	for _, version := range []int{34, 35, 36, 37, 38, 39, 40, 50, 51, 52, currentSchemaVersion, currentSchemaVersion + 1} {
+	for _, version := range []int{34, 35, 36, 37, 38, 39, 40, 50, 51, 52, 53, currentSchemaVersion, currentSchemaVersion + 1} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "database.db")
 			store, err := Open(ctx, path)
@@ -34,6 +34,8 @@ func TestUpgradeSchemaFloor(t *testing.T) {
 				rewindV180Fixture(t, store.db)
 			} else if version == 52 {
 				rewindV181Fixture(t, store.db)
+			} else if version == 53 {
+				rewindV182Fixture(t, store.db)
 			}
 			if version == 35 {
 				for _, table := range organizationTables {

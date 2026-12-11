@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"os"
-	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"404-probe/internal/blockio"
@@ -13,16 +15,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const diskTestBlocks = 64
-
-var (
-	errDiskSpace        = errors.New("less than one GiB free")
-	errDiskSliceTimeout = errors.New("disk time slice expired before the first sample")
+const (
+	diskTestBlocks         = 64
+	randomDiskWorkers      = 16
+	randomDiskDuration     = 2 * time.Second
+	randomDiskPrepareLimit = 12 * time.Second
+	randomDiskUnsupported  = "disk_rand_odirect_unsupported"
 )
+
+var errDiskSliceTimeout = errors.New("disk time slice expired before the first sample")
 
 func diskSkip(err error) string {
 	switch {
-	case errors.Is(err, errDiskSpace), errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
+	case errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
 		return "disk_space"
 	case errors.Is(err, unix.EINVAL), errors.Is(err, unix.EOPNOTSUPP), errors.Is(err, unix.ENOSYS):
 		return "direct_io_unsupported"
@@ -41,103 +46,251 @@ func addSkip(result *protocol.BenchmarkResult, reason string) {
 }
 
 func measureDisk(ctx context.Context, dir string, result *protocol.BenchmarkResult) {
-	file, syncFile, err := openDiskTest(dir)
-	if err != nil {
+	if err := CleanupTemporaryFiles(dir, false); err != nil {
 		addSkip(result, diskSkip(err))
 		return
 	}
-	defer closeDiskTest(file, syncFile)
+	if ctx.Err() != nil {
+		return
+	}
+	free, memoryFS, err := diskAvailable(dir)
+	switch {
+	case err != nil:
+		addSkip(result, diskSkip(err))
+		return
+	case free < 1<<30:
+		addSkip(result, "disk_space")
+		if memoryFS {
+			addSkip(result, randomDiskUnsupported)
+		}
+		return
+	case memoryFS:
+		addSkip(result, "direct_io_unsupported")
+		addSkip(result, randomDiskUnsupported)
+		return
+	}
 	rng := randomData()
 	pattern := blockio.Aligned(mebibyte)
 	for i := range pattern {
 		pattern[i] = byte(rng.Uint32())
 	}
-	writes, elapsed, err := diskTimeSlice(ctx, time.Second, diskTestBlocks, func(index int) (int, error) {
-		return file.WriteAt(pattern, int64(index*mebibyte))
-	}, len(pattern))
+	measureSequentialDisk(ctx, dir, pattern, result)
+	if ctx.Err() != nil {
+		addSkip(result, "timeout")
+		return
+	}
+	if size := randomDiskTestSize(free); size > 0 {
+		measureRandomDisk(ctx, dir, pattern, size, result)
+	} else {
+		addSkip(result, "disk_space")
+	}
+}
+
+func diskAvailable(dir string) (uint64, bool, error) {
+	var stat unix.Statfs_t
+	if err := unix.Statfs(dir, &stat); err != nil {
+		return 0, false, err
+	}
+	return uint64(stat.Bavail) * uint64(stat.Bsize), stat.Type == unix.TMPFS_MAGIC || stat.Type == unix.RAMFS_MAGIC, nil
+}
+
+func randomDiskTestSize(available uint64) uint64 {
+	size := min(256*mebibyte, available/20) / blockio.Alignment * blockio.Alignment
+	if size < 64*mebibyte {
+		return 0
+	}
+	return size
+}
+
+func measureSequentialDisk(ctx context.Context, dir string, pattern []byte, result *protocol.BenchmarkResult) {
+	file, err := openDiskTest(dir)
+	if err != nil {
+		addSkip(result, diskSkip(err))
+		return
+	}
+	defer closeDiskTest(file)
+	writes, elapsed, err := diskTimeSlice(ctx, time.Second, diskTestBlocks, func(index int) error {
+		return diskBlock(file.WriteAt, pattern, int64(index*mebibyte))
+	})
 	result.DiskSeqWriteMBPS = diskRate(result, "disk_seq_write", writes, elapsed, err)
 
 	readBuffer := blockio.Aligned(mebibyte)
-	reads, elapsed, err := diskTimeSlice(ctx, 500*time.Millisecond, len(writes), func(index int) (int, error) {
-		return file.ReadAt(readBuffer, int64(index*mebibyte))
-	}, len(readBuffer))
+	reads, elapsed, err := diskTimeSlice(ctx, 500*time.Millisecond, writes, func(index int) error {
+		return diskBlock(file.ReadAt, readBuffer, int64(index*mebibyte))
+	})
 	result.DiskSeqReadMBPS = diskRate(result, "disk_seq_read", reads, elapsed, err)
+}
 
-	blocks := len(writes) * (mebibyte / blockio.Alignment)
-	// A temporary file with no written blocks has no disk-backed data to sample.
-	readCount := 256
-	if blocks == 0 {
-		readCount = 0
+func measureRandomDisk(ctx context.Context, dir string, pattern []byte, size uint64, result *protocol.BenchmarkResult) {
+	file, err := openDiskTest(dir)
+	if err != nil {
+		addRandomDiskSkip(result, err)
+		return
 	}
-	read4K := blockio.Aligned(blockio.Alignment)
-	readRNG := randomData()
-	randomReads, _, err := diskTimeSlice(ctx, 750*time.Millisecond, readCount, func(_ int) (int, error) {
-		return file.ReadAt(read4K, int64(readRNG.IntN(blocks)*len(read4K)))
-	}, len(read4K))
-	result.DiskRandReadUS = diskLatency(result, "disk_rand_read", randomReads, err)
-	if result.DiskRandReadUS != nil {
-		result.DiskRandReadP90US = diskP90(randomReads)
+	defer closeDiskTest(file)
+
+	writesNeeded := int((size + mebibyte - 1) / mebibyte)
+	writes, _, err := diskTimeSlice(ctx, randomDiskPrepareLimit, writesNeeded, func(index int) error {
+		offset := index * mebibyte
+		chunk := pattern[:min(mebibyte, int(size)-offset)]
+		return diskBlock(file.WriteAt, chunk, int64(offset))
+	})
+	if err != nil && !errors.Is(err, errDiskSliceTimeout) {
+		addRandomDiskSkip(result, err)
+		return
+	}
+	if writes != writesNeeded {
+		addSkip(result, "disk_rand_read_timeout")
+		addSkip(result, "disk_rand_write_timeout")
+		return
 	}
 
-	writeRNG := randomData()
-	write4K := pattern[:blockio.Alignment]
-	randomWrites, _, err := diskTimeSlice(ctx, 750*time.Millisecond, 128, func(_ int) (int, error) {
-		return syncFile.WriteAt(write4K, int64(writeRNG.IntN(diskTestBlocks*mebibyte/len(write4K))*len(write4K)))
-	}, len(write4K))
-	result.DiskRandWriteUS = diskLatency(result, "disk_rand_write", randomWrites, err)
-	if result.DiskRandWriteUS != nil {
-		result.DiskRandWriteP90US = diskP90(randomWrites)
+	result.DiskTestBytes = size
+	blocks := int(size / blockio.Alignment)
+	read, drained, readErr := randomDiskTimeSlice(ctx, randomDiskDuration, blocks, nil, file.ReadAt)
+	if diskSkip(readErr) == "direct_io_unsupported" {
+		addSkip(result, randomDiskUnsupported)
+		return
+	}
+	var written uint64
+	var writeErr error
+	if drained && ctx.Err() == nil {
+		written, _, writeErr = randomDiskTimeSlice(ctx, randomDiskDuration, blocks, pattern[:blockio.Alignment], file.WriteAt)
+	} else {
+		writeErr = errDiskSliceTimeout
+	}
+	if diskSkip(writeErr) == "direct_io_unsupported" {
+		addSkip(result, randomDiskUnsupported)
+		return
+	}
+	result.DiskRandReadMBPS, result.DiskRandReadIOPS = randomDiskRates(result, "disk_rand_read", read, readErr)
+	result.DiskRandWriteMBPS, result.DiskRandWriteIOPS = randomDiskRates(result, "disk_rand_write", written, writeErr)
+}
+
+func addRandomDiskSkip(result *protocol.BenchmarkResult, err error) {
+	switch {
+	case errors.Is(err, errBenchmarkPriority):
+		addSkip(result, "priority_unavailable")
+	case diskSkip(err) == "direct_io_unsupported":
+		addSkip(result, randomDiskUnsupported)
+	default:
+		addSkip(result, diskSkip(err))
 	}
 }
 
-func diskP90(samples []time.Duration) *float64 {
-	slices.Sort(samples)
-	nearestRank := (9*len(samples) + 9) / 10
-	value := max(float64(samples[nearestRank-1])/float64(time.Microsecond), 0.001)
-	return &value
+func randomDiskRates(result *protocol.BenchmarkResult, subject string, count uint64, err error) (mbps, iops *float64) {
+	if err != nil && !errors.Is(err, errDiskSliceTimeout) {
+		addRandomDiskSkip(result, err)
+		return nil, nil
+	}
+	if count == 0 {
+		reason := subject + "_no_data"
+		if errors.Is(err, errDiskSliceTimeout) {
+			reason = subject + "_timeout"
+		}
+		addSkip(result, reason)
+		return nil, nil
+	}
+	rate := float64(count) / randomDiskDuration.Seconds()
+	bandwidth := rate * blockio.Alignment / 1e6
+	return &bandwidth, &rate
 }
 
-func openDiskTest(dir string) (*os.File, *os.File, error) {
-	if err := CleanupTemporaryFiles(dir, false); err != nil {
-		return nil, nil, err
+func randomDiskTimeSlice(parent context.Context, duration time.Duration, blocks int, pattern []byte, operation func([]byte, int64) (int, error)) (uint64, bool, error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	var ready, done sync.WaitGroup
+	ready.Add(randomDiskWorkers)
+	done.Add(randomDiskWorkers)
+	start := make(chan struct{})
+	var deadline time.Time
+	var counts [randomDiskWorkers]atomic.Uint64
+	for worker := range randomDiskWorkers {
+		go func() {
+			defer done.Done()
+			if !lowerThreadPriority() {
+				cancel(errBenchmarkPriority)
+				ready.Done()
+				return
+			}
+			buffer := blockio.Aligned(blockio.Alignment)
+			copy(buffer, pattern)
+			rng := rand.New(rand.NewPCG(404, uint64(worker)))
+			ready.Done()
+			<-start
+			for ctx.Err() == nil && time.Now().Before(deadline) {
+				err := diskBlock(operation, buffer, int64(rng.IntN(blocks))*blockio.Alignment)
+				if !time.Now().Before(deadline) || ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					cancel(err)
+					return
+				}
+				counts[worker].Add(1)
+			}
+		}()
 	}
-	var stat unix.Statfs_t
-	if err := unix.Statfs(dir, &stat); err != nil {
-		return nil, nil, err
+	ready.Wait()
+	deadline = time.Now().Add(duration)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	close(start)
+	finished := make(chan struct{})
+	go func() {
+		done.Wait()
+		close(finished)
+	}()
+	drained := false
+	select {
+	case <-finished:
+		drained = true
+	case <-timer.C:
+	case <-ctx.Done():
 	}
-	if uint64(stat.Bavail)*uint64(stat.Bsize) < 1<<30 {
-		return nil, nil, errDiskSpace
+	if !drained {
+		// Wait briefly for in-flight calls before reusing the file for writes.
+		grace := time.NewTimer(250 * time.Millisecond)
+		defer grace.Stop()
+		select {
+		case <-finished:
+			drained = true
+		case <-grace.C:
+		case <-parent.Done():
+		}
 	}
-	if stat.Type == unix.TMPFS_MAGIC || stat.Type == unix.RAMFS_MAGIC {
-		return nil, nil, unix.EOPNOTSUPP
+	var count uint64
+	for i := range counts {
+		count += counts[i].Load()
 	}
+	err := context.Cause(ctx)
+	if err == nil && count == 0 {
+		err = errDiskSliceTimeout
+	}
+	return count, drained, err
+}
+
+func openDiskTest(dir string) (*os.File, error) {
 	tmp, err := os.CreateTemp(dir, diskTemporaryPrefix+"*")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	path := tmp.Name()
 	defer os.Remove(path)
 	if err := tmp.Close(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	const flags = unix.O_RDWR | unix.O_DIRECT | unix.O_CLOEXEC | unix.O_NOFOLLOW
 	fd, err := unix.Open(path, flags, 0)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	syncFD, err := unix.Open(path, flags|unix.O_DSYNC, 0)
-	if err == nil {
-		// Release the directory entry before storage I/O so cancellation leaves no file.
-		err = os.Remove(path)
-		if err != nil {
-			_ = unix.Close(syncFD)
-		}
-	}
-	if err != nil {
+	// Release the directory entry before storage I/O so cancellation leaves no file.
+	if err := os.Remove(path); err != nil {
 		_ = unix.Close(fd)
-		return nil, nil, err
+		return nil, err
 	}
-	return os.NewFile(uintptr(fd), path), os.NewFile(uintptr(syncFD), path), nil
+	return os.NewFile(uintptr(fd), path), nil
 }
 
 func closeDiskTest(files ...*os.File) {
@@ -150,15 +303,22 @@ func closeDiskTest(files ...*os.File) {
 	}()
 }
 
+func diskBlock(operation func([]byte, int64) (int, error), buffer []byte, offset int64) error {
+	n, err := operation(buffer, offset)
+	if err == nil && n != len(buffer) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
 type diskCompletion struct {
 	finished time.Time
-	latency  time.Duration
 	err      error
 }
 
-func diskTimeSlice(ctx context.Context, duration time.Duration, count int, operation func(int) (int, error), size int) ([]time.Duration, time.Duration, error) {
+func diskTimeSlice(ctx context.Context, duration time.Duration, count int, operation func(int) error) (int, time.Duration, error) {
 	if count == 0 {
-		return nil, 0, nil
+		return 0, 0, nil
 	}
 	started := time.Now()
 	parent := ctx
@@ -174,27 +334,22 @@ func diskTimeSlice(ctx context.Context, duration time.Duration, count int, opera
 			return
 		}
 		for i := 0; i < count && ctx.Err() == nil; i++ {
-			before := time.Now()
-			n, err := operation(i)
-			end := time.Now()
-			if err == nil && n != size {
-				err = io.ErrUnexpectedEOF
-			}
-			completed <- diskCompletion{end, end.Sub(before), err}
+			err := operation(i)
+			completed <- diskCompletion{time.Now(), err}
 			if err != nil {
 				return
 			}
 		}
 	}()
-	samples := make([]time.Duration, 0, count)
+	var samples int
 	var elapsed time.Duration
-	expired := func() ([]time.Duration, time.Duration, error) {
-		if len(samples) == 0 && deadline.Equal(sliceEnd) && parent.Err() == nil && !time.Now().Before(sliceEnd) {
+	expired := func() (int, time.Duration, error) {
+		if samples == 0 && deadline.Equal(sliceEnd) && parent.Err() == nil && !time.Now().Before(sliceEnd) {
 			return samples, duration, errDiskSliceTimeout
 		}
 		return samples, deadline.Sub(started), nil
 	}
-	for len(samples) < count {
+	for samples < count {
 		var sample diskCompletion
 		var ok bool
 		select {
@@ -213,17 +368,17 @@ func diskTimeSlice(ctx context.Context, duration time.Duration, count int, opera
 			return samples, sample.finished.Sub(started), sample.err
 		}
 		elapsed = sample.finished.Sub(started)
-		samples = append(samples, sample.latency)
+		samples++
 	}
 	return samples, elapsed, nil
 }
 
-func diskMissing(result *protocol.BenchmarkResult, subject string, samples []time.Duration, err error) bool {
+func diskMissing(result *protocol.BenchmarkResult, subject string, samples int, err error) bool {
 	if errors.Is(err, errBenchmarkPriority) {
 		addSkip(result, "priority_unavailable")
 	} else if err != nil {
 		addSkip(result, diskSkip(err))
-	} else if len(samples) == 0 {
+	} else if samples == 0 {
 		addSkip(result, subject+"_no_samples")
 	} else {
 		return false
@@ -231,29 +386,13 @@ func diskMissing(result *protocol.BenchmarkResult, subject string, samples []tim
 	return true
 }
 
-func diskRate(result *protocol.BenchmarkResult, subject string, samples []time.Duration, elapsed time.Duration, err error) *float64 {
+func diskRate(result *protocol.BenchmarkResult, subject string, samples int, elapsed time.Duration, err error) *float64 {
 	if errors.Is(err, errDiskSliceTimeout) {
 		err = nil
 	}
 	if diskMissing(result, subject, samples, err) {
 		return nil
 	}
-	rate := float64(len(samples)*mebibyte) / elapsed.Seconds() / 1e6
+	rate := float64(samples*mebibyte) / elapsed.Seconds() / 1e6
 	return &rate
-}
-
-func diskLatency(result *protocol.BenchmarkResult, subject string, samples []time.Duration, err error) *float64 {
-	switch {
-	case errors.Is(err, errDiskSliceTimeout):
-		addSkip(result, subject+"_timeout")
-		return nil
-	case err == nil && len(samples) == 0:
-		addSkip(result, subject+"_no_data")
-		return nil
-	}
-	if diskMissing(result, subject, samples, err) {
-		return nil
-	}
-	value := blockio.MedianMicroseconds(samples)
-	return &value
 }
