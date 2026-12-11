@@ -46,7 +46,9 @@ func validClockText(s string) bool {
 }
 
 func validClockLocation(city storage.ClockLocation) bool {
-	if !validClockText(city.Name) || math.IsNaN(city.Latitude) || math.IsNaN(city.Longitude) ||
+	// Country is optional but is stored and returned verbatim, so bound it like the name.
+	if !validClockText(city.Name) || !utf8.ValidString(city.Country) || utf8.RuneCountInString(city.Country) > 40 ||
+		len(city.Timezone) > 64 || math.IsNaN(city.Latitude) || math.IsNaN(city.Longitude) ||
 		city.Latitude < -90 || city.Latitude > 90 || city.Longitude < -180 || city.Longitude > 180 ||
 		city.Timezone == "" || city.Timezone == "Local" {
 		return false

@@ -40,6 +40,8 @@ func TestClockValidationAndAuthentication(t *testing.T) {
 		strings.Replace(clockTokyo, "139.69", "-180.001", 1),
 		strings.Replace(clockTokyo, "Asia/Tokyo", "Local", 1),
 		strings.Replace(clockTokyo, "Asia/Tokyo", "Unknown/City", 1),
+		strings.Replace(clockTokyo, "日本", strings.Repeat("日", 41), 1),
+		strings.Replace(clockTokyo, "Asia/Tokyo", "Etc/"+strings.Repeat("A", 70), 1),
 	} {
 		if strings.Contains(raw, `"name":`) && !strings.HasPrefix(raw, `{"cities":`) {
 			raw = `{"cities":[` + raw + `]}`

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 )
 
 func TestPanelRestoreWorker(t *testing.T) {
+	skipPanelRestoreOnWindows(t)
 	dir := t.TempDir()
 	store, err := storage.Open(t.Context(), filepath.Join(dir, "live.db"))
 	if err != nil {
@@ -221,6 +223,7 @@ func TestPanelRestoreWorker(t *testing.T) {
 }
 
 func TestRestoreReadsTerminalResultAtStartup(t *testing.T) {
+	skipPanelRestoreOnWindows(t)
 	for _, code := range []string{"", "helper_failed", "rollback_failed"} {
 		t.Run(code, func(t *testing.T) {
 			dir := t.TempDir()
@@ -269,4 +272,13 @@ func sameErrorCode(got *string, want string) bool {
 		return got == nil
 	}
 	return got != nil && *got == want
+}
+
+// Panel restore exists only for the Linux systemd installation. It relies on
+// Unix file modes (0600/0700), which Windows does not report.
+func skipPanelRestoreOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("panel restore uses Unix file modes and runs only on Linux")
+	}
 }
