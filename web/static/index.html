@@ -346,18 +346,16 @@
     <div id="remove-agent-delete-cmd-box" class="copy-block" hidden><code id="remove-agent-delete-command" data-root="true">sudo 404-probe-install uninstall agent --confirm-delete-data</code><button type="button" data-copy-target="remove-agent-delete-command">复制</button></div>
     <p id="remove-agent-delete-warning" class="remove-warning" hidden></p>
     <form id="remove-agent-form" autocomplete="off">
-      <label id="remove-agent-prompt" for="remove-agent-input"></label><input id="remove-agent-input" aria-labelledby="remove-agent-prompt" required>
       <div id="remove-agent-error" class="dialog-error hidden" role="alert">移除失败，请重试。</div>
-      <div class="dialog-actions"><button id="remove-agent-cancel" type="button">取消</button><button id="remove-agent-confirm" class="danger-action" type="submit">确认撤销</button></div>
+      <div class="dialog-actions"><button id="remove-agent-cancel" type="button">取消</button><button id="remove-agent-confirm" class="danger-action" type="button">确认撤销</button></div>
     </form>
   </dialog>
   <dialog id="reboot-agent-dialog" class="agent-dialog" aria-labelledby="reboot-agent-title">
     <h2 id="reboot-agent-title">重启设备</h2>
     <p id="reboot-agent-desc" class="remove-delete-desc">机器会在几秒后重启，期间所有服务中断，通常 1–3 分钟恢复。</p>
     <form id="reboot-agent-form" autocomplete="off">
-      <label id="reboot-agent-prompt" for="reboot-agent-input"></label><input id="reboot-agent-input" aria-labelledby="reboot-agent-prompt" required>
       <div id="reboot-agent-error" class="dialog-error reboot-dialog-error hidden" role="alert"></div>
-      <div class="dialog-actions"><button id="reboot-agent-cancel" type="button">取消</button><button id="reboot-agent-confirm" class="danger-action" type="submit" disabled>重启</button></div>
+      <div class="dialog-actions"><button id="reboot-agent-cancel" type="button">取消</button><button id="reboot-agent-confirm" class="danger-action" type="button">重启</button></div>
     </form>
   </dialog>
   <dialog id="reattach-agent-dialog" class="agent-dialog reattach-dialog" aria-labelledby="reattach-agent-title">

@@ -15,8 +15,6 @@ const createdEnrollment = document.querySelector('#created-enrollment');
 const removeAgentDialog = document.querySelector('#remove-agent-dialog');
 const removeAgentForm = document.querySelector('#remove-agent-form');
 const removeAgentName = document.querySelector('#remove-agent-name');
-const removeAgentInput = document.querySelector('#remove-agent-input');
-const removeAgentPrompt = document.querySelector('#remove-agent-prompt');
 const removeAgentConfirm = document.querySelector('#remove-agent-confirm');
 const removeAgentError = document.querySelector('#remove-agent-error');
 const removeAgentDeleteDesc = document.querySelector('#remove-agent-delete-desc');
@@ -24,10 +22,11 @@ const removeAgentDeleteCmdBox = document.querySelector('#remove-agent-delete-cmd
 const removeAgentDeleteWarning = document.querySelector('#remove-agent-delete-warning');
 const rebootAgentDialog = document.querySelector('#reboot-agent-dialog');
 const rebootAgentForm = document.querySelector('#reboot-agent-form');
-const rebootAgentPrompt = document.querySelector('#reboot-agent-prompt');
-const rebootAgentInput = document.querySelector('#reboot-agent-input');
 const rebootAgentConfirm = document.querySelector('#reboot-agent-confirm');
 const rebootAgentError = document.querySelector('#reboot-agent-error');
+let pendingRemoveAgentName = '';
+let removeAgentBusy = false;
+let rebootAgentBusy = false;
 const reattachAgentDialog = document.querySelector('#reattach-agent-dialog');
 const reattachBody = document.querySelector('#reattach-body');
 const lifecycleToastsHost = document.querySelector('#lifecycle-toasts');
@@ -296,8 +295,8 @@ const enrollmentDialog = AgentEnrollment.createController({
 let manualEnrollmentGeneration=0,manualCredential='',manualEnrollmentPending=false;
 addShell.setGuard({read:()=>[document.querySelector('#add-agent-choice-name').value,document.querySelector('#add-agent-choose-oneclick').getAttribute('aria-checked'),document.querySelector('#oneclick-root-collector').checked],busy:()=>manualEnrollmentPending||enrollmentDialog.busy});
 upgradeShell.setGuard({busy:()=>!!pendingUpgradeAgentID&&agentState.busy(pendingUpgradeAgentID,'upgrade')});
-removeShell.setGuard({busy:()=>removeAgentInput.disabled});
-rebootShell?.setGuard({busy:()=>Boolean(rebootAgentInput?.disabled),guard:false});
+removeShell.setGuard({busy:()=>removeAgentBusy,guard:false});
+rebootShell?.setGuard({busy:()=>rebootAgentBusy,guard:false});
 for(const node of document.querySelectorAll('[data-agent-server]'))node.textContent=location.origin;
 document.querySelector('#show-enrollment').addEventListener('click',e=>{const show=e.currentTarget.getAttribute('aria-pressed')!=='true';createdEnrollment.textContent=show?manualCredential:'••••••••••••••••••••••••';e.currentTarget.setAttribute('aria-pressed',String(show));e.currentTarget.textContent=show?'隐藏':'显示';});
 function clearEnrollmentDialog() {
@@ -368,13 +367,15 @@ addAgentForm.addEventListener('submit', async event => {
 
 function clearRemoveAgentDialog() {
   pendingRemoveAgentID = '';
+  pendingRemoveAgentName = '';
   permanentAgentRemoval = false;
   pendingDeleteMode = 'panel_only';
+  removeAgentBusy = false;
   removeAgentName.textContent = '';
   removeAgentError.classList.add('hidden');
   if (removeAgentDeleteDesc) { removeAgentDeleteDesc.textContent = ''; removeAgentDeleteDesc.hidden = true; }
   if (removeAgentDeleteCmdBox) removeAgentDeleteCmdBox.hidden = true;
-  removeAgentInput.value='';removeAgentInput.disabled=false;removeAgentConfirm.disabled = true;
+  removeAgentDoubleConfirm.reset();
 }
 
 function openRemoveAgentDialog(agent, permanent = false, notice = '') {
@@ -386,6 +387,7 @@ function openRemoveAgentDialog(agent, permanent = false, notice = '') {
   for (const id of ['remove-agent-revoke-help', 'remove-agent-revoke-warning', 'remove-agent-identity']) {
     document.getElementById(id).hidden = permanent;
   }
+  let actionLabel = '确认撤销';
   if (permanent) {
     const isRemote = mode === 'remote_uninstall';
     removeShell.heading(isRemote ? '卸载并删除' : '彻底删除', deviceLabel);
@@ -404,39 +406,32 @@ function openRemoveAgentDialog(agent, permanent = false, notice = '') {
     removeAgentDeleteWarning.textContent = isRemote
       ? '不能撤销。只想换机器或重装系统，请用「重新接入」，历史会保留。'
       : '不能撤销。面板将永久删除这台设备的全部历史数据。';
-    removeAgentConfirm.textContent = isRemote ? '卸载并删除' : '彻底删除';
-    removeAgentPrompt.textContent = `输入设备名 ${deviceLabel} 确认`;
+    actionLabel = isRemote ? '卸载并删除' : '彻底删除';
   } else {
     removeShell.heading('撤销 Agent', deviceLabel);
     removeAgentDeleteWarning.hidden = true;
     removeAgentDeleteWarning.textContent = '';
-    removeAgentConfirm.textContent = '确认撤销';
-    removeAgentPrompt.textContent = '输入设备名 ' + deviceLabel + ' 以确认';
+    actionLabel = '确认撤销';
   }
   pendingRemoveAgentID = agent.agent_id;
+  pendingRemoveAgentName = deviceLabel;
   removeAgentName.textContent = deviceLabel;
+  removeAgentDoubleConfirm.reset(actionLabel);
+  removeAgentConfirm.disabled = false;
   if (notice) {
     removeAgentError.textContent = notice;
     removeAgentError.classList.remove('hidden');
   }
   removeAgentDialog.showModal();
-  removeAgentInput.focus();
+  document.querySelector('#remove-agent-cancel')?.focus({preventScroll: true});
 }
 
-function matchesRemovalName() {
-  return permanentAgentRemoval ? removeAgentInput.value === removeAgentName.textContent : Management.matchesDeviceName(removeAgentInput.value, removeAgentName.textContent);
-}
-
-removeAgentInput.addEventListener('input',()=>{removeAgentConfirm.disabled=removeAgentInput.disabled||!matchesRemovalName();});
-document.querySelector('#remove-agent-cancel').addEventListener('click', () => removeAgentDialog.close());
-removeAgentDialog.addEventListener('close',()=>{if(!removeAgentDialog.open)clearRemoveAgentDialog();});
-
-removeAgentForm.addEventListener('submit', async event => {
-  event.preventDefault();
+async function executeRemoveAgent() {
   const agentID = pendingRemoveAgentID;
+  const agentName = pendingRemoveAgentName;
   const permanent = permanentAgentRemoval;
   const mode = pendingDeleteMode;
-  if (!mutationCSRFToken || !agentID || removeAgentInput.disabled || !matchesRemovalName()) return;
+  if (!mutationCSRFToken || !agentID || removeAgentBusy) return;
   const barrier = agentState.beginDelete(agentID);
   if (!barrier) return;
   reconciliation.cancel(agentID);
@@ -448,7 +443,8 @@ removeAgentForm.addEventListener('submit', async event => {
   pendingTelemetry.delete(agentID);
   let removed = false;
   let reopenWithModeChange = false;
-  removeAgentConfirm.disabled = true;removeAgentInput.disabled=true;
+  removeAgentBusy = true;
+  removeAgentConfirm.disabled = true;
   removeAgentError.classList.add('hidden');
   try {
     const request = {
@@ -457,7 +453,7 @@ removeAgentForm.addEventListener('submit', async event => {
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
       body: '{}',
     };
-    if (permanent) request.body = JSON.stringify({name: removeAgentInput.value, delete_mode: mode});
+    if (permanent) request.body = JSON.stringify({name: agentName, delete_mode: mode});
     const action = permanent ? '/delete' : '/revoke';
     const response = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentID)}${action}`, request);
     if (response.status === 401) {
@@ -483,6 +479,7 @@ removeAgentForm.addEventListener('submit', async event => {
       throw new Error('unexpected removal response');
     }
     removed = true;
+    removeAgentBusy = false;
     agentState.finishDelete(barrier, true);
     editingAgentNames.delete(agentID); agentNameDrafts.delete(agentID);
     agentNameErrors.delete(agentID); agentNameEditGeneration.delete(agentID);
@@ -496,6 +493,7 @@ removeAgentForm.addEventListener('submit', async event => {
     }
     await refresh();
   } catch (error) {
+    removeAgentBusy = false;
     if (reopenWithModeChange) {
       agentState.finishDelete(barrier, false);
       try {
@@ -522,34 +520,35 @@ removeAgentForm.addEventListener('submit', async event => {
       };
       removeAgentError.textContent = msgMap[error.message] || '移除失败，请重试。';
       removeAgentError.classList.remove('hidden');
-      removeAgentInput.disabled = false;
-      removeAgentConfirm.disabled = !matchesRemovalName();
     }
   } finally {
+    removeAgentBusy = false;
     if (!removed && !reopenWithModeChange) {
       agentState.finishDelete(barrier, false);
       reconciliation.notify(agentID);
       render();
     }
   }
+}
+
+const removeAgentDoubleConfirm = DialogShell.doubleConfirm(removeAgentConfirm, {
+  dialog: removeAgentDialog,
+  label: '确认撤销',
+  onConfirm: executeRemoveAgent,
 });
+removeAgentForm.addEventListener('submit', event => event.preventDefault());
+document.querySelector('#remove-agent-cancel').addEventListener('click', () => removeAgentDialog.close());
+removeAgentDialog.addEventListener('close', () => { if (!removeAgentDialog.open) clearRemoveAgentDialog(); });
 
 function clearRebootAgentDialog() {
   pendingRebootAgentID = '';
   pendingRebootAgentName = '';
+  rebootAgentBusy = false;
   if (rebootAgentError) {
     rebootAgentError.textContent = '';
     rebootAgentError.classList.add('hidden');
   }
-  if (rebootAgentInput) {
-    rebootAgentInput.value = '';
-    rebootAgentInput.disabled = false;
-  }
-  if (rebootAgentConfirm) rebootAgentConfirm.disabled = true;
-}
-
-function matchesRebootName() {
-  return Boolean(pendingRebootAgentName) && rebootAgentInput?.value === pendingRebootAgentName;
+  rebootAgentDoubleConfirm?.reset('重启');
 }
 
 function openRebootAgentDialog(agent, trigger = null) {
@@ -559,68 +558,75 @@ function openRebootAgentDialog(agent, trigger = null) {
   pendingRebootAgentID = agent.agent_id;
   pendingRebootAgentName = deviceLabel;
   rebootShell.heading('重启 ' + deviceLabel, '');
-  rebootAgentPrompt.textContent = `输入设备名 ${deviceLabel} 确认`;
+  rebootAgentDoubleConfirm?.reset('重启');
+  if (rebootAgentConfirm) rebootAgentConfirm.disabled = false;
   rebootShell.open(trigger);
-  rebootAgentInput.focus();
+  document.querySelector('#reboot-agent-cancel')?.focus({preventScroll: true});
 }
 
-if (rebootAgentDialog && rebootAgentForm && rebootAgentInput && rebootAgentConfirm) {
-  rebootAgentInput.addEventListener('input', () => {
-    rebootAgentConfirm.disabled = rebootAgentInput.disabled || !matchesRebootName();
+async function executeRebootAgent() {
+  const agentID = pendingRebootAgentID;
+  if (!mutationCSRFToken || !agentID || rebootAgentBusy) return;
+  rebootAgentBusy = true;
+  if (rebootAgentConfirm) rebootAgentConfirm.disabled = true;
+  if (rebootAgentError) {
+    rebootAgentError.textContent = '';
+    rebootAgentError.classList.add('hidden');
+  }
+  try {
+    const response = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentID)}/reboot`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
+      body: '{}',
+    });
+    if (response.status === 401) {
+      location.assign('/login');
+      return;
+    }
+    if (response.status === 202 || response.ok) {
+      rebootAgentBusy = false;
+      if (pendingRebootAgentID === agentID && rebootAgentDialog.open) rebootAgentDialog.close();
+      reconciliation.notify(agentID);
+      hydrateActiveDetail(agentID);
+      window.dispatchEvent(new CustomEvent('404-probe:system-updates-changed'));
+      return;
+    }
+    const detail = await response.json().catch(() => ({}));
+    if (pendingRebootAgentID === agentID && rebootAgentError) {
+      if (response.status === 409) {
+        const code = detail?.error_code || detail?.error?.code || '';
+        rebootAgentError.textContent = globalThis.SystemChecks?.rebootConflictText?.(code)
+          || (code ? `现在不能重启（${code}）` : '现在不能重启');
+        reconciliation.notify(agentID);
+        hydrateActiveDetail(agentID);
+        window.dispatchEvent(new CustomEvent('404-probe:system-updates-changed'));
+      } else {
+        rebootAgentError.textContent = detail?.error?.message || '发起重启失败，请重试。';
+      }
+      rebootAgentError.classList.remove('hidden');
+    }
+  } catch {
+    if (pendingRebootAgentID === agentID && rebootAgentError) {
+      rebootAgentError.textContent = '发起重启失败，请重试。';
+      rebootAgentError.classList.remove('hidden');
+    }
+  } finally {
+    rebootAgentBusy = false;
+  }
+}
+
+let rebootAgentDoubleConfirm = null;
+if (rebootAgentDialog && rebootAgentForm && rebootAgentConfirm) {
+  rebootAgentDoubleConfirm = DialogShell.doubleConfirm(rebootAgentConfirm, {
+    dialog: rebootAgentDialog,
+    label: '重启',
+    onConfirm: executeRebootAgent,
   });
+  rebootAgentForm.addEventListener('submit', event => event.preventDefault());
   document.querySelector('#reboot-agent-cancel')?.addEventListener('click', () => rebootAgentDialog.close());
   rebootAgentDialog.addEventListener('close', () => {
     if (!rebootAgentDialog.open) clearRebootAgentDialog();
-  });
-  rebootAgentForm.addEventListener('submit', async event => {
-    event.preventDefault();
-    const agentID = pendingRebootAgentID;
-    if (!mutationCSRFToken || !agentID || rebootAgentInput.disabled || !matchesRebootName()) return;
-    rebootAgentConfirm.disabled = true;
-    rebootAgentInput.disabled = true;
-    rebootAgentError.textContent = '';
-    rebootAgentError.classList.add('hidden');
-    try {
-      const response = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentID)}/reboot`, {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken},
-        body: '{}',
-      });
-      if (response.status === 401) {
-        location.assign('/login');
-        return;
-      }
-      if (response.status === 202 || response.ok) {
-        rebootAgentInput.disabled = false;
-        if (pendingRebootAgentID === agentID && rebootAgentDialog.open) rebootAgentDialog.close();
-        reconciliation.notify(agentID);
-        hydrateActiveDetail(agentID);
-        return;
-      }
-      const detail = await response.json().catch(() => ({}));
-      if (pendingRebootAgentID === agentID) {
-        if (response.status === 409) {
-          const code = detail?.error_code || detail?.error?.code || '';
-          rebootAgentError.textContent = globalThis.SystemChecks?.rebootConflictText?.(code)
-            || (code ? `现在不能重启（${code}）` : '现在不能重启');
-          reconciliation.notify(agentID);
-          hydrateActiveDetail(agentID);
-        } else {
-          rebootAgentError.textContent = detail?.error?.message || '发起重启失败，请重试。';
-        }
-        rebootAgentError.classList.remove('hidden');
-        rebootAgentInput.disabled = false;
-        rebootAgentConfirm.disabled = !matchesRebootName();
-      }
-    } catch {
-      if (pendingRebootAgentID === agentID) {
-        rebootAgentError.textContent = '发起重启失败，请重试。';
-        rebootAgentError.classList.remove('hidden');
-        rebootAgentInput.disabled = false;
-        rebootAgentConfirm.disabled = !matchesRebootName();
-      }
-    }
   });
 }
 

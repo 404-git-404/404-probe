@@ -26,6 +26,17 @@
     if (nextAllowedAt > prev) systemUpdateCooldowns.set(agentId, nextAllowedAt);
   }
 
+  function getSystemUpdateCooldown(agentId) {
+    if (!agentId) return 0;
+    return systemUpdateCooldowns.get(agentId) || 0;
+  }
+
+  function isCooldownSkippedEntry(entry) {
+    if (!entry || entry.state !== 'skipped') return false;
+    const code = entry.error_code || entry.reason || '';
+    return code === 'rate_limited' || code === 'system_update_cooldown';
+  }
+
   function formatElapsedMinSec(startedAt, nowMs) {
     const totalSeconds = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
     const minutes = Math.floor(totalSeconds / 60);
@@ -37,7 +48,7 @@
     const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
-    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+    return `${minutes}:${String(seconds).padStart(2, '0')}`;
   }
 
   function formatMMDDHHMM(ms) {
@@ -852,9 +863,11 @@
         if (major) fact(packages, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
       }
     } else if (su && (su.capability !== 'unsupported' || su.reboot)) {
-      const history = Array.isArray(su.history) ? su.history : [];
-      const latest = history[0] || null;
-      const isRunning = Boolean(su.running || latest?.state === 'running' || latest?.state === 'requested');
+      const rawHistory = Array.isArray(su.history) ? su.history : [];
+      const latestRaw = rawHistory[0] || null;
+      const visibleHistory = rawHistory.filter(entry => !isCooldownSkippedEntry(entry));
+      const latest = visibleHistory[0] || null;
+      const isRunning = Boolean(su.running || latestRaw?.state === 'running' || latestRaw?.state === 'requested');
       const isRebooting = su.reboot?.state === 'requested' || su.reboot?.state === 'rebooting';
       const headerBadge = isRunning ? pill(doc, '更新中', 'server') : (isRebooting ? pill(doc, '重启中') : null);
       const packages = section('系统更新', false, headerBadge);
@@ -886,9 +899,42 @@
       actionRow.append(element(doc, 'span', 'details-label', '更新状态'));
       const actionContent = element(doc, 'div', 'su-detail-row');
       const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
+      const nextAllowedAt = Math.max(
+        typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0,
+        systemUpdateCooldowns.get(agent.agent_id) || 0
+      );
+      const bindCooldownButton = (btn, label) => {
+        const syncBtn = () => {
+          const remaining = nextAllowedAt > 0 ? nextAllowedAt - getNow() : 0;
+          if (remaining > 0) {
+            btn.disabled = true;
+            btn.dataset.cooldown = 'true';
+            btn.textContent = formatRemainingMinSec(remaining);
+            return true;
+          }
+          delete btn.dataset.cooldown;
+          btn.disabled = false;
+          btn.textContent = label;
+          return false;
+        };
+        if (syncBtn()) {
+          cooldownUpdateTimer = setInterval(() => {
+            if (!btn.isConnected || !syncBtn()) {
+              if (cooldownUpdateTimer != null) {
+                clearInterval(cooldownUpdateTimer);
+                cooldownUpdateTimer = null;
+              }
+            }
+          }, 1000);
+        }
+      };
+
+      if (su.reboot_required) {
+        actionContent.append(pill(doc, '需要重启', 'warning'));
+      }
 
       if (isRunning) {
-        const startedAt = (latest?.started_at > 0 ? latest.started_at : latest?.requested_at) || now;
+        const startedAt = (latestRaw?.started_at > 0 ? latestRaw.started_at : latestRaw?.requested_at) || now;
         const runSpan = element(doc, 'span', 'su-running-inline', `更新中 · 已用 ${formatElapsedMinSec(startedAt, getNow())}`);
         actionContent.append(runSpan);
         runningUpdateTimer = setInterval(() => {
@@ -917,56 +963,36 @@
         openMgmt.type = 'button';
         openMgmt.addEventListener('click', () => options.onOpenManagement?.());
         actionContent.append(muted, openMgmt);
-      } else {
-        const installBtn = element(doc, 'button', 'su-install-btn primary-action', '安装更新');
-        installBtn.type = 'button';
-        installBtn.dataset.focusKey = 'system-update-install';
-        const nextAllowedAt = Math.max(
-          typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0,
-          systemUpdateCooldowns.get(agent.agent_id) || 0
-        );
-        const syncInstallBtn = () => {
-          const remaining = nextAllowedAt > 0 ? nextAllowedAt - getNow() : 0;
-          if (remaining > 0) {
-            installBtn.disabled = true;
-            installBtn.textContent = `${formatRemainingMinSec(remaining)} 后可再执行`;
-            return true;
-          }
-          installBtn.disabled = false;
-          installBtn.textContent = '安装更新';
-          return false;
-        };
-        if (syncInstallBtn()) {
-          cooldownUpdateTimer = setInterval(() => {
-            if (!installBtn.isConnected || !syncInstallBtn()) {
-              if (cooldownUpdateTimer != null) {
-                clearInterval(cooldownUpdateTimer);
-                cooldownUpdateTimer = null;
-              }
-            }
-          }, 1000);
+      } else if (su.capability === 'available') {
+        const canInstall = upgradable == null || upgradable > 0;
+        if (canInstall) {
+          const installBtn = element(doc, 'button', 'su-install-btn primary-action su-cooldown-btn', '安装');
+          installBtn.type = 'button';
+          installBtn.dataset.focusKey = 'system-update-install';
+          bindCooldownButton(installBtn, '安装');
+          installBtn.addEventListener('click', () => {
+            if (installBtn.disabled) return;
+            options.onOpenSystemUpdate?.(agent, installBtn);
+          });
+          actionContent.append(installBtn);
+        } else if (su.reboot_available === true) {
+          const rebootBtn = element(doc, 'button', 'su-reboot-btn su-cooldown-btn', '重启');
+          rebootBtn.type = 'button';
+          rebootBtn.dataset.focusKey = 'system-update-reboot';
+          bindCooldownButton(rebootBtn, '重启');
+          rebootBtn.addEventListener('click', () => {
+            if (rebootBtn.disabled) return;
+            options.onOpenReboot?.(agent, rebootBtn);
+          });
+          actionContent.append(rebootBtn);
         }
-        installBtn.addEventListener('click', () => {
-          if (installBtn.disabled) return;
-          options.onOpenSystemUpdate?.(agent, installBtn);
-        });
-        actionContent.append(installBtn);
       }
-      actionRow.append(actionContent);
-      packages.append(actionRow);
+      if (actionContent.childNodes.length > 0) {
+        actionRow.append(actionContent);
+        packages.append(actionRow);
+      }
 
       const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
-      const makeRebootBtn = () => {
-        const rebootBtn = element(doc, 'button', 'su-reboot-btn', '立即重启');
-        rebootBtn.type = 'button';
-        rebootBtn.dataset.focusKey = 'system-update-reboot';
-        rebootBtn.addEventListener('click', () => {
-          if (rebootBtn.disabled) return;
-          options.onOpenReboot?.(agent, rebootBtn);
-        });
-        return rebootBtn;
-      };
-      let rebootBtnRendered = false;
 
       if (latest && latest.state !== 'running' && latest.state !== 'requested') {
         const resultRow = element(doc, 'div', 'su-last-result');
@@ -981,21 +1007,7 @@
         } else if (latest.state === 'failed') {
           resultRow.append(element(doc, 'span', '', `上次结果：失败（${errText(latest.error_code)}）${atStr}`));
         }
-        if (latest.reboot_required) {
-          resultRow.append(pill(doc, '需要重启', 'warning'));
-        }
-        if (su.reboot_available === true) {
-          resultRow.append(makeRebootBtn());
-          rebootBtnRendered = true;
-        }
         packages.append(resultRow);
-      }
-
-      if (!rebootBtnRendered && su.reboot_available === true) {
-        const rebootActionRow = element(doc, 'div', 'su-last-result');
-        if (su.reboot_required) rebootActionRow.append(pill(doc, '需要重启', 'warning'));
-        rebootActionRow.append(makeRebootBtn());
-        packages.append(rebootActionRow);
       }
 
       const rebootStatus = formatRebootStatus(su.reboot, Boolean(agent?.online));
@@ -1016,11 +1028,11 @@
         packages.append(logDetails);
       }
 
-      if (history.length > 0) {
+      if (visibleHistory.length > 0) {
         const historyDetails = element(doc, 'details', 'su-history-details');
-        historyDetails.append(element(doc, 'summary', '', `最近 ${history.length} 次更新记录`));
+        historyDetails.append(element(doc, 'summary', '', `最近 ${visibleHistory.length} 次更新记录`));
         const list = element(doc, 'ul', 'su-history-list');
-        for (const entry of history) {
+        for (const entry of visibleHistory) {
           const li = element(doc, 'li', 'su-history-item');
           li.dataset.state = entry?.state || '';
           const ts = entry?.finished_at || entry?.started_at || entry?.requested_at;
@@ -1170,7 +1182,8 @@
 
   const api = {
     badges, systemPane, fail2banPane, settingsEditor, virtualization, clearSystemTimers,
-    recordSystemUpdateCooldown, formatRemainingMinSec, formatMMDDHHMM, heldBackTooltip,
+    recordSystemUpdateCooldown, getSystemUpdateCooldown, isCooldownSkippedEntry,
+    formatRemainingMinSec, formatMMDDHHMM, heldBackTooltip,
     REBOOT_CONFLICT_ERRORS, rebootConflictText, formatRebootStatus, formatHistoryRebootNote,
     shortFingerprint, shortSHA256, isDisabledBaselineReason, describeBaselineError, formatBaselineTime,
     baselineChangeTone, formatBaselineChange, renderBaselineChange, baselineHoverLines,

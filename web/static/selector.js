@@ -318,6 +318,7 @@
       const heading=el('h2','出站选择');heading.id='selector-dialog-title';
       const device=el('p',agent.name||agent.state?.hostname||'未命名设备','selector-device dialog-device-name');device.id='selector-dialog-device';device.title=device.textContent;
       const header=el('div','','shell-head'),group=el('div','');group.append(heading,device);header.append(group);content.append(header);
+      const body=el('div','','selector-body');body.dataset.selectorKind='body';
       const out=agent.outbounds||{},blocked=reason(agent,csrf());
       let index=0;
       for(const selector of out.selectors||[]){
@@ -341,10 +342,11 @@
         row.append(label,select,submit);section.append(row);
         if(value!==selector.current)section.append(el('p',`当前：${selector.current||'—'} → 切换后：${value||'—'}`,'selector-draft'));
         if(status&&!status.pending&&!success){const feedback=el('p',status.message,status.error?'selector-error':'selector-feedback');feedback.setAttribute('aria-live','polite');feedback.title=status.detail||'';section.append(feedback);}
-        content.append(section);
+        body.append(section);
       }
       const message=blocked||(m.inspection?'正在核对待执行切换…':m.recoveryMessage)||(!out.selectors?.length?'未发现 Selector':'');
-      if(message)content.append(el('p',message,'selector-status'));
+      if(message)body.append(el('p',message,'selector-status'));
+      content.append(body);
       const actions=el('div','','selector-actions'),cancel=el('button','关闭');
       cancel.type='button';cancel.dataset.selectorKind='close';
       const right=el('div','','selector-actions-right');

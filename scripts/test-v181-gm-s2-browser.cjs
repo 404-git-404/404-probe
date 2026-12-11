@@ -589,30 +589,36 @@ test('v1.8.1 GM-S2 browser: reboot button, confirm dialog, 202/409, status table
     await suDialog.locator('button', {hasText: '取消'}).click();
     await suDialog.waitFor({state: 'hidden'});
 
-    // ---- F. Reboot button + confirm dialog (name match, 409 x5 with refresh, 202 with close & refresh) ----
+    // ---- F. Reboot button + confirm dialog (double-click confirm, 409 x5 with refresh, 202 with close & refresh) ----
+    // v1.8.2: Reboot button appears when upgradable === 0 && reboot_available === true
+    detailsMap.get(ID(0)).system_update.upgradable = 0;
+    await details.locator('#details-tab-overview').click();
+    await details.locator('#details-tab-system').click();
     const rebootBtn = suBox.locator('.su-reboot-btn');
     await rebootBtn.waitFor();
-    assert.equal(await rebootBtn.textContent(), '立即重启');
+    assert.equal(await rebootBtn.textContent(), '重启');
     await rebootBtn.click();
 
     const dlg = page.locator('#reboot-agent-dialog[open]');
     await dlg.waitFor();
     assert.equal(await dlg.locator('.shell-head h2').textContent(), '重启 00-Reboot-Available');
     assert.equal(await dlg.locator('#reboot-agent-desc').textContent(), '机器会在几秒后重启，期间所有服务中断，通常 1–3 分钟恢复。');
+    assert.equal(await dlg.locator('#reboot-agent-input').count(), 0);
     const confirmBtn = dlg.locator('#reboot-agent-confirm');
     assert.equal(await confirmBtn.textContent(), '重启');
-    assert.equal(await confirmBtn.isDisabled(), true, 'Confirm button must be disabled before typing device name');
-
-    // Wrong name keeps button disabled
-    const input = dlg.locator('#reboot-agent-input');
-    await input.fill('00-Reboot-Avail');
-    assert.equal(await confirmBtn.isDisabled(), true);
-    await input.fill('00-Reboot-Available ');
-    assert.equal(await confirmBtn.isDisabled(), true);
-
-    // Exact name enables button
-    await input.fill('00-Reboot-Available');
     assert.equal(await confirmBtn.isDisabled(), false);
+
+    // 1st click arms without sending request
+    const callsBeforeArm = rebootCalls.length;
+    await confirmBtn.click();
+    assert.equal(await confirmBtn.textContent(), '再点一次确认');
+    assert.equal(rebootCalls.length, callsBeforeArm);
+    // Cancel & reopen resets armed state
+    await dlg.locator('#reboot-agent-cancel').click();
+    await dlg.waitFor({state: 'hidden'});
+    await rebootBtn.click();
+    await dlg.waitFor();
+    assert.equal(await confirmBtn.textContent(), '重启');
 
     // Four specified 409 error codes + fallback error code (all show red text + refresh device)
     const conflicts = [
@@ -624,6 +630,7 @@ test('v1.8.1 GM-S2 browser: reboot button, confirm dialog, 202/409, status table
     ];
     for (const [code, expectedText] of conflicts) {
       nextRebootResponse = {status: 409, body: {error_code: code, error: {code, message: 'could not request reboot'}}};
+      await confirmBtn.click();
       await confirmBtn.click();
       const errBox = dlg.locator('#reboot-agent-error:not(.hidden)');
       await errBox.filter({hasText: expectedText}).waitFor();
@@ -653,6 +660,7 @@ test('v1.8.1 GM-S2 browser: reboot button, confirm dialog, 202/409, status table
       },
     };
     await confirmBtn.click();
+    await confirmBtn.click();
     await page.waitForFunction(() => document.querySelectorAll('#details-pane-system .su-reboot-btn').length === 0);
     // Restore reboot_available for the 202 test
     detailsMap.get(ID(0)).system_update.reboot_available = true;
@@ -675,6 +683,7 @@ test('v1.8.1 GM-S2 browser: reboot button, confirm dialog, 202/409, status table
         cardItem.system_update.reboot = newReboot;
       },
     };
+    await confirmBtn.click();
     await confirmBtn.click();
     await dlg.waitFor({state: 'hidden'});
     assert.equal(rebootCalls.length, prevCallCount + 1);

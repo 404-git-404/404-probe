@@ -335,7 +335,7 @@
       if(!libraryId||p.saving||p.toggling)return;
       if(dirty(p)){
         const accepted=root.DialogShell?.confirm
-          ?await root.DialogShell.confirm({title:'放弃修改？',device:'网络质量设置',message:'改动还没保存，关掉就没了。',cancelText:'继续编辑',confirmText:'放弃修改',danger:true,trigger})
+          ?await root.DialogShell.confirm({title:'放弃修改？',device:'网络质量设置',message:'改动还没保存，关掉就没了。',cancelText:'继续编辑',confirmText:'放弃修改',danger:true,doubleConfirm:false,trigger})
           :true;
         if(!accepted||panel!==p)return;
       }

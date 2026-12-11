@@ -51,11 +51,25 @@
     '单台最长等待 30 分钟；若超过 35 分钟未收到结果回报，将标记为“结果未知”。',
   ];
 
+  function isCooldownSkippedEntry(entry) {
+    if (!entry || entry.state !== 'skipped') return false;
+    const code = entry.error_code || entry.reason || '';
+    return code === 'rate_limited' || code === 'system_update_cooldown';
+  }
+
+  function resolveVisibleLast(item) {
+    if (Array.isArray(item?.history)) {
+      return item.history.find(entry => entry && !isCooldownSkippedEntry(entry)) || null;
+    }
+    if (item?.last && !isCooldownSkippedEntry(item.last)) return item.last;
+    return null;
+  }
+
   function formatRemainingMinSec(ms) {
     const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
-    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+    return `${minutes}:${String(seconds).padStart(2, '0')}`;
   }
 
   function formatMMDDHHMM(ms) {
@@ -445,7 +459,8 @@
           shell.heading('全部升级', nextBatch?.target_version ? `目标版本 ${nextBatch.target_version}` : '');
           const isRunning = nextBatch?.state === 'running';
           stopBtn.hidden = !isRunning;
-          stopBtn.disabled = false;
+          if (!isRunning) stopDoubleConfirm?.reset('停止派发');
+          else if (!stopDoubleConfirm?.isRunning()) stopBtn.disabled = false;
           cancelBtn.textContent = isRunning ? '后台运行' : '关闭';
         }
         paintOverviewButton();
@@ -467,11 +482,20 @@
     });
 
     cancelBtn.addEventListener('click', () => shell.close());
-    stopBtn.addEventListener('click', async () => {
-      stopBtn.disabled = true;
-      await progress.cancel();
-      stopBtn.disabled = false;
-    });
+    const stopDoubleConfirm = root.DialogShell?.doubleConfirm
+      ? root.DialogShell.doubleConfirm(stopBtn, {
+        dialog,
+        label: '停止派发',
+        onConfirm: async () => { await progress.cancel(); },
+      })
+      : null;
+    if (!stopDoubleConfirm) {
+      stopBtn.addEventListener('click', async () => {
+        stopBtn.disabled = true;
+        await progress.cancel();
+        stopBtn.disabled = false;
+      });
+    }
 
     function paintOverviewButton() {
       if (!button) return;
@@ -694,14 +718,17 @@
     const actions = el(doc, 'div', 'shell-actions');
     const cancelBtn = el(doc, 'button', '', '取消');
     cancelBtn.type = 'button';
-    const installBtn = el(doc, 'button', 'primary-action', '安装');
+    const installBtn = el(doc, 'button', 'primary-action su-cooldown-btn', '安装');
     installBtn.type = 'button';
     actions.append(cancelBtn, installBtn);
     dialog.append(content, actions);
     doc.body.append(dialog);
 
     let submitting = false;
-    let cooldownUntil = typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0;
+    let cooldownUntil = Math.max(
+      typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0,
+      root.SystemChecks?.getSystemUpdateCooldown?.(agentId) || 0
+    );
     let cooldownTimer = null;
     const getNow = () => {
       const n = typeof serverNow === 'function' ? serverNow() : Date.now();
@@ -714,9 +741,11 @@
       const rem = cooldownUntil > 0 ? cooldownUntil - getNow() : 0;
       if (rem > 0) {
         installBtn.disabled = true;
-        installBtn.textContent = `${formatRemainingMinSec(rem)} 后可再执行`;
+        installBtn.dataset.cooldown = 'true';
+        installBtn.textContent = formatRemainingMinSec(rem);
         return true;
       }
+      delete installBtn.dataset.cooldown;
       installBtn.disabled = submitting;
       installBtn.textContent = '安装';
       clearCooldownTimer();
@@ -764,6 +793,7 @@
         if (res.status === 409 && code === 'system_update_cooldown') {
           const nextAt = Number(res.body?.next_allowed_at || 0);
           if (nextAt > 0) {
+            root.SystemChecks?.recordSystemUpdateCooldown?.(agentId, nextAt);
             onCooldown(agentId, nextAt);
             startCooldown(nextAt);
           }
@@ -802,6 +832,8 @@
     csrf,
     unauthorized,
     onOpenManagement = () => {},
+    onOpenSystem = () => {},
+    onOpenReboot = () => {},
     onRefreshDashboard = () => {},
   }) {
     if (!section) return {load: () => {}, close: () => {}};
@@ -880,7 +912,8 @@
     function effectiveNextAllowedAt(item) {
       const fromItem = typeof item?.next_allowed_at === 'number' ? item.next_allowed_at : 0;
       const fromOverride = cooldownOverrides.get(item?.agent_id) || 0;
-      return Math.max(fromItem, fromOverride);
+      const fromShared = root.SystemChecks?.getSystemUpdateCooldown?.(item?.agent_id) || 0;
+      return Math.max(fromItem, fromOverride, fromShared);
     }
 
     function syncRowCooldownButtons() {
@@ -895,11 +928,13 @@
         const rem = entry.nextAllowedAt - now;
         if (rem > 0) {
           entry.btn.disabled = true;
-          entry.btn.textContent = `${formatRemainingMinSec(rem)} 后可再执行`;
+          entry.btn.dataset.cooldown = 'true';
+          entry.btn.textContent = formatRemainingMinSec(rem);
           anyActive = true;
         } else {
+          delete entry.btn.dataset.cooldown;
           entry.btn.disabled = !csrf();
-          entry.btn.textContent = '安装';
+          entry.btn.textContent = entry.label;
           rowCooldownButtons.delete(id);
         }
       }
@@ -956,7 +991,8 @@
           batchShell.heading('批量系统更新', '');
           const isRunning = nextBatch?.state === 'running';
           batchStopBtn.hidden = !isRunning;
-          batchStopBtn.disabled = false;
+          if (!isRunning) batchStopDoubleConfirm?.reset('停止派发');
+          else if (!batchStopDoubleConfirm?.isRunning()) batchStopBtn.disabled = false;
           batchCloseBtn.textContent = isRunning ? '后台运行' : '关闭';
         }
       },
@@ -976,11 +1012,20 @@
     });
 
     batchCloseBtn.addEventListener('click', () => batchShell.close());
-    batchStopBtn.addEventListener('click', async () => {
-      batchStopBtn.disabled = true;
-      await batchProgress.cancel();
-      batchStopBtn.disabled = false;
-    });
+    const batchStopDoubleConfirm = root.DialogShell?.doubleConfirm
+      ? root.DialogShell.doubleConfirm(batchStopBtn, {
+        dialog: batchDialog,
+        label: '停止派发',
+        onConfirm: async () => { await batchProgress.cancel(); },
+      })
+      : null;
+    if (!batchStopDoubleConfirm) {
+      batchStopBtn.addEventListener('click', async () => {
+        batchStopBtn.disabled = true;
+        await batchProgress.cancel();
+        batchStopBtn.disabled = false;
+      });
+    }
 
     function isRowRunning(item) {
       return Boolean(item?.running || item?.last?.state === 'running' || item?.last?.state === 'requested');
@@ -1073,7 +1118,10 @@
 
         const nameTd = el(doc, 'td', 'su-col-name');
         const nameWrap = el(doc, 'div', 'su-name-wrap');
-        nameWrap.append(el(doc, 'span', 'su-device-name', item.name || item.agent_id));
+        const nameLink = el(doc, 'button', 'su-device-name su-device-link', item.name || item.agent_id);
+        nameLink.type = 'button';
+        nameLink.addEventListener('click', () => onOpenSystem(item.agent_id, nameLink));
+        nameWrap.append(nameLink);
         if (item.server_local) {
           const pill = el(doc, 'span', 'system-pill', 'Server');
           pill.dataset.tone = 'server';
@@ -1107,12 +1155,19 @@
 
         const statusInfo = rowStatusInfo(item);
         const statusTd = el(doc, 'td', 'su-col-status');
+        const statusWrap = el(doc, 'div', 'su-status-wrap');
         const statusPill = el(doc, 'span', 'su-status-badge', statusInfo.text);
         statusPill.dataset.tone = statusInfo.tone;
-        statusTd.append(statusPill);
+        statusWrap.append(statusPill);
+        if (item.reboot_required) {
+          const rb = el(doc, 'span', 'system-pill', '需要重启');
+          rb.dataset.tone = 'warning';
+          statusWrap.append(rb);
+        }
+        statusTd.append(statusWrap);
 
         const lastTd = el(doc, 'td', 'su-col-last');
-        const last = item.last;
+        const last = resolveVisibleLast(item);
         if (!last) {
           lastTd.append(el(doc, 'span', 'details-note', '—'));
         } else {
@@ -1140,50 +1195,65 @@
           const lastSpan = el(doc, 'span', 'su-last-text', text);
           if (tone) lastSpan.dataset.tone = tone;
           lastWrap.append(lastSpan);
-          if (last.reboot_required) {
-            const rb = el(doc, 'span', 'system-pill', '需要重启');
-            rb.dataset.tone = 'warning';
-            lastWrap.append(rb);
-          }
           lastTd.append(lastWrap);
         }
 
         const actionTd = el(doc, 'td', 'targets-row-actions su-col-actions');
-        if (item.online && !item.paused && item.capability === 'available' && item.allowed && !isRowRunning(item)) {
-          const nextAt = effectiveNextAllowedAt(item);
-          const inCooldown = nextAt > now;
-          const installLink = el(doc, 'button', 'targets-action-btn su-row-install', inCooldown ? `${formatRemainingMinSec(nextAt - now)} 后可再执行` : '安装');
-          installLink.type = 'button';
-          installLink.disabled = inCooldown || !csrf();
-          if (inCooldown) {
-            rowCooldownButtons.set(item.agent_id, {btn: installLink, nextAllowedAt: nextAt});
-          }
-          installLink.addEventListener('click', () => {
-            if (installLink.disabled) return;
-            openSystemUpdateConfirm({
-              document: doc,
-              agent: {agent_id: item.agent_id, name: item.name, system_update: item},
-              systemUpdate: item,
-              csrf,
-              unauthorized,
-              trigger: installLink,
-              onCooldown(id, until) {
-                cooldownOverrides.set(id, until);
-                rowCooldownButtons.set(id, {btn: installLink, nextAllowedAt: until});
-                if (active && !section.hidden) ensureRowCooldownTimer();
-              },
-              onStarted() {
-                if (active && !section.hidden) void load();
-                onRefreshDashboard();
-              },
-            });
-          });
-          actionTd.append(installLink);
-        } else if (item.capability === 'available' && !item.allowed) {
+        if (item.capability === 'available' && !item.allowed) {
           const mgmtLink = el(doc, 'button', 'targets-action-btn', '去管理');
           mgmtLink.type = 'button';
           mgmtLink.addEventListener('click', () => onOpenManagement(item.agent_id, mgmtLink));
           actionTd.append(mgmtLink);
+        } else if (item.online && !item.paused && item.capability === 'available' && item.allowed && !isRowRunning(item)) {
+          const canInstall = item.upgradable == null || (typeof item.upgradable === 'number' && item.upgradable > 0);
+          const nextAt = effectiveNextAllowedAt(item);
+          const inCooldown = nextAt > now;
+          if (canInstall) {
+            const installLink = el(doc, 'button', 'targets-action-btn su-row-install su-cooldown-btn', inCooldown ? formatRemainingMinSec(nextAt - now) : '安装');
+            installLink.type = 'button';
+            installLink.disabled = inCooldown || !csrf();
+            if (inCooldown) {
+              installLink.dataset.cooldown = 'true';
+              rowCooldownButtons.set(item.agent_id, {btn: installLink, nextAllowedAt: nextAt, label: '安装'});
+            }
+            installLink.addEventListener('click', () => {
+              if (installLink.disabled) return;
+              openSystemUpdateConfirm({
+                document: doc,
+                agent: {agent_id: item.agent_id, name: item.name, system_update: item},
+                systemUpdate: item,
+                csrf,
+                unauthorized,
+                trigger: installLink,
+                onCooldown(id, until) {
+                  cooldownOverrides.set(id, until);
+                  root.SystemChecks?.recordSystemUpdateCooldown?.(id, until);
+                  rowCooldownButtons.set(id, {btn: installLink, nextAllowedAt: until, label: '安装'});
+                  if (active && !section.hidden) ensureRowCooldownTimer();
+                },
+                onStarted() {
+                  if (active && !section.hidden) void load();
+                  onRefreshDashboard();
+                },
+              });
+            });
+            actionTd.append(installLink);
+          } else if (item.reboot_available === true) {
+            const rebootLink = el(doc, 'button', 'targets-action-btn su-row-reboot su-cooldown-btn', inCooldown ? formatRemainingMinSec(nextAt - now) : '重启');
+            rebootLink.type = 'button';
+            rebootLink.disabled = inCooldown || !csrf();
+            if (inCooldown) {
+              rebootLink.dataset.cooldown = 'true';
+              rowCooldownButtons.set(item.agent_id, {btn: rebootLink, nextAllowedAt: nextAt, label: '重启'});
+            }
+            rebootLink.addEventListener('click', () => {
+              if (rebootLink.disabled) return;
+              onOpenReboot(item, rebootLink);
+            });
+            actionTd.append(rebootLink);
+          } else {
+            actionTd.append(el(doc, 'span', 'details-note', '—'));
+          }
         } else {
           actionTd.append(el(doc, 'span', 'details-note', '—'));
         }
@@ -1353,6 +1423,9 @@
     SYSTEM_UPDATE_CONFLICT_ERRORS,
     SYSTEM_UPDATE_EXEC_ERRORS,
     truncateLogTail,
+    isCooldownSkippedEntry,
+    resolveVisibleLast,
+    formatRemainingMinSec,
     systemUpdateErrorText,
     systemUpdateConflictText,
     upgradeSkipReasonText,

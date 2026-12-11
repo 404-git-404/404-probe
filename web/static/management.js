@@ -159,7 +159,7 @@
    const owner=epoch;
    if(guard&&(dirty?dirty():values()!==baseline)){
     asking=true;
-    const accepted=await confirm({title:'放弃修改？',device:title||dialog.querySelector('h2')?.textContent||dialog.getAttribute('aria-label')||'',message:'改动还没保存，关掉就没了。',cancelText:'继续编辑',confirmText:'放弃修改',danger:true});
+    const accepted=await confirm({title:'放弃修改？',device:title||dialog.querySelector('h2')?.textContent||dialog.getAttribute('aria-label')||'',message:'改动还没保存，关掉就没了。',cancelText:'继续编辑',confirmText:'放弃修改',danger:true,doubleConfirm:false});
     asking=false;if(!accepted||!dialog.open||epoch!==owner||busy())return false;
    }
    if(requestClose)requestClose();else close();return true;
@@ -176,12 +176,79 @@
   if(title&&decorate)heading();
   return dialog._shell={open,close,heading,requestClose:dismiss,markSaved,setGuard,setOrigin:n=>{origin=n;}};
  }
- function confirm({title,device='',message,messageTitle='',cancelText='取消',confirmText='确认',danger=false,trigger=null}={}){
+ function doubleConfirm(button,{onConfirm,label,confirmText='再点一次确认',timeoutMs=5000,dialog,canConfirm=null}={}){
+  if(!button)return {reset(){},setLabel(){},isArmed:()=>false,isRunning:()=>false,destroy(){}};
+  const targetDialog=dialog!==undefined?dialog:button.closest?.('dialog')||null;
+  let baseLabel=label!==undefined?String(label):(button.textContent||'').trim();
+  let armed=false,running=false,timer=null;
+  button.classList.add('double-confirm-btn');
+  button.dataset.confirmArmed='false';
+  button.textContent=baseLabel;
+  function clearTimer(){if(timer!=null){clearTimeout(timer);timer=null;}}
+  function reset(nextLabel){
+   if(nextLabel!==undefined)baseLabel=String(nextLabel);
+   clearTimer();
+   armed=false;
+   button.classList.remove('is-confirm-armed');
+   button.dataset.confirmArmed='false';
+   button.textContent=baseLabel;
+   if(!running)button.disabled=Boolean(canConfirm&&!canConfirm());
+  }
+  function setLabel(nextLabel){
+   baseLabel=String(nextLabel);
+   if(!armed)button.textContent=baseLabel;
+  }
+  function arm(){
+   const rect=button.getBoundingClientRect?.();
+   if(rect&&rect.width>0){
+    const locked=Math.ceil(rect.width),curMin=parseFloat(button.style.minWidth)||0;
+    if(locked>curMin)button.style.minWidth=locked+'px';
+   }
+   clearTimer();
+   armed=true;
+   button.classList.add('is-confirm-armed');
+   button.dataset.confirmArmed='true';
+   button.textContent=confirmText;
+   timer=setTimeout(()=>{timer=null;reset();},timeoutMs);
+  }
+  async function handleClick(event){
+   if(event){event.preventDefault();event.stopPropagation();}
+   if(running||button.disabled)return;
+   if(canConfirm&&!canConfirm())return;
+   if(!armed){arm();return;}
+   clearTimer();
+   armed=false;
+   running=true;
+   button.disabled=true;
+   try{
+    await onConfirm?.();
+   }finally{
+    running=false;
+    button.classList.remove('is-confirm-armed');
+    button.dataset.confirmArmed='false';
+    button.textContent=baseLabel;
+    const dialogOpen=!targetDialog||Boolean(targetDialog.open);
+    if(button.isConnected&&dialogOpen&&(!canConfirm||canConfirm())){
+     button.disabled=false;
+    }
+   }
+  }
+  function handleClose(){if(!targetDialog?.open)reset();}
+  button.addEventListener('click',handleClick);
+  targetDialog?.addEventListener('close',handleClose);
+  function destroy(){
+   clearTimer();
+   button.removeEventListener('click',handleClick);
+   targetDialog?.removeEventListener('close',handleClose);
+  }
+  return {reset,setLabel,isArmed:()=>armed,isRunning:()=>running,destroy};
+ }
+ function confirm({title,device='',message,messageTitle='',cancelText='取消',confirmText='确认',danger=false,doubleConfirm:useDoubleConfirm=danger,trigger=null}={}){
   const doc=root.document,d=doc.createElement('dialog');d.id='action-confirm';doc.body.append(d);
   let settle=()=>{};const shell=attach(d,{size:'small',title,subtitle:device,onclose:()=>settle()});
   const body=doc.createElement('div');body.className='shell-content';const p=doc.createElement('p');p.textContent=message;p.title=messageTitle;body.append(p);
   const actions=doc.createElement('div');actions.className='shell-actions';const cancel=doc.createElement('button'),yes=doc.createElement('button');cancel.type=yes.type='button';cancel.textContent=cancelText;yes.textContent=confirmText;yes.className=danger?'danger-action':'primary-action';actions.append(cancel,yes);d.append(body,actions);
-  return new Promise(resolve=>{let accepted=false;yes.addEventListener('click',()=>{accepted=true;shell.close();});cancel.addEventListener('click',shell.close);settle=()=>{resolve(accepted);d.remove();};shell.open(trigger);cancel.focus({preventScroll:true});});
+  return new Promise(resolve=>{let accepted=false,dc=null;const accept=()=>{accepted=true;shell.close();};if(useDoubleConfirm){dc=doubleConfirm(yes,{dialog:d,label:confirmText,onConfirm:accept});}else{yes.addEventListener('click',accept);}cancel.addEventListener('click',shell.close);settle=()=>{dc?.destroy();resolve(accepted);d.remove();};shell.open(trigger);cancel.focus({preventScroll:true});});
  }
- const api={attach,confirm};if(typeof module==='object'&&module.exports)module.exports.DialogShell=api;else root.DialogShell=api;
+ const api={attach,confirm,doubleConfirm};if(typeof module==='object'&&module.exports)module.exports.DialogShell=api;else root.DialogShell=api;
 })(globalThis);

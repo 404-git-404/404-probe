@@ -568,7 +568,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
       ctl.detailsMap.set(ID(0), makeDetail(items[0], 'ok_multi_disk', {
         capability: 'available', allowed: true, upgradable: 12, security: 3,
         packages: ['openssl', 'libssl3', 'linux-image-amd64', 'curl', 'ca-certificates'],
-        packages_truncated: true, running: false,
+        packages_truncated: true, running: false, reboot_required: true,
         history: [{
           operation_id: 'op-1', state: 'succeeded', error_code: null,
           requested_at: NOW - 7200000, started_at: NOW - 7190000, finished_at: NOW - 7100000,
@@ -953,6 +953,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await upDialog.locator('button.primary-action', {hasText: '开始升级'}).click();
         await upDialog.locator('button.danger-action', {hasText: '停止派发'}).waitFor();
         await upDialog.locator('button.danger-action', {hasText: '停止派发'}).click();
+        await upDialog.locator('button.danger-action', {hasText: '再点一次确认'}).click();
         await upDialog.locator('.batch-progress-summary').filter({hasText: '已取消'}).waitFor();
         await upDialog.locator('button', {hasText: '关闭'}).click();
         await upDialog.waitFor({state: 'hidden'});
@@ -1034,6 +1035,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
 
         // Stop dispatch in system update batch
         await batchDialog.locator('button.danger-action', {hasText: '停止派发'}).click();
+        await batchDialog.locator('button.danger-action', {hasText: '再点一次确认'}).click();
         await batchDialog.locator('.batch-progress-summary').filter({hasText: '已取消'}).waitFor();
         await batchDialog.locator('button', {hasText: '关闭'}).click();
         await batchDialog.waitFor({state: 'hidden'});

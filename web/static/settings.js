@@ -1208,9 +1208,22 @@
     onOpenManagement: (agentId, trigger) => {
       if (typeof deviceDetails !== 'undefined') deviceDetails.open(agentId, 'management', trigger);
     },
+    onOpenSystem: (agentId, trigger) => {
+      if (typeof deviceDetails !== 'undefined') deviceDetails.open(agentId, 'system', trigger);
+    },
+    onOpenReboot: (item, trigger) => {
+      if (typeof openRebootAgentDialog === 'function') {
+        const agent = (typeof agents !== 'undefined' && agents.get(item.agent_id)) || {agent_id: item.agent_id, name: item.name};
+        openRebootAgentDialog(agent, trigger);
+      }
+    },
     onRefreshDashboard: () => {
       if (typeof dashboardData !== 'undefined') void dashboardData.reload();
     },
+  });
+
+  window.addEventListener('404-probe:system-updates-changed', () => {
+    if (dashboardUI.page() === 'system-updates') void systemUpdatesSettings?.load();
   });
 
   let sessionReady, versionReady, regionsReady;

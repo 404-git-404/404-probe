@@ -611,11 +611,11 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await hwPane.locator('.hw-disk-alert-banner').waitFor({state: 'hidden'});
   assert.equal(ackCalls, 1);
 
-  // Check System tab on Card 1 (skipped neutral + cooldown countdown)
+  // Check System tab on Card 1 (rate_limited skip hidden + m:ss cooldown countdown)
   await details.locator('#details-tab-system').click();
   const sysText1 = await details.locator('#details-pane-system').textContent();
-  assert.match(sysText1, /上次结果：已跳过（距上次执行不足 10 分钟）/);
-  assert.match(await details.locator('.su-install-btn').textContent(), /\d{2}:\d{2} 后可再执行/);
+  assert.doesNotMatch(sysText1, /上次结果：已跳过（距上次执行不足 10 分钟）/);
+  assert.match(await details.locator('.su-install-btn').textContent(), /^\d+:\d{2}$/);
   assert.equal(await details.locator('.su-install-btn').isDisabled(), true);
 
   // Close details, check Container Hardware tab on Card 5
@@ -646,7 +646,7 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   assert.match(await suDialog.textContent(), /先刷新软件源，然后直接安装当前大版本内的所有可用更新/);
   await suDialog.locator('button.primary-action').click();
   await suDialog.locator('.dashboard-dialog-error:not([hidden])').waitFor();
-  assert.match(await suDialog.locator('button.primary-action').textContent(), /\d{2}:\d{2} 后可再执行/);
+  assert.match(await suDialog.locator('button.primary-action').textContent(), /^\d+:\d{2}$/);
   await suDialog.locator('button', {hasText: '取消'}).click();
   await suDialog.waitFor({state: 'hidden'});
 
@@ -701,14 +701,16 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await details.locator('.delete-agent').click();
   const rmDialog = page.locator('#remove-agent-dialog[open]');
   await rmDialog.waitFor();
-  assert.equal(await rmDialog.locator('#remove-agent-confirm').isDisabled(), true);
-  await rmDialog.locator('#remove-agent-input').fill('US-ActiveStall');
+  assert.equal(await rmDialog.locator('#remove-agent-input').count(), 0);
   assert.equal(await rmDialog.locator('#remove-agent-confirm').isDisabled(), false);
+  await rmDialog.locator('#remove-agent-confirm').click();
+  assert.equal(await rmDialog.locator('#remove-agent-confirm').textContent(), '再点一次确认');
   await rmDialog.locator('#remove-agent-confirm').click();
   // First submit gets 409 delete_mode_changed -> dialog switches to panel_only with manual command
   await rmDialog.locator('#remove-agent-delete-cmd-box:not([hidden])').waitFor();
   assert.match(await rmDialog.locator('#remove-agent-delete-desc').textContent(), /这台 Agent 现在离线，只能删除面板数据/);
-  await rmDialog.locator('#remove-agent-input').fill('US-ActiveStall');
+  await rmDialog.locator('#remove-agent-confirm').click();
+  assert.equal(await rmDialog.locator('#remove-agent-confirm').textContent(), '再点一次确认');
   await rmDialog.locator('#remove-agent-confirm').click();
   await rmDialog.waitFor({state: 'hidden'});
   await details.waitFor({state: 'hidden'});
@@ -743,8 +745,8 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   const suTableText = await suSection.textContent();
   assert.match(suTableText, /软件源更新于/);
   assert.match(suTableText, /另有 2 个需要手动处理/);
-  assert.match(suTableText, /已跳过（距上次执行不足 10 分钟）/);
-  assert.match(suTableText, /\d{2}:\d{2} 后可再执行/);
+  assert.doesNotMatch(suTableText, /已跳过（距上次执行不足 10 分钟）/);
+  assert.match(await suSection.locator('.su-row-install[disabled]').first().textContent(), /^\d+:\d{2}$/);
 
   // 7. SSE server-local moves Server badge from Card 0 to Card 1
   items[0].server_local = false;
@@ -1088,7 +1090,7 @@ test('v1.8.0 Fix 3: leaving System Updates stops cooldown countdown & aborts/ign
   await page.locator('[data-settings="system-updates"]').click();
   const cooldownBtn = page.locator('#system-updates .su-row-install[disabled]');
   await cooldownBtn.waitFor();
-  assert.match(await cooldownBtn.textContent(), /\d{2}:\d{2} 后可再执行/);
+  assert.match(await cooldownBtn.textContent(), /^\d+:\d{2}$/);
 
   await page.locator('#dashboard-devices > summary').click();
   await page.waitForFunction(() => document.getElementById('system-updates').hidden);
@@ -1115,7 +1117,7 @@ test('v1.8.0 Fix 3: leaving System Updates stops cooldown countdown & aborts/ign
   await page.locator('[data-settings="system-updates"]').click();
   await page.waitForFunction(() => {
     const btn = document.querySelector('#system-updates .su-row-install[disabled]');
-    return btn && /^01:[23]\d 后可再执行$/.test(btn.textContent || '');
+    return btn && /^1:[23]\d$/.test(btn.textContent || '');
   });
 
   assert.deepEqual(errors, []);

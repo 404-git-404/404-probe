@@ -9,7 +9,7 @@
   const button=(text,fn,cls='')=>{const n=el('button',cls,text);n.type='button';n.addEventListener('click',fn);return n;};
   function dialog(id,title,subtitle){const node=el('dialog','dashboard-dialog');node.id=id;doc.body.append(node);const shell=root.DialogShell.attach(node,{title,subtitle}),body=el('div','shell-content'),error=el('p','dashboard-dialog-error');error.setAttribute('role','alert');error.hidden=true;body.append(error);node.append(body);return {node,shell,body,error};}
   const assignment=dialog('organization-dialog','分组和标签',''),manage=dialog('organization-manage-dialog','管理分组和标签','每项修改立即保存，并同步到所有设备');
-  let current=null,assignmentSerial=0,manageSerial=0,assignmentBusy=false,manageBusy=false,catalog=null,manageCatalog=null,tab='groups',editing=null,deleting=null,newTagColor=null,openColorKey=null;
+  let current=null,assignmentSerial=0,manageSerial=0,assignmentBusy=false,manageBusy=false,catalog=null,manageCatalog=null,tab='groups',editing=null,deleting=null,deleteConfirmCtrl=null,newTagColor=null,openColorKey=null;
   const colorErrors=new Map(),pendingColors=new Map();
   function showError(d,text){d.error.textContent=text;d.error.hidden=!text;}
   const groupRow=el('div','organization-group-row'),group=el('select'),newGroupButton=button('新建分组…',()=>{newGroup.hidden=!newGroup.hidden;if(!newGroup.hidden){group.value='';newGroup.focus();}}),newGroup=el('input');group.id='organization-group';newGroup.id='organization-new-group';newGroup.placeholder='新分组名称（最多 40 个字）';newGroup.hidden=true;
@@ -108,7 +108,8 @@
      onPick:colorKey=>{newTagColor=newTagColor===colorKey?null:colorKey;openColorKey=null;renderManage();},
     });
    }else newColorSlot.replaceChildren();
-   confirm.hidden=!deleting;confirm.replaceChildren();if(deleting){const label=isGroups?'分组':'标签',n=count(tab,deleting.id),text=isGroups?`要删除分组“${deleting.name}”吗？${n} 台设备会回到“未分组”，标签保留。`:`要删除标签“${deleting.name}”吗？它会从 ${n} 台设备上移除。`;confirm.append(el('p','',text),button('取消',()=>{deleting=null;renderManage();}),button('删除',()=>mutate('DELETE',tab+'/'+deleting.id,null),'danger-action'));}
+   deleteConfirmCtrl?.destroy();deleteConfirmCtrl=null;
+   confirm.hidden=!deleting;confirm.replaceChildren();if(deleting){const target=deleting,n=count(tab,target.id),text=isGroups?`要删除分组“${target.name}”吗？${n} 台设备会回到“未分组”，标签保留。`:`要删除标签“${target.name}”吗？它会从 ${n} 台设备上移除。`;const delBtn=el('button','danger-action','删除');delBtn.type='button';if(root.DialogShell?.doubleConfirm){deleteConfirmCtrl=root.DialogShell.doubleConfirm(delBtn,{dialog:manage.node,label:'删除',onConfirm:()=>mutate('DELETE',tab+'/'+target.id,null)});}else{delBtn.addEventListener('click',()=>mutate('DELETE',tab+'/'+target.id,null));}confirm.append(el('p','',text),button('取消',()=>{deleting=null;renderManage();}),delBtn);}
    rows.replaceChildren(...items.map((item,index)=>{const row=el('div','organization-manage-row');row.dataset.organizationId=item.id;
     if(isGroups){const up=button('↑',()=>reorder(index,-1)),down=button('↓',()=>reorder(index,1));up.setAttribute('aria-label','上移 '+item.name);down.setAttribute('aria-label','下移 '+item.name);up.disabled=index===0;down.disabled=index===items.length-1;row.append(up,down);}
     else{
@@ -168,7 +169,7 @@
   }
   function mutateCreate(){if(!validName(createInput.value,tab==='groups'?40:20))return;const body={name:N.normalize(createInput.value)};if(tab==='tags'&&newTagColor)body.color=newTagColor;mutate('POST',tab,body);}
   function reorder(index,delta){const ids=manageCatalog.groups.map(g=>g.id);[ids[index],ids[index+delta]]=[ids[index+delta],ids[index]];mutate('PUT','groups/order',{ids});}
-  manage.node.addEventListener('close',()=>{if(manage.node.open)return;manageSerial++;manageCatalog=null;newTagColor=null;openColorKey=null;pendingColors.clear();colorErrors.clear();});
+  manage.node.addEventListener('close',()=>{if(manage.node.open)return;deleteConfirmCtrl?.destroy();deleteConfirmCtrl=null;manageSerial++;manageCatalog=null;newTagColor=null;openColorKey=null;pendingColors.clear();colorErrors.clear();});
   return {openAssignment,openManage,close(){assignment.shell.close();manage.shell.close();}};
  }
  root.OrganizationDialogs={create,TAG_COLORS,TAG_COLOR_LABELS};
