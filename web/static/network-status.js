@@ -50,13 +50,13 @@
   function info(label,value){
     return '<div><span>'+label+'</span><strong>'+value+'</strong></div>';
   }
-  function create({host,nav,read,select}){
+  function create({host,nav,read,select,onClearFilter=()=>{}}){
     const state={agent:null,window:'24h',family:'ipv4',protocol:'tcp',metric:'p50_ms',chart:'latency',smooth:false,
       customOpen:false,custom:null,zoom:null,hidden:new Set(),heatSlot:null,heatMetric:'p50_ms'};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
     let pageRead,heatRead,disposeCharts,lastResult,heatResult,heatError='',loadError='',customError='';
-    let summaries=[],agents=[],navKey='',clockOffset=0,loading=false;
+    let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
     const now=()=>Date.now()+clockOffset;
     const heatDays=()=>state.window==='30d'&&!state.custom?30:7;
     const currentRange=()=>state.zoom||state.custom;
@@ -70,17 +70,56 @@
     function renderNav(){
       if(!nav)return;
       const fallback=new Map(summaries.map(m=>[m.agent_id,m]));
-      const list=agents.length?agents.map(m=>({...fallback.get(m.agent_id),...m})):summaries;
-      list.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
-      const key=JSON.stringify([state.agent,list.map(m=>[m.agent_id,m.name,m.status,m.server_local,m.current_alerts])]);
+      const byId=new Map(agents.map(m=>[m.agent_id,m]));
+      const toNavItem=a=>{
+        const base=byId.get(a.agent_id)||a;
+        const sum=fallback.get(a.agent_id);
+        return {...sum,...base,name:base.name||sum?.name||a.agent_id};
+      };
+      const filterLabel=filterView?.filterLabel||'';
+      const segmented=Boolean(filterView?.segmented);
+      let sections;
+      if(filterView){
+        sections=filterView.sections.map(s=>({id:s.id,name:s.name,items:s.items.map(toNavItem)}));
+      }else{
+        const list=agents.length?agents.map(m=>({...fallback.get(m.agent_id),...m})):[...summaries];
+        list.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
+        sections=[{id:'__all',name:'全部设备',items:list}];
+      }
+      const key=JSON.stringify([state.agent,filterLabel,segmented,filterView?.totalCount||0,
+        sections.map(s=>[s.id,s.name,s.items.map(m=>[m.agent_id,m.name,m.status,m.server_local,m.current_alerts])])]);
       if(key===navKey)return;
       navKey=key;
-      nav.innerHTML=list.map(m=>'<button type="button" class="panel-item net-machine-nav" data-net-agent="'+escape(m.agent_id)+'"'+
-        (state.agent===m.agent_id?' aria-current="page"':'')+'>'+symbol(machineTone(m))+'<span>'+escape(m.name)+'</span>'+badge(m)+'</button>').join('');
+      const parts=[];
+      if(filterLabel){
+        parts.push('<div class="panel-filter-bar" data-filter-bar><span class="panel-filter-label" title="筛选：'+escape(filterLabel)+'">筛选：'+escape(filterLabel)+'</span>'+
+          '<button type="button" class="panel-filter-clear" data-clear-filter aria-label="清除筛选" title="清除筛选">×</button></div>');
+      }
+      const renderRow=m=>'<button type="button" class="panel-item net-machine-nav" data-net-agent="'+escape(m.agent_id)+'"'+
+        (state.agent===m.agent_id?' aria-current="page"':'')+'>'+symbol(machineTone(m))+'<span>'+escape(m.name)+'</span>'+badge(m)+'</button>';
+      const totalShown=sections.reduce((n,s)=>n+s.items.length,0);
+      if(totalShown===0&&filterView&&filterView.totalCount>0){
+        parts.push('<div class="panel-drawer-empty">没有符合筛选的设备</div>');
+      }else if(segmented){
+        for(const sec of sections){
+          if(!sec.items.length)continue;
+          parts.push('<div class="panel-group-header" data-group-id="'+escape(sec.id)+'"><span>'+escape(sec.name)+'</span><small>'+sec.items.length+'</small></div>');
+          for(const m of sec.items)parts.push(renderRow(m));
+        }
+      }else{
+        for(const m of sections[0]?.items||[])parts.push(renderRow(m));
+      }
+      nav.innerHTML=parts.join('');
     }
-    function updateAgents(map){
+    function updateAgents(map,view=null){
       agents=[...map.values()].filter(a=>!a.revoked).map(a=>({agent_id:a.agent_id,name:a.name||a.agent_id,server_local:!!a.server_local,status:root.DashboardModel.lifecycle(a)}));
+      filterView=view||null;
       renderNav();
+      const nextFleetKey=filterView?JSON.stringify([filterView.segmented,filterView.filterLabel,filterView.sections.map(s=>[s.id,s.name,s.items.map(a=>a.agent_id)])]):'';
+      if(nextFleetKey!==fleetViewKey){
+        fleetViewKey=nextFleetKey;
+        if(state.agent===''&&lastResult&&!loading&&!loadError)repaint();
+      }
     }
     function show(id){
       if(id===state.agent)return;
@@ -105,13 +144,13 @@
       }
       return '<div class="net-controls">'+win+family+proto+detail+'</div>'+custom;
     }
-    function renderFleet(result){
-      const {machines}=result,count=Math.max(0,...machines.map(m=>m.objects.length));
+    function renderFleetTable(result,machines){
+      const count=Math.max(0,...machines.map(m=>m.objects.length));
       const objects=Array.from({length:count},(_,i)=>{
         const names=new Set(machines.map(m=>m.objects[i]).filter(Boolean).map(o=>targetLabel(o,i)));
         return names.size===1?[...names][0]:null;
       });
-      const loss=lossName(state.protocol),key=lossKey(state.protocol);
+      const loss=lossName(state.protocol);
       const rows=machines.map(machine=>{
         const lines=new Map(machine.lines.map(line=>[line.slot,line]));
         const quality=objects.map((name,i)=>{
@@ -135,8 +174,43 @@
         return '<tr data-net-agent="'+id+'"><th scope="row"><button type="button" class="net-machine-link" data-net-agent="'+id+'">'+
           symbol(status)+escape(machine.name)+badge(machine)+'</button></th>'+quality+cell(pill(status,description),'')+cell(machine.alerts_30d||'—')+'</tr>';
       }).join('');
-      return title('网络状态','全部 '+machines.length+' 台')+controls()+
-        (machines.length?table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet'):'<p class="net-empty">还没有设备</p>');
+      return table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet');
+    }
+    function fleetGroupStatus(machines){
+      const counts={online:0,offline:0,paused:0,unknown:0};
+      for(const m of machines)counts[Object.hasOwn(counts,m.status)?m.status:'unknown']++;
+      const allOnline=counts.online===machines.length;
+      const statusText=allOnline?'全部在线':Object.entries(counts).filter(([,n])=>n).map(([key,n])=>({online:'在线',offline:'离线',paused:'暂停',unknown:'状态未知'}[key]+' '+n)).join(' · ');
+      return {allOnline,statusText};
+    }
+    function renderFleet(result){
+      const allMachines=result.machines||[];
+      if(!filterView){
+        return title('网络状态','全部 '+allMachines.length+' 台')+controls()+
+          (allMachines.length?renderFleetTable(result,allMachines):'<p class="net-empty">还没有设备</p>');
+      }
+      const byId=new Map(allMachines.map(m=>[m.agent_id,m]));
+      const sections=filterView.sections.map(s=>({
+        id:s.id,
+        name:s.name,
+        machines:s.items.map(a=>byId.get(a.agent_id)).filter(Boolean),
+      })).filter(s=>s.machines.length>0);
+      const visibleCount=sections.reduce((n,s)=>n+s.machines.length,0);
+      const aside=filterView.filterLabel?visibleCount+' / '+allMachines.length+' 台':'全部 '+allMachines.length+' 台';
+      if(visibleCount===0){
+        return title('网络状态',aside)+controls()+'<p class="net-empty">'+(allMachines.length?'没有符合筛选的设备':'还没有设备')+'</p>';
+      }
+      if(!filterView.segmented){
+        return title('网络状态',aside)+controls()+renderFleetTable(result,sections.flatMap(s=>s.machines));
+      }
+      const body=sections.map(sec=>{
+        const {allOnline,statusText}=fleetGroupStatus(sec.machines);
+        return '<section class="dashboard-group net-fleet-group" data-group-id="'+escape(sec.id)+'">'+
+          '<div class="dashboard-group-header net-group-header"><span>'+escape(sec.name)+' · '+sec.machines.length+' 台</span>'+
+          '<small'+(allOnline?' class="all-online"':'')+'>'+escape(statusText)+'</small></div>'+
+          renderFleetTable(result,sec.machines)+'</section>';
+      }).join('');
+      return title('网络状态',aside)+controls()+'<div class="dashboard-groups">'+body+'</div>';
     }
     function objectLines(result){
       const machine=result.machines[0],histories=result.histories;
@@ -311,6 +385,7 @@
       }
     }
     function handleClick(e){
+      if(e.target.closest('[data-clear-filter]')){onClearFilter();return;}
       const destination=e.target.closest('[data-net-agent]');
       if(destination){select(destination.dataset.netAgent);return;}
       const control=e.target.closest('[data-net-control]');

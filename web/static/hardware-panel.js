@@ -1284,10 +1284,10 @@
       col.append(perfWrap);
 
       const W = 360;
-      const H = 264;
+      const H = 276;
       const cx = 180;
       const cy = 140;
-      const R = 82;
+      const R = 104;
       const axes = resolveRadarAxes(bench);
       const count = axes.length || 6;
       const angleAt = idx => -Math.PI / 2 + idx * ((Math.PI * 2) / count);
@@ -1420,18 +1420,18 @@
         if (Math.abs(cosA) < 0.05) {
           anchor = 'middle';
           lx = cx;
-          ly = sinA < 0 ? cy - R - 14 : cy + R + 22;
+          ly = sinA < 0 ? cy - R - 13 : cy + R + 20;
           rectX = lx - rectW / 2;
           rectY = ly - 15;
         } else if (cosA > 0) {
           anchor = 'start';
-          lx = ox + 11;
+          lx = ox + 8;
           ly = oy + 4;
           rectX = lx - 4;
           rectY = ly - 15;
         } else {
           anchor = 'end';
-          lx = ox - 11;
+          lx = ox - 8;
           ly = oy + 4;
           rectX = lx - rectW + 4;
           rectY = ly - 15;
@@ -1710,7 +1710,7 @@
           if (raw.sub) rawEl.append(el(doc, 'span', 'hw-subscore-raw-sub', raw.sub));
           row.append(
             rawEl,
-            el(doc, 'span', score != null ? 'hw-subscore-val' : 'hw-subscore-val is-muted', score != null ? formatScore(score) : '—')
+            el(doc, 'span', score != null ? 'hw-subscore-val' : 'hw-subscore-val is-muted', score != null ? formatIntScore(score) : '—')
           );
         }
         rowByKey.set(item.key, row);

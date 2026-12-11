@@ -222,6 +222,28 @@
         <p id="backup-overdue" class="settings-error" role="status" hidden>超过 2 天没有成功备份。</p>
         <div class="settings-actions"><button id="backup-run" type="button" disabled>立即备份</button></div>
         <p id="backup-result" class="settings-note" role="status"></p>
+        <div id="backup-restore" class="backup-restore">
+          <h3>恢复</h3>
+          <p class="settings-note">会替换当前全部数据，原数据会另存一份</p>
+          <div class="settings-actions">
+            <button id="backup-restore-list-btn" type="button">列出备份</button>
+          </div>
+          <p id="backup-restore-list-msg" class="settings-note" role="status" hidden></p>
+          <div id="backup-restore-list" class="backup-restore-list" role="radiogroup" aria-label="可恢复的备份" hidden></div>
+          <div class="backup-restore-key-field">
+            <label for="backup-restore-key">私钥</label>
+            <textarea id="backup-restore-key" rows="2" autocomplete="off" spellcheck="false" placeholder="AGE-SECRET-KEY-1…"></textarea>
+          </div>
+          <div class="settings-actions">
+            <button id="backup-restore-submit" class="danger-action" type="button" disabled>恢复</button>
+          </div>
+          <div id="backup-restore-progress" class="backup-restore-progress" role="status" aria-live="polite" hidden>
+            <p id="backup-restore-status" class="backup-restore-status"></p>
+            <div id="backup-restore-bar-track" class="backup-restore-bar-track" hidden>
+              <div id="backup-restore-bar-fill" class="backup-restore-bar-fill"></div>
+            </div>
+          </div>
+        </div>
       </section>
       <section id="appearance" hidden aria-labelledby="appearance-title">
         <h2 id="appearance-title">外观</h2>

@@ -295,7 +295,7 @@
 
  const bezierPath=(x1,y1,x2,y2)=>{const dx=Math.max(52,Math.abs(x2-x1)*0.45);return `M ${x1} ${y1} C ${x1+dx} ${y1}, ${x2-dx} ${y2}, ${x2} ${y2}`;};
 
- function create({host,nav,read,fetcher=(...a)=>root.fetch(...a),csrf=()=>'',unauthorized=()=>{},select=()=>{},onSwitched=()=>{},serverNow=()=>Date.now(),storage=null,refreshMs=DEFAULT_REFRESH_MS,switchBudgetMs=DEFAULT_SWITCH_BUDGET_MS,switchPollMs=DEFAULT_SWITCH_POLL_MS}){
+ function create({host,nav,read,fetcher=(...a)=>root.fetch(...a),csrf=()=>'',unauthorized=()=>{},select=()=>{},onSwitched=()=>{},onClearFilter=()=>{},serverNow=()=>Date.now(),storage=null,refreshMs=DEFAULT_REFRESH_MS,switchBudgetMs=DEFAULT_SWITCH_BUDGET_MS,switchPollMs=DEFAULT_SWITCH_POLL_MS}){
   const doc=host.ownerDocument;
   const getStorage=()=>{if(storage!==null)return storage;try{return root.localStorage;}catch{return null;}};
   const now=()=>{const s=typeof serverNow==='function'?serverNow():null;return Number.isFinite(s)&&s>0?s:Date.now();};
@@ -304,7 +304,7 @@
   const setText=(n,v)=>{if(n&&n.textContent!==v)n.textContent=v;};
 
   const events=new AbortController();
-  let agentsList=[],navKey='',activeId=null,loading=false,loadError='',data=null,layout=null;
+  let agentsList=[],agentsById=new Map(),filterView=null,orderedIds=[],navKey='',activeId=null,loading=false,loadError='',data=null,layout=null;
   let savedPositions=new Map(),positions=new Map(),openDrawers=new Set();
   let selectedGroup=null,showAllCandidates=false,panX=0,panY=0,zoom=1;
   let switching=null,toast=null,toastTimer=null,mergeTimer=null,fetchController=null,refreshTimer=null,lastLoadedAt=0;
@@ -317,6 +317,10 @@
   titleGroup.append(titleEl,subtitleEl);
 
   const toolbar=el('div','ob-toolbar');
+  const navGroup=el('div','ob-nav-group');navGroup.setAttribute('role','group');navGroup.setAttribute('aria-label','切换设备');
+  const prevBtn=el('button','ob-nav-btn','上一台');prevBtn.type='button';prevBtn.dataset.obNav='prev';prevBtn.disabled=true;
+  const nextBtn=el('button','ob-nav-btn','下一台');nextBtn.type='button';nextBtn.dataset.obNav='next';nextBtn.disabled=true;
+  navGroup.append(prevBtn,nextBtn);
   const tourBtn=el('button','ob-tour-btn','?');tourBtn.type='button';tourBtn.setAttribute('aria-label','操作引导');tourBtn.title='操作引导';
   const candidatesBtn=el('button','ob-btn','显示全部候选连线');candidatesBtn.type='button';candidatesBtn.setAttribute('aria-pressed','false');
   const resetBtn=el('button','ob-btn','重置布局');resetBtn.type='button';
@@ -326,7 +330,7 @@
   const zoomLabelBtn=el('button','ob-zoom-label','100%');zoomLabelBtn.type='button';zoomLabelBtn.setAttribute('aria-label','重置缩放到 100%');
   const zoomInBtn=el('button','ob-zoom-btn','+');zoomInBtn.type='button';zoomInBtn.setAttribute('aria-label','放大');
   zoomGroup.append(zoomOutBtn,zoomLabelBtn,zoomInBtn);
-  toolbar.append(tourBtn,candidatesBtn,resetBtn,zoomGroup);
+  toolbar.append(navGroup,tourBtn,candidatesBtn,resetBtn,zoomGroup);
   pageHead.append(titleGroup,toolbar);
 
   const staleBanner=el('div','ob-stale-banner');staleBanner.setAttribute('role','status');staleBanner.hidden=true;
@@ -414,26 +418,72 @@
   function clearSwitchingPath(){if(switchingPathEl){switchingPathEl.remove();switchingPathEl=null;}}
   const activeAgentName=()=>agentsList.find(a=>a.agent_id===activeId)?.name||activeId||'';
 
+  function buildNavSections(){
+   if(filterView){
+    return filterView.sections.map(sec=>({
+     id:sec.id,
+     name:sec.name,
+     items:sec.items.map(a=>agentsById.get(a.agent_id)||{agent_id:a.agent_id,name:a.name||a.state?.hostname||a.agent_id,version:a.version||'',outbounds:a.outbounds||null,badge:navBadge(a)}),
+    }));
+   }
+   const sorted=[...agentsList].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')||a.agent_id.localeCompare(b.agent_id));
+   return [{id:'__all',name:'全部设备',items:sorted}];
+  }
+
   function renderNav(){
+   const sections=buildNavSections();
+   orderedIds=sections.flatMap(s=>s.items.map(item=>item.agent_id));
    if(!nav)return;
-   const sorted=[...agentsList].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
-   const key=JSON.stringify([activeId,sorted.map(a=>[a.agent_id,a.name,a.badge?.text||'',a.badge?.tone||''])]);
+   const filterLabel=filterView?.filterLabel||'';
+   const segmented=Boolean(filterView?.segmented);
+   const key=JSON.stringify([activeId,filterLabel,segmented,filterView?.totalCount||0,
+    sections.map(s=>[s.id,s.name,s.items.map(a=>[a.agent_id,a.name,a.badge?.text||'',a.badge?.tone||''])])]);
    if(key===navKey)return;
    navKey=key;
    const frag=doc.createDocumentFragment();
-   for(const item of sorted){
+   if(filterLabel){
+    const bar=el('div','panel-filter-bar');bar.dataset.filterBar='';
+    const lbl=el('span','panel-filter-label',`筛选：${filterLabel}`);lbl.title=`筛选：${filterLabel}`;
+    const clr=el('button','panel-filter-clear','×');clr.type='button';clr.dataset.clearFilter='';
+    clr.setAttribute('aria-label','清除筛选');clr.title='清除筛选';
+    bar.append(lbl,clr);frag.append(bar);
+   }
+   const makeRow=item=>{
     const btn=el('button','panel-item ob-machine-nav');btn.type='button';btn.dataset.obAgent=item.agent_id;
     if(activeId===item.agent_id)btn.setAttribute('aria-current','page');
     const nameSpan=el('span','ob-nav-name',item.name);nameSpan.title=item.name;btn.append(nameSpan);
     if(item.badge){const tag=el('small','ob-nav-tag',item.badge.text);tag.dataset.tone=item.badge.tone;btn.append(tag);}
-    frag.append(btn);
+    return btn;
+   };
+   if(orderedIds.length===0&&filterView&&filterView.totalCount>0){
+    frag.append(el('div','panel-drawer-empty','没有符合筛选的设备'));
+   }else if(segmented){
+    for(const sec of sections){
+     if(!sec.items.length)continue;
+     const hdr=el('div','panel-group-header');hdr.dataset.groupId=sec.id;
+     hdr.append(el('span','',sec.name),el('small','',String(sec.items.length)));
+     frag.append(hdr);
+     for(const item of sec.items)frag.append(makeRow(item));
+    }
+   }else{
+    for(const item of sections[0]?.items||[])frag.append(makeRow(item));
    }
    nav.replaceChildren(frag);
   }
 
-  function updateAgents(map){
+  function updateAgents(map,view=null){
    agentsList=[...map.values()].filter(a=>!a.revoked).map(a=>({agent_id:a.agent_id,name:a.name||a.state?.hostname||a.agent_id,version:a.version||'',outbounds:a.outbounds||null,badge:navBadge(a)}));
+   agentsById=new Map(agentsList.map(a=>[a.agent_id,a]));
+   filterView=view||null;
    renderNav();if(activeId)updateHeader();
+  }
+
+  function stepMachine(delta){
+   if(orderedIds.length<=1)return;
+   const idx=orderedIds.indexOf(activeId);
+   const targetIdx=idx>=0?(idx+delta+orderedIds.length)%orderedIds.length:(delta<0?orderedIds.length-1:0);
+   const targetId=orderedIds[targetIdx];
+   if(targetId&&targetId!==activeId)select(targetId);
   }
 
   function setToast(tone,text,{autoHideMs=0,kind=''}={}){
@@ -465,6 +515,8 @@
    const isStale=Boolean(ok&&data.stale);
    staleBanner.hidden=!isStale;
    setText(staleBanner,isStale?`数据已过期，${ts?formatAgo(ts,now()):'未知时间前'}更新`:'');
+   const canStep=orderedIds.length>1;
+   prevBtn.disabled=!canStep;nextBtn.disabled=!canStep;
    tourBtn.disabled=!ok;candidatesBtn.disabled=!ok;resetBtn.disabled=!ok;
    zoomOutBtn.disabled=!ok||zoom<=MIN_ZOOM+1e-6;zoomInBtn.disabled=!ok||zoom>=MAX_ZOOM-1e-6;zoomLabelBtn.disabled=!ok;
    setText(zoomLabelBtn,`${Math.round(zoom*100)}%`);
@@ -1072,7 +1124,9 @@
 
   // ---- Events ----
   const sig={signal:events.signal};
-  nav?.addEventListener('click',e=>{const b=e.target.closest('[data-ob-agent]');if(b)select(b.dataset.obAgent);},sig);
+  nav?.addEventListener('click',e=>{if(e.target.closest('[data-clear-filter]')){onClearFilter();return;}const b=e.target.closest('[data-ob-agent]');if(b)select(b.dataset.obAgent);},sig);
+  prevBtn.addEventListener('click',()=>stepMachine(-1),sig);
+  nextBtn.addEventListener('click',()=>stepMachine(1),sig);
   asideToggle.addEventListener('click',()=>{asideCollapsed=!asideCollapsed;writeAsideCollapsed(getStorage(),asideCollapsed);applyAsideCollapsed({syncTransform:true});},sig);
   tourBtn.addEventListener('click',()=>openTour(),sig);
   tourBackdrop.addEventListener('click',()=>nextTour(),sig);
@@ -1258,7 +1312,7 @@
    activeId=nextId;data=null;layout=null;savedPositions=new Map();positions=new Map();openDrawers=new Set();
    selectedGroup=null;showAllCandidates=false;panX=0;panY=0;zoom=1;loading=false;loadError='';tourCheckedForShow=false;
    clearCaches();renderNav();
-   if(!activeId)return;startTimer();void load(true);
+   if(!activeId)return;updateHeader();startTimer();void load(true);
   }
   function close(){show(null);events.abort();}
 

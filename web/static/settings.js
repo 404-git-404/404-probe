@@ -22,7 +22,7 @@
     if (response.status === 204) return null;
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 401 && (result.code || result.error?.code) !== 'locked_out' && !locked) location.assign('/login');
+      if (response.status === 401 && (result.code || result.error?.code) !== 'locked_out' && !locked) location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login');
       throw Object.assign(new Error('request failed'), {status: response.status, details: result.error || result});
     }
     return result;

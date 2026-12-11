@@ -162,6 +162,8 @@
 .net-heat-legend i{width:5rem;height:.45rem;border-radius:99px;background:linear-gradient(90deg,var(--net-heat-low),var(--net-heat-high))}
 .net-heat-legend span:last-child{margin-left:.35rem}
 .net-empty{margin:.25rem 0;padding:.45rem;font-size:.82rem}
+.net-fleet-group:first-child{margin-top:0}
+.net-group-header{cursor:default}
 @media(max-width:44rem){
   #network-placeholder{gap:.65rem}
   .net-strip{grid-template-columns:repeat(2,minmax(0,1fr))}

@@ -22,4 +22,18 @@
   root.ProbeTheme=Object.freeze({get:()=>resolve(preference),preference:()=>preference,set,cycle});
   root.addEventListener('storage',event=>{if(event.key===key||event.key===null){preference=normalize(event.newValue);apply();}});
   apply();
+  function showRestoredLoginNotice(){
+    try{
+      if(new URLSearchParams(root.location.search).get('restored')!=='1')return;
+    }catch{return;}
+    const form=root.document.querySelector('.login-card form');
+    if(!form||root.document.querySelector('.login-notice'))return;
+    const notice=root.document.createElement('div');
+    notice.className='login-notice';
+    notice.setAttribute('role','status');
+    notice.textContent='已恢复，请用备份里的密码登录';
+    form.parentNode.insertBefore(notice,form);
+  }
+  if(root.document.readyState==='loading')root.document.addEventListener('DOMContentLoaded',showRestoredLoginNotice,{once:true});
+  else showRestoredLoginNotice();
 })(window);

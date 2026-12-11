@@ -31,7 +31,8 @@
     const networkButton=get('dashboard-network'), networkMachines=get('dashboard-network-machines');
     const network=root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
-      select:id=>{setNetworkExpanded(true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();}
+      select:id=>{setNetworkExpanded(true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      onClearFilter:()=>clear({stay:true}),
     });
     const networkPage=()=>page==='network'||page.startsWith('network/');
     function setNetworkExpanded(expanded){
@@ -41,9 +42,11 @@
     const outboundsButton=get('dashboard-outbounds'), outboundsMachines=get('dashboard-outbounds-machines'), outboundsHost=get('outbound-canvas-page');
     const outbounds=outboundsHost&&root.OutboundCanvas?.create({
       host:outboundsHost, nav:outboundsMachines, read, csrf, unauthorized, serverNow, onSwitched,
-      select:id=>{setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();}
+      select:id=>{setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      onClearFilter:()=>clear({stay:true}),
     });
     const outboundsPage=()=>page.startsWith('outbounds/')&&page.length>10;
+    const filterAwarePage=()=>page==='devices'||networkPage()||outboundsPage()||page==='outbounds';
     function setOutboundsExpanded(expanded){
       outboundsButton?.setAttribute('aria-expanded',String(expanded));
       if(outboundsMachines)outboundsMachines.hidden=!expanded;
@@ -122,7 +125,7 @@
       change();
     }
     sort.addEventListener('change',()=>{p.sort=sort.value;change();});
-    search.addEventListener('input',()=>{p.search=search.value;navigate('devices');change();});
+    search.addEventListener('input',()=>{p.search=search.value;if(!filterAwarePage())navigate('devices');change();});
     const views = [...doc.querySelectorAll('[data-view]')];
     function paintView(){
       for(const button of views) pressed(button,button.dataset.view===p.viewMode);
@@ -144,23 +147,23 @@
     viewToggle?.addEventListener('click',()=>setView(p.viewMode==='cards'?'list':'cards'));
     paintView();
 
-    function clear(){
+    function clear({stay=false}={}){
       for(const key of ['groups','countries','statuses','youtubeRegions','quick','tags']) p[key]=[];
       p.search = search.value = '';
       order.reset();
-      navigate('devices');
+      if(!stay) navigate('devices');
       change();
     }
     function selectGroup(id){
       p.groups=p.groups.includes(id)?[]:[id];
-      navigate('devices');
+      if(!filterAwarePage()) navigate('devices');
       change();
     }
     allGroups.addEventListener('click',()=>selectGroup(M.ALL_GROUPS));
     function toggle(key,id,checked){
       p[key]=p[key].filter(item=>item!==id);
       if(checked) p[key].push(id);
-      navigate('devices');
+      if(!filterAwarePage()) navigate('devices');
       change();
     }
     tagAll.addEventListener('click',()=>{p.tags=[];change();});
@@ -169,7 +172,7 @@
     function apply(key){
       if(!lastSummary?.[key]) return;
       p.quick=p.quick.includes(key)?[]:[key];
-      navigate('devices');
+      if(!filterAwarePage()) navigate('devices');
       change();
     }
 
@@ -369,11 +372,46 @@
       for(const [id,entry] of nodes) if(!live.has(id)){entry.node.remove();nodes.delete(id);}
     }
 
+    const nameCollator = new Intl.Collator('zh-CN');
+    const byAgentName = (a,b) => nameCollator.compare(a.name||'',b.name||'') || a.agent_id.localeCompare(b.agent_id);
+    function filterSummary(catalog){
+      const parts=[];
+      if(p.groups.length){
+        const gid=p.groups[0];
+        if(gid===M.ALL_GROUPS) parts.push('全部分组');
+        else if(gid===M.UNGROUPED) parts.push('未分组');
+        else parts.push(catalog.groups.find(g=>g.id===gid)?.name||'分组');
+      }
+      if(p.countries.length) parts.push(p.countries.map(country).join('、'));
+      if(p.youtubeRegions.includes(M.AD_FREE)) parts.push('YouTube 无广告地区');
+      if(p.statuses.length) parts.push(p.statuses.map(s=>M.STATUS[s]||s).join('、'));
+      if(p.tags.length){
+        const tagMap=new Map(catalog.tags.map(t=>[t.id,t.name]));
+        parts.push(p.tags.map(id=>tagMap.get(id)||id).join('、'));
+      }
+      if(p.quick.length) parts.push(M.QUICK[p.quick[0]]||p.quick[0]);
+      if(p.search.trim()) parts.push(p.search.trim());
+      return parts.join(' · ');
+    }
+    function buildDrawerView(model,catalog){
+      return {
+        segmented: model.segmented,
+        filterLabel: filterSummary(catalog),
+        totalCount: model.summary.registered,
+        sections: model.sections.map(s=>({
+          id: s.id,
+          name: s.name,
+          items: [...s.items].sort(byAgentName),
+        })),
+      };
+    }
+
     function update(agents,catalog,server,ready){
       if(ready) preferences.validate(catalog);
       const model=M.select(agents,catalog,p,server);
-      if(networkPage())network?.updateAgents(agents);
-      outbounds?.updateAgents(agents);
+      const drawerView=buildDrawerView(model,catalog);
+      network?.updateAgents(agents,drawerView);
+      outbounds?.updateAgents(agents,drawerView);
       lastSummary=model.summary;
       order.apply(model,catalog,p);
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){

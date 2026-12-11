@@ -168,11 +168,11 @@ function formatManualInstallMessage(message) {
 }
 
 async function readJSON(path, signal) {
-  return AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: () => location.assign('/login')});
+  return AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
 }
 
 async function readOptionalJSON(path, signal) {
-  return AgentState.fetchJSON(path, {fetcher: fetch, signal, optional: true, unauthorized: () => location.assign('/login')});
+  return AgentState.fetchJSON(path, {fetcher: fetch, signal, optional: true, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
 }
 
 async function loadMutationSession() {

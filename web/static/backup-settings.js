@@ -55,15 +55,81 @@
     return String(reason).split(/\r?\n/).map(translateBackupReasonLine).filter(Boolean).join('；');
   }
 
+  let sawRestoringGlobal = false;
+
+  function formatRestoreTime(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '—';
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return '—';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatRestoreSizeMB(size) {
+    const n = Number(size);
+    if (!Number.isFinite(n) || n < 0) return '—';
+    return `${(n / 1e6).toFixed(1)} MB`;
+  }
+
+  function translateRestoreObjectsError(code, message) {
+    if (code === 'r2_not_configured') return '先在上面填好 R2 信息并保存';
+    if (code === 'r2_error') return message ? `读取失败：${message}` : '读取失败';
+    return message || '读取备份列表失败，请稍后重试。';
+  }
+
+  function translateRestoreSubmitError(code, message) {
+    switch (code) {
+      case 'invalid_private_key': return '私钥格式不对';
+      case 'object_not_found': return '这份备份不存在';
+      case 'restore_running': return '已有恢复在进行';
+      case 'restore_unsupported': return '这台 Server 不支持面板恢复，请用命令行 database restore-backup';
+      case 'upgrade_pending': return '有未完成的 Server 升级';
+      case 'low_space': return '磁盘空间不足';
+      case 'r2_not_configured': return '先在上面填好 R2 信息并保存';
+      case 'r2_error': return message ? `读取失败：${message}` : '读取失败';
+      default: return message || '恢复请求失败，请重试。';
+    }
+  }
+
+  function translateRestoreFailedError(code, message) {
+    switch (code) {
+      case 'decrypt_failed': return '解密失败，私钥可能不对';
+      case 'verify_failed': return '备份校验失败';
+      case 'schema_too_new': return '备份来自更新的版本，请先升级 Server';
+      case 'download_failed': return message ? `下载失败：${message}` : '下载失败';
+      case 'timeout': return '超时';
+      case 'helper_failed': return '恢复失败，已回滚';
+      case 'rollback_failed': return message ? `恢复和回滚都失败，原数据在：${message}` : '恢复和回滚都失败';
+      default: return message ? `恢复失败：${message}` : '恢复失败';
+    }
+  }
+
+  function loginURL() {
+    return sawRestoringGlobal ? '/login?restored=1' : '/login';
+  }
+
   function attach({request, session, page, backupAvailable}) {
     const path = '/api/v1/web/settings/backup';
+    const restoreBase = '/api/v1/web/backup';
     const get = id => document.getElementById(id);
     const field = key => get(`backup-${key}`);
     const fields = field('fields'), form = field('form'), enabled = field('enabled');
+    const restoreListBtn = get('backup-restore-list-btn');
+    const restoreListMsg = get('backup-restore-list-msg');
+    const restoreListEl = get('backup-restore-list');
+    const restoreKeyInput = get('backup-restore-key');
+    const restoreSubmitBtn = get('backup-restore-submit');
+    const restoreProgressBox = get('backup-restore-progress');
+    const restoreStatusEl = get('backup-restore-status');
+    const restoreBarTrack = get('backup-restore-bar-track');
+    const restoreBarFill = get('backup-restore-bar-fill');
     const formatTime = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'short'});
     const formatSize = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 1});
     let state, draftKey, available = backupAvailable(), busy = false, dirty = false, reading = false;
     let operation = 0, formRevision = 0;
+    let restoreObjects = [], selectedRestoreObject = '';
+    let restoreListing = false, restoreSubmitting = false, restoreActive = false, sawRestoring = false;
+    let restorePollTimer = null, restorePollSeq = 0;
     const localTime = at => at ? formatTime.format(new Date(at)) : '—';
     const sizeText = size => size >= 1048576 ? `${formatSize.format(size / 1048576)} MiB`
       : size >= 1024 ? `${formatSize.format(size / 1024)} KiB` : `${size} B`;
@@ -82,13 +148,280 @@
       field('access').value = '';
       field('secret').value = '';
     }
+    function isRestoreLocked() {
+      return restoreActive || restoreSubmitting;
+    }
+    function canStartRestore() {
+      return Boolean(selectedRestoreObject && restoreKeyInput && restoreKeyInput.value.trim() && !restoreListing && !isRestoreLocked());
+    }
+    function syncRestoreControls() {
+      const locked = isRestoreLocked();
+      if (restoreListBtn) restoreListBtn.disabled = restoreListing || locked;
+      if (restoreKeyInput) restoreKeyInput.disabled = locked;
+      if (restoreListEl) {
+        for (const radio of restoreListEl.querySelectorAll('input[type="radio"]')) {
+          radio.disabled = restoreListing || locked;
+        }
+      }
+      if (restoreSubmitBtn && !restoreConfirm?.isRunning()) {
+        restoreSubmitBtn.disabled = !canStartRestore();
+      }
+    }
     function controls() {
-      fields.disabled = !state || busy || state.running;
-      field('save').disabled = !dirty || Boolean(draftKey && !field('key-saved').checked);
-      field('run').disabled = !state?.enabled || Boolean(state?.running) || busy || dirty;
+      const locked = isRestoreLocked();
+      fields.disabled = !state || busy || state.running || locked;
+      field('save').disabled = !dirty || Boolean(draftKey && !field('key-saved').checked) || locked;
+      field('run').disabled = !state?.enabled || Boolean(state?.running) || busy || dirty || locked;
       field('run').textContent = state?.running ? '备份中…' : '立即备份';
       field('rekey').hidden = !state?.recipient_saved || Boolean(draftKey);
+      syncRestoreControls();
     }
+    function clearRestoreKey() {
+      if (restoreKeyInput) restoreKeyInput.value = '';
+      restoreConfirm?.reset('恢复');
+      syncRestoreControls();
+    }
+    function setRestoreListMessage(message = '', error = false) {
+      if (!restoreListMsg) return;
+      restoreListMsg.textContent = message;
+      restoreListMsg.hidden = !message;
+      restoreListMsg.classList.toggle('settings-error', error);
+    }
+    function setRestoreProgress({text = '', error = false, percent = null, stateName = ''} = {}) {
+      if (!restoreProgressBox || !restoreStatusEl) return;
+      if (!text) {
+        restoreProgressBox.hidden = true;
+        delete restoreProgressBox.dataset.restoreState;
+        restoreStatusEl.textContent = '';
+        restoreStatusEl.classList.remove('settings-error');
+        if (restoreBarTrack) restoreBarTrack.hidden = true;
+        if (restoreBarFill) restoreBarFill.style.width = '0%';
+        return;
+      }
+      restoreProgressBox.hidden = false;
+      if (stateName) restoreProgressBox.dataset.restoreState = stateName;
+      else delete restoreProgressBox.dataset.restoreState;
+      restoreStatusEl.textContent = text;
+      restoreStatusEl.classList.toggle('settings-error', error);
+      if (restoreBarTrack && restoreBarFill) {
+        const showBar = typeof percent === 'number' && Number.isFinite(percent);
+        restoreBarTrack.hidden = !showBar;
+        restoreBarFill.style.width = showBar ? `${Math.min(100, Math.max(0, percent))}%` : '0%';
+      }
+    }
+    function renderRestoreObjects() {
+      if (!restoreListEl) return;
+      if (!restoreObjects.length) {
+        restoreListEl.hidden = true;
+        restoreListEl.replaceChildren();
+        selectedRestoreObject = '';
+        syncRestoreControls();
+        return;
+      }
+      if (!restoreObjects.some(o => o.name === selectedRestoreObject)) {
+        selectedRestoreObject = '';
+      }
+      const rows = restoreObjects.map(obj => {
+        const label = document.createElement('label');
+        label.className = 'backup-restore-row';
+        label.title = obj.name || '';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'backup-restore-object';
+        radio.value = obj.name || '';
+        radio.checked = obj.name === selectedRestoreObject;
+        radio.addEventListener('change', () => {
+          if (!radio.checked) return;
+          selectedRestoreObject = obj.name || '';
+          if (restoreConfirm?.isArmed()) restoreConfirm.reset('恢复');
+          syncRestoreControls();
+        });
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'backup-restore-time';
+        timeSpan.textContent = formatRestoreTime(obj.last_modified);
+        const sizeSpan = document.createElement('span');
+        sizeSpan.className = 'backup-restore-size';
+        sizeSpan.textContent = formatRestoreSizeMB(obj.size);
+        label.append(radio, timeSpan, sizeSpan);
+        return label;
+      });
+      restoreListEl.replaceChildren(...rows);
+      restoreListEl.hidden = false;
+      syncRestoreControls();
+    }
+    function stopRestorePoll() {
+      restorePollSeq++;
+      if (restorePollTimer != null) {
+        clearTimeout(restorePollTimer);
+        restorePollTimer = null;
+      }
+    }
+    function scheduleRestorePoll(seq) {
+      if (restorePollTimer != null) clearTimeout(restorePollTimer);
+      restorePollTimer = setTimeout(() => {
+        restorePollTimer = null;
+        if (seq === restorePollSeq && page() === 'backup') {
+          void pollRestoreStatus({initial: false, seq});
+        }
+      }, 2000);
+    }
+    async function pollRestoreStatus({initial = false, seq = null} = {}) {
+      if (seq == null) {
+        stopRestorePoll();
+        seq = restorePollSeq;
+      }
+      if (seq !== restorePollSeq) return;
+      try {
+        const response = await fetch(`${restoreBase}/restore/status`, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+        if (seq !== restorePollSeq) return;
+        if (response.status === 401) {
+          stopRestorePoll();
+          location.assign((sawRestoring || sawRestoringGlobal) ? '/login?restored=1' : '/login');
+          return;
+        }
+        if (response.status >= 500) {
+          const errBody = await response.json().catch(() => ({}));
+          const errCode = errBody?.error?.code || errBody?.code || '';
+          if (restoreActive || errCode === 'restore_running') {
+            restoreActive = true;
+            setRestoreProgress({text: '正在重启…', stateName: 'restarting'});
+            controls();
+            scheduleRestorePoll(seq);
+          }
+          return;
+        }
+        if (!response.ok) return;
+        const status = await response.json().catch(() => ({}));
+        if (seq !== restorePollSeq) return;
+        const st = status?.state || 'idle';
+        if (st === 'downloading') {
+          restoreActive = true;
+          const total = Number(status.total_bytes) || 0;
+          const downloaded = Math.max(0, Number(status.downloaded_bytes) || 0);
+          const pct = total > 0 ? Math.min(100, Math.max(0, Math.round((downloaded / total) * 100))) : 0;
+          setRestoreProgress({text: `下载中 ${pct}%`, percent: pct, stateName: 'downloading'});
+          controls();
+          scheduleRestorePoll(seq);
+          return;
+        }
+        if (st === 'verifying') {
+          restoreActive = true;
+          setRestoreProgress({text: '校验中…', stateName: 'verifying'});
+          controls();
+          scheduleRestorePoll(seq);
+          return;
+        }
+        if (st === 'restoring') {
+          restoreActive = true;
+          sawRestoring = true;
+          sawRestoringGlobal = true;
+          setRestoreProgress({text: '恢复中，Server 即将重启…', stateName: 'restoring'});
+          controls();
+          scheduleRestorePoll(seq);
+          return;
+        }
+        if (st === 'failed') {
+          restoreActive = false;
+          sawRestoring = false;
+          sawRestoringGlobal = false;
+          stopRestorePoll();
+          setRestoreProgress({
+            text: translateRestoreFailedError(status.error_code, status.message),
+            error: true,
+            stateName: 'failed',
+          });
+          controls();
+          return;
+        }
+        if (st === 'succeeded') {
+          restoreActive = false;
+          stopRestorePoll();
+          setRestoreProgress({text: '恢复完成', stateName: 'succeeded'});
+          controls();
+          return;
+        }
+        // idle
+        restoreActive = false;
+        sawRestoring = false;
+        sawRestoringGlobal = false;
+        stopRestorePoll();
+        if (!initial) setRestoreProgress({});
+        controls();
+      } catch {
+        if (seq !== restorePollSeq) return;
+        if (restoreActive) {
+          setRestoreProgress({text: '正在重启…', stateName: 'restarting'});
+          controls();
+          scheduleRestorePoll(seq);
+        }
+      }
+    }
+    async function listRestoreObjects() {
+      if (restoreListing || isRestoreLocked()) return;
+      restoreListing = true;
+      setRestoreListMessage('正在读取备份列表…', false);
+      syncRestoreControls();
+      try {
+        const view = await request(`${restoreBase}/objects`, 'GET', undefined, 15000);
+        const list = Array.isArray(view?.objects) ? view.objects : [];
+        restoreObjects = list;
+        if (!list.length) {
+          setRestoreListMessage('没有备份', false);
+          renderRestoreObjects();
+        } else {
+          setRestoreListMessage('', false);
+          renderRestoreObjects();
+        }
+      } catch (error) {
+        restoreObjects = [];
+        renderRestoreObjects();
+        setRestoreListMessage(translateRestoreObjectsError(error.details?.code, error.details?.message), true);
+      } finally {
+        restoreListing = false;
+        syncRestoreControls();
+      }
+    }
+    async function submitRestore() {
+      if (!canStartRestore()) return;
+      const objectName = selectedRestoreObject;
+      const privateKey = restoreKeyInput.value.trim();
+      restoreKeyInput.value = '';
+      restoreSubmitting = true;
+      setRestoreProgress({text: '正在提交恢复请求…', stateName: 'submitting'});
+      controls();
+      try {
+        await session();
+        await request(`${restoreBase}/restore`, 'POST', {object: objectName, private_key: privateKey}, 30000);
+        restoreSubmitting = false;
+        restoreActive = true;
+        sawRestoring = false;
+        sawRestoringGlobal = false;
+        controls();
+        void pollRestoreStatus({initial: false});
+      } catch (error) {
+        restoreSubmitting = false;
+        const code = error.details?.code || '';
+        const msg = translateRestoreSubmitError(code, error.details?.message);
+        setRestoreProgress({text: msg, error: true, stateName: 'error'});
+        controls();
+        if (code === 'restore_running') {
+          void pollRestoreStatus({initial: true});
+        }
+      }
+    }
+    const restoreConfirm = restoreSubmitBtn && globalThis.DialogShell?.doubleConfirm
+      ? globalThis.DialogShell.doubleConfirm(restoreSubmitBtn, {
+        dialog: null,
+        label: '恢复',
+        canConfirm: canStartRestore,
+        onConfirm: submitRestore,
+      })
+      : null;
+    restoreListBtn?.addEventListener('click', () => { void listRestoreObjects(); });
+    restoreKeyInput?.addEventListener('input', () => {
+      if (restoreConfirm?.isArmed()) restoreConfirm.reset('恢复');
+      syncRestoreControls();
+    });
     function render(view) {
       const finished = state?.running && !view.running;
       state = view;
@@ -115,7 +448,7 @@
       controls();
     }
     async function refresh() {
-      if (reading || busy) return;
+      if (reading || busy || isRestoreLocked()) return;
       reading = true;
       const expected = operation;
       try {
@@ -132,7 +465,7 @@
         access_key_id: field('access').value, secret_access_key: field('secret').value};
     }
     async function mutate(action, method, data, message) {
-      if (busy) return;
+      if (busy || isRestoreLocked()) return;
       busy = true;
       const expected = ++operation;
       controls();
@@ -156,7 +489,7 @@
       }
     }
     async function generate() {
-      if (busy || draftKey) return;
+      if (busy || draftKey || isRestoreLocked()) return;
       busy = true;
       const expected = ++operation;
       controls();
@@ -210,11 +543,14 @@
       if (event.detail === 'backup') {
         if (state) render(state);
         void refresh();
+        void pollRestoreStatus({initial: true});
       } else {
         operation++;
         dirty = false;
         clearKey();
         clearCredentials();
+        clearRestoreKey();
+        stopRestorePoll();
         result();
       }
     });
@@ -224,12 +560,23 @@
         void refresh();
       }
     });
-    setInterval(() => { if (!document.hidden && (available || page() === 'backup')) void refresh(); }, 5000);
-    window.addEventListener('pagehide', () => { operation++; clearKey(); clearCredentials(); });
+    setInterval(() => { if (!document.hidden && !isRestoreLocked() && (available || page() === 'backup')) void refresh(); }, 5000);
+    window.addEventListener('pagehide', () => { operation++; clearKey(); clearCredentials(); clearRestoreKey(); stopRestorePoll(); });
+    syncRestoreControls();
     if (available || page() === 'backup') void refresh();
+    if (page() === 'backup') void pollRestoreStatus({initial: true});
   }
 
-  const api = {attach, translateBackupReason};
+  const api = {
+    attach,
+    translateBackupReason,
+    formatRestoreTime,
+    formatRestoreSizeMB,
+    translateRestoreObjectsError,
+    translateRestoreSubmitError,
+    translateRestoreFailedError,
+    loginURL,
+  };
   if (typeof module === 'object' && module.exports) module.exports = api;
   globalThis.ProbeBackupSettings = api;
 })();
