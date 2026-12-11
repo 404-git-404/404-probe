@@ -1226,6 +1226,12 @@
     if (dashboardUI.page() === 'system-updates') void systemUpdatesSettings?.load();
   });
 
+  const clockSettings = globalThis.ClockWidget?.createClockSettings({
+    doc: document,
+    section: get('clock'),
+    request,
+  });
+
   let sessionReady, versionReady, regionsReady;
   function initialize(section) {
     if (!sessionReady) sessionReady = readSession().then(() => {
@@ -1259,6 +1265,11 @@
         showCountryList();
       }, () => { regionStatus.textContent = '读取地区失败，请刷新后重试。'; });
     }
+    if (section === 'clock') {
+      void Promise.resolve(sessionReady).catch(() => {}).then(() => {
+        if (dashboardUI.page() === 'clock') void clockSettings?.load();
+      });
+    }
     if (section === 'appearance') {
       paintAppearanceMode();
       void loadSkins();
@@ -1268,9 +1279,10 @@
   document.addEventListener('dashboard:settings', event => initialize(event.detail));
   document.addEventListener('dashboard:page', event => {
     if (event.detail !== 'system-updates') systemUpdatesSettings?.close();
+    if (event.detail !== 'clock') clockSettings?.close();
   });
-  window.addEventListener('pagehide', () => systemUpdatesSettings?.close());
+  window.addEventListener('pagehide', () => { systemUpdatesSettings?.close(); clockSettings?.close(); });
   ProbeBackupSettings.attach({request, session: () => sessionReady || readSession(), page: dashboardUI.page, backupAvailable: dashboardUI.backupAvailable});
   const section = dashboardUI.page();
-  if (section !== 'devices' && section !== 'network') initialize(section);
+  if (section !== 'devices' && section !== 'network' && section !== 'outbounds' && !section.startsWith('outbounds/')) initialize(section);
 })();

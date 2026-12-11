@@ -63,8 +63,33 @@ details[open]>summary .panel-summary{visibility:hidden}
 .panel-youtube-dot{width:.42rem;height:.42rem;flex:none;border-radius:50%;background:var(--color-danger)}
 .dashboard-panel #logout{color:var(--color-danger-text)}
 .panel-bottom{flex:none;border-top:1px solid var(--color-line);padding:.5rem .6rem .65rem;font-size:.75rem}
-.panel-overview>small,.overview-device span{color:var(--color-text-muted)}
-.panel-overview>small,.overview-device,.overview-expense{margin-inline:.55rem}
+.panel-clock{margin:0}
+.panel-clock[hidden]{display:none!important}
+.clock-list-wrap{display:flex;align-items:flex-start;gap:.2rem;margin-inline:.35rem}
+.clock-list{flex:1 1 auto;min-width:0;display:grid;gap:.22rem}
+.clock-row{display:flex;align-items:center;gap:.32rem;min-width:0;font-size:.72rem;line-height:1.35}
+.clock-city{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text);font-weight:550}
+.clock-time{flex:none;font-variant-numeric:tabular-nums;color:var(--color-text);font-weight:600}
+.clock-weather{flex:none;display:inline-flex;align-items:center;gap:.18rem;color:var(--color-text-muted);white-space:nowrap}
+.clock-temp{font-variant-numeric:tabular-nums;color:var(--color-text-secondary)}
+.clock-weather-icon{flex:none;width:13px;height:13px;color:var(--color-text-secondary)}
+.clock-weather-text{color:var(--color-text-muted)}
+.panel-clock:not([hidden])+.panel-overview{margin-top:.44rem;padding-top:.44rem;border-top:1px solid var(--color-line-soft)}
+.dashboard-panel .panel-mini-toggle{flex:none;display:inline-flex;align-items:center;justify-content:center;width:1.25rem;height:1.25rem;padding:0;border:0;border-radius:.32rem;background:transparent;color:var(--color-text-muted);font-size:.82rem;line-height:1;cursor:pointer}
+.dashboard-panel .panel-mini-toggle:is(:hover,:focus-visible){background:var(--color-surface-hover);color:var(--color-text)}
+.overview-head{display:flex;align-items:center;justify-content:space-between;gap:.3rem;margin-inline:.55rem}
+.overview-head>small,.overview-expanded>small,.overview-device span{color:var(--color-text-muted)}
+.overview-expanded>small,.overview-device,.overview-expense{margin-inline:.55rem}
+.overview-expanded>small{display:block}
+.overview-compact{display:flex;align-items:center;justify-content:space-between;gap:.18rem;margin-inline:.35rem;font-size:.69rem;line-height:1.35;color:var(--color-text-muted)}
+.overview-compact-line{display:inline-flex;align-items:center;flex-wrap:nowrap;gap:.16rem;min-width:0;overflow:hidden;white-space:nowrap}
+.overview-compact-item{white-space:nowrap}
+.overview-compact-item strong{color:var(--color-text);font-weight:650;font-variant-numeric:tabular-nums}
+.overview-compact-sep{color:var(--color-text-muted);opacity:.65;flex:none}
+.dashboard-panel .overview-compact-btn{display:inline-flex;align-items:center;gap:.12rem;padding:.08rem .16rem;border:0;border-radius:.3rem;background:transparent;color:var(--color-text-muted);font-size:inherit;line-height:inherit;white-space:nowrap}
+.dashboard-panel .overview-compact-btn:not(:disabled):is(:hover,:focus-visible,[aria-pressed=true]){background:var(--color-surface-hover);color:var(--color-text)}
+.overview-compact-btn strong{font-weight:600;font-variant-numeric:tabular-nums}
+.overview-compact-btn strong.is-attention{color:var(--color-warning-text);font-weight:700}
 .overview-device{display:flex;gap:.3rem;align-items:baseline}.overview-device strong{font-size:1.75rem}
 .dashboard-panel .overview-link{padding:.13rem .2rem;border:0;color:var(--color-accent-text);text-decoration:underline;font-size:inherit}
 .dashboard-panel .overview-link:is(:hover,:focus-visible,[aria-pressed=true]):not(:disabled){background:var(--color-surface-hover)}
@@ -91,7 +116,7 @@ details[open]>summary .panel-summary{visibility:hidden}
 .panel-status #stream.live{color:var(--color-accent-text)}
 .panel-collapsed{--panel-width:4rem}
 .panel-collapsed .panel-brand{justify-content:center}.panel-collapsed .panel-brand button{margin:0}
-.panel-collapsed :is(.panel-brand h1,.panel-brand small,.panel-search input,.panel-search kbd,.panel-row span,.panel-row small,.panel-items,.panel-overview,.panel-status,.panel-view-switch .dashboard-views,.panel-add-agent span),.panel-collapsed summary::after{display:none!important}
+.panel-collapsed :is(.panel-brand h1,.panel-brand small,.panel-search input,.panel-search kbd,.panel-row span,.panel-row small,.panel-items,.panel-clock,.panel-overview,.panel-status,.panel-view-switch .dashboard-views,.panel-add-agent span),.panel-collapsed summary::after{display:none!important}
 .panel-collapsed .panel-search{border:0;justify-content:center}
 .panel-collapsed #panel-search-open{padding:.52rem}
 .panel-collapsed .panel-view-switch{margin:0 .5rem .45rem}

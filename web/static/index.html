@@ -81,6 +81,7 @@
           <button class="panel-item" data-settings="targets" type="button">网络目标</button>
           <button class="panel-item" data-settings="regions" type="button">YouTube 无广告地区名单</button>
           <button class="panel-item" data-settings="backup" type="button">备份</button>
+          <button class="panel-item" data-settings="clock" type="button">时钟</button>
           <button class="panel-item" data-settings="appearance" type="button">外观</button>
           <button class="panel-item" data-settings="about" type="button">关于</button>
           <hr>
@@ -89,13 +90,34 @@
       </details>
     </nav>
     <div class="panel-bottom">
-      <section class="panel-overview" aria-label="总览">
-        <small id="overview-scope">正在读取</small>
-        <div class="overview-device"><strong id="overview-online">—</strong><span>在线</span></div>
-        <small class="overview-subline"><span id="overview-offline"></span> <button id="overview-upgrade" class="overview-link" type="button" disabled>待升级 0 台</button><button id="overview-upgrade-all" class="overview-upgrade-all" type="button" hidden>全部升级</button></small>
-        <button id="overview-health" class="overview-row panel-item" type="button" disabled><span class="overview-stat" id="overview-health-stat">等待读取</span></button>
-        <button id="overview-renewal" class="overview-row panel-item" type="button" disabled><span class="overview-stat" id="overview-renewal-stat"><strong>—</strong> 台 7 天内续费</span></button>
-        <div class="overview-expense">支出 <strong id="overview-money">—</strong><div id="overview-period" class="overview-period" role="group" aria-label="支出周期"><button type="button" data-period="monthly" aria-pressed="true">月</button><button type="button" data-period="yearly" aria-pressed="false">年</button></div><button id="overview-expense" class="overview-link" type="button">明细</button></div>
+      <section id="panel-clock" class="panel-clock" aria-label="时钟" data-collapsed="false" hidden>
+        <div class="clock-list-wrap">
+          <div id="clock-list" class="clock-list"></div>
+          <button id="clock-toggle" class="panel-mini-toggle clock-toggle" type="button" aria-expanded="true" aria-label="折叠时钟" title="折叠时钟">⌄</button>
+        </div>
+      </section>
+      <section id="panel-overview" class="panel-overview" aria-label="总览" data-collapsed="false">
+        <div class="overview-head">
+          <small id="overview-scope">正在读取</small>
+          <button id="overview-collapse" class="panel-mini-toggle" type="button" aria-expanded="true" aria-label="折叠总览" title="折叠总览">⌄</button>
+        </div>
+        <div id="overview-expanded" class="overview-expanded">
+          <div class="overview-device"><strong id="overview-online">—</strong><span>在线</span></div>
+          <small class="overview-subline"><span id="overview-offline"></span> <button id="overview-upgrade" class="overview-link" type="button" disabled>待升级 0 台</button><button id="overview-upgrade-all" class="overview-upgrade-all" type="button" hidden>全部升级</button></small>
+          <button id="overview-health" class="overview-row panel-item" type="button" disabled><span class="overview-stat" id="overview-health-stat">等待读取</span></button>
+          <button id="overview-renewal" class="overview-row panel-item" type="button" disabled><span class="overview-stat" id="overview-renewal-stat"><strong>—</strong> 台 7 天内续费</span></button>
+          <div class="overview-expense">支出 <strong id="overview-money">—</strong><div id="overview-period" class="overview-period" role="group" aria-label="支出周期"><button type="button" data-period="monthly" aria-pressed="true">月</button><button type="button" data-period="yearly" aria-pressed="false">年</button></div><button id="overview-expense" class="overview-link" type="button">明细</button></div>
+        </div>
+        <div id="overview-compact" class="overview-compact" hidden>
+          <span class="overview-compact-line">
+            <span class="overview-compact-item">在线 <strong id="overview-compact-online">—</strong></span>
+            <span class="overview-compact-sep" aria-hidden="true">·</span>
+            <button id="overview-compact-health" class="overview-compact-btn" type="button" disabled>需要关注 <strong id="overview-compact-health-num">0</strong></button>
+            <span class="overview-compact-sep" aria-hidden="true">·</span>
+            <button id="overview-compact-renewal" class="overview-compact-btn" type="button" disabled>7 天内续费 <strong id="overview-compact-renewal-num">0</strong></button>
+          </span>
+          <button id="overview-expand" class="panel-mini-toggle" type="button" aria-expanded="false" aria-label="展开总览" title="展开总览">⌃</button>
+        </div>
       </section>
       <button id="add-agent" class="panel-add-agent" type="button" disabled aria-label="添加 Agent" title="添加 Agent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg><span>添加 Agent</span></button>
       <div class="panel-status"><a id="panel-update" hidden target="_blank" rel="noopener noreferrer"><span></span></a><span id="stream" class="stream" role="status">正在连接</span><a id="panel-backup-failure" href="#backup" hidden>备份失败</a></div>
@@ -243,6 +265,24 @@
               <div id="backup-restore-bar-fill" class="backup-restore-bar-fill"></div>
             </div>
           </div>
+        </div>
+      </section>
+      <section id="clock" hidden aria-labelledby="clock-title">
+        <h2 id="clock-title">时钟</h2>
+        <div class="clock-search-wrap">
+          <label class="sr-only" for="clock-search">搜索城市</label>
+          <input id="clock-search" type="search" maxlength="40" autocomplete="off" placeholder="搜索城市名…">
+        </div>
+        <p id="clock-search-status" class="settings-note" role="status" hidden></p>
+        <div id="clock-search-results" class="clock-search-results" hidden></div>
+        <div class="clock-selected-block">
+          <div class="clock-selected-head">
+            <h3>已选城市</h3>
+            <span id="clock-count" class="targets-count">0 / 6</span>
+          </div>
+          <p id="clock-save-status" class="settings-note" role="status" hidden></p>
+          <p id="clock-empty" class="settings-note">还没有添加城市</p>
+          <ul id="clock-selected-list" class="clock-selected-list" hidden></ul>
         </div>
       </section>
       <section id="appearance" hidden aria-labelledby="appearance-title">
@@ -457,6 +497,7 @@
   <script src="/plan-editor.js" defer></script>
   <script src="/plan-renewal.js" defer></script>
   <script src="/overview.js" defer></script>
+  <script src="/clock-widget.js" defer></script>
   <script src="/dashboard-view.js" defer></script>
   <script src="/organization-name.js" defer></script>
   <script src="/organization-api.js" defer></script>

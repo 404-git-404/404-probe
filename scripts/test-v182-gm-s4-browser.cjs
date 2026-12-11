@@ -590,10 +590,11 @@ test('v1.8.2 GM-S4 browser: network/outbound filter grouping, filter bar clear, 
   await details.waitFor({state: 'hidden'});
 
   // ---- Part 2: Network Status & Outbounds filtering and grouping (Item 12) ----
-  await page.locator('#dashboard-network').click();
-  await page.locator('#network-placeholder .net-fleet').waitFor({state: 'visible'});
+  // Expand Outbounds drawer first (opens #outbounds overview since v1.8.2 Item 14), then switch to #network
   await page.locator('#dashboard-outbounds').click();
   await page.locator('#dashboard-outbounds-machines .ob-machine-nav').first().waitFor({state: 'visible'});
+  await page.locator('#dashboard-network').click();
+  await page.locator('#network-placeholder .net-fleet').waitFor({state: 'visible'});
 
   const flatExpected = ['Alpha-B', 'Beta-A', 'Delta-B', 'Echo-U', 'Gamma-U', 'Zebra-A'];
   assert.deepEqual(

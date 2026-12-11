@@ -392,8 +392,9 @@ for (const theme of ['dark', 'light']) {
       await outBtn.click();
       assert.equal(await outBtn.getAttribute('aria-expanded'), 'true');
       assert.equal(await outList.isVisible(), true);
-      assert.equal(await page.locator('#outbound-canvas-page').isHidden(), true);
-      assert.equal(s.graphRequests.length, 0);
+      // v1.8.2 Item 14: clicking "出站" header opens Outbounds Overview (#outbounds), canvas view stays hidden
+      assert.equal(await page.locator('#outbound-canvas-page .ob-overview').isVisible(), true);
+      assert.equal(await page.locator('#outbound-canvas-page .ob-canvas-view').isHidden(), true);
       for (const [i, label, tone] of [[0, '', ''], [1, '需升级', 'warn'], [2, '过期', 'warn'], [4, '无 sing-box', 'muted']]) {
         const badge = outList.locator(`[data-ob-agent="${ID(i)}"] .ob-nav-tag`);
         if (label) {
@@ -404,6 +405,8 @@ for (const theme of ['dark', 'light']) {
         }
       }
 
+      // Return to Devices page to test modal entry from an agent card
+      await page.locator('#dashboard-devices > summary').click();
       await page.locator(`.agent-card[data-agent-id="${ID(0)}"] .selector-trigger`).click();
       const modal = page.locator('#selector-popover');
       await modal.waitFor({state: 'visible'});

@@ -408,6 +408,7 @@ html{background:var(--color-page)}
   --color-outbound-canvas-row-hover:var(--color-surface-hover);
   --color-outbound-canvas-row-current:var(--color-accent-soft);
   --color-outbound-canvas-edge-current:var(--color-success);
+  --color-outbound-canvas-edge-flow:#D6FFF0;
   --color-outbound-canvas-edge-candidate:var(--color-text-muted);
   --color-outbound-canvas-edge-switching:var(--color-status-02);
   --color-outbound-canvas-drop-border:var(--color-success);
@@ -1065,6 +1066,7 @@ body .dialog-shell button.danger-action.double-confirm-btn.is-confirm-armed,body
   --color-outbound-canvas-row-hover:var(--color-surface-hover);
   --color-outbound-canvas-row-current:var(--color-accent-soft);
   --color-outbound-canvas-edge-current:var(--color-success);
+  --color-outbound-canvas-edge-flow:#C8FFE9;
   --color-outbound-canvas-edge-candidate:var(--color-text-muted);
   --color-outbound-canvas-edge-switching:var(--color-warning);
   --color-outbound-canvas-drop-border:var(--color-success);
