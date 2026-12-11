@@ -160,6 +160,7 @@ type Runner struct {
 	upgradeV2ClaimSupported      atomic.Bool
 	interactiveControlSupported  atomic.Bool
 	outboundGraphSupported       atomic.Bool
+	canvasControlSupported       atomic.Bool
 	googleStatusSupported        atomic.Bool
 	googleChinaSignalSupported   atomic.Bool
 	publicEgressSupported        atomic.Bool
@@ -737,6 +738,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.upgradeAPISupported.Store(true)
 	}
 	r.interactiveControlSupported.Store(response.Capabilities.InteractiveControl)
+	r.canvasControlSupported.Store(response.Capabilities.CanvasControl)
 	r.googleStatusSupported.Store(response.Capabilities.GoogleStatus)
 	r.googleChinaSignalSupported.Store(response.Capabilities.GoogleStatusChinaSignal)
 	r.securitySupported.Store(response.Capabilities.Security)
@@ -812,6 +814,8 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	req.Header.Set(protocol.QualitySemanticsHeader, protocol.QualityStagedSemantics)
 	req.Header.Set(protocol.QualityTargetsHeader, protocol.QualityTargetsUserV1)
 	req.Header.Set(protocol.QualityObjectsHeader, "1")
+	req.Header.Set(protocol.OutboundTrafficHeader, "1")
+	req.Header.Set(protocol.OutboundDelayHeader, "1")
 	started := time.Now()
 	resp, err := doAgentServerRequest(r.client, req)
 	roundTrip := time.Since(started)

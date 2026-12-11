@@ -15,6 +15,7 @@ import (
 const controlLongPollDuration = 27 * time.Second
 
 func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
+	received := a.now()
 	agentID, ok := a.authenticateJobRequest(w, r, "claim interactive control")
 	if !ok {
 		return
@@ -23,7 +24,12 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, http.StatusUnsupportedMediaType, "invalid_content_type", "Content-Type must be application/json")
 		return
 	}
-	body, err := readBoundedBody(w, r, maxClaimBodyBytes)
+	limit := int64(maxClaimBodyBytes)
+	canvas := r.Header.Get(protocol.CanvasControlHeader) == "1"
+	if canvas {
+		limit = protocol.MaxCanvasClaimBytes
+	}
+	body, err := readBoundedBody(w, r, limit)
 	if err != nil {
 		writeBodyError(w, err)
 		return
@@ -36,27 +42,43 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var extra any
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) || request.Validate() != nil {
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) || request.Validate() != nil || (request.Canvas != nil && !canvas) {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid control claim request")
 		return
 	}
 	token, _ := bearerToken(r.Header.Get("Authorization"))
-	claim := func() (*protocol.Job, error) {
+	claim := func() (*protocol.ControlClaimResponse, bool, error) {
 		a.reportLifecycleMu.RLock()
 		defer a.reportLifecycleMu.RUnlock()
 		current, err := a.store.Authenticate(r.Context(), token)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if current != agentID {
-			return nil, storage.ErrUnauthorized
+			return nil, false, storage.ErrUnauthorized
 		}
-		return a.store.ClaimJob(r.Context(), agentID, protocol.ClaimRequest{
+		now := a.now()
+		if request.Canvas != nil {
+			a.canvas.accept(agentID, request, now)
+		}
+		job, err := a.store.ClaimJob(r.Context(), agentID, protocol.ClaimRequest{
 			ProtocolVersion: protocol.JobProtocolVersion, AgentEpoch: request.AgentEpoch,
 			SessionID: request.SessionID, SupportedProbeTypes: []protocol.ProbeType{protocol.ProbeTypeSelectorSwitch},
-		}, a.now(), jobLeaseDuration)
+		}, now, jobLeaseDuration)
+		if job != nil || err != nil {
+			return &protocol.ControlClaimResponse{Job: job}, false, err
+		}
+		if request.Canvas != nil {
+			if command, short := a.canvas.claim(agentID, request, now, a.offlineTimeout); command != nil {
+				command.ReceivedAt = received.UnixMilli()
+				return &protocol.ControlClaimResponse{Canvas: command}, short, nil
+			} else {
+				return nil, short, nil
+			}
+		}
+		return nil, false, nil
 	}
-	if job, err := claim(); err != nil {
+	if job, _, err := claim(); err != nil {
 		a.writeControlClaimError(w, r, agentID, err)
 		return
 	} else if job != nil {
@@ -67,14 +89,19 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 	defer a.unregisterControlWaiter(agentID, wake)
 	// Recheck after registration so creation between the first claim and waiter
 	// registration cannot be missed.
-	if job, err := claim(); err != nil {
+	job, short, err := claim()
+	if err != nil {
 		a.writeControlClaimError(w, r, agentID, err)
 		return
 	} else if job != nil {
 		writeJSON(w, http.StatusOK, job)
 		return
 	}
-	timer := time.NewTimer(a.controlPollDuration)
+	wait := a.controlPollDuration
+	if short {
+		wait = min(wait, canvasProgressPoll)
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-r.Context().Done():
@@ -87,7 +114,7 @@ func (a *App) handleClaimControl(w http.ResponseWriter, r *http.Request) {
 		return
 	case <-wake:
 	}
-	job, err := claim()
+	job, _, err = claim()
 	if err != nil {
 		a.writeControlClaimError(w, r, agentID, err)
 		return

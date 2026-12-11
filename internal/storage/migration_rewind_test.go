@@ -114,6 +114,10 @@ func rewindV180Fixture(t *testing.T, db *sql.DB) {
 
 func rewindV182Fixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	if _, err := db.Exec(`DROP TABLE IF EXISTS clock_settings;
+		DELETE FROM schema_migrations WHERE version=55`); err != nil {
+		t.Fatal(err)
+	}
 	dropColumnIfPresent(t, db, "minute_metrics", "steal_sum")
 	dropColumnIfPresent(t, db, "minute_metrics", "steal_samples")
 	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version=54`); err != nil {

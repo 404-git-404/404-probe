@@ -22,7 +22,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 54
+const currentSchemaVersion = 55
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
 const minimumUpgradeSchemaVersion = 53
@@ -1097,6 +1097,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	if version < 54 && !migration34Skip {
 		if err := migrateV182Tx(ctx, tx); err != nil {
 			return fmt.Errorf("migration 54: %w", err)
+		}
+	}
+	if version < 55 && !migration34Skip {
+		if err := migrateClock55Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 55: %w", err)
 		}
 	}
 	return tx.Commit()

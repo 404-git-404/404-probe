@@ -44,39 +44,11 @@ func (c clashClient) discover(ctx context.Context) ([]protocol.OutboundSelector,
 }
 
 func (c clashClient) discoverOrdered(ctx context.Context, includeGraph bool) (protocol.OutboundSnapshot, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.endpoint, "/")+"/proxies", nil)
-	if err != nil {
-		return protocol.OutboundSnapshot{}, err
-	}
-	response, err := c.client.Do(req)
-	if err != nil {
-		category := "clash_api_unavailable"
-		var netErr net.Error
-		if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
-			category = "clash_api_not_detected"
-		}
-		return protocol.OutboundSnapshot{}, &selectorSwitchError{category: category, message: "local Clash API request failed"}
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxClashResponseBytes+1))
-	if err != nil {
-		return protocol.OutboundSnapshot{}, fmt.Errorf("read Clash API response: %w", err)
-	}
-	if len(body) > maxClashResponseBytes {
-		return protocol.OutboundSnapshot{}, errors.New("Clash API response is too large")
-	}
-	if response.StatusCode != http.StatusOK {
-		category := "clash_api_unavailable"
-		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-			category = "clash_api_auth_required"
-		}
-		return protocol.OutboundSnapshot{}, &selectorSwitchError{category: category, message: fmt.Sprintf("Clash API returned HTTP %d", response.StatusCode)}
-	}
 	var wire struct {
 		Proxies map[string]clashProxy `json:"proxies"`
 	}
-	if err := json.Unmarshal(body, &wire); err != nil {
-		return protocol.OutboundSnapshot{}, &selectorSwitchError{category: "clash_api_unavailable", message: "decode Clash API response failed"}
+	if _, err := c.getJSON(ctx, "/proxies", maxClashResponseBytes, &wire); err != nil {
+		return protocol.OutboundSnapshot{}, err
 	}
 	if wire.Proxies == nil {
 		return protocol.OutboundSnapshot{}, errors.New("decode Clash API response: proxies field is required")
@@ -117,6 +89,42 @@ func (c clashClient) discoverOrdered(ctx context.Context, includeGraph bool) (pr
 		}
 	}
 	return snapshot, nil
+}
+
+func (c clashClient) getJSON(ctx context.Context, path string, limit int64, value any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.endpoint, "/")+path, nil)
+	if err != nil {
+		return 0, err
+	}
+	response, err := c.client.Do(req)
+	if err != nil {
+		category := "clash_api_unavailable"
+		var netErr net.Error
+		if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
+			category = "clash_api_not_detected"
+		}
+		return 0, &selectorSwitchError{category: category, message: "local Clash API request failed"}
+	}
+	defer response.Body.Close()
+	status := response.StatusCode
+	if status != http.StatusOK {
+		category := "clash_api_unavailable"
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			category = "clash_api_auth_required"
+		}
+		return status, &selectorSwitchError{category: category, message: fmt.Sprintf("Clash API returned HTTP %d", status)}
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return status, fmt.Errorf("read Clash API response: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return status, errors.New("Clash API response is too large")
+	}
+	if err := json.Unmarshal(body, value); err != nil {
+		return status, &selectorSwitchError{category: "clash_api_unavailable", message: "decode Clash API response failed"}
+	}
+	return status, nil
 }
 
 func (p clashProxy) nameOrKey(key string) string {

@@ -91,8 +91,8 @@ func (c jobHTTPClient) claim(ctx context.Context, request protocol.ClaimRequest)
 	return &job, nil
 }
 
-func (c jobHTTPClient) claimControl(ctx context.Context, request protocol.ControlClaimRequest) (*protocol.Job, error) {
-	var job protocol.Job
+func (c jobHTTPClient) claimControl(ctx context.Context, request protocol.ControlClaimRequest) (*protocol.ControlClaimResponse, error) {
+	var claim protocol.ControlClaimResponse
 	status, body, err := c.postJSON(ctx, "/api/v1/agent/control/claim", request)
 	if err != nil {
 		return nil, err
@@ -106,13 +106,16 @@ func (c jobHTTPClient) claimControl(ctx context.Context, request protocol.Contro
 	if status != http.StatusOK {
 		return nil, decodeJobHTTPError(status, body)
 	}
-	if err := decodeStrictJobResponse(body, &job); err != nil {
+	if err := decodeStrictJobResponse(body, &claim); err != nil {
 		return nil, fmt.Errorf("decode control claim response: %w", err)
 	}
-	if job.ProbeType != protocol.ProbeTypeSelectorSwitch {
-		return nil, errors.New("control claim returned a non-selector operation")
+	if claim.Canvas != nil && request.Canvas != nil && claim.Job == nil {
+		return &claim, nil
 	}
-	return &job, nil
+	if claim.Canvas != nil || claim.Job == nil || claim.Job.ProbeType != protocol.ProbeTypeSelectorSwitch {
+		return nil, errors.New("control claim returned an invalid operation")
+	}
+	return &claim, nil
 }
 
 func (c jobHTTPClient) submit(ctx context.Context, jobID string, result protocol.JobResult) (bool, error) {
@@ -148,16 +151,21 @@ func (c jobHTTPClient) postJSON(ctx context.Context, path string, value any) (in
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	limit := maxJobResponseBytes
+	if claim, ok := value.(protocol.ControlClaimRequest); ok && claim.Canvas != nil {
+		req.Header.Set(protocol.CanvasControlHeader, "1")
+		limit = protocol.MaxCanvasClaimBytes
+	}
 	response, err := doAgentServerRequest(c.client, req)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer response.Body.Close()
-	limited, err := io.ReadAll(io.LimitReader(response.Body, maxJobResponseBytes+1))
+	limited, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
 	if err != nil {
 		return 0, nil, fmt.Errorf("read job API response: %w", err)
 	}
-	if len(limited) > maxJobResponseBytes {
+	if len(limited) > limit {
 		return 0, nil, errors.New("job API response is too large")
 	}
 	return response.StatusCode, limited, nil
@@ -340,6 +348,12 @@ func (r *Runner) runControlWorker(ctx context.Context) {
 	httpClient.Timeout = 35 * time.Second
 	client := jobHTTPClient{baseURL: strings.TrimRight(r.config.ServerURL, "/"), token: r.config.Token, client: &httpClient}
 	request := protocol.ControlClaimRequest{ProtocolVersion: protocol.ControlProtocolVersion, AgentEpoch: r.epoch, SessionID: r.sessionID}
+	canvasCtx, stopCanvas := context.WithCancel(ctx)
+	canvas := canvasControl{ctx: canvasCtx, clash: clashClient{endpoint: r.config.ClashAPIURL, client: r.client}}
+	defer func() {
+		stopCanvas()
+		canvas.workers.Wait()
+	}()
 	for ctx.Err() == nil {
 		if !r.interactiveControlSupported.Load() || !r.clashControlReady.Load() {
 			select {
@@ -349,7 +363,12 @@ func (r *Runner) runControlWorker(ctx context.Context) {
 			}
 			continue
 		}
-		job, err := client.claimControl(ctx, request)
+		request.Canvas = nil
+		if r.canvasControlSupported.Load() {
+			request.Canvas = canvas.progress(time.Now())
+		}
+		sent := time.Now()
+		claim, err := client.claimControl(ctx, request)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -362,10 +381,14 @@ func (r *Runner) runControlWorker(ctx context.Context) {
 			}
 			continue
 		}
-		if job == nil {
-			continue
+		if claim != nil {
+			if claim.Job != nil {
+				r.runSelectorJob(ctx, client, *claim.Job)
+			} else {
+				canvas.apply(claim.Canvas, sent, time.Now())
+			}
 		}
-		r.runSelectorJob(ctx, client, *job)
+		canvas.latest, canvas.delayResult = nil, nil
 	}
 }
 

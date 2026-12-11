@@ -292,6 +292,7 @@ type ReportCapabilities struct {
 	AgentUpgrade          bool `json:"agent_upgrade,omitempty"`
 	InteractiveControl    bool `json:"interactive_control,omitempty"`
 	OutboundGraph         bool `json:"outbound_graph,omitempty"`
+	CanvasControl         bool `json:"canvas_control,omitempty"`
 	GoogleStatus          bool `json:"google_status,omitempty"`
 	PublicEgressJob       bool `json:"public_egress_job,omitempty"`
 	PublicEgressSites     bool `json:"public_egress_sites,omitempty"`

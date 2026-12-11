@@ -73,6 +73,8 @@ type webSession struct {
 	policyRev        int64
 	credRev          int64
 	passwordFailures int
+	clockSearchMu    sync.Mutex
+	clockSearch      [2]time.Time
 }
 
 type webLoginToken struct {
@@ -147,6 +149,9 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("PUT /api/v1/web/settings/update-check", a.requireWebMutation(http.HandlerFunc(a.handlePutUpdateCheck)))
 	mux.Handle("POST /api/v1/web/settings/password", a.requireWebMutation(http.HandlerFunc(a.handleChangeWebPassword)))
 	mux.Handle("GET /api/v1/web/settings/youtube-ad-free-regions", a.requireWebSession(http.HandlerFunc(a.handleYouTubeAdFreeRegions), true))
+	mux.Handle("GET /api/v1/web/clock", a.requireWebSession(http.HandlerFunc(a.handleGetClock), true))
+	mux.Handle("PUT /api/v1/web/clock", a.requireWebMutation(http.HandlerFunc(a.handlePutClock)))
+	mux.Handle("GET /api/v1/web/clock/search", a.requireWebSession(http.HandlerFunc(a.handleClockSearch), true))
 	mux.Handle("PUT /api/v1/web/settings/youtube-ad-free-regions", a.requireWebMutation(http.HandlerFunc(a.handleYouTubeAdFreeRegions)))
 	mux.Handle("POST /api/v1/web/expenses/estimate", a.requireWebMutation(http.HandlerFunc(a.handleExpenseEstimate)))
 	mux.Handle("GET /api/v1/web/dashboard", a.requireWebSession(http.HandlerFunc(a.handleDashboard), true))
@@ -188,6 +193,9 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	}
 	mux.Handle("/api/v1/web/agents/{agent_id}/name", a.requireWebSession(http.HandlerFunc(a.handleWebAgentNameMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/outbounds/switch", a.requireWebMutation(http.HandlerFunc(a.handleWebSelectorSwitch)))
+	mux.Handle("GET /api/v1/web/agents/{agent_id}/outbound-traffic", a.requireWebSession(http.HandlerFunc(a.handleOutboundTraffic), true))
+	mux.Handle("POST /api/v1/web/agents/{agent_id}/outbound-delay", a.requireWebMutation(http.HandlerFunc(a.handleStartOutboundDelay)))
+	mux.Handle("GET /api/v1/web/agents/{agent_id}/outbound-delay/{request_id}", a.requireWebSession(http.HandlerFunc(a.handleGetOutboundDelay), true))
 	mux.Handle("/api/v1/web/agents/{agent_id}/outbounds/switch", a.requireWebSession(http.HandlerFunc(a.handleWebSelectorSwitchMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/upgrade", a.requireWebMutation(http.HandlerFunc(a.handleCreateWebUpgrade)))
 	mux.Handle("GET /api/v1/web/agents/{agent_id}/upgrade", a.requireWebSession(http.HandlerFunc(a.handleGetWebUpgrade), true))

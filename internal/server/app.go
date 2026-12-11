@@ -50,6 +50,8 @@ type App struct {
 	controlMu                     sync.Mutex
 	controlWaiters                map[string]map[chan struct{}]struct{}
 	controlPollDuration           time.Duration
+	canvas                        outboundCanvas
+	clock                         clockService
 	removalReceiptCleanupInterval time.Duration
 	walHealthInterval             time.Duration
 	walHealthAlertMu              sync.Mutex
@@ -105,6 +107,8 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 	}
 	a := &App{store: store, offlineTimeout: offlineTimeout, logger: logger, now: time.Now, shutdown: shutdown, cancel: cancel, states: make(map[string]storage.State), hub: newHub(maxSSESubscribers), controlWaiters: make(map[string]map[chan struct{}]struct{}), controlPollDuration: controlLongPollDuration, removalReceiptCleanupInterval: 5 * time.Minute, walHealthInterval: sqliteWALHealthInterval, buildInfo: buildinfo.Current(), qualityLookup: systemQualityLookup, qualityDNSSlots: make(chan struct{}, qualityDNSCheckSlots)}
 	a.traffic = traffic
+	a.canvas.agents = make(map[string]*canvasAgent)
+	a.clock = newClockService()
 	a.readEventSystemCheckIgnores = store.SystemCheckIgnores
 	a.dashboardWarmupDone = make(chan struct{})
 	for _, option := range options {
@@ -372,6 +376,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.publishReportedState(state, owner, received)
+		a.recordCanvasCapabilities(state, received, r.Header.Get(protocol.OutboundTrafficHeader) == "1", r.Header.Get(protocol.OutboundDelayHeader) == "1")
 		if state.SystemUpdateChanged {
 			a.publishDashboardChange(authenticatedID, "system-update", false)
 		}
@@ -395,6 +400,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	response.Capabilities.AgentV180 = true
 	response.Capabilities.SystemUpdate = true
 	response.Capabilities.Reboot = true
+	response.Capabilities.CanvasControl = true
 	if accepted {
 		response.SystemUpdateRequest, response.SystemUpdateAck = state.SystemUpdateRequest, state.SystemUpdateAck
 		response.RebootRequest = state.RebootRequest
@@ -935,6 +941,12 @@ func (a *App) CleanupLoop() {
 	if a.webAuth != nil {
 		go a.maintainNetworkFleetRollups()
 		go a.maintainDeviceScores()
+		weatherDone := make(chan struct{})
+		go func() {
+			defer close(weatherDone)
+			a.runClockWeather()
+		}()
+		defer func() { <-weatherDone }()
 	}
 	if a.removalReceiptCleanupInterval <= 0 {
 		a.removalReceiptCleanupInterval = 5 * time.Minute
@@ -975,6 +987,7 @@ func (a *App) CleanupLoop() {
 		case <-walHealthTicker.C:
 			a.checkWALHealth()
 		case <-qualityTicker.C:
+			a.canvas.expire(a.now(), a.offlineTimeout)
 			if err := a.store.ExpireSystemUpdates(a.shutdown, a.now()); err != nil && a.shutdown.Err() == nil {
 				a.logger.Warn("expire system updates", "error", err)
 			}
