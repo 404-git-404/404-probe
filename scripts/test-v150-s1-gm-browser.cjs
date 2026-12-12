@@ -521,6 +521,7 @@ for (const theme of ['light', 'dark']) {
       await slateCard.locator('[data-skin-action="delete"]').click();
       await confirmDlg.waitFor();
       await confirmDlg.getByRole('button', {name: '删除', exact: true}).click();
+      await confirmDlg.getByRole('button', {name: '再点一次确认', exact: true}).click();
       await confirmDlg.waitFor({state: 'detached'});
       await page.waitForFunction(() => document.querySelector('.skin-card[data-skin-id="default"]')?.dataset.active === 'true');
       assert.equal(await page.locator('.skin-card[data-skin-id="cool-slate"]').count(), 0);

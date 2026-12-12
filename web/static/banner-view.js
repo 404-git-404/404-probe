@@ -203,11 +203,11 @@
     const countStr=diskCountText?` · ${diskCountText}`:(diskCount>=2?` · ${diskCount} 块`:'');
     text(metrics[2].count,countStr);metrics[2].count.hidden=!countStr;
     cells[4].classList.toggle('startup-disk-failure',startupDiskFailure);
-    traffic.box.title=v.traffic.title||'';flag.hidden=v.countryHidden;youtube.hidden=v.youtube.hidden;
+    if(v.traffic.title)traffic.box.title=v.traffic.title;else traffic.box.removeAttribute('title');flag.hidden=v.countryHidden;youtube.hidden=v.youtube.hidden;
     const trigger=selector.compactTrigger(agent);if(trigger.parentNode!==cells[8])cells[8].append(trigger);text(youtube,v.youtube.text);youtube.dataset.tone=v.youtube.tone;youtube.removeAttribute('title');text(cost,v.price);if(v.upgrade){if(!cells[11].firstElementChild){const upgrade=el('button','banner-upgrade-link','待升级');upgrade.type='button';upgrade.addEventListener('click',()=>onOpen(a.agent_id,upgrade,'management'));cells[11].replaceChildren(upgrade);}}else cells[11].replaceChildren();cells[11].classList.toggle('banner-upgrade',v.upgrade);
     renewalLine.dataset.due=v.dueType||'';
     if(v.renewalLink){
-     if(!go){renewalDate=el('span');go=el('a','banner-renewal-link','去续费 ↗');go.target='_blank';go.rel='noopener noreferrer';go.title='去续费（新标签页）';}
+     if(!go){renewalDate=el('span');go=el('a','banner-renewal-link','去续费 ↗');go.target='_blank';go.rel='noopener noreferrer';go.title='去续费';}
      go.href=v.renewalLink;text(renewalDate,v.renewal);
      if(go.parentNode!==renewalLine)renewalLine.replaceChildren(renewalDate,go);
     }else{text(renewalLine,v.renewal);}

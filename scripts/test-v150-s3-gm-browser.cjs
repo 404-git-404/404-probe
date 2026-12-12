@@ -11,7 +11,7 @@ const StatusRow = require('../web/static/status-row.js');
 const {launch, open, ID} = require('./lib/v11-panel-fixture.cjs');
 
 const screensDir = process.env.V150_S3_GM_SCREENS || '';
-const NOTE_TEXT = '确认是你自己做的修改后点“知道了”；如果不是你做的，请立即检查这台机器。';
+const NOTE_TEXT = '如果不是你改的，请立即检查这台机器';
 const SETUP_CMD = '404-probe-install setup-root-collector';
 const FULL_FP_1 = 'SHA256:AbCdEf0123456789GhIjKlMnOpQrStUvWxYz0123456';
 const FULL_FP_2 = 'SHA256:9876543210FeDcBaZyXwVuTsRqPoNmLkJiHgFeDcBa0';
@@ -594,7 +594,7 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
     const beforeOk = sc.baselineRequests.length;
     await openSystemDetail(2);
     const okText = await sbSection.locator('.sb-status-text').textContent();
-    assert.match(okText, /^正常 · 基线建立于 .+ · 最后采集 .+$/);
+    assert.match(okText, /^正常 · 最后采集 .+$/);
     assert.equal(await sbSection.locator('.sb-change-list').count(), 0);
     assert.equal(await sbSection.locator('.sb-inventory').evaluate(el => el.open), false);
     assert.equal(sc.baselineRequests.length, beforeOk, 'inventory must not load before expand');
@@ -660,7 +660,7 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
 
     // 7d. Device 4: unavailable (disabled -> setup command + copy button)
     await openSystemDetail(4);
-    assert.equal(await sbSection.locator('.sb-status-text').textContent(), '未开启（需要 root 采集）');
+    assert.equal(await sbSection.locator('.sb-status-text').textContent(), '未开启');
     assert.equal(await sbSection.locator('.sb-cmd-row code').textContent(), SETUP_CMD);
     await sbSection.locator('.sb-cmd-copy').click();
     await page.waitForFunction(() => document.querySelector('#system-security-baseline .sb-cmd-copy')?.textContent === '已复制');
@@ -776,7 +776,7 @@ test('browser: badges, attention filter, hover <=5, popover <=20, view details s
     await sbSection.locator('.sb-ack-btn').click();
     await settle(page);
     assert.equal(sc.ackRequests.at(-1).body.snapshot_digest, digestB2);
-    assert.match(await sbSection.locator('.sb-status-text').textContent(), /^正常 · 基线建立于 .+ · 最后采集 .+$/);
+    assert.match(await sbSection.locator('.sb-status-text').textContent(), /^正常 · 最后采集 .+$/);
     await page.keyboard.press('Escape');
     await dialog.waitFor({state: 'hidden'});
     assert.equal(await cardOf(page, 1).locator('.status-fault[data-fault-kind="security_baseline"]').count(), 0);

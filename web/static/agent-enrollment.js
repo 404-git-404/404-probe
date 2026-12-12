@@ -87,7 +87,7 @@
       submitting=false;revoking=false;
       els.command.textContent='';
       els.countdown.textContent='';
-      status('运行命令后，新机器会出现在首页。');
+      status('运行后新机器会出现在首页');
       if(els.regenerate)els.regenerate.hidden=true;
       els.error.classList.add('hidden');
       els.name.value='';
@@ -100,7 +100,7 @@
       if(els.rootCollector)els.rootCollector.checked=false;
       if(els.rootOption)els.rootOption.hidden=!ok;
       if(els.next){method=ok?'oneclick':'manual';els.chooseOneClick.setAttribute('aria-checked',String(ok));els.chooseManual.setAttribute('aria-checked',String(!ok));}
-      els.reason.textContent=ok?'':(unavailableReason()||'当前 Server 构建无法使用一键安装');
+      els.reason.textContent=ok?'':(unavailableReason()||'当前 Server 不能一键安装');
       els.reason.classList.toggle('hidden',ok);
     }
 
@@ -141,7 +141,7 @@
         if(serial!==generation)return false;
         state={id:view.enrollment_id,expiresAt:view.expires_at,ended:'',command:view.command};
         displayCommand(view.command);
-        status('运行命令后，新机器会出现在首页。');
+        status('运行后新机器会出现在首页');
         show('oneclickResult');
         els.dialog?._shell?.markSaved();
         render();
@@ -181,11 +181,11 @@
         if(response.ok){
           els.command.textContent='';
           state.ended='已作废';state.command='';
-          status('这条命令已作废，无法再用于安装。');
+          status('已作废');
           return true;
         }
         const error=await readError(response);
-        status(error.code==='enrollment_used'?'这条命令已被使用，无法作废。':'作废失败，请重试。');
+        status(error.code==='enrollment_used'?'已被使用，不能作废':'作废失败，请重试。');
         if(error.code==='enrollment_used'){els.command.textContent='';state.ended='已使用';state.command='';}
         return false;
       }catch(error){

@@ -66,7 +66,8 @@
    });
    return update;
   }
-  row(agentGroup,'升级','upgrade',actions.upgrade).dataset.upgradeRegion='';row(agentGroup,'系统信息','sample');
+  row(agentGroup,'升级','upgrade',actions.upgrade).dataset.upgradeRegion='';
+  const sampleRow=row(agentGroup,'系统信息','sample');sampleRow.hidden=true;
   const organizationButton=button('分组和标签…',n=>organization(current,n),'detail-organization');row(agentGroup,'分组和标签','organization',organizationButton);
   const region=el('div','details-region'),select=el('select');select.setAttribute('aria-label','出口地区手动覆盖');select.dataset.focusKey='detail-country';
   const catalog=root.Management.countries();select.append(Object.assign(el('option','','使用自动识别'),{value:''}));for(const c of catalog)select.append(Object.assign(el('option','',c.zh+' '+c.code),{value:c.code}));
@@ -85,7 +86,7 @@
   row(checks,'设备累计流量','since',actions.reset);checks.n.append(actions.resetFeedback);
   const youtubeControls=el('div','details-region');
   const youtubeSelect=el('select');youtubeSelect.setAttribute('aria-label','YouTube 手动地区');youtubeSelect.dataset.focusKey='detail-youtube-region';
-  youtubeSelect.append(Object.assign(el('option','','自动（按检测结果）'),{value:''}));
+  youtubeSelect.append(Object.assign(el('option','','自动'),{value:''}));
   for(const c of catalog)youtubeSelect.append(Object.assign(el('option','',c.zh+' '+c.code),{value:c.code}));
   const youtubeFeedback=el('span','details-note details-youtube-feedback');youtubeFeedback.setAttribute('aria-live','polite');
   let savingYouTube=false;
@@ -105,7 +106,7 @@
   const deleteControl=el('span','details-delete-control');
   const deleteButton=button('彻底删除',n=>deleteAgent(current,n),'detail-delete-agent');
   deleteButton.className='delete-agent';
-  const deleteLocalNote=el('span','details-note details-server-local-note','这是 Server 本机的 Agent，不能删除');
+  const deleteLocalNote=el('span','details-note details-server-local-note','Server 本机，不能删除');
   deleteLocalNote.hidden=true;
   deleteControl.append(deleteButton,deleteLocalNote);
   row(danger,'暂停监控','pause',actions.pause);
@@ -125,7 +126,7 @@
    const tone=alertState.iconTone||'';
    const faults=tone==='crit'?model.diskFaults(d,{now}):[];
    const hints=(d?.reasons||[]).filter(r=>r!=='unwritable'||tone!=='crit').map(r=>model.diskHints[r]).filter(Boolean);
-   let status=s.host_health?'检测数据已过期':s.hostname?'未检测（需升级 Agent）':'尚未检测',meta=[];
+   let status=s.host_health?'检测数据已过期':s.hostname?'需升级 Agent':'尚未检测',meta=[];
    if(alertState.active.length&&model?.diskEventHeadline){
     status=alertState.active.map(ev=>model.diskEventBadgeLabel(ev,a,now)).join(' · ');
     meta.push(model.diskEventHeadline(alertState.active[0],a,{active:true,now}));
@@ -139,12 +140,10 @@
     }
    }
    if(d){
-    if(d.container)meta.push('内核计数和只读判断不支持');
     for(const fs of d.filesystems||[]){
      if(fs.ext4_errors!=null)meta.push(`${fs.scope==='data'?'数据分区':'根分区'} ext4 错误记录 ${fs.ext4_errors} 次`);
      if(fs.scsi_errors!=null)meta.push(`SCSI 错误记录 ${fs.scsi_errors} 次${fs.scsi_state?'（'+fs.scsi_state+'）':''}`);
     }
-    if(d.read_back_verified===false)meta.push('读回未验证');
     meta.push(...hints);
    }
    diskStatus.dataset.tone=tone;text(diskStatus,status);text(diskMeta,meta.join(' · '));
@@ -161,10 +160,10 @@
    set('organization',organizationText(a));organizationButton.disabled=!canWrite(a);
    const percent=v=>v==null?'—':Number(v).toFixed(Number(v)>=10?0:1)+'%';
    [s.cpu_percent,s.ram_percent,s.disk_percent].forEach((v,i)=>set('metric'+i,valid(v)?percent(v):'—'));
-   set('sub0',old?'当前数据不可用':`负载 ${s.load1==null?'—':s.load1.toFixed(2)} · steal ${percent(s.cpu_steal_percent)}`);
-   set('sub1',old?'当前数据不可用':`${s.ram_used==null?'—':format(s.ram_used,true)} / ${s.ram_total?format(s.ram_total,true):'—'}`);set('sub2',old?'当前数据不可用':`${s.disk_used==null?'—':format(s.disk_used,true).replace(/ [A-Za-z]+$/,'')} / ${s.disk_total?format(s.disk_total,true):'—'}`);
+   set('sub0',old?'暂无数据':`负载 ${s.load1==null?'—':s.load1.toFixed(2)} · steal ${percent(s.cpu_steal_percent)}`);
+   set('sub1',old?'暂无数据':`${s.ram_used==null?'—':format(s.ram_used,true)} / ${s.ram_total?format(s.ram_total,true):'—'}`);set('sub2',old?'暂无数据':`${s.disk_used==null?'—':format(s.disk_used,true).replace(/ [A-Za-z]+$/,'')} / ${s.disk_total?format(s.disk_total,true):'—'}`);
    updateDisk(a);
-   [s.rx_rate,s.tx_rate].forEach((v,i)=>{set('metric'+(i+3),valid(v)?format(v,false)+'/s':'—');set('sub'+(i+3),old?'当前数据不可用':'实时速率');});
+   [s.rx_rate,s.tx_rate].forEach((v,i)=>{set('metric'+(i+3),valid(v)?format(v,false)+'/s':'—');set('sub'+(i+3),old?'暂无数据':'');values['sub'+(i+3)].hidden=!old;});
    set('price',p.renewal_price?`${p.currency||''} ${p.currency==='USD'?'$':''}${p.renewal_price} / ${{monthly:'月',quarterly:'季',semiannual:'半年',yearly:'年',once:'一次性'}[p.renewal_price_period]||'未设周期'}`:'未设置');
    set('bandwidth',p.bandwidth_value?`${p.bandwidth_value} ${p.bandwidth_unit}`:'未设置');
    let relative='';if(p.renewal_date){try{const today=new Intl.DateTimeFormat('en-CA',{timeZone:p.timezone||'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const days=Math.round((Date.parse(p.renewal_date)-Date.parse(today))/86400000);if(Number.isFinite(days))relative=days===0?'今天':days>0?`${days} 天后`:`已过 ${-days} 天`;}catch{}}
@@ -173,12 +172,12 @@
    set('renewalURL',p.renewal_url||'');values.renewalURL.title=p.renewal_url||'';
    const view=root.Card.trafficView(a,{old:Boolean(old)}),days=root.Card.cycleDays(p,Date.now());
    values.usage.className='details-usage';values.usage.replaceChildren();const usageLeft=el('span');usageLeft.append(el('strong','',format(p.usage_bytes||0,false)),el('span','',` / ${p.quota_bytes==null?'不限流量':format(p.quota_bytes,false)} 本周期`));values.usage.append(usageLeft);
-   if(p.quota_bytes)values.usage.append(el('span','details-note',(Number(p.usage_bytes||0)/p.quota_bytes*100).toFixed(1)+'%'));if(!p.traffic_mode)values.usage.textContent='未开启套餐流量统计';
+   if(p.quota_bytes)values.usage.append(el('span','details-note',(Number(p.usage_bytes||0)/p.quota_bytes*100).toFixed(1)+'%'));if(!p.traffic_mode)values.usage.textContent='未开启流量统计';
    track.hidden=!p.traffic_mode||p.quota_bytes==null;fill.style.width=p.quota_bytes?Math.max(0,Math.min(100,Number(p.usage_bytes||0)/p.quota_bytes*100))+'%':'0%';
    set('cycle',`${root.Card.resetText(p)}${days?` · 第 ${days.day}/${days.total} 天`:''}${p.traffic_mode?' · '+({sum:'计下行 + 上行',rx:'只计下行',tx:'只计上行'}[p.traffic_mode]||''):''}`);
    values.total.replaceChildren();if(a.traffic)values.total.append(el('span','details-down','↓ '+format(a.traffic.rx_total,false)),el('span','details-up','↑ '+format(a.traffic.tx_total,false)),el('span','details-note',a.traffic.started_at?'自 '+time(a.traffic.started_at,true):'自接入起'));else set('total','—');
-   set('coverage','');values.usage.title=p.usage_status==='calibrated'?'本周期用量已人工对账':'仅统计可观测用量，缺测可能使统计不完整';
-   const regionText=p.country_code_override?`已手动设置为 ${countryName(p.country_code_override)} ${p.country_code_override}`:`${a.country_code?countryName(a.country_code)+' '+a.country_code:'未知'} · 自动识别`;
+   set('coverage','');if(p.usage_status==='calibrated')values.usage.title='已按服务商校准';else{values.usage.title='';values.usage.removeAttribute?.('title');}
+   const regionText=p.country_code_override?`${countryName(p.country_code_override)} ${p.country_code_override} · 手动设置`:(a.country_code?`${countryName(a.country_code)} ${a.country_code}`:'未知');
    region.hidden=a.country_lookup_enabled===false;
    set('country',region.hidden?'检测已关闭':regionText);set('countryManage',region.hidden?'检测已关闭':regionText);
    if(select!==doc.activeElement)select.value=p.country_code_override||'';select.disabled=region.hidden||!canWrite(a);
@@ -192,15 +191,12 @@
    }else{
     actions.upgrade.disabled=actions.upgrade.disabled||!target?.supported;
     const healthCode=root.AgentState?.updaterHealthReason(a.updater_health);
-    const targetReason=root.AgentState?.upgradeReasonDisplay(target,a)||target?.reason||'暂时不能升级，请刷新后查看原因';
+    const targetReason=root.AgentState?.upgradeReasonDisplay(target,a)||target?.reason||'暂时不能升级';
     const noteCode=healthCode||(targetReason.includes('升级服务排查文档')?target?.reason_code:'');
     const upgrade=target?.supported?`可升级到 ${target.version}`:'';values.version.replaceChildren(el('span','',a.version||'—'));if(upgrade)values.version.append(el('span','details-upgrade-badge',upgrade));
-    let upgradeText=healthCode==='updater_unsupported'?'':(a.version||'—')+(target?' → '+target.version+(target.supported?'（与面板相同）':target.reason_code===noteCode?'':' · '+targetReason):' · '+(a.online?'正在读取可升级版本，请稍候':'机器离线，请先恢复连接再升级'));
+    let upgradeText=healthCode==='updater_unsupported'?'':(a.version||'—')+(target?' → '+target.version+(target.supported?'':target.reason_code===noteCode?'':' · '+targetReason):' · '+(a.online?'读取中…':'机器离线'));
     if(a.upgrade?.status==='downloading'){
      upgradeText+=(upgradeText?' · ':'')+'正在下载新版本';
-     // The Server updates this timestamp only on an accepted state transition.
-     const now=serverNow();
-     if(now!==null&&a.upgrade.updated_at>0&&now-a.upgrade.updated_at>=120000)upgradeText+='。网络较慢，最长等待 30 分钟';
     }
     set('upgrade',upgradeText);
     if(noteCode){const note=el('span','details-note');note.style.display='block';root.AgentState.appendUpgradeReason(note,{reason_code:noteCode},serverBuild,a);values.upgrade.append(note);}
@@ -209,7 +205,7 @@
      values.upgrade.append(el('span','details-note details-upgrade-failure',failure.failure_message));
     }
     if(failure?.status==='failed'||failure?.status==='rolled_back'){
-     const prefix=failure.status==='rolled_back'?'上次升级失败，已自动恢复到原版本：':'上次升级失败：';
+     const prefix=failure.status==='rolled_back'?'上次升级失败，已恢复原版本：':'上次升级失败：';
      const note=el('span','details-note details-upgrade-failure',prefix+upgradeFailureReason(failure.failure_code));
      if(failure.failure_code==='rollback_failed'){
       const link=el('a','','升级服务排查文档');
@@ -219,25 +215,25 @@
      values.upgrade.append(note);
     }
    }
-   set('seen',a.last_seen?time(a.last_seen)+':'+String(new Date(a.last_seen).getSeconds()).padStart(2,'0'):'未知');values.config.title=values.config.textContent;values.sample.title=s.collected_at?new Date(s.collected_at).toLocaleString():'';values.since.title=a.traffic?.started_at?new Date(a.traffic.started_at).toLocaleString():'';values.since.title+='；只改变累计显示，不改历史或套餐周期用量';values.seen.title=a.last_seen?new Date(a.last_seen).toLocaleString():'';set('sample','随上报自动更新 · 最近采样 '+time(s.collected_at));set('egress',a.public_egress_check?.next_check_at?'下次 '+time(a.public_egress_check.next_check_at):'按服务端计划检测');
+   set('seen',a.last_seen?time(a.last_seen)+':'+String(new Date(a.last_seen).getSeconds()).padStart(2,'0'):'未知');values.config.title=values.config.textContent;values.sample.title='';values.since.title=a.traffic?.started_at?new Date(a.traffic.started_at).toLocaleString():'';values.seen.title=a.last_seen?new Date(a.last_seen).toLocaleString():'';set('sample','');const egressNext=a.public_egress_check?.next_check_at?'下次 '+time(a.public_egress_check.next_check_at):'';set('egress',egressNext);values.egress.hidden=!egressNext;
    const hasBenchmark=Boolean(a.hardware||(a.management&&Object.hasOwn(a.management,'benchmark_enabled')));
    benchmarkRow.hidden=!hasBenchmark;
    if(hasBenchmark){
-    set('benchmark','每 7 天在低负载时自动测试 CPU、内存与磁盘性能，用于计算资源评分。');
+    set('benchmark','');values.benchmark.hidden=true;
     updateBenchmarkSwitch(a);
    }
    const suCap=a.system_update?.capability;
    const showSysUpdate=Boolean(a.system_update&&suCap&&suCap!=='unsupported');
    sysUpdateRow.hidden=!showSysUpdate;
    if(showSysUpdate){
-    set('systemUpdate',suCap==='needs_setup'
-     ?'需先在机器上以 root 运行 404-probe-install setup-root-collector 开启 root 采集。'
-     :'允许在当前 Debian 大版本内通过面板安装安全与常规软件包更新（不会自动重启）。');
+    const suNote=suCap==='needs_setup'?'需先在机器上以 root 运行 404-probe-install setup-root-collector':'';
+    set('systemUpdate',suNote);values.systemUpdate.hidden=!suNote;
     updateSystemUpdateSwitch(a);
    }
-   set('since',a.traffic?.started_at?'从 '+time(a.traffic.started_at,true)+' 起 · 重新开始不影响套餐用量':'重新开始不影响套餐用量');set('pause',a.disabled_at?'已暂停，可以恢复监控':'不再接收数据，可随时恢复');set('revoke','撤销只会让面板不再接收这台机器的数据，保留历史记录。要在机器上彻底卸载，请在那台机器上运行：sudo 404-probe-install uninstall agent');values.revoke.title='运行卸载命令时需确认删除机器上的托管数据';
+   const sinceText=a.traffic?.started_at?'从 '+time(a.traffic.started_at,true)+' 起':'';
+   set('since',sinceText);values.since.hidden=!sinceText;set('pause','');values.pause.hidden=true;set('revoke','面板不再接收数据，历史保留');values.revoke.title='';values.revoke.removeAttribute?.('title');
    reattachBox.hidden=Boolean(a.revoked);
-   set('reattach','重装系统、换机器后，用新 Agent 接回这台设备');
+   set('reattach','重装系统或换机器后用');
    reattachButton.disabled=!canReattachAgent(a);
    const isServerLocal=Boolean(a.server_local);
    const remoteUninstall=a.delete_mode==='remote_uninstall';
@@ -251,7 +247,7 @@
     deleteLocalNote.hidden=true;
     deleteButton.hidden=false;
     text(deleteButton,remoteUninstall?'卸载并删除':'彻底删除');
-    set('delete',remoteUninstall?'通知 Agent 自己卸载，再删除面板数据':'只删除面板数据');
+    set('delete',remoteUninstall?'Agent 自动卸载，并删除面板数据':'只删除面板数据');
     deleteButton.disabled=!canDeleteAgent(a);
     deleteControl.title=deleteButton.title='';
    }
@@ -358,18 +354,18 @@
     function renderSecurity(){const agent=agents.get(current),security=agent?.security,pane=panes.security,signature=JSON.stringify([current,security,agent?.online,agent?.system_checks?.fail2ban]);if(signature===securityIdentity)return;securityIdentity=signature;pane.replaceChildren();if(root.SystemChecks)pane.append(root.SystemChecks.fail2banPane(doc,agent));
       const date=shortTime,batch=security?.current,box=el('section','details-security-conclusion'),copy=el('div','security-conclusion-copy');box.append(copy);pane.append(box);
       const reasons={setup_required:'需要配置',sandbox_unavailable:'当前环境无法运行安全观察',collector_start_failed:'本地安全采集服务启动失败',platform_unsupported:'此平台暂不支持安全观察',no_sing_box_logs:'未发现 sing-box 日志'};
-      if(!security||!security.supported||!batch){copy.title=security?.reason||'';copy.append(el('strong','',!security?'安全资料尚未加载':!security.supported?'当前 Agent 不支持安全观察':security.status==='failed'?'采集失败':reasons[security.reason]||'等待首次本地审计'),el('p','','暂无当前观察，无法形成次数结论'));if(!security)pane.append(button('读取设备资料',()=>hydrate(current)));return;}
+      if(!security||!security.supported||!batch){copy.append(el('strong','',!security?'安全资料尚未加载':!security.supported?'当前 Agent 不支持安全观察':security.status==='failed'?'采集失败':reasons[security.reason]||'等待首次本地审计'),el('p','','暂无数据'));if(!security)pane.append(button('读取设备资料',()=>hydrate(current)));return;}
       const sources=[...(batch.sources||[])].sort((a,b)=>b.count-a.count).slice(0,100),valid=batch.status!=='failed'&&Number.isFinite(batch.total_events)&&Number.isFinite(batch.tracked_sources);
-      const conclusion=el('strong','',valid?`最近一次检查（${date(batch.window_start)} – ${date(batch.window_end)}），${batch.tracked_sources} 个来源向 Reality 发起无效连接，共 ${batch.total_events} 次`:'本次检查失败，无法形成完整统计结论');conclusion.title=`实际观察窗口：${new Date(batch.window_start).toLocaleString()} – ${new Date(batch.window_end).toLocaleString()}`;copy.append(conclusion,el('p','','来自 sing-box 日志里被 Reality 判为无效的 TCP 连接。SSH 登录失败暂未统计。'));
+      const conclusion=el('strong','',valid?`${date(batch.window_start)}–${date(batch.window_end)}：${batch.tracked_sources} 个来源，共 ${batch.total_events} 次无效连接`:'本次检查失败，无法形成完整统计结论');copy.append(conclusion);
       if(valid){for(const [count,label]of [[batch.total_events,'尝试次数'],[batch.tracked_sources,'来源']]){const n=el('div','security-count');n.append(el('strong','',count),el('span','',label));box.append(n);}}
-      const heading=el('div','details-security-heading'),info=el('span','details-note',`检查于 ${date(batch.collected_at)} · 接收于 ${date(security.updated_at)} · 只读观察 ⓘ`);info.title=`检查：${new Date(batch.collected_at).toLocaleString()}；接收：${new Date(security.updated_at).toLocaleString()}。只读本地日志，不阻断连接。`;heading.append(el('h2','details-section-title','尝试最多的来源'),info);pane.append(heading);
-      const warnings=[];if(batch.tracked_sources>100||batch.dropped_sources)warnings.push('只记录了次数最多的 100 个来源');else if(batch.status==='partial')warnings.push('本次记录不完整');if(security.stale)warnings.push('当前显示的是旧数据');if(security.delivery_gap)warnings.push('部分时段未收到记录，不能判断期间没有事件');if(warnings.length){const warning=el('p','details-security-warning',warnings.join(' · '));warning.title=[batch.reason,security.reason].filter(Boolean).join(' · ');pane.append(warning);}
+      const heading=el('div','details-security-heading'),info=el('span','details-note',`检查于 ${date(batch.collected_at)}`);heading.append(el('h2','details-section-title','尝试最多的来源'),info);pane.append(heading);
+      const warnings=[];if(batch.tracked_sources>100||batch.dropped_sources)warnings.push('只显示前 100 个来源');else if(batch.status==='partial')warnings.push('本次记录不完整');if(security.stale)warnings.push('旧数据');if(security.delivery_gap)warnings.push('部分时段无记录');if(warnings.length){const warning=el('p','details-security-warning',warnings.join(' · '));pane.append(warning);}
       const table=el('div','details-security-table'),head=el('div','details-security-row details-security-head');for(const text of ['来源 IP','次数','占比','时间段'])head.append(el('span','',text));table.append(head);
       const rows=[];for(const [index,source]of sources.entries()){const row=el('div','details-security-row'),proportion=valid&&batch.total_events>0?source.count/batch.total_events*100:null,bar=el('div','security-share'),track=el('span','security-track'),fill=el('span');fill.style.width=proportion==null?'0%':Math.min(100,proportion)+'%';track.append(fill);bar.append(track,el('span','',proportion==null?'未知':proportion.toFixed(1)+'%'));
         row.append(el('code','',source.ip),el('strong','',source.count+' 次'),bar,el('span','details-note',`${date(source.first_seen)} – ${date(source.last_seen)}`));row.hidden=index>=8;rows.push(row);table.append(row);
       }
       pane.append(table);if(sources.length>8){let expanded=false;const toggle=button(`显示全部已记录来源（${sources.length} 个）`,()=>{expanded=!expanded;rows.forEach((n,i)=>{n.hidden=!expanded&&i>=8;});toggle.textContent=expanded?'收起来源':`显示全部已记录来源（${sources.length} 个）`;toggle.setAttribute('aria-expanded',String(expanded));});toggle.setAttribute('aria-expanded','false');pane.append(toggle);}
-      if(!sources.length)pane.append(el('p','',valid&&batch.status==='complete'?'本窗口未观察到匹配事件':'没有可展示的完整来源数据'));
+      if(!sources.length)pane.append(el('p','',valid&&batch.status==='complete'?'没有记录':'暂无完整数据'));
     }
     function activate(key,scrollTo=''){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}pendingScrollTo=scrollTo;tab=key;
       for(const [name,pane]of Object.entries(panes)){pane.hidden=name!==tab;tabs[name].setAttribute('aria-selected',String(name===tab));tabs[name].tabIndex=name===tab?0:-1;}
@@ -393,8 +389,8 @@
     function apply(next){release();query=next;data=null;error='';pending=false;renderPlot();request();}
     function statusText(){for(const [hours,b]of hoursButtons)b.setAttribute('aria-pressed',String(query.hours===hours));
       if(!data){status.textContent=error|| (loading?'正在读取…':'暂无历史数据');return;}
-      status.textContent=`${shortTime(data.from)} – ${shortTime(data.to)} · ⓘ 说明`;
-      status.title=`${error?'读取失败，显示上次可信历史。':''}请求：${new Date(data.from).toLocaleString()} – ${new Date(data.to).toLocaleString()}。实际覆盖：${data.points.length?new Date(data.oldest_timestamp).toLocaleString()+' – '+new Date(data.last_timestamp).toLocaleString():'无数据'}。部分记录，按每分钟平均值（一分钟算术均值）；缺数据处断开，边缘分钟可能不完整。服务器时间：${new Date(data.server_now).toLocaleString()}。流量合计按累计值差计算。`;}
+      status.textContent=`${shortTime(data.from)} – ${shortTime(data.to)}`;
+      status.title='';status.removeAttribute?.('title');}
     async function request(){if(!active('resources')||loading)return;loading=true;pending=false;const generation=serial,id=current,wanted={...query};statusText();
       try{const value=await H.load(wanted,async part=>{
         if(generation!==serial||!active('resources',id))throw Object.assign(new Error('cancelled'),{name:'AbortError'});

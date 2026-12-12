@@ -4,10 +4,13 @@
  const SVG_NS='http://www.w3.org/2000/svg';
  const LAYOUT_KEY_PREFIX='probe.outboundCanvas.layout.';
  const TOUR_DONE_KEY='probe.outboundCanvas.tourDone';
+ const ASIDE_COLLAPSED_KEY='probe.outboundCanvas.asideCollapsed';
  const LAYOUT_SCHEMA_VERSION=2;
- const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
+ const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,EXIT_GAP=COL_STEP-GROUP_WIDTH,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
  const MIN_ZOOM=0.5,MAX_ZOOM=2.0,ZOOM_STEP=0.1,DRAG_THRESHOLD=4;
  const DEFAULT_REFRESH_MS=30000,DEFAULT_SWITCH_BUDGET_MS=30000,DEFAULT_SWITCH_POLL_MS=250;
+ const MAX_DELAY_BATCH_NAMES=64;
+ const DEFAULT_TRAFFIC_POLL_MS=2000,DEFAULT_DELAY_POLL_MS=1000,OVERVIEW_MAX_CONCURRENT=4;
 
  const isGroupNode=n=>Boolean(n&&(n.type==='selector'||n.type==='urltest'));
  const nodeWidthFor=n=>isGroupNode(n)?GROUP_WIDTH:EXIT_WIDTH;
@@ -24,6 +27,65 @@
  function formatDelay(n){
   if(!n||typeof n.delay_ms!=='number'||!Number.isFinite(n.delay_ms))return '';
   return n.delay_ms===0?'超时':`${Math.round(n.delay_ms)} ms`;
+ }
+
+ function computeTrafficFlow(upBps,downBps){
+  const up=Math.max(0,Number(upBps)||0),down=Math.max(0,Number(downBps)||0),total=up+down;
+  if(!Number.isFinite(total)||total<1000)return {upBps:up,downBps:down,totalBps:Number.isFinite(total)?total:0,active:false,level:0,durationSec:0,opacity:0};
+  const level=Math.max(0,Math.min(1,Math.log10(total/1000)/6));
+  const durationSec=4-3.6*level;
+  const opacity=0.35+0.65*level;
+  return {upBps:up,downBps:down,totalBps:total,active:true,level,durationSec,opacity};
+ }
+
+ function formatTrafficRate(bps){
+  let v=Math.max(0,Number(bps)||0);
+  if(!Number.isFinite(v))v=0;
+  const units=['B','KB','MB','GB'];
+  let i=0;
+  while(v>=1000&&i<units.length-1){v/=1000;i++;}
+  return `${i===0?Math.round(v):v.toFixed(1)} ${units[i]}/s`;
+ }
+
+ function formatEdgeTrafficTooltip(upBps,downBps){
+  return `↑ ${formatTrafficRate(upBps)} ↓ ${formatTrafficRate(downBps)}`;
+ }
+
+ function translateDelayError(code){
+  switch(code){
+   case 'unsupported': return '需升级 Agent';
+   case 'delay_running': return '正在测试，请稍候';
+   case 'offline': return '机器离线';
+   case 'clash_unavailable': return 'Clash API 不可用';
+   case 'invalid_names': return '节点已变化，请刷新后重试';
+   default: return '测试失败';
+  }
+ }
+
+ function overviewStatusForAgent(agent){
+  if(!agent)return {text:'状态未知',tone:'muted'};
+  if(agent.disabled_at)return {text:'已暂停',tone:'muted'};
+  if(agent.online===false)return {text:'离线',tone:'muted'};
+  const out=agent.outbounds;
+  if(!out||!out.configured||out.status==='not_detected')return {text:'未配置 Clash API',tone:'muted'};
+  if(compareVersionOlderThan160(agent.version))return {text:'Agent 需升级',tone:'warn'};
+  if(out.status==='auth_required')return {text:'Clash API 设置了密钥',tone:'warn'};
+  if(out.stale)return {text:'数据已过期',tone:'warn'};
+  if(out.available===false)return {text:'Clash API 不可用',tone:'warn'};
+  return null;
+ }
+
+ function overviewStatusForGraph(d){
+  if(!d)return {text:'读取失败',tone:'warn'};
+  if(d.graph_state==='agent_outdated')return {text:'Agent 需升级',tone:'warn'};
+  if(d.graph_state==='too_many')return {text:'出站太多，无法显示',tone:'warn'};
+  if(d.stale)return {text:'数据已过期',tone:'warn'};
+  if(d.graph_state==='ok'){
+   return (d.graph?.nodes||[]).some(isGroupNode)?null:{text:'没有可显示的分组',tone:'muted'};
+  }
+  if(!d.configured||d.status==='not_detected')return {text:'未配置 Clash API',tone:'muted'};
+  if(d.status==='auth_required')return {text:'Clash API 设置了密钥',tone:'warn'};
+  return {text:'Clash API 不可用',tone:'warn'};
  }
 
  function compareVersionOlderThan160(v){
@@ -177,9 +239,12 @@
   return next.nodes;
  }
 
- function resolvePositions(layout,heights,savedMap,prevPositions=null){
+ function resolvePositions(layout,heights,savedMap,prevPositions=null,widths=null){
   const positions=new Map(),saved=savedMap instanceof Map?savedMap:new Map(),prev=prevPositions instanceof Map?prevPositions:null;
+  const wFor=n=>(widths instanceof Map&&widths.get(n.name))||nodeWidthFor(n);
+  // 1. Place all group columns first so exits can align relative to their owning group.
   for(let c=0;c<layout.columns.length;c++){
+   if(c===layout.exitCol)continue;
    const autoX=PAD_X+c*COL_STEP,colNodes=layout.columns[c],pinned=new Map();
    for(const n of colNodes){
     if(saved.has(n.name)){
@@ -207,6 +272,76 @@
     let nextY=Math.max(PAD_Y,maxBottom+NODE_GAP);
     for(const n of colNodes)if(!positions.has(n.name)){
      const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y:nextY,col:c});nextY+=h+NODE_GAP;
+    }
+   }
+  }
+  // 2. Place exit column: saved positions first, then previous positions (nudged if overlapping a saved node),
+  //    then first-time exits placed to the right of their owning group.
+  if(layout.exitCol>=0&&layout.columns[layout.exitCol]){
+   const c=layout.exitCol,autoX=PAD_X+c*COL_STEP,colNodes=layout.columns[c];
+   const prevOnly=[],deferred=[];
+   const overlaps=(x,y,w,h)=>{
+    for(const [otherName,op] of positions){
+     const on=layout.nodes.get(otherName);
+     const ow=on?wFor(on):GROUP_WIDTH,oh=heights.get(otherName)||88;
+     if(x<op.x+ow+12&&x+w+12>op.x&&y<op.y+oh+NODE_GAP&&y+h+NODE_GAP>op.y)return op.y+oh+NODE_GAP;
+    }
+    return null;
+   };
+   for(const n of colNodes){
+    if(saved.has(n.name)){
+     const v=saved.get(n.name);
+     if(typeof v==='number'&&Number.isFinite(v)){positions.set(n.name,{x:autoX,y:Math.max(8,v),col:c});continue;}
+     if(v&&typeof v==='object'&&Number.isFinite(v.y)){
+      positions.set(n.name,{x:typeof v.x==='number'&&Number.isFinite(v.x)?Math.max(8,v.x):autoX,y:Math.max(8,v.y),col:c});
+      continue;
+     }
+    }
+    if(prev?.has(n.name)){
+     const p=prev.get(n.name);
+     if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y)){prevOnly.push({n,x:Math.max(8,p.x),y:Math.max(8,p.y)});continue;}
+    }
+    deferred.push(n);
+   }
+   for(const {n,x,y:initY} of prevOnly){
+    const h=heights.get(n.name)||52,w=wFor(n);
+    let y=initY;
+    for(let guard=0;guard<200;guard++){
+     const nextY=overlaps(x,y,w,h);
+     if(nextY===null)break;
+     y=Math.round(nextY);
+    }
+    positions.set(n.name,{x,y,col:c});
+   }
+   if(deferred.length){
+    const visibleGroups=[];
+    for(let gc=0;gc<layout.columns.length;gc++){
+     if(gc===c)continue;
+     for(const g of layout.columns[gc])if(positions.has(g.name))visibleGroups.push(g);
+    }
+    for(const n of deferred){
+     const h=heights.get(n.name)||52,w=wFor(n);
+     const owners=visibleGroups.filter(g=>g.current===n.name||(g.choices||[]).includes(n.name));
+     const newOwners=prev?owners.filter(g=>!prev.has(g.name)):[];
+     const pool=newOwners.length?newOwners:owners;
+     let owner=null;
+     for(const g of pool){
+      if(!owner){owner=g;continue;}
+      const op=positions.get(owner.name),gp=positions.get(g.name);
+      if(gp.x>op.x||(gp.x===op.x&&((g.current===n.name&&owner.current!==n.name)||(g.current===owner.current&&gp.y<op.y))))owner=g;
+     }
+     let x=autoX,y=PAD_Y;
+     if(owner){
+      const op=positions.get(owner.name);
+      x=Math.max(8,Math.round(op.x+wFor(owner)+EXIT_GAP));
+      y=Math.max(PAD_Y,Math.round(op.y));
+     }
+     for(let guard=0;guard<200;guard++){
+      const nextY=overlaps(x,y,w,h);
+      if(nextY===null)break;
+      y=Math.round(nextY);
+     }
+     positions.set(n.name,{x,y,col:c});
     }
    }
   }
@@ -272,12 +407,14 @@
  function clearSavedLayout(storage,agentId){try{if(storage&&agentId)storage.removeItem(storageKey(agentId));}catch{}}
  function readTourDone(storage){try{return Boolean(storage&&storage.getItem(TOUR_DONE_KEY)==='1');}catch{return false;}}
  function writeTourDone(storage){try{if(storage)storage.setItem(TOUR_DONE_KEY,'1');}catch{}}
+ function readAsideCollapsed(storage){try{return Boolean(storage&&storage.getItem(ASIDE_COLLAPSED_KEY)==='1');}catch{return false;}}
+ function writeAsideCollapsed(storage,collapsed){try{if(storage)storage.setItem(ASIDE_COLLAPSED_KEY,collapsed?'1':'0');}catch{}}
 
  const translateSwitchError=(code,fb)=>root.Selector?.translateError?root.Selector.translateError(code,fb):(fb||'切换失败');
  function translateUnavailableStatus(d){
   if(!d||!d.configured)return '这台机器没有配置 sing-box Clash API';
+  if(d.status==='auth_required')return 'Clash API 设置了密钥，请移除 secret';
   if(root.Selector?.statusText)return root.Selector.statusText(d)||'Clash API 当前不可用';
-  if(d.status==='auth_required')return '检测到 Clash API 鉴权；请移除 secret，404-probe 不读取密钥';
   if(d.status==='not_detected')return '未检测到 sing-box Clash API';
   return 'Clash API 当前不可用';
  }
@@ -292,7 +429,84 @@
 
  const bezierPath=(x1,y1,x2,y2)=>{const dx=Math.max(52,Math.abs(x2-x1)*0.45);return `M ${x1} ${y1} C ${x1+dx} ${y1}, ${x2-dx} ${y2}, ${x2} ${y2}`;};
 
- function create({host,nav,read,fetcher=(...a)=>root.fetch(...a),csrf=()=>'',unauthorized=()=>{},select=()=>{},onSwitched=()=>{},serverNow=()=>Date.now(),storage=null,refreshMs=DEFAULT_REFRESH_MS,switchBudgetMs=DEFAULT_SWITCH_BUDGET_MS,switchPollMs=DEFAULT_SWITCH_POLL_MS}){
+ function estimateThumbnailHeights(layout){
+  const heights=new Map();
+  for(const n of layout.nodes.values()){
+   if(n.type==='selector'){
+    const hasChild=(n.choices||[]).some(ch=>isGroupNode(layout.allNodes.get(ch)));
+    heights.set(n.name,hasChild?112:82);
+   }else if(n.type==='urltest'){
+    const rows=Math.min(4,Math.max(1,(n.choices||[]).length));
+    heights.set(n.name,48+rows*22);
+   }else{
+    heights.set(n.name,52);
+   }
+  }
+  return heights;
+ }
+
+ function renderThumbnailSvg(doc,graph,savedMap){
+  const l=computeLayout(graph);
+  if(!l.hasGroups)return null;
+  const heights=estimateThumbnailHeights(l);
+  const posMap=resolvePositions(l,heights,savedMap,null);
+  if(!posMap.size)return null;
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for(const [name,pos] of posMap){
+   const n=l.nodes.get(name),w=nodeWidthFor(n),h=heights.get(name)||60;
+   if(pos.x<minX)minX=pos.x;if(pos.y<minY)minY=pos.y;
+   if(pos.x+w>maxX)maxX=pos.x+w;if(pos.y+h>maxY)maxY=pos.y+h;
+  }
+  const pad=28,vbX=Math.floor(minX-pad),vbY=Math.floor(minY-pad);
+  const vbW=Math.max(240,Math.ceil(maxX-minX+pad*2)),vbH=Math.max(140,Math.ceil(maxY-minY+pad*2));
+  const svg=doc.createElementNS(SVG_NS,'svg');
+  svg.setAttribute('class','ob-ov-svg');
+  svg.setAttribute('viewBox',`${vbX} ${vbY} ${vbW} ${vbH}`);
+  svg.setAttribute('preserveAspectRatio','xMidYMid meet');
+  svg.setAttribute('aria-hidden','true');
+  const strokeW=Math.max(3.5,Math.min(10,Math.max(vbW,vbH)/120));
+  for(const edge of l.edges){
+   if(!edge.isCurrent)continue;
+   const fromN=l.nodes.get(edge.from),fromP=posMap.get(edge.from),toP=posMap.get(edge.to);
+   if(!fromN||!fromP||!toP)continue;
+   const p=doc.createElementNS(SVG_NS,'path');
+   p.setAttribute('class','ob-ov-edge');
+   p.setAttribute('d',bezierPath(fromP.x+nodeWidthFor(fromN),fromP.y+22,toP.x,toP.y+22));
+   p.setAttribute('stroke-width',strokeW.toFixed(1));
+   svg.append(p);
+  }
+  for(const [name,pos] of posMap){
+   const n=l.nodes.get(name);if(!n)continue;
+   const w=nodeWidthFor(n),h=heights.get(name)||52;
+   const kind=n.type==='selector'?'selector':n.type==='urltest'?'urltest':'exit';
+   const g=doc.createElementNS(SVG_NS,'g');
+   g.setAttribute('class','ob-ov-node');g.setAttribute('data-node-type',n.type);
+   const body=doc.createElementNS(SVG_NS,'rect');
+   body.setAttribute('class','ob-ov-node-rect');
+   body.setAttribute('x',String(pos.x));body.setAttribute('y',String(pos.y));
+   body.setAttribute('width',String(w));body.setAttribute('height',String(h));body.setAttribute('rx','12');
+   const head=doc.createElementNS(SVG_NS,'rect');
+   head.setAttribute('class',`ob-ov-head-${kind}`);
+   head.setAttribute('x',String(pos.x+2));head.setAttribute('y',String(pos.y+2));
+   head.setAttribute('width',String(w-4));head.setAttribute('height',String(Math.min(26,h-4)));head.setAttribute('rx','10');
+   const bar=doc.createElementNS(SVG_NS,'rect');
+   bar.setAttribute('class','ob-ov-node-bar');
+   bar.setAttribute('x',String(pos.x+16));bar.setAttribute('y',String(pos.y+11));
+   bar.setAttribute('width',String(Math.round(w*0.52)));bar.setAttribute('height','8');bar.setAttribute('rx','4');
+   g.append(body,head,bar);
+   if(h>=76){
+    const bar2=doc.createElementNS(SVG_NS,'rect');
+    bar2.setAttribute('class','ob-ov-node-bar');
+    bar2.setAttribute('x',String(pos.x+16));bar2.setAttribute('y',String(pos.y+44));
+    bar2.setAttribute('width',String(Math.round(w*0.64)));bar2.setAttribute('height','7');bar2.setAttribute('rx','3.5');
+    g.append(bar2);
+   }
+   svg.append(g);
+  }
+  return svg;
+ }
+
+ function create({host,nav,read,fetcher=(...a)=>root.fetch(...a),csrf=()=>'',unauthorized=()=>{},select=()=>{},onSwitched=()=>{},onClearFilter=()=>{},serverNow=()=>Date.now(),storage=null,refreshMs=DEFAULT_REFRESH_MS,switchBudgetMs=DEFAULT_SWITCH_BUDGET_MS,switchPollMs=DEFAULT_SWITCH_POLL_MS,trafficPollMs=DEFAULT_TRAFFIC_POLL_MS,delayPollMs=DEFAULT_DELAY_POLL_MS}){
   const doc=host.ownerDocument;
   const getStorage=()=>{if(storage!==null)return storage;try{return root.localStorage;}catch{return null;}};
   const now=()=>{const s=typeof serverNow==='function'?serverNow():null;return Number.isFinite(s)&&s>0?s:Date.now();};
@@ -301,20 +515,42 @@
   const setText=(n,v)=>{if(n&&n.textContent!==v)n.textContent=v;};
 
   const events=new AbortController();
-  let agentsList=[],navKey='',activeId=null,loading=false,loadError='',data=null,layout=null;
+  let agentsList=[],agentsById=new Map(),filterView=null,orderedIds=[],navKey='',mode='hidden',activeId=null,loading=false,loadError='',data=null,layout=null;
   let savedPositions=new Map(),positions=new Map(),openDrawers=new Set();
   let selectedGroup=null,showAllCandidates=false,panX=0,panY=0,zoom=1;
   let switching=null,toast=null,toastTimer=null,mergeTimer=null,fetchController=null,refreshTimer=null,lastLoadedAt=0;
   let wireDrag=null,subDrag=null,nodeDrag=null,panDrag=null,suppressNextHeaderClick=false;
   let svgBoundsW=800,svgBoundsH=500,tourState=null,tourCheckedForShow=false;
+  // Traffic flow state (canvas only)
+  let trafficState=null,trafficEdges=new Map(),trafficTimer=null,trafficController=null,hoveredEdgeKey=null;
+  // Connectivity delay test state (canvas only, kept until next test or refresh/machine switch)
+  const delayResults=new Map();
+  let delayUnsupported=false,delayPollTimer=null,delayPollController=null,delayRun=null;
+  // Overview state
+  let overviewKey='',overviewAbort=null,overviewObserver=null;
+  const overviewCache=new Map(),overviewQueue=[],overviewInFlight=new Set(),overviewCardRefs=new Map();
 
-  // Static page shell
+  // Overview shell
+  const overviewView=el('div','ob-overview');overviewView.hidden=true;
+  const overviewHead=el('header','ob-ov-head'),overviewTitle=el('h2','','出站'),overviewCount=el('span','ob-ov-count');
+  overviewHead.append(overviewTitle,overviewCount);
+  const overviewBody=el('div','ob-ov-body');
+  overviewView.append(overviewHead,overviewBody);
+
+  // Canvas shell
+  const canvasView=el('div','ob-canvas-view');canvasView.hidden=true;
   const pageHead=el('header','ob-head'),titleGroup=el('div','ob-title-group');
   const titleEl=el('h2','ob-title'),subtitleEl=el('p','ob-subtitle');
   titleGroup.append(titleEl,subtitleEl);
 
   const toolbar=el('div','ob-toolbar');
+  const navGroup=el('div','ob-nav-group');navGroup.setAttribute('role','group');navGroup.setAttribute('aria-label','切换设备');
+  const prevBtn=el('button','ob-nav-btn','上一台');prevBtn.type='button';prevBtn.dataset.obNav='prev';prevBtn.disabled=true;
+  const nextBtn=el('button','ob-nav-btn','下一台');nextBtn.type='button';nextBtn.dataset.obNav='next';nextBtn.disabled=true;
+  navGroup.append(prevBtn,nextBtn);
+  const trafficNoteEl=el('span','ob-traffic-note','流量：需升级 Agent');trafficNoteEl.hidden=true;
   const tourBtn=el('button','ob-tour-btn','?');tourBtn.type='button';tourBtn.setAttribute('aria-label','操作引导');tourBtn.title='操作引导';
+  const testAllBtn=el('button','ob-btn','测试全部');testAllBtn.type='button';testAllBtn.dataset.obTestAll='';testAllBtn.disabled=true;
   const candidatesBtn=el('button','ob-btn','显示全部候选连线');candidatesBtn.type='button';candidatesBtn.setAttribute('aria-pressed','false');
   const resetBtn=el('button','ob-btn','重置布局');resetBtn.type='button';
 
@@ -323,7 +559,7 @@
   const zoomLabelBtn=el('button','ob-zoom-label','100%');zoomLabelBtn.type='button';zoomLabelBtn.setAttribute('aria-label','重置缩放到 100%');
   const zoomInBtn=el('button','ob-zoom-btn','+');zoomInBtn.type='button';zoomInBtn.setAttribute('aria-label','放大');
   zoomGroup.append(zoomOutBtn,zoomLabelBtn,zoomInBtn);
-  toolbar.append(tourBtn,candidatesBtn,resetBtn,zoomGroup);
+  toolbar.append(trafficNoteEl,navGroup,tourBtn,testAllBtn,candidatesBtn,resetBtn,zoomGroup);
   pageHead.append(titleGroup,toolbar);
 
   const staleBanner=el('div','ob-stale-banner');staleBanner.setAttribute('role','status');staleBanner.hidden=true;
@@ -332,15 +568,24 @@
 
   const world=el('div','ob-world');
   const edgesSvg=svgEl('svg',{class:'ob-edges','aria-hidden':'true'});
+  const edgesBaseGroup=svgEl('g',{class:'ob-edges-base'});
+  const edgesFlowGroup=svgEl('g',{class:'ob-edges-flow'});
+  const edgesHitGroup=svgEl('g',{class:'ob-edges-hit'});
+  edgesSvg.append(edgesBaseGroup,edgesFlowGroup,edgesHitGroup);
   const nodesLayer=el('div','ob-nodes'),ghostLayer=el('div','ob-ghost-layer');ghostLayer.setAttribute('aria-hidden','true');
   world.append(edgesSvg,nodesLayer,ghostLayer);
 
+  const edgeTipEl=el('div','ob-edge-tip');edgeTipEl.setAttribute('role','tooltip');edgeTipEl.hidden=true;
   const stateBox=el('div','ob-state-box');stateBox.setAttribute('role','status');stateBox.hidden=true;
   const toastEl=el('div','ob-toast');toastEl.setAttribute('role','status');toastEl.setAttribute('aria-live','polite');toastEl.hidden=true;
-  stage.append(world,stateBox,toastEl);stageWrap.append(stage);
+  stage.append(world,edgeTipEl,stateBox,toastEl);stageWrap.append(stage);
 
-  // Right sidebar
+  // Right collapsible drawer (keeps original S686-S694 legend & instructions)
   const aside=el('aside','ob-aside');aside.setAttribute('aria-label','图例与操作说明');
+  const asideToggle=el('button','ob-aside-toggle');asideToggle.type='button';
+  const asideToggleIcon=el('span','ob-aside-toggle-icon','›');asideToggleIcon.setAttribute('aria-hidden','true');
+  asideToggle.append(asideToggleIcon);
+  const asideBody=el('div','ob-aside-body');
   const legendSec=el('section','ob-aside-card');legendSec.append(el('h3','','图例'));
   const legendList=el('ul','ob-legend-list');
   const addLegendLine=(k,d)=>{const li=el('li','ob-legend-item'),s=svgEl('svg',{class:'ob-legend-line',viewBox:'0 0 28 10','aria-hidden':'true'});s.append(svgEl('line',{x1:1,y1:5,x2:27,y2:5,class:`ob-edge-${k}`}));li.append(s,el('span','ob-legend-text',d));legendList.append(li);};
@@ -362,7 +607,21 @@
    '拖动节点标题可自由摆放，“重置布局”恢复自动排列。',
    '滚轮上下平移，Shift + 滚轮左右平移，按住空白处拖动平移，Ctrl + 滚轮缩放。',
   ])helpList.append(el('li','ob-help-item',line));
-  helpSec.append(helpList);aside.append(legendSec,helpSec);
+  helpSec.append(helpList);
+  asideBody.append(legendSec,helpSec);
+  aside.append(asideToggle,asideBody);
+  let asideCollapsed=readAsideCollapsed(getStorage());
+  function applyAsideCollapsed({syncTransform=false}={}){
+   bodyGrid.classList.toggle('is-aside-collapsed',asideCollapsed);
+   aside.dataset.collapsed=String(asideCollapsed);
+   asideBody.hidden=asideCollapsed;
+   asideToggle.setAttribute('aria-expanded',String(!asideCollapsed));
+   const label=asideCollapsed?'展开图例与说明':'收起图例与说明';
+   asideToggle.setAttribute('aria-label',label);asideToggle.title=label;
+   asideToggleIcon.textContent=asideCollapsed?'‹':'›';
+   if(syncTransform)root.requestAnimationFrame(()=>{if(layout?.hasGroups)applyTransform();if(tourState)positionTourStep();});
+  }
+  applyAsideCollapsed();
 
   // Tour overlay
   const tourLayer=el('div','ob-tour-layer');tourLayer.hidden=true;
@@ -376,43 +635,92 @@
   tourLayer.append(tourBackdrop,tourRing,tourCard);
 
   bodyGrid.append(stageWrap,aside);
-  host.replaceChildren(pageHead,staleBanner,bodyGrid,tourLayer);
+  canvasView.append(pageHead,staleBanner,bodyGrid,tourLayer);
+  host.replaceChildren(overviewView,canvasView);
 
   // Indexed caches
-  const nodeEls=new Map(),nodeSubEls=new Map(),nodeHeights=new Map(),nodeWidths=new Map(),headMidY=new Map();
+  const nodeEls=new Map(),nodeSubEls=new Map(),nodeDelayEls=new Map(),nodeTestBtns=new Map(),nodeHeights=new Map(),nodeWidths=new Map(),headMidY=new Map();
   const outPortEls=new Map(),outPortOffsets=new Map(),selectorCurEls=new Map(),drawerRefs=new Map();
   const urltestRowEls=new Map(),urltestRefs=new Map();
-  const edgeByKey=new Map(),edgePaths=new Map(),edgeState=new Map(),edgesByFrom=new Map(),edgesByTo=new Map();
+  const edgeByKey=new Map(),edgePaths=new Map(),edgeFlowPaths=new Map(),edgeHitPaths=new Map(),edgeState=new Map(),edgesByFrom=new Map(),edgesByTo=new Map();
   let dimmedNodes=new Set(),selectedNodeName=null,dragPathEl=null,switchingPathEl=null,activeGhostEl=null;
 
   function clearCaches(){
-   for(const m of [nodeEls,nodeSubEls,nodeHeights,nodeWidths,headMidY,outPortEls,outPortOffsets,selectorCurEls,drawerRefs,urltestRowEls,urltestRefs,edgeByKey,edgePaths,edgeState,edgesByFrom,edgesByTo,dimmedNodes])m.clear();
-   selectedNodeName=null;dragPathEl=null;switchingPathEl=null;
+   for(const m of [nodeEls,nodeSubEls,nodeDelayEls,nodeTestBtns,nodeHeights,nodeWidths,headMidY,outPortEls,outPortOffsets,selectorCurEls,drawerRefs,urltestRowEls,urltestRefs,edgeByKey,edgePaths,edgeFlowPaths,edgeHitPaths,edgeState,edgesByFrom,edgesByTo,dimmedNodes])m.clear();
+   selectedNodeName=null;dragPathEl=null;switchingPathEl=null;hoveredEdgeKey=null;edgeTipEl.hidden=true;
   }
   function clearGhost(){clearTimeout(mergeTimer);mergeTimer=null;activeGhostEl=null;ghostLayer.replaceChildren();}
   function clearSwitchingPath(){if(switchingPathEl){switchingPathEl.remove();switchingPathEl=null;}}
   const activeAgentName=()=>agentsList.find(a=>a.agent_id===activeId)?.name||activeId||'';
 
+  function buildNavSections(){
+   if(filterView){
+    return filterView.sections.map(sec=>({
+     id:sec.id,
+     name:sec.name,
+     items:sec.items.map(a=>agentsById.get(a.agent_id)||{agent_id:a.agent_id,name:a.name||a.state?.hostname||a.agent_id,version:a.version||'',online:a.online!==false,disabled_at:a.disabled_at||null,outbounds:a.outbounds||null,badge:navBadge(a)}),
+    }));
+   }
+   const sorted=[...agentsList].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN')||a.agent_id.localeCompare(b.agent_id));
+   return [{id:'__all',name:'全部设备',items:sorted}];
+  }
+
   function renderNav(){
+   const sections=buildNavSections();
+   orderedIds=sections.flatMap(s=>s.items.map(item=>item.agent_id));
    if(!nav)return;
-   const sorted=[...agentsList].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
-   const key=JSON.stringify([activeId,sorted.map(a=>[a.agent_id,a.name,a.badge?.text||'',a.badge?.tone||''])]);
+   const filterLabel=filterView?.filterLabel||'';
+   const segmented=Boolean(filterView?.segmented);
+   const key=JSON.stringify([activeId,filterLabel,segmented,filterView?.totalCount||0,
+    sections.map(s=>[s.id,s.name,s.items.map(a=>[a.agent_id,a.name,a.badge?.text||'',a.badge?.tone||''])])]);
    if(key===navKey)return;
    navKey=key;
    const frag=doc.createDocumentFragment();
-   for(const item of sorted){
+   if(filterLabel){
+    const bar=el('div','panel-filter-bar');bar.dataset.filterBar='';
+    const lbl=el('span','panel-filter-label',`筛选：${filterLabel}`);lbl.title=`筛选：${filterLabel}`;
+    const clr=el('button','panel-filter-clear','×');clr.type='button';clr.dataset.clearFilter='';
+    clr.setAttribute('aria-label','清除筛选');clr.title='清除筛选';
+    bar.append(lbl,clr);frag.append(bar);
+   }
+   const makeRow=item=>{
     const btn=el('button','panel-item ob-machine-nav');btn.type='button';btn.dataset.obAgent=item.agent_id;
     if(activeId===item.agent_id)btn.setAttribute('aria-current','page');
     const nameSpan=el('span','ob-nav-name',item.name);nameSpan.title=item.name;btn.append(nameSpan);
     if(item.badge){const tag=el('small','ob-nav-tag',item.badge.text);tag.dataset.tone=item.badge.tone;btn.append(tag);}
-    frag.append(btn);
+    return btn;
+   };
+   if(orderedIds.length===0&&filterView&&filterView.totalCount>0){
+    frag.append(el('div','panel-drawer-empty','没有符合筛选的设备'));
+   }else if(segmented){
+    for(const sec of sections){
+     if(!sec.items.length)continue;
+     const hdr=el('div','panel-group-header');hdr.dataset.groupId=sec.id;
+     hdr.append(el('span','',sec.name),el('small','',String(sec.items.length)));
+     frag.append(hdr);
+     for(const item of sec.items)frag.append(makeRow(item));
+    }
+   }else{
+    for(const item of sections[0]?.items||[])frag.append(makeRow(item));
    }
    nav.replaceChildren(frag);
   }
 
-  function updateAgents(map){
-   agentsList=[...map.values()].filter(a=>!a.revoked).map(a=>({agent_id:a.agent_id,name:a.name||a.state?.hostname||a.agent_id,version:a.version||'',outbounds:a.outbounds||null,badge:navBadge(a)}));
-   renderNav();if(activeId)updateHeader();
+  function updateAgents(map,view=null){
+   agentsList=[...map.values()].filter(a=>!a.revoked).map(a=>({agent_id:a.agent_id,name:a.name||a.state?.hostname||a.agent_id,version:a.version||'',online:a.online!==false,disabled_at:a.disabled_at||null,outbounds:a.outbounds||null,badge:navBadge(a)}));
+   agentsById=new Map(agentsList.map(a=>[a.agent_id,a]));
+   filterView=view||null;
+   renderNav();
+   if(mode==='overview')renderOverview();
+   else if(activeId)updateHeader();
+  }
+
+  function stepMachine(delta){
+   if(orderedIds.length<=1)return;
+   const idx=orderedIds.indexOf(activeId);
+   const targetIdx=idx>=0?(idx+delta+orderedIds.length)%orderedIds.length:(delta<0?orderedIds.length-1:0);
+   const targetId=orderedIds[targetIdx];
+   if(targetId&&targetId!==activeId)select(targetId);
   }
 
   function setToast(tone,text,{autoHideMs=0,kind=''}={}){
@@ -428,21 +736,41 @@
    if(autoHideMs>0){const cur=toast;toastTimer=setTimeout(()=>{if(toast===cur)setToast('','');},autoHideMs);}
   }
 
+  function syncDelayControls(){
+   const ok=Boolean(data&&data.graph_state==='ok'&&layout?.hasGroups);
+   const visibleExits=ok&&layout.exitCol>=0?(layout.columns[layout.exitCol]||[]):[];
+   testAllBtn.disabled=!ok||delayUnsupported||visibleExits.length===0;
+   testAllBtn.title=delayUnsupported?'需升级 Agent':'测试当前显示的全部最终出站';
+   for(const btn of nodeTestBtns.values()){
+    btn.disabled=!ok||delayUnsupported;
+    btn.title=delayUnsupported?'需升级 Agent':'测试连通性';
+   }
+  }
+
   function updateHeader(){
    setText(titleEl,`${activeAgentName()} · 出站画布`);
    const ts=data?.updated_at??data?.checked_at??null;
    const ok=Boolean(data&&data.graph_state==='ok'&&layout?.hasGroups);
    if(ok){
-    const ago=ts?formatAgo(ts,now()):'',ord=data.order_source==='config'?'顺序按配置文件':'顺序按名称';
-    setText(subtitleEl,ago?`当前选择更新于 ${ago} · ${ord}`:ord);
-   }else setText(subtitleEl,'sing-box 出站拓扑与切换');
+    const ago=ts?formatAgo(ts,now()):'';
+    const sub=ago?`更新于 ${ago}`:'';
+    setText(subtitleEl,sub);
+    subtitleEl.hidden=!sub;
+   }else{
+    setText(subtitleEl,'');
+    subtitleEl.hidden=true;
+   }
    const isStale=Boolean(ok&&data.stale);
    staleBanner.hidden=!isStale;
-   setText(staleBanner,isStale?`数据已过期，最后更新于 ${ts?formatAgo(ts,now()):'未知时间前'}`:'');
+   setText(staleBanner,isStale?`数据已过期，${ts?formatAgo(ts,now()):'未知时间前'}更新`:'');
+   trafficNoteEl.hidden=trafficState!=='unsupported';
+   const canStep=orderedIds.length>1;
+   prevBtn.disabled=!canStep;nextBtn.disabled=!canStep;
    tourBtn.disabled=!ok;candidatesBtn.disabled=!ok;resetBtn.disabled=!ok;
    zoomOutBtn.disabled=!ok||zoom<=MIN_ZOOM+1e-6;zoomInBtn.disabled=!ok||zoom>=MAX_ZOOM-1e-6;zoomLabelBtn.disabled=!ok;
    setText(zoomLabelBtn,`${Math.round(zoom*100)}%`);
    candidatesBtn.setAttribute('aria-pressed',String(showAllCandidates));
+   syncDelayControls();
   }
 
   function contentBounds(){
@@ -495,7 +823,7 @@
    const p=el('p','ob-state-text',message);
    if(retry){const b=el('button','ob-btn','重试');b.type='button';b.addEventListener('click',()=>void load(true));stateBox.replaceChildren(p,b);}
    else stateBox.replaceChildren(p);
-   nodesLayer.replaceChildren();edgesSvg.replaceChildren();clearGhost();clearCaches();
+   nodesLayer.replaceChildren();edgesBaseGroup.replaceChildren();edgesFlowGroup.replaceChildren();edgesHitGroup.replaceChildren();clearGhost();clearCaches();
   }
 
   function computeSelectedPath(){
@@ -538,6 +866,49 @@
    for(const n of layout.nodes.values())if(n.type==='selector')updateSelectorVisual(n);
   }
 
+  function updateSingleFlowVisual(k,st){
+   const fp=edgeFlowPaths.get(k),hp=edgeHitPaths.get(k);
+   if(hp)hp.style.display=st&&st.visible?'':'none';
+   if(!fp)return;
+   const allowFlow=trafficState==='ok'||trafficState==='stale';
+   const t=allowFlow?trafficEdges.get(k):null;
+   const flow=t?computeTrafficFlow(t.up_bps,t.down_bps):null;
+   if(!allowFlow||!st||!st.visible||st.kind==='switching'||!flow?.active){
+    fp.style.display='none';
+    fp.dataset.flowState='idle';
+    fp.dataset.flowLevel='0';
+    fp.classList.remove('is-stale','is-dimmed');
+    return;
+   }
+   fp.style.display='';
+   fp.style.setProperty('--ob-flow-duration',`${flow.durationSec.toFixed(3)}s`);
+   fp.style.setProperty('--ob-flow-opacity',flow.opacity.toFixed(3));
+   fp.dataset.flowState=trafficState==='stale'?'stale':'flowing';
+   fp.dataset.flowLevel=flow.level.toFixed(3);
+   fp.dataset.flowDuration=flow.durationSec.toFixed(3);
+   fp.dataset.flowOpacity=flow.opacity.toFixed(3);
+   fp.classList.toggle('is-stale',trafficState==='stale');
+   fp.classList.toggle('is-dimmed',Boolean(st.dimmed));
+  }
+
+  function applyTrafficVisuals(){
+   trafficNoteEl.hidden=trafficState!=='unsupported';
+   if(layout?.hasGroups){
+    for(const e of layout.edges){
+     const k=`${e.from}\0${e.to}`;
+     updateSingleFlowVisual(k,edgeState.get(k));
+    }
+   }
+   if(hoveredEdgeKey){
+    if(trafficState==='ok'||trafficState==='stale'){
+     const t=trafficEdges.get(hoveredEdgeKey)||{up_bps:0,down_bps:0};
+     setText(edgeTipEl,formatEdgeTrafficTooltip(t.up_bps,t.down_bps));
+    }else{
+     hoveredEdgeKey=null;edgeTipEl.hidden=true;
+    }
+   }
+  }
+
   function updateSingleEdgeVisual(edge,sel,dragTargets){
    const k=`${edge.from}\0${edge.to}`,p=edgePaths.get(k);if(!p)return;
    const isSw=Boolean(switching&&!switching.drop&&switching.group===edge.from&&switching.choice===edge.to);
@@ -549,10 +920,12 @@
    else if(sel)dimmed=!sel.pathEdges.has(k)&&!(kind==='candidate'&&edge.from===selectedGroup)&&kind!=='switching';
    const prev=edgeState.get(k);
    if(prev&&prev.visible===visible&&prev.kind===kind&&prev.dimmed===dimmed)return;
-   edgeState.set(k,{visible,kind,dimmed});
+   const nextState={visible,kind,dimmed};
+   edgeState.set(k,nextState);
    if(!prev||prev.visible!==visible)p.style.display=visible?'':'none';
    if(!prev||prev.kind!==kind||prev.dimmed!==dimmed)p.setAttribute('class',`ob-edge ob-edge-${kind}${dimmed?' is-dimmed':''}`);
-   if((kind==='current'||kind==='switching')&&(!prev||prev.kind!==kind))edgesSvg.append(p);
+   if((kind==='current'||kind==='switching')&&(!prev||prev.kind!==kind))edgesBaseGroup.append(p);
+   updateSingleFlowVisual(k,nextState);
   }
 
   function syncSelectionNodes(sel,dragTargets){
@@ -583,8 +956,8 @@
    const sel=computeSelectedPath(),dragTargets=wireDrag?wireDrag.validTargets:null;
    syncSelectionNodes(sel,dragTargets);
    for(const e of edgesToUpdate||layout.edges)updateSingleEdgeVisual(e,sel,dragTargets);
-   if(switchingPathEl)edgesSvg.append(switchingPathEl);
-   if(dragPathEl)edgesSvg.append(dragPathEl);
+   if(switchingPathEl)edgesBaseGroup.append(switchingPathEl);
+   if(dragPathEl)edgesBaseGroup.append(dragPathEl);
   }
 
   function updateAllGroupContents(){
@@ -604,9 +977,14 @@
   function getTargetWorldCoords(name){const pos=positions.get(name);return pos?{x:pos.x,y:pos.y+(headMidY.get(name)??22)}:null;}
 
   function updateEdgePath(edge){
-   const p=edgePaths.get(`${edge.from}\0${edge.to}`);if(!p)return;
+   const k=`${edge.from}\0${edge.to}`,p=edgePaths.get(k);if(!p)return;
    const a=getOutPortWorldCoords(edge.from),b=getTargetWorldCoords(edge.to);
-   if(a&&b)p.setAttribute('d',bezierPath(a.x,a.y,b.x,b.y));
+   if(a&&b){
+    const d=bezierPath(a.x,a.y,b.x,b.y);
+    p.setAttribute('d',d);
+    const fp=edgeFlowPaths.get(k);if(fp)fp.setAttribute('d',d);
+    const hp=edgeHitPaths.get(k);if(hp)hp.setAttribute('d',d);
+   }
   }
 
   function updateSwitchingOverlayPath(){
@@ -706,6 +1084,27 @@
    updateHeader();
   }
 
+  function applyNodeDelayUI(name,{remeasure=true}={}){
+   const dEl=nodeDelayEls.get(name);if(!dEl)return;
+   const res=delayResults.get(name);
+   if(!res){
+    dEl.hidden=true;delete dEl.dataset.delayState;setText(dEl,'');
+   }else{
+    dEl.hidden=false;dEl.dataset.delayState=res.state;setText(dEl,res.text);
+   }
+   if(remeasure){
+    const card=nodeEls.get(name);
+    if(card){
+     const prevH=nodeHeights.get(name),prevMid=headMidY.get(name);
+     const w=card.offsetWidth||nodeWidthFor(layout?.nodes.get(name)),h=card.offsetHeight||88;
+     const mid=card.firstElementChild?card.firstElementChild.offsetHeight/2:22;
+     nodeWidths.set(name,w);nodeHeights.set(name,h);headMidY.set(name,mid);
+     if(outPortEls.has(name))outPortOffsets.set(name,{dx:w,dy:mid});
+     if(prevH!==h||prevMid!==mid)updateEdgesForNode(name);
+    }
+   }
+  }
+
   function renderGraph({preservePositions=false}={}){
    if(!activeId)return;
    if(loading&&!data){showStateBox('正在读取出站画布…');updateHeader();return;}
@@ -716,6 +1115,7 @@
     layout=null;selectedGroup=null;positions=new Map();showStateBox(msg);updateHeader();return;
    }
    const prevPositions=preservePositions?positions:null;
+   const prevExitSet=preservePositions&&layout?.exitCol>=0?new Set((layout.columns[layout.exitCol]||[]).map(n=>n.name)):null;
    layout=computeLayout(data.graph);
    if(!layout.hasGroups){clearSavedLayout(getStorage(),activeId);selectedGroup=null;positions=new Map();showStateBox('配置里没有 selector 或 urltest 分组');updateHeader();return;}
    if(selectedGroup&&!layout.nodes.has(selectedGroup))selectedGroup=null;
@@ -724,6 +1124,18 @@
    const allValid=new Set(layout.allNodes.keys());
    if(!preservePositions)savedPositions=readSavedLayout(getStorage(),activeId,allValid);
    else for(const k of [...savedPositions.keys()])if(!allValid.has(k))savedPositions.delete(k);
+   let layoutDirty=false;
+   // Preserve positions of collapsing final exits so they return to the same spot when reappearing.
+   if(preservePositions&&prevPositions&&prevExitSet){
+    for(const name of prevExitSet){
+     if(!layout.nodes.has(name)&&allValid.has(name)&&!savedPositions.has(name)){
+      const p=prevPositions.get(name);
+      if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y)){
+       savedPositions.set(name,{x:Math.round(p.x),y:Math.round(p.y)});layoutDirty=true;
+      }
+     }
+    }
+   }
    clearCaches();
 
    const nodesFrag=doc.createDocumentFragment();
@@ -736,16 +1148,22 @@
      if(c>0){const ip=el('span','ob-in-port');ip.setAttribute('aria-hidden','true');head.append(ip);}
      const headText=el('div','ob-node-head-text'),nameEl=el('div','ob-node-title',node.name);nameEl.title=node.name;
      const subEl=el('div','ob-node-sub',node.type==='selector'?`${(node.choices||[]).length} 个成员`:node.type==='urltest'?`${(node.choices||[]).length} 个成员 · 自动测速`:exitSubtitleText(node));
-     headText.append(nameEl,subEl);nodeSubEls.set(node.name,subEl);
+     const delayEl=el('div','ob-node-delay');delayEl.hidden=true;
+     headText.append(nameEl,subEl,delayEl);nodeSubEls.set(node.name,subEl);nodeDelayEls.set(node.name,delayEl);
 
      const bk=node.type==='selector'?'selector':node.type==='urltest'?'urltest':'exit';
-     head.append(headText,el('span',`ob-node-badge ob-badge-${bk}`,bk==='urltest'?'urltest · 自动':bk==='exit'?'出口':'selector'));
+     const headRight=el('div','ob-node-head-right');
+     const badgeEl=el('span',`ob-node-badge ob-badge-${bk}`,bk==='urltest'?'urltest · 自动':bk==='exit'?'出口':'selector');
+     const testBtn=el('button','ob-test-btn','测试');testBtn.type='button';testBtn.dataset.testNode=node.name;
+     testBtn.setAttribute('aria-label',`测试 ${node.name}`);
+     headRight.append(badgeEl,testBtn);nodeTestBtns.set(node.name,testBtn);
+     head.append(headText,headRight);
 
      if(isGroupNode(node)){
       head.classList.add('is-group-head');head.setAttribute('tabindex','0');head.setAttribute('role','button');head.setAttribute('aria-label',`选中分组 ${node.name}`);
       const op=el('span',`ob-out-port${node.type==='urltest'?' is-urltest':''}`);
       op.dataset.outPortGroup=node.name;op.dataset.outPortType=node.type;
-      op.title=node.type==='selector'?'拖出线，放到出口上切换':'urltest 自动选择，不能拖';
+      op.title=node.type==='selector'?'拖到出口上切换':'自动选择，不能拖';
       op.setAttribute('aria-hidden','true');head.append(op);outPortEls.set(node.name,op);
      }
      card.append(head);
@@ -784,6 +1202,7 @@
       card.append(rowsWrap);
      }
      nodesFrag.append(card);nodeEls.set(node.name,card);
+     if(delayResults.has(node.name))applyNodeDelayUI(node.name,{remeasure:false});
     }
    }
    nodesLayer.replaceChildren(nodesFrag);
@@ -798,19 +1217,36 @@
    }
 
    // Batched DOM write pass
-   positions=resolvePositions(layout,nodeHeights,savedPositions,prevPositions);
+   positions=resolvePositions(layout,nodeHeights,savedPositions,prevPositions,nodeWidths);
+   // Remember newly appeared final exit positions in browser storage (cleared on reset layout).
+   if(preservePositions&&prevPositions&&layout.exitCol>=0){
+    for(const ex of layout.columns[layout.exitCol]||[]){
+     if(!prevPositions.has(ex.name)&&!savedPositions.has(ex.name)){
+      const pos=positions.get(ex.name);
+      if(pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)){
+       savedPositions.set(ex.name,{x:Math.round(pos.x),y:Math.round(pos.y)});layoutDirty=true;
+      }
+     }
+    }
+   }
+   if(layoutDirty&&activeId)writeSavedLayout(getStorage(),activeId,savedPositions,positions);
    for(const [name,pos] of positions){const n=nodeEls.get(name);if(n){n.style.left=`${pos.x}px`;n.style.top=`${pos.y}px`;}}
 
-   const svgFrag=doc.createDocumentFragment();
+   const baseFrag=doc.createDocumentFragment(),flowFrag=doc.createDocumentFragment(),hitFrag=doc.createDocumentFragment();
    for(const edge of [...layout.edges].sort((a,b)=>Number(a.isCurrent)-Number(b.isCurrent))){
     const k=`${edge.from}\0${edge.to}`;edgeByKey.set(k,edge);
     let ol=edgesByFrom.get(edge.from);if(!ol){ol=[];edgesByFrom.set(edge.from,ol);}ol.push(edge);
     let il=edgesByTo.get(edge.to);if(!il){il=[];edgesByTo.set(edge.to,il);}il.push(edge);
     const p=svgEl('path',{class:`ob-edge ob-edge-${edge.isCurrent?'current':'candidate'}`,'data-from':edge.from,'data-to':edge.to});
-    svgFrag.append(p);edgePaths.set(k,p);
+    const fp=svgEl('path',{class:'ob-edge-flow','data-from':edge.from,'data-to':edge.to,'data-flow-state':'idle'});fp.style.display='none';
+    const hp=svgEl('path',{class:'ob-edge-hit','data-from':edge.from,'data-to':edge.to});hp.style.display='none';
+    baseFrag.append(p);flowFrag.append(fp);hitFrag.append(hp);
+    edgePaths.set(k,p);edgeFlowPaths.set(k,fp);edgeHitPaths.set(k,hp);
    }
-   edgesSvg.replaceChildren(svgFrag);
-   updateAllGroupContents();updateAllEdgeGeometry();applyTransform({syncHeader:true});
+   edgesBaseGroup.replaceChildren(baseFrag);
+   edgesFlowGroup.replaceChildren(flowFrag);
+   edgesHitGroup.replaceChildren(hitFrag);
+   updateAllGroupContents();updateAllEdgeGeometry();applyTrafficVisuals();applyTransform({syncHeader:true});
 
    if(!tourCheckedForShow){
     tourCheckedForShow=true;
@@ -839,14 +1275,14 @@
    if(!layout?.hasGroups)return [];
    const steps=[];
    let first=(layout.columns[0]||[]).find(n=>n.type==='selector')||[...layout.nodes.values()].find(n=>n.type==='selector')||layout.columns[0]?.[0];
-   steps.push({id:'wire',title:'拖线切换出口',text:'从分组右侧的绿色圆点拖出一根线，放到亮起绿框的出口上，就切换到那个出口。放到别处，线会弹回去。',getRect:()=>rectForEl(first?outPortEls.get(first.name):null,8)});
+   steps.push({id:'wire',title:'拖线切换出口',text:'从分组右侧的绿点拖线到亮绿框的出口，就切换过去。',getRect:()=>rectForEl(first?outPortEls.get(first.name):null,8)});
    let firstDr=null;
    for(const n of layout.nodes.values())if(n.type==='selector'&&drawerRefs.has(n.name)){firstDr=drawerRefs.get(n.name).toggle;break;}
-   if(firstDr)steps.push({id:'drawer',title:'拖出子分组',text:'打开“子分组”，按住一个子分组拖到画布上松开，就切换到它。它会出现在画布上，可以继续往下套。点一下不会切换。',getRect:()=>rectForEl(firstDr,6)});
+   if(firstDr)steps.push({id:'drawer',title:'拖出子分组',text:'打开“子分组”，把子分组拖到画布上松开，就切换到它。',getRect:()=>rectForEl(firstDr,6)});
    let child=null;
    for(let c=1;c<layout.columns.length;c++)if(c!==layout.exitCol&&layout.columns[c]?.length){child=layout.columns[c][0];break;}
-   steps.push({id:'collapse',title:'自动收起',text:'切回出口以后，不再被任何分组使用的子分组和它的出口会自动收起；还被别的分组用着的不会收起。多个分组共用的子分组只画一个。',getRect:()=>child?rectForEl(nodeEls.get(child.name),6):(rectForExitCol()||rectForEl(stage,0))});
-   steps.push({id:'controls',title:'调整画面',text:'按住节点标题可以随意摆放，位置会记住；“重置布局”恢复自动排列。滚轮平移，Ctrl + 滚轮缩放。随时点右上角的“?”再看一遍。',getRect:()=>rectForEl(toolbar,6)});
+   steps.push({id:'collapse',title:'自动收起',text:'切回出口后，没人用的子分组会自动收起。',getRect:()=>child?rectForEl(nodeEls.get(child.name),6):(rectForExitCol()||rectForEl(stage,0))});
+   steps.push({id:'controls',title:'调整画面',text:'拖标题摆放节点，“重置布局”恢复。滚轮平移，Ctrl + 滚轮缩放。',getRect:()=>rectForEl(toolbar,6)});
    return steps;
   }
 
@@ -930,7 +1366,7 @@
     throw new Error('画布尚未返回已确认的选择');
    }catch(err){
     if(controller!==fetchController||targetId!==activeId||controller.signal.aborted||err?.name==='AbortError')return;
-    setToast('warning','已切换，但刷新画布失败，30 秒后自动重试',{kind:'refresh-failed'});
+    setToast('warning','已切换，画布刷新失败，稍后重试',{kind:'refresh-failed'});
    }
   }
 
@@ -953,13 +1389,13 @@
     showGhost(ghostPos.x,ghostPos.y,`${choiceName} · 切换中…`,'is-switching');
     ensureSvgBounds(ghostPos.x+GROUP_WIDTH+PAD_X,ghostPos.y+60+PAD_Y);
     switchingPathEl=svgEl('path',{class:'ob-edge ob-edge-switching','data-from':groupName,'data-to':choiceName});
-    edgesSvg.append(switchingPathEl);updateSwitchingOverlayPath();
+    edgesBaseGroup.append(switchingPathEl);updateSwitchingOverlayPath();
    }else{
     const exEdge=edgeByKey.get(`${groupName}\0${choiceName}`);
     if(exEdge)updateHighlights({edgesToUpdate:[exEdge]});
     else if(wasVisible){
      switchingPathEl=svgEl('path',{class:'ob-edge ob-edge-switching','data-from':groupName,'data-to':choiceName});
-     edgesSvg.append(switchingPathEl);updateSwitchingOverlayPath();
+     edgesBaseGroup.append(switchingPathEl);updateSwitchingOverlayPath();
     }
    }
 
@@ -1008,7 +1444,7 @@
     updateAllSelectorInteractivity();
     if(ghostPos&&wasVisible){
      const tp=positions.get(confirmed);if(tp)startMergeAnimation(ghostPos.x,ghostPos.y,tp.x,tp.y,confirmed);
-     setToast('success',`已切换 ${groupName} → ${confirmed}（与画布上已有的 ${confirmed} 合并）`,{autoHideMs:3000,kind:'switch-success'});
+     setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
     }else setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
     onSwitched(targetId);void refreshAfterConfirmedSwitch(targetId,groupName,confirmed);
     return true;
@@ -1018,9 +1454,357 @@
    const re=edgeByKey.get(`${groupName}\0${choiceName}`);if(re)updateHighlights({edgesToUpdate:[re]});
    if(failErr?.name==='AbortError')return false;
    if(failErr?.definite)setToast('error',`切换失败：${failErr.message||'切换失败'}（已保持原出站）`,{kind:'switch-error'});
-   else setToast('warning','切换结果未知，正在刷新确认…',{kind:'switch-unknown'});
+   else setToast('warning','切换结果确认中…',{kind:'switch-unknown'});
    void load(false);
    return false;
+  }
+
+  // ---- Traffic Flow Polling (Canvas only, 2s when visible) ----
+  function hideEdgeTip(){hoveredEdgeKey=null;edgeTipEl.hidden=true;}
+
+  function positionEdgeTip(clientX,clientY){
+   const sr=stage.getBoundingClientRect();
+   const w=edgeTipEl.offsetWidth||130,h=edgeTipEl.offsetHeight||28;
+   const x=Math.max(8,Math.min(sr.width-w-8,clientX-sr.left+12));
+   const y=Math.max(8,Math.min(sr.height-h-8,clientY-sr.top-h-10));
+   edgeTipEl.style.left=`${Math.round(x)}px`;
+   edgeTipEl.style.top=`${Math.round(y)}px`;
+  }
+
+  function stopTrafficPolling(){
+   clearTimeout(trafficTimer);trafficTimer=null;
+   trafficController?.abort();trafficController=null;
+  }
+
+  async function pollTrafficOnce(){
+   if(mode!=='canvas'||!activeId||doc.hidden)return;
+   const targetId=activeId;
+   trafficController?.abort();
+   const controller=new AbortController();
+   trafficController=controller;
+   try{
+    const res=await fetcher(`/api/v1/web/agents/${encodeURIComponent(targetId)}/outbound-traffic`,{cache:'no-store',signal:controller.signal});
+    if(controller!==trafficController||targetId!==activeId||mode!=='canvas'||controller.signal.aborted)return;
+    if(res.status===401){unauthorized();return;}
+    if(res.ok){
+     const body=await res.json().catch(()=>null);
+     if(controller!==trafficController||targetId!==activeId||mode!=='canvas'||controller.signal.aborted)return;
+     if(body&&typeof body==='object'){
+      const st=typeof body.state==='string'?body.state:null;
+      trafficState=st;
+      if(st==='ok'||st==='stale'){
+       const nextMap=new Map();
+       for(const e of Array.isArray(body.edges)?body.edges:[]){
+        if(e&&typeof e.from==='string'&&typeof e.to==='string')nextMap.set(`${e.from}\0${e.to}`,{up_bps:Number(e.up_bps)||0,down_bps:Number(e.down_bps)||0});
+       }
+       trafficEdges=nextMap;
+      }else if(st==='unsupported'||st==='offline'||st==='clash_unavailable'){
+       trafficEdges=new Map();
+      }
+      applyTrafficVisuals();
+     }
+    }
+   }catch(err){
+    if(err?.name==='AbortError')return;
+   }finally{
+    if(controller===trafficController&&mode==='canvas'&&targetId===activeId&&!doc.hidden){
+     clearTimeout(trafficTimer);
+     trafficTimer=setTimeout(()=>void pollTrafficOnce(),trafficPollMs);
+    }
+   }
+  }
+
+  function startTrafficPolling(){
+   stopTrafficPolling();
+   if(mode==='canvas'&&activeId&&!doc.hidden)void pollTrafficOnce();
+  }
+
+  // ---- Connectivity Delay Testing (POST /outbound-delay + 1s poll) ----
+  function pauseDelayPolling(){
+   clearTimeout(delayPollTimer);delayPollTimer=null;
+   delayPollController?.abort();delayPollController=null;
+  }
+
+  function stopDelayRun(){
+   pauseDelayPolling();
+   delayRun?.post?.abort();
+   delayRun=null;
+  }
+
+  function updateDelayResult(name,result){
+   if(result)delayResults.set(name,result);else delayResults.delete(name);
+   applyNodeDelayUI(name);
+  }
+
+  function disableDelayTests(){
+   delayUnsupported=true;
+   syncDelayControls();
+   setToast('warning','需升级 Agent',{autoHideMs:3500,kind:'delay-error'});
+  }
+
+  function continueDelayRun(){
+   const run=delayRun;
+   if(!run||doc.hidden)return;
+   if(run.batch){
+    if(run.batch.requestId&&delayPollTimer===null&&!delayPollController){
+     delayPollTimer=setTimeout(()=>{
+      delayPollTimer=null;
+      void pollDelayOnce(run,run.batch);
+     },delayPollMs);
+    }
+   }else if(run.next<run.names.length){
+    void submitDelayBatch(run);
+   }else{
+    stopDelayRun();
+   }
+  }
+
+  async function pollDelayOnce(run,batch){
+   if(delayRun!==run||doc.hidden)return;
+   const controller=new AbortController();
+   delayPollController=controller;
+   const current=()=>delayRun===run&&delayPollController===controller&&!doc.hidden;
+   const failBatch=()=>{
+    for(const name of batch.names)updateDelayResult(name,{state:'failed',text:'测试失败'});
+   };
+   try{
+    const res=await fetcher(`${run.url}/${encodeURIComponent(batch.requestId)}`,{cache:'no-store',signal:controller.signal});
+    if(!current())return;
+    if(res.status===401){stopDelayRun();unauthorized();return;}
+    const body=await res.json().catch(()=>null);
+    if(!current())return;
+    if(!res.ok||!['pending','done','failed'].includes(body?.state)){
+     failBatch();stopDelayRun();return;
+    }
+    if(body.state==='pending')return;
+    if(body.state==='done'){
+     const results=new Map();
+     for(const item of Array.isArray(body.results)?body.results:[]){
+      if(typeof item?.name==='string')results.set(item.name,item);
+     }
+     for(const name of batch.names){
+      const item=results.get(name);
+      const passed=!item?.error&&Number.isFinite(item?.delay_ms);
+      updateDelayResult(name,passed?{state:'ok',text:`${Math.round(item.delay_ms)} ms`}:{state:'error',text:'不通'});
+     }
+    }else if(body.error_code==='unsupported'){
+     for(const name of batch.names)updateDelayResult(name,batch.previous.get(name));
+     stopDelayRun();
+     disableDelayTests();
+     return;
+    }else{
+     failBatch();
+     if(body.error_code&&body.error_code!=='timeout')setToast('error',translateDelayError(body.error_code),{autoHideMs:3500,kind:'delay-error'});
+    }
+    run.batch=null;
+   }catch{
+    if(current()){failBatch();stopDelayRun();}
+   }finally{
+    if(delayPollController===controller){
+     delayPollController=null;
+     continueDelayRun();
+    }
+   }
+  }
+
+  async function submitDelayBatch(run){
+   const names=run.names.slice(run.next,run.next+MAX_DELAY_BATCH_NAMES);
+   run.next+=names.length;
+   const batch={names,previous:new Map(names.map(name=>[name,delayResults.get(name)])),requestId:''};
+   const controller=new AbortController();
+   run.batch=batch;run.post=controller;
+   for(const name of names)updateDelayResult(name,{state:'testing',text:'测试中…'});
+   const rejectBatch=(code,message)=>{
+    for(const name of names)updateDelayResult(name,batch.previous.get(name));
+    stopDelayRun();
+    if(code==='unsupported')disableDelayTests();
+    else setToast(code==='delay_running'?'warning':'error',message,{autoHideMs:3500,kind:'delay-error'});
+   };
+   try{
+    // Keep an already-sent POST until it returns its request ID. While hidden,
+    // only the status GET is cancelled and the next batch waits for visibility.
+    const res=await fetcher(run.url,{method:'POST',cache:'no-store',signal:controller.signal,
+     headers:{'Content-Type':'application/json','X-CSRF-Token':run.token},body:JSON.stringify({names})});
+    if(delayRun!==run)return;
+    if(res.status===401){stopDelayRun();unauthorized();return;}
+    const body=await res.json().catch(()=>null);
+    if(delayRun!==run)return;
+    run.post=null;
+    if(!res.ok){
+     const code=body?.error?.code||body?.code||'';
+     rejectBatch(code,translateDelayError(code));
+     return;
+    }
+    if(typeof body?.request_id!=='string'||!body.request_id){
+     rejectBatch('','测试失败');
+     return;
+    }
+    batch.requestId=body.request_id;
+    continueDelayRun();
+   }catch{
+    if(delayRun===run){run.post=null;rejectBatch('','测试失败');}
+   }
+  }
+
+  function triggerDelayTest(rawNames){
+   if(mode!=='canvas'||!activeId||!layout?.hasGroups||delayUnsupported||doc.hidden)return;
+   if(delayRun){setToast('warning',translateDelayError('delay_running'),{autoHideMs:3500,kind:'delay-error'});return;}
+   const names=[...new Set(rawNames.filter(name=>layout.nodes.has(name)))];
+   if(!names.length)return;
+   const token=csrf();
+   if(!token){setToast('error','测试失败：等待安全会话',{autoHideMs:3500,kind:'delay-error'});return;}
+   delayRun={url:`/api/v1/web/agents/${encodeURIComponent(activeId)}/outbound-delay`,names,token,
+    post:null,next:0,batch:null};
+   continueDelayRun();
+  }
+
+
+  // ---- Outbound Overview Page (Lazy thumbnails, max 4 concurrent, NO traffic calls) ----
+  function stopOverview(){
+   overviewAbort?.abort();overviewAbort=null;
+   overviewObserver?.disconnect();overviewObserver=null;
+   overviewQueue.length=0;overviewInFlight.clear();overviewCardRefs.clear();overviewKey='';
+  }
+
+  function paintOverviewCardThumb(agentId,entry){
+   const ref=overviewCardRefs.get(agentId);if(!ref)return;
+   const thumb=ref.thumb;
+   if(entry.status==='loading'){
+    const s=el('span','ob-ov-status','加载中…');thumb.replaceChildren(s);return;
+   }
+   if(entry.status==='error'){
+    const s=el('span','ob-ov-status','加载失败');s.dataset.tone='warn';thumb.replaceChildren(s);return;
+   }
+   const st=overviewStatusForGraph(entry.data);
+   if(st){
+    const s=el('span','ob-ov-status',st.text);s.dataset.tone=st.tone;thumb.replaceChildren(s);return;
+   }
+   const nodes=Array.isArray(entry.data?.graph?.nodes)?entry.data.graph.nodes:[];
+   const validNames=new Set(nodes.map(n=>n?.name).filter(Boolean));
+   const saved=readSavedLayout(getStorage(),agentId,validNames);
+   const svg=renderThumbnailSvg(doc,entry.data.graph,saved);
+   if(svg)thumb.replaceChildren(svg);
+   else{const s=el('span','ob-ov-status','没有可显示的分组');s.dataset.tone='muted';thumb.replaceChildren(s);}
+  }
+
+  function pumpOverviewQueue(){
+   if(mode!=='overview'||!overviewAbort)return;
+   const signal=overviewAbort.signal;
+   while(overviewInFlight.size<OVERVIEW_MAX_CONCURRENT&&overviewQueue.length>0){
+    const id=overviewQueue.shift();
+    if(!id||overviewInFlight.has(id)||overviewCache.get(id)?.status==='done')continue;
+    overviewInFlight.add(id);
+    overviewCache.set(id,{status:'loading',data:null});
+    paintOverviewCardThumb(id,{status:'loading'});
+    void (async()=>{
+     try{
+      const d=await fetchGraph(id,signal);
+      if(signal.aborted||mode!=='overview')return;
+      const entry={status:'done',data:d};
+      overviewCache.set(id,entry);
+      paintOverviewCardThumb(id,entry);
+     }catch(err){
+      if(signal.aborted||err?.name==='AbortError'||mode!=='overview')return;
+      const entry={status:'error',data:null};
+      overviewCache.set(id,entry);
+      paintOverviewCardThumb(id,entry);
+     }finally{
+      if(!signal.aborted&&mode==='overview'){
+       overviewInFlight.delete(id);
+       pumpOverviewQueue();
+      }
+     }
+    })();
+   }
+  }
+
+  function enqueueOverviewLoad(id){
+   if(mode!=='overview'||!id)return;
+   const cached=overviewCache.get(id);
+   if(cached&&(cached.status==='done'||cached.status==='loading'))return;
+   if(!overviewQueue.includes(id))overviewQueue.push(id);
+   pumpOverviewQueue();
+  }
+
+  function ensureOverviewObserver(){
+   if(overviewObserver||typeof root.IntersectionObserver!=='function')return;
+   overviewObserver=new root.IntersectionObserver(entries=>{
+    if(mode!=='overview')return;
+    for(const entry of entries){
+     if(!entry.isIntersecting)continue;
+     const card=entry.target,id=card?.dataset?.obCardAgent;
+     overviewObserver?.unobserve(card);
+     if(id)enqueueOverviewLoad(id);
+    }
+   },{rootMargin:'80px'});
+  }
+
+  function renderOverview(){
+   if(mode!=='overview')return;
+   const sections=buildNavSections();
+   const filterLabel=filterView?.filterLabel||'';
+   const segmented=Boolean(filterView?.segmented);
+   const totalRegistered=filterView?.totalCount??agentsList.length;
+   const visibleCount=sections.reduce((n,s)=>n+s.items.length,0);
+   setText(overviewCount,filterLabel?`${visibleCount} / ${totalRegistered} 台`:`全部 ${totalRegistered} 台`);
+   const key=JSON.stringify([filterLabel,segmented,totalRegistered,
+    sections.map(s=>[s.id,s.name,s.items.map(a=>[a.agent_id,a.name,a.online,Boolean(a.disabled_at),a.version,a.outbounds?.configured,a.outbounds?.available,a.outbounds?.status,a.outbounds?.stale])])]);
+   if(key===overviewKey)return;
+   overviewKey=key;
+
+   overviewObserver?.disconnect();
+   overviewObserver=null;
+   overviewCardRefs.clear();
+   if(!overviewAbort)overviewAbort=new AbortController();
+   ensureOverviewObserver();
+
+   const frag=doc.createDocumentFragment();
+   const makeCard=item=>{
+    const card=el('button','ob-ov-card');card.type='button';card.dataset.obCardAgent=item.agent_id;
+    const thumb=el('div','ob-ov-thumb');
+    const foot=el('div','ob-ov-card-foot');
+    const nameEl=el('span','ob-ov-card-name',item.name);nameEl.title=item.name;
+    foot.append(nameEl);
+    card.append(thumb,foot);
+    overviewCardRefs.set(item.agent_id,{card,thumb});
+
+    const staticStatus=overviewStatusForAgent(item);
+    if(staticStatus){
+     const s=el('span','ob-ov-status',staticStatus.text);s.dataset.tone=staticStatus.tone;
+     thumb.append(s);
+    }else{
+     const cached=overviewCache.get(item.agent_id);
+     if(cached){
+      paintOverviewCardThumb(item.agent_id,cached);
+     }else{
+      thumb.append(el('span','ob-ov-status','加载中…'));
+      if(overviewObserver)overviewObserver.observe(card);
+      else enqueueOverviewLoad(item.agent_id);
+     }
+    }
+    return card;
+   };
+
+   if(visibleCount===0){
+    frag.append(el('p','ob-ov-empty',totalRegistered>0?'没有符合筛选的设备':'还没有设备'));
+   }else if(segmented){
+    const groupsWrap=el('div','dashboard-groups');
+    for(const sec of sections){
+     if(!sec.items.length)continue;
+     const grp=el('section','dashboard-group ob-ov-group');grp.dataset.groupId=sec.id;
+     const hdr=el('div','dashboard-group-header');
+     hdr.append(el('span','',`${sec.name} · ${sec.items.length} 台`));
+     const grid=el('div','ob-ov-grid');
+     for(const item of sec.items)grid.append(makeCard(item));
+     grp.append(hdr,grid);groupsWrap.append(grp);
+    }
+    frag.append(groupsWrap);
+   }else{
+    const grid=el('div','ob-ov-grid');
+    for(const item of sections[0]?.items||[])grid.append(makeCard(item));
+    frag.append(grid);
+   }
+   overviewBody.replaceChildren(frag);
   }
 
   // ---- Drag Helpers ----
@@ -1046,8 +1830,20 @@
 
   // ---- Events ----
   const sig={signal:events.signal};
-  nav?.addEventListener('click',e=>{const b=e.target.closest('[data-ob-agent]');if(b)select(b.dataset.obAgent);},sig);
+  nav?.addEventListener('click',e=>{if(e.target.closest('[data-clear-filter]')){onClearFilter();return;}const b=e.target.closest('[data-ob-agent]');if(b)select(b.dataset.obAgent);},sig);
+  overviewBody.addEventListener('click',e=>{const card=e.target.closest('[data-ob-card-agent]');if(card)select(card.dataset.obCardAgent);},sig);
+  prevBtn.addEventListener('click',()=>stepMachine(-1),sig);
+  nextBtn.addEventListener('click',()=>stepMachine(1),sig);
+  asideToggle.addEventListener('click',()=>{asideCollapsed=!asideCollapsed;writeAsideCollapsed(getStorage(),asideCollapsed);applyAsideCollapsed({syncTransform:true});},sig);
   tourBtn.addEventListener('click',()=>openTour(),sig);
+  testAllBtn.addEventListener('click',()=>{
+   if(!layout?.hasGroups||layout.exitCol<0)return;
+   const names=layout.columns[layout.exitCol].map(n=>n.name).sort((a,b)=>{
+    const first=positions.get(a),second=positions.get(b);
+    return first&&second?first.y-second.y||first.x-second.x:0;
+   });
+   triggerDelayTest(names);
+  },sig);
   tourBackdrop.addEventListener('click',()=>nextTour(),sig);
   tourNextBtn.addEventListener('click',()=>nextTour(),sig);
   tourSkipBtn.addEventListener('click',()=>closeTour(true),sig);
@@ -1056,6 +1852,28 @@
   zoomOutBtn.addEventListener('click',()=>setZoom(zoom-ZOOM_STEP),sig);
   zoomInBtn.addEventListener('click',()=>setZoom(zoom+ZOOM_STEP),sig);
   zoomLabelBtn.addEventListener('click',()=>setZoom(1),sig);
+
+  edgesHitGroup.addEventListener('pointerover',e=>{
+   const hit=e.target.closest('.ob-edge-hit');
+   if(!hit||wireDrag||subDrag||nodeDrag||panDrag||(trafficState!=='ok'&&trafficState!=='stale'))return;
+   const from=hit.dataset.from,to=hit.dataset.to;
+   if(!from||!to)return;
+   hoveredEdgeKey=`${from}\0${to}`;
+   const t=trafficEdges.get(hoveredEdgeKey)||{up_bps:0,down_bps:0};
+   setText(edgeTipEl,formatEdgeTrafficTooltip(t.up_bps,t.down_bps));
+   edgeTipEl.hidden=false;
+   positionEdgeTip(e.clientX,e.clientY);
+  },sig);
+  edgesHitGroup.addEventListener('pointermove',e=>{
+   if(!hoveredEdgeKey||edgeTipEl.hidden)return;
+   positionEdgeTip(e.clientX,e.clientY);
+  },sig);
+  edgesHitGroup.addEventListener('pointerout',e=>{
+   const hit=e.target.closest('.ob-edge-hit');
+   if(!hit)return;
+   if(e.relatedTarget&&e.relatedTarget.closest?.('.ob-edge-hit')===hit)return;
+   hideEdgeTip();
+  },sig);
 
   stage.addEventListener('wheel',e=>{
    if(!layout?.hasGroups)return;e.preventDefault();
@@ -1067,7 +1885,8 @@
 
   stage.addEventListener('pointerdown',e=>{
    if(e.button!==0||(e.pointerType==='touch'&&e.isPrimary===false)||!layout?.hasGroups)return;
-   if(e.target.closest('.ob-toast')||e.target.closest('.ob-state-box'))return;
+   if(e.target.closest('.ob-toast')||e.target.closest('.ob-state-box')||e.target.closest('.ob-test-btn'))return;
+   hideEdgeTip();
 
    const outPort=e.target.closest('.ob-out-port');
    if(outPort){
@@ -1080,7 +1899,7 @@
     try{stage.setPointerCapture?.(e.pointerId);}catch{}
     dragPathEl=svgEl('path',{class:'ob-edge ob-edge-drag'});
     const pt=clientToWorld(e.clientX,e.clientY,sr);
-    dragPathEl.setAttribute('d',bezierPath(start.x,start.y,pt.x,pt.y));edgesSvg.append(dragPathEl);
+    dragPathEl.setAttribute('d',bezierPath(start.x,start.y,pt.x,pt.y));edgesBaseGroup.append(dragPathEl);
     stage.classList.add('is-wire-dragging');updateHighlights();return;
    }
 
@@ -1128,7 +1947,7 @@
     const pt=clientToWorld(e.clientX,e.clientY,subDrag.stageRect);subDrag.worldX=pt.x;subDrag.worldY=pt.y;
     if(!subDrag.moved&&Math.hypot(e.clientX-subDrag.startClientX,e.clientY-subDrag.startClientY)>=DRAG_THRESHOLD){
      subDrag.moved=true;try{stage.setPointerCapture?.(subDrag.pointerId);}catch{}
-     stage.classList.add('is-sub-dragging');dragPathEl=svgEl('path',{class:'ob-edge ob-edge-drag'});edgesSvg.append(dragPathEl);
+     stage.classList.add('is-sub-dragging');dragPathEl=svgEl('path',{class:'ob-edge ob-edge-drag'});edgesBaseGroup.append(dragPathEl);
     }
     if(subDrag.moved){
      const gx=pt.x-GROUP_WIDTH/2,gy=pt.y-22;
@@ -1170,7 +1989,7 @@
    if(subDrag){
     const {group,choice,moved,stageRect}=subDrag,pt=clientToWorld(e.clientX,e.clientY,stageRect);
     cancelSubDrag();
-    if(!moved)setToast('info',`把 ${choice} 拖到画布上松开，才会切换`,{autoHideMs:2200,kind:'sub-hint'});
+    if(!moved)setToast('info','拖到画布上松开才会切换',{autoHideMs:2200,kind:'sub-hint'});
     else if(stage.contains(doc.elementFromPoint(e.clientX,e.clientY)))void triggerSwitch(group,choice,pt);
     return;
    }
@@ -1201,6 +2020,8 @@
   root.addEventListener('resize',()=>{if(tourState)positionTourStep();if(layout?.hasGroups)applyTransform();},sig);
 
   nodesLayer.addEventListener('click',e=>{
+   const testBtn=e.target.closest('.ob-test-btn');
+   if(testBtn){e.stopPropagation();if(testBtn.dataset.testNode)triggerDelayTest([testBtn.dataset.testNode]);return;}
    if(e.target.closest('.ob-out-port')||e.target.closest('.ob-sub-item'))return;
    const drBtn=e.target.closest('.ob-drawer-toggle');
    if(drBtn){if(drBtn.dataset.drawerGroup)toggleDrawer(drBtn.dataset.drawerGroup);return;}
@@ -1213,32 +2034,62 @@
   },sig);
 
   nodesLayer.addEventListener('keydown',e=>{
+   if(e.target.closest('.ob-test-btn'))return;
    if(e.key!=='Enter'&&e.key!==' ')return;
    const head=e.target.closest('.ob-node-head.is-group-head');if(!head)return;
    e.preventDefault();const name=head.closest('.ob-node')?.dataset.nodeName;if(!name)return;
    selectedGroup=selectedGroup===name?null:name;updateHighlights();
   },sig);
 
-  doc.addEventListener('visibilitychange',()=>{if(activeId&&!doc.hidden&&Date.now()-lastLoadedAt>=refreshMs)void load(false);},sig);
+  doc.addEventListener('visibilitychange',()=>{
+   if(doc.hidden){
+    stopTrafficPolling();
+    pauseDelayPolling();
+   }else if(mode==='canvas'&&activeId){
+    startTrafficPolling();
+    continueDelayRun();
+    if(Date.now()-lastLoadedAt>=refreshMs)void load(false);
+   }
+  },sig);
 
   function stopTimer(){if(refreshTimer!==null){clearInterval(refreshTimer);refreshTimer=null;}}
-  function startTimer(){stopTimer();refreshTimer=setInterval(()=>{if(activeId&&!doc.hidden)void load(false);},refreshMs);}
+  function startTimer(){stopTimer();refreshTimer=setInterval(()=>{if(mode==='canvas'&&activeId&&!doc.hidden)void load(false);},refreshMs);}
 
-  function show(agentId){
-   const nextId=agentId||null;if(nextId===activeId)return;
+  function resetCanvasRuntime(){
    cancelAllDrags();closeTour(false);switching?.controller.abort();switching=null;clearSwitchingPath();clearGhost();
    fetchController?.abort();fetchController=null;setToast('','');stopTimer();
-   activeId=nextId;data=null;layout=null;savedPositions=new Map();positions=new Map();openDrawers=new Set();
+   stopTrafficPolling();stopDelayRun();
+   trafficState=null;trafficEdges=new Map();delayResults.clear();delayUnsupported=false;hideEdgeTip();
+   data=null;layout=null;savedPositions=new Map();positions=new Map();openDrawers=new Set();
    selectedGroup=null;showAllCandidates=false;panX=0;panY=0;zoom=1;loading=false;loadError='';tourCheckedForShow=false;
-   clearCaches();renderNav();
-   if(!activeId)return;startTimer();void load(true);
+   clearCaches();
+  }
+
+  function show(agentId){
+   const nextMode=agentId==null?'hidden':agentId===''?'overview':'canvas';
+   const nextId=nextMode==='canvas'?agentId:null;
+   if(nextMode===mode&&nextId===activeId)return;
+   resetCanvasRuntime();
+   stopOverview();
+   mode=nextMode;activeId=nextId;
+   overviewView.hidden=mode!=='overview';
+   canvasView.hidden=mode!=='canvas';
+   renderNav();
+   if(mode==='overview'){
+    overviewCache.clear();
+    renderOverview();
+    return;
+   }
+   if(mode==='canvas'&&activeId){
+    updateHeader();startTimer();void load(true);startTrafficPolling();
+   }
   }
   function close(){show(null);events.abort();}
 
-  return {show,updateAgents,refresh:()=>load(false),close,activeId:()=>activeId};
+  return {show,updateAgents,refresh:()=>load(false),close,activeId:()=>activeId,mode:()=>mode};
  }
 
- const api={create,computeLayout,sameTopology,resolvePositions,readSavedLayout,writeSavedLayout,navBadge,formatAgo,formatDelay,stateMessageFor,LAYOUT_KEY_PREFIX,TOUR_DONE_KEY,LAYOUT_SCHEMA_VERSION};
+ const api={create,computeLayout,sameTopology,resolvePositions,readSavedLayout,writeSavedLayout,navBadge,formatAgo,formatDelay,stateMessageFor,computeTrafficFlow,formatTrafficRate,formatEdgeTrafficTooltip,translateDelayError,overviewStatusForAgent,overviewStatusForGraph,renderThumbnailSvg,LAYOUT_KEY_PREFIX,TOUR_DONE_KEY,ASIDE_COLLAPSED_KEY,LAYOUT_SCHEMA_VERSION};
  if(typeof module==='object'&&module.exports)module.exports=api;
  else root.OutboundCanvas=api;
 })(typeof globalThis==='object'?globalThis:this);

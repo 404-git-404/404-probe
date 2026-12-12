@@ -576,22 +576,21 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   assert.match(hwText, /vda1 \//);
   assert.match(hwText, /vg0-data \/srv/);
   assert.match(hwText, /未挂载 · 空盘/);
-  assert.match(hwText, /固态（推测）/);
-  assert.match(hwText, /机械盘（推测）/);
+  assert.match(hwText, /固态 · 0\.31 ms/);
+  assert.match(hwText, /机械盘 · 14 ms/);
   assert.match(hwText, /未挂载，无法判断/);
   assert.match(hwText, /virtio_net/);
   assert.match(hwText, /已连接/);
   assert.match(hwText, /1 Gb\/s/);
   assert.match(hwText, /SeaBIOS · rel-1\.16\.3 · 2014-04-01/);
-  // Benchmark checks
-  assert.match(hwText, /= 性能 × 30% \+ 余量 × 70%/);
-  assert.match(hwText, /分数 = 相当于顶级硬件的百分比，最高 100/);
-  assert.match(hwText, /超时（单次超过 750 ms）/);
-  assert.match(hwText, /参考值为估算/);
+  // Benchmark checks (updated for v1.8.2 radar chart)
+  assert.equal(await hwPane.locator('.hw-radar-svg').count(), 1);
+  assert.doesNotMatch(hwText, /= 性能 × 30% \+ 余量 × 70%/);
+  assert.doesNotMatch(hwText, /分数 = 相当于顶级硬件的百分比，最高 100/);
+  assert.match(hwText, /超时/);
   assert.doesNotMatch(hwText, /相当于顶级.*封顶/);
   const cpuSingleTip = await hwPane.locator('[data-subitem="cpu_single"] .hw-subscore-val').getAttribute('title');
-  assert.match(cpuSingleTip, /Ryzen 9 9950X/);
-  assert.match(cpuSingleTip, /实测为顶级的 112%/);
+  assert.equal(cpuSingleTip, null);
   // History legacy row
   await hwPane.locator('.hw-history summary').click();
   assert.equal(await hwPane.locator('.hw-history-table tr.is-legacy').count(), 1);
@@ -611,11 +610,11 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await hwPane.locator('.hw-disk-alert-banner').waitFor({state: 'hidden'});
   assert.equal(ackCalls, 1);
 
-  // Check System tab on Card 1 (skipped neutral + cooldown countdown)
+  // Check System tab on Card 1 (rate_limited skip hidden + m:ss cooldown countdown)
   await details.locator('#details-tab-system').click();
   const sysText1 = await details.locator('#details-pane-system').textContent();
-  assert.match(sysText1, /上次结果：已跳过（距上次执行不足 10 分钟）/);
-  assert.match(await details.locator('.su-install-btn').textContent(), /\d{2}:\d{2} 后可再执行/);
+  assert.doesNotMatch(sysText1, /上次结果：已跳过（距上次执行不足 10 分钟）/);
+  assert.match(await details.locator('.su-install-btn').textContent(), /^\d+:\d{2}$/);
   assert.equal(await details.locator('.su-install-btn').isDisabled(), true);
 
   // Close details, check Container Hardware tab on Card 5
@@ -624,7 +623,7 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await page.locator(`.agent-card[data-agent-id="${ID(5)}"] .score-stamp-card`).click();
   await details.waitFor();
   await details.locator('#details-tab-hardware').click();
-  assert.match(await hwPane.locator('.hw-board-box').textContent(), /容器内看不到主板信息/);
+  assert.match(await hwPane.locator('.hw-board-box').textContent(), /虚拟化容器/);
   await page.keyboard.press('Escape');
   await details.waitFor({state: 'hidden'});
 
@@ -633,27 +632,27 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await details.waitFor();
   await details.locator('#details-tab-system').click();
   const sysText0 = await details.locator('#details-pane-system').textContent();
-  assert.match(sysText0, /软件源更新于 \d{2}-\d{2} \d{2}:\d{2}/);
+  assert.match(sysText0, /4 个（其中安全更新 1 个）/);
   assert.match(sysText0, /另有 2 个需要手动处理/);
   const heldTip = await details.locator('.su-held-back-text').getAttribute('title');
   assert.match(heldTip, /linux-image-amd64/);
-  assert.match(heldTip, /自动更新不会处理/);
+  assert.match(heldTip, /手动处理/);
   // Open confirm dialog -> title "将安装系统更新" + lead line -> submit -> 409 cooldown
   await details.locator('.su-install-btn').click();
   const suDialog = page.locator('#system-update-confirm-dialog[open]');
   await suDialog.waitFor();
   assert.match(await suDialog.textContent(), /将安装系统更新/);
-  assert.match(await suDialog.textContent(), /先刷新软件源，然后直接安装当前大版本内的所有可用更新/);
+  assert.match(await suDialog.textContent(), /刷新软件源并安装所有更新，不升级大版本，不自动重启/);
   await suDialog.locator('button.primary-action').click();
   await suDialog.locator('.dashboard-dialog-error:not([hidden])').waitFor();
-  assert.match(await suDialog.locator('button.primary-action').textContent(), /\d{2}:\d{2} 后可再执行/);
+  assert.match(await suDialog.locator('button.primary-action').textContent(), /^\d+:\d{2}$/);
   await suDialog.locator('button', {hasText: '取消'}).click();
   await suDialog.waitFor({state: 'hidden'});
 
   // Card 0 Management: Server-local hides delete buttons and shows gray note
   await details.locator('#details-tab-management').click();
   assert.equal(await details.locator('.delete-agent').isVisible(), false);
-  assert.match(await details.locator('.details-server-local-note').textContent(), /这是 Server 本机的 Agent，不能删除/);
+  assert.match(await details.locator('.details-server-local-note').textContent(), /Server 本机，不能删除/);
   await page.keyboard.press('Escape');
   await details.waitFor({state: 'hidden'});
 
@@ -665,7 +664,7 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   const rtDialog = page.locator('#reattach-agent-dialog[open]');
   await rtDialog.waitFor();
   await rtDialog.locator('button.primary-action', {hasText: '生成安装命令'}).waitFor();
-  assert.match(await rtDialog.textContent(), /这台 Agent 目前在线，重新接入以后旧的 Agent 会失效/);
+  assert.match(await rtDialog.textContent(), /旧 Agent 在线，重新接入后会失效/);
   await rtDialog.locator('.reattach-root-label input').check();
   await rtDialog.locator('button.primary-action', {hasText: '生成安装命令'}).click();
   await rtDialog.locator('.copy-block code').waitFor();
@@ -677,7 +676,7 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await details.locator('.reattach-agent-btn').click();
   await rtDialog.waitFor();
   await rtDialog.locator('button', {hasText: '重新生成'}).waitFor();
-  assert.match(await rtDialog.textContent(), /这台设备有一条有效命令.*命令只在生成时显示一次/);
+  assert.match(await rtDialog.textContent(), /已有一条命令.*前有效/);
   // Simulate agent reattached_at update via SSE
   items[1].reattached_at = NOW + 5000;
   fixture.publish('dashboard', {agent_id: ID(1), kind: 'reattach'});
@@ -701,14 +700,16 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await details.locator('.delete-agent').click();
   const rmDialog = page.locator('#remove-agent-dialog[open]');
   await rmDialog.waitFor();
-  assert.equal(await rmDialog.locator('#remove-agent-confirm').isDisabled(), true);
-  await rmDialog.locator('#remove-agent-input').fill('US-ActiveStall');
+  assert.equal(await rmDialog.locator('#remove-agent-input').count(), 0);
   assert.equal(await rmDialog.locator('#remove-agent-confirm').isDisabled(), false);
+  await rmDialog.locator('#remove-agent-confirm').click();
+  assert.equal(await rmDialog.locator('#remove-agent-confirm').textContent(), '再点一次确认');
   await rmDialog.locator('#remove-agent-confirm').click();
   // First submit gets 409 delete_mode_changed -> dialog switches to panel_only with manual command
   await rmDialog.locator('#remove-agent-delete-cmd-box:not([hidden])').waitFor();
-  assert.match(await rmDialog.locator('#remove-agent-delete-desc').textContent(), /这台 Agent 现在离线，只能删除面板数据/);
-  await rmDialog.locator('#remove-agent-input').fill('US-ActiveStall');
+  assert.match(await rmDialog.locator('#remove-agent-delete-desc').textContent(), /Agent 离线，只能删除面板数据/);
+  await rmDialog.locator('#remove-agent-confirm').click();
+  assert.equal(await rmDialog.locator('#remove-agent-confirm').textContent(), '再点一次确认');
   await rmDialog.locator('#remove-agent-confirm').click();
   await rmDialog.waitFor({state: 'hidden'});
   await details.waitFor({state: 'hidden'});
@@ -741,10 +742,9 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   const suSection = page.locator('#system-updates');
   await suSection.locator('tbody tr').first().waitFor();
   const suTableText = await suSection.textContent();
-  assert.match(suTableText, /软件源更新于/);
   assert.match(suTableText, /另有 2 个需要手动处理/);
-  assert.match(suTableText, /已跳过（距上次执行不足 10 分钟）/);
-  assert.match(suTableText, /\d{2}:\d{2} 后可再执行/);
+  assert.doesNotMatch(suTableText, /已跳过（距上次执行不足 10 分钟）/);
+  assert.match(await suSection.locator('.su-row-install[disabled]').first().textContent(), /^\d+:\d{2}$/);
 
   // 7. SSE server-local moves Server badge from Card 0 to Card 1
   items[0].server_local = false;
@@ -1088,7 +1088,7 @@ test('v1.8.0 Fix 3: leaving System Updates stops cooldown countdown & aborts/ign
   await page.locator('[data-settings="system-updates"]').click();
   const cooldownBtn = page.locator('#system-updates .su-row-install[disabled]');
   await cooldownBtn.waitFor();
-  assert.match(await cooldownBtn.textContent(), /\d{2}:\d{2} 后可再执行/);
+  assert.match(await cooldownBtn.textContent(), /^\d+:\d{2}$/);
 
   await page.locator('#dashboard-devices > summary').click();
   await page.waitForFunction(() => document.getElementById('system-updates').hidden);
@@ -1115,7 +1115,7 @@ test('v1.8.0 Fix 3: leaving System Updates stops cooldown countdown & aborts/ign
   await page.locator('[data-settings="system-updates"]').click();
   await page.waitForFunction(() => {
     const btn = document.querySelector('#system-updates .su-row-install[disabled]');
-    return btn && /^01:[23]\d 后可再执行$/.test(btn.textContent || '');
+    return btn && /^1:[23]\d$/.test(btn.textContent || '');
   });
 
   assert.deepEqual(errors, []);

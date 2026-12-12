@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const M = root.DashboardModel;
-  const settings = ['update', 'system-updates', 'password', 'targets', 'regions', 'backup', 'appearance', 'about'];
+  const settings = ['update', 'system-updates', 'password', 'targets', 'regions', 'backup', 'clock', 'appearance', 'about'];
 
   function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),onSwitched=()=>{}}={}){
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
@@ -31,7 +31,8 @@
     const networkButton=get('dashboard-network'), networkMachines=get('dashboard-network-machines');
     const network=root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
-      select:id=>{setNetworkExpanded(true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();}
+      select:id=>{setNetworkExpanded(true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      onClearFilter:()=>clear({stay:true}),
     });
     const networkPage=()=>page==='network'||page.startsWith('network/');
     function setNetworkExpanded(expanded){
@@ -41,9 +42,13 @@
     const outboundsButton=get('dashboard-outbounds'), outboundsMachines=get('dashboard-outbounds-machines'), outboundsHost=get('outbound-canvas-page');
     const outbounds=outboundsHost&&root.OutboundCanvas?.create({
       host:outboundsHost, nav:outboundsMachines, read, csrf, unauthorized, serverNow, onSwitched,
-      select:id=>{setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();}
+      select:id=>{setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      onClearFilter:()=>clear({stay:true}),
     });
-    const outboundsPage=()=>page.startsWith('outbounds/')&&page.length>10;
+    const outboundsOverviewPage=()=>page==='outbounds';
+    const outboundsDetailPage=()=>page.startsWith('outbounds/')&&page.length>10;
+    const outboundsPage=()=>outboundsOverviewPage()||outboundsDetailPage();
+    const filterAwarePage=()=>page==='devices'||networkPage()||outboundsPage();
     function setOutboundsExpanded(expanded){
       outboundsButton?.setAttribute('aria-expanded',String(expanded));
       if(outboundsMachines)outboundsMachines.hidden=!expanded;
@@ -60,11 +65,11 @@
       get('network-placeholder').hidden = !networkPage();
       network?.show(networkPage()?page.slice(8):null);
       if(outboundsHost) outboundsHost.hidden = !outboundsPage();
-      outbounds?.show(outboundsPage()?decodeURIComponent(page.slice(10)):null);
+      outbounds?.show(outboundsDetailPage()?decodeURIComponent(page.slice(10)):outboundsOverviewPage()?'':null);
       get('dashboard-settings-content').hidden = !settings.includes(page);
       paintDevicesActive();
       pressed(networkButton,page==='network');
-      if(outboundsButton) pressed(outboundsButton,outboundsPage());
+      if(outboundsButton) pressed(outboundsButton,page==='outbounds');
       for(const item of doc.querySelectorAll('[data-settings]')){
         const active = item.dataset.settings===page;
         get(item.dataset.settings).hidden = !active;
@@ -91,8 +96,8 @@
     function fromHash(){
       const hash = root.location.hash.slice(1);
       if(hash.startsWith('network/'))setNetworkExpanded(true);
-      if(hash.startsWith('outbounds/'))setOutboundsExpanded(true);
-      navigate(settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds\/[a-zA-Z0-9_-]+$/.test(hash)?hash:'devices',{history:false});
+      if(hash==='outbounds'||hash.startsWith('outbounds/'))setOutboundsExpanded(true);
+      navigate(settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices',{history:false});
       onchange();
     }
     root.addEventListener('popstate',fromHash);
@@ -122,13 +127,13 @@
       change();
     }
     sort.addEventListener('change',()=>{p.sort=sort.value;change();});
-    search.addEventListener('input',()=>{p.search=search.value;navigate('devices');change();});
+    search.addEventListener('input',()=>{p.search=search.value;if(!filterAwarePage())navigate('devices');change();});
     const views = [...doc.querySelectorAll('[data-view]')];
     function paintView(){
       for(const button of views) pressed(button,button.dataset.view===p.viewMode);
       if(viewToggle){
         const cards = p.viewMode==='cards';
-        const tip = cards ? '当前：卡片，点击切换到列表' : '当前：列表，点击切换到卡片';
+        const tip = cards ? '切换到列表' : '切换到卡片';
         viewToggle.title = tip;
         viewToggle.setAttribute('aria-label', tip);
         viewToggle.dataset.currentView = p.viewMode;
@@ -144,23 +149,23 @@
     viewToggle?.addEventListener('click',()=>setView(p.viewMode==='cards'?'list':'cards'));
     paintView();
 
-    function clear(){
+    function clear({stay=false}={}){
       for(const key of ['groups','countries','statuses','youtubeRegions','quick','tags']) p[key]=[];
       p.search = search.value = '';
       order.reset();
-      navigate('devices');
+      if(!stay) navigate('devices');
       change();
     }
     function selectGroup(id){
       p.groups=p.groups.includes(id)?[]:[id];
-      navigate('devices');
+      if(!filterAwarePage()) navigate('devices');
       change();
     }
     allGroups.addEventListener('click',()=>selectGroup(M.ALL_GROUPS));
     function toggle(key,id,checked){
       p[key]=p[key].filter(item=>item!==id);
       if(checked) p[key].push(id);
-      navigate('devices');
+      if(!filterAwarePage()) navigate('devices');
       change();
     }
     tagAll.addEventListener('click',()=>{p.tags=[];change();});
@@ -169,7 +174,7 @@
     function apply(key){
       if(!lastSummary?.[key]) return;
       p.quick=p.quick.includes(key)?[]:[key];
-      navigate('devices');
+      if(!filterAwarePage()) navigate('devices');
       change();
     }
 
@@ -226,12 +231,9 @@
     });
     outboundsButton?.addEventListener('click',()=>{
       const expanded=outboundsButton.getAttribute('aria-expanded')==='true';
-      if(app.classList.contains('panel-collapsed')){
-        setCollapsed(false);
-        setOutboundsExpanded(true);
-        return;
-      }
-      setOutboundsExpanded(!expanded);
+      if(app.classList.contains('panel-collapsed'))setCollapsed(false);
+      setOutboundsExpanded(page!=='outbounds'||!expanded);
+      navigate('outbounds',{closeMobile:true});onchange();
     });
     for(const button of doc.querySelectorAll('[data-settings]')) button.addEventListener('click',()=>{
       navigate(button.dataset.settings,{closeMobile:true});onchange();
@@ -318,10 +320,10 @@
     const toolbarActions = doc.querySelector('.dashboard-toolbar-actions');
     if(toolbarActions) tagResize.observe(toolbarActions);
     const initialPage=root.location.hash.slice(1);
-    if(settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds\/[a-zA-Z0-9_-]+$/.test(initialPage)){
+    if(settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
       page=initialPage;
       if(initialPage.startsWith('network/'))setNetworkExpanded(true);
-      if(initialPage.startsWith('outbounds/'))setOutboundsExpanded(true);
+      if(initialPage==='outbounds'||initialPage.startsWith('outbounds/'))setOutboundsExpanded(true);
     }
     paintPage();
 
@@ -369,11 +371,46 @@
       for(const [id,entry] of nodes) if(!live.has(id)){entry.node.remove();nodes.delete(id);}
     }
 
+    const nameCollator = new Intl.Collator('zh-CN');
+    const byAgentName = (a,b) => nameCollator.compare(a.name||'',b.name||'') || a.agent_id.localeCompare(b.agent_id);
+    function filterSummary(catalog){
+      const parts=[];
+      if(p.groups.length){
+        const gid=p.groups[0];
+        if(gid===M.ALL_GROUPS) parts.push('全部分组');
+        else if(gid===M.UNGROUPED) parts.push('未分组');
+        else parts.push(catalog.groups.find(g=>g.id===gid)?.name||'分组');
+      }
+      if(p.countries.length) parts.push(p.countries.map(country).join('、'));
+      if(p.youtubeRegions.includes(M.AD_FREE)) parts.push('YouTube 无广告地区');
+      if(p.statuses.length) parts.push(p.statuses.map(s=>M.STATUS[s]||s).join('、'));
+      if(p.tags.length){
+        const tagMap=new Map(catalog.tags.map(t=>[t.id,t.name]));
+        parts.push(p.tags.map(id=>tagMap.get(id)||id).join('、'));
+      }
+      if(p.quick.length) parts.push(M.QUICK[p.quick[0]]||p.quick[0]);
+      if(p.search.trim()) parts.push(p.search.trim());
+      return parts.join(' · ');
+    }
+    function buildDrawerView(model,catalog){
+      return {
+        segmented: model.segmented,
+        filterLabel: filterSummary(catalog),
+        totalCount: model.summary.registered,
+        sections: model.sections.map(s=>({
+          id: s.id,
+          name: s.name,
+          items: [...s.items].sort(byAgentName),
+        })),
+      };
+    }
+
     function update(agents,catalog,server,ready){
       if(ready) preferences.validate(catalog);
       const model=M.select(agents,catalog,p,server);
-      if(networkPage())network?.updateAgents(agents);
-      outbounds?.updateAgents(agents);
+      const drawerView=buildDrawerView(model,catalog);
+      network?.updateAgents(agents,drawerView);
+      outbounds?.updateAgents(agents,drawerView);
       lastSummary=model.summary;
       order.apply(model,catalog,p);
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
@@ -414,16 +451,6 @@
       pressed(allGroups,p.groups.includes(M.ALL_GROUPS));
       youtube.checked=p.youtubeRegions.includes(M.AD_FREE);
       text(get('dashboard-youtube-count'),model.youtubeFreeCount);
-      const summaries={
-        groups:p.groups.map(id=>id===M.ALL_GROUPS?'全部分组':groupNames.get(id)).filter(Boolean),
-        countries:[...p.countries.map(country),...(youtube.checked?['YouTube 无广告地区']:[])],
-        statuses:p.statuses.map(id=>M.STATUS[id]).filter(Boolean)
-      };
-      for(const [key,labels] of Object.entries(summaries)){
-        const summary=drawer(key).querySelector('.panel-summary');
-        text(summary,labels.join('、'));
-        summary.title=summary.textContent;
-      }
       return model;
     }
 
@@ -453,7 +480,7 @@
       preferences, page:()=>page, effectiveView:()=>p.viewMode==='list'&&phone.matches?'cards':p.viewMode,
       update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,
       openNetwork(id){setNetworkExpanded(true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
-      openOutbounds(id){if(!id)return;setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      openOutbounds(id){setOutboundsExpanded(true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
       openSettings(section){if(!settings.includes(section))return;drawer('settings').open=true;navigate(section,{closeMobile:true});onchange();},
       setSlot(slot){p.latencySlot=slot;change();},
       collapse(id){p.collapsed=p.collapsed.includes(id)?p.collapsed.filter(value=>value!==id):[...p.collapsed,id];change();},

@@ -8,15 +8,15 @@
   const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
   const button=(text,fn,cls='')=>{const n=el('button',cls,text);n.type='button';n.addEventListener('click',fn);return n;};
   function dialog(id,title,subtitle){const node=el('dialog','dashboard-dialog');node.id=id;doc.body.append(node);const shell=root.DialogShell.attach(node,{title,subtitle}),body=el('div','shell-content'),error=el('p','dashboard-dialog-error');error.setAttribute('role','alert');error.hidden=true;body.append(error);node.append(body);return {node,shell,body,error};}
-  const assignment=dialog('organization-dialog','分组和标签',''),manage=dialog('organization-manage-dialog','管理分组和标签','每项修改立即保存，并同步到所有设备');
-  let current=null,assignmentSerial=0,manageSerial=0,assignmentBusy=false,manageBusy=false,catalog=null,manageCatalog=null,tab='groups',editing=null,deleting=null,newTagColor=null,openColorKey=null;
+  const assignment=dialog('organization-dialog','分组和标签',''),manage=dialog('organization-manage-dialog','管理分组和标签','');
+  let current=null,assignmentSerial=0,manageSerial=0,assignmentBusy=false,manageBusy=false,catalog=null,manageCatalog=null,tab='groups',editing=null,deleting=null,deleteConfirmCtrl=null,newTagColor=null,openColorKey=null;
   const colorErrors=new Map(),pendingColors=new Map();
   function showError(d,text){d.error.textContent=text;d.error.hidden=!text;}
   const groupRow=el('div','organization-group-row'),group=el('select'),newGroupButton=button('新建分组…',()=>{newGroup.hidden=!newGroup.hidden;if(!newGroup.hidden){group.value='';newGroup.focus();}}),newGroup=el('input');group.id='organization-group';newGroup.id='organization-new-group';newGroup.placeholder='新分组名称（最多 40 个字）';newGroup.hidden=true;
-  const groupLabel=el('label','','分组（每台只属于一个）');groupLabel.htmlFor=group.id;groupRow.append(group,newGroupButton);
-  const tagLabel=el('label','','标签（可以有多个）');tagLabel.htmlFor='organization-tag-input';const tagBox=el('div','organization-tag-box'),tagInput=el('input'),selected=el('div','organization-selected'),existing=el('div','organization-existing');tagInput.id='organization-tag-input';tagInput.placeholder='输入标签，回车添加';tagBox.append(selected,tagInput);
-  const note=el('p','dashboard-dialog-note','标签最多 20 个字，每台最多 20 个；改名或删除标签请在“管理标签”统一处理。'),automatic=el('p','dashboard-dialog-info','国家/地区和在线状态会自动显示在首页筛选里，不用设置。');
-  assignment.body.append(groupLabel,groupRow,newGroup,el('p','dashboard-dialog-note','不选分组就放在“未分组”里。'),tagLabel,tagBox,existing,note,automatic);
+  const groupLabel=el('label','','分组');groupLabel.htmlFor=group.id;groupRow.append(group,newGroupButton);
+  const tagLabel=el('label','','标签');tagLabel.htmlFor='organization-tag-input';const tagBox=el('div','organization-tag-box'),tagInput=el('input'),selected=el('div','organization-selected'),existing=el('div','organization-existing');tagInput.id='organization-tag-input';tagInput.placeholder='输入标签，回车添加';tagBox.append(selected,tagInput);
+  const note=el('p','dashboard-dialog-note','每个最多 20 字，每台最多 20 个');
+  assignment.body.append(groupLabel,groupRow,newGroup,tagLabel,tagBox,existing,note);
   const assignmentActions=el('div','shell-actions'),save=button('保存',saveAssignment,'primary-action');assignmentActions.append(button('取消',assignment.shell.close),save);assignment.node.append(assignmentActions);
   let chosen=[];
   assignment.shell.setGuard({busy:()=>assignmentBusy,read:()=>[group.value,newGroup.hidden?'':newGroup.value,tagInput.value,chosen.map(t=>t.id||t.name).sort()]});
@@ -65,7 +65,7 @@
     trigger.setAttribute('aria-label',`${ariaSubject}（当前：${TAG_COLOR_LABELS[c]}）`);
    }else{
     trigger.removeAttribute('data-tag-color');
-    trigger.title='颜色：自动（点击选择）';
+    trigger.title='颜色：自动';
     trigger.setAttribute('aria-label',`${ariaSubject}（默认自动）`);
    }
    trigger.setAttribute('aria-haspopup','true');
@@ -108,7 +108,8 @@
      onPick:colorKey=>{newTagColor=newTagColor===colorKey?null:colorKey;openColorKey=null;renderManage();},
     });
    }else newColorSlot.replaceChildren();
-   confirm.hidden=!deleting;confirm.replaceChildren();if(deleting){const label=isGroups?'分组':'标签',n=count(tab,deleting.id),text=isGroups?`要删除分组“${deleting.name}”吗？${n} 台设备会回到“未分组”，标签保留。`:`要删除标签“${deleting.name}”吗？它会从 ${n} 台设备上移除。`;confirm.append(el('p','',text),button('取消',()=>{deleting=null;renderManage();}),button('删除',()=>mutate('DELETE',tab+'/'+deleting.id,null),'danger-action'));}
+   deleteConfirmCtrl?.destroy();deleteConfirmCtrl=null;
+   confirm.hidden=!deleting;confirm.replaceChildren();if(deleting){const target=deleting,n=count(tab,target.id),text=isGroups?`要删除分组“${target.name}”吗？${n} 台设备会回到“未分组”，标签保留。`:`要删除标签“${target.name}”吗？它会从 ${n} 台设备上移除。`;const delBtn=el('button','danger-action','删除');delBtn.type='button';if(root.DialogShell?.doubleConfirm){deleteConfirmCtrl=root.DialogShell.doubleConfirm(delBtn,{dialog:manage.node,label:'删除',onConfirm:()=>mutate('DELETE',tab+'/'+target.id,null)});}else{delBtn.addEventListener('click',()=>mutate('DELETE',tab+'/'+target.id,null));}confirm.append(el('p','',text),button('取消',()=>{deleting=null;renderManage();}),delBtn);}
    rows.replaceChildren(...items.map((item,index)=>{const row=el('div','organization-manage-row');row.dataset.organizationId=item.id;
     if(isGroups){const up=button('↑',()=>reorder(index,-1)),down=button('↓',()=>reorder(index,1));up.setAttribute('aria-label','上移 '+item.name);down.setAttribute('aria-label','下移 '+item.name);up.disabled=index===0;down.disabled=index===items.length-1;row.append(up,down);}
     else{
@@ -125,7 +126,7 @@
     if(!isGroups&&colorErrors.has(item.id)){const err=el('p','tag-color-error',colorErrors.get(item.id));err.setAttribute('role','alert');row.append(err);}
     return row;
    }));
-   manageNote.textContent=isGroups?'删除分组后，设备回到“未分组”，设备本身和标签不受影响。“未分组”是系统保留的，不在这里出现。用 ↑↓ 调整首页顺序。':'点标签前的色块可更换颜色。改名会同时更新所有设备上的这个标签。删除会把它从所有设备上移除，设备本身不受影响。';
+   manageNote.textContent=isGroups?'用 ↑↓ 调整首页顺序':'点色块换颜色';
    for(const b of manage.node.querySelectorAll('button'))if(manageBusy)b.disabled=true;
   }
   function validName(raw,limit){if(!N.valid(raw,limit)||(tab==='groups'&&N.normalize(raw)==='未分组')){showError(manage,`名称需为 1–${limit} 个字，不能含不可见控制字符；“未分组”不能作为分组名称。`);return false;}return true;}
@@ -168,7 +169,7 @@
   }
   function mutateCreate(){if(!validName(createInput.value,tab==='groups'?40:20))return;const body={name:N.normalize(createInput.value)};if(tab==='tags'&&newTagColor)body.color=newTagColor;mutate('POST',tab,body);}
   function reorder(index,delta){const ids=manageCatalog.groups.map(g=>g.id);[ids[index],ids[index+delta]]=[ids[index+delta],ids[index]];mutate('PUT','groups/order',{ids});}
-  manage.node.addEventListener('close',()=>{if(manage.node.open)return;manageSerial++;manageCatalog=null;newTagColor=null;openColorKey=null;pendingColors.clear();colorErrors.clear();});
+  manage.node.addEventListener('close',()=>{if(manage.node.open)return;deleteConfirmCtrl?.destroy();deleteConfirmCtrl=null;manageSerial++;manageCatalog=null;newTagColor=null;openColorKey=null;pendingColors.clear();colorErrors.clear();});
   return {openAssignment,openManage,close(){assignment.shell.close();manage.shell.close();}};
  }
  root.OrganizationDialogs={create,TAG_COLORS,TAG_COLOR_LABELS};

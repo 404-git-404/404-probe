@@ -392,8 +392,9 @@ for (const theme of ['dark', 'light']) {
       await outBtn.click();
       assert.equal(await outBtn.getAttribute('aria-expanded'), 'true');
       assert.equal(await outList.isVisible(), true);
-      assert.equal(await page.locator('#outbound-canvas-page').isHidden(), true);
-      assert.equal(s.graphRequests.length, 0);
+      // v1.8.2 Item 14: clicking "出站" header opens Outbounds Overview (#outbounds), canvas view stays hidden
+      assert.equal(await page.locator('#outbound-canvas-page .ob-overview').isVisible(), true);
+      assert.equal(await page.locator('#outbound-canvas-page .ob-canvas-view').isHidden(), true);
       for (const [i, label, tone] of [[0, '', ''], [1, '需升级', 'warn'], [2, '过期', 'warn'], [4, '无 sing-box', 'muted']]) {
         const badge = outList.locator(`[data-ob-agent="${ID(i)}"] .ob-nav-tag`);
         if (label) {
@@ -404,17 +405,19 @@ for (const theme of ['dark', 'light']) {
         }
       }
 
+      // Return to Devices page to test modal entry from an agent card
+      await page.locator('#dashboard-devices > summary').click();
       await page.locator(`.agent-card[data-agent-id="${ID(0)}"] .selector-trigger`).click();
       const modal = page.locator('#selector-popover');
       await modal.waitFor({state: 'visible'});
       const canvasLink = modal.locator('[data-selector-kind="canvas"]');
       assert.equal((await canvasLink.textContent()).trim(), '在出站画布中打开 →');
-      assert.equal((await modal.locator('.selector-record-hint').textContent()).trim(), '切换记录可在 Probe Jobs 查看');
+      assert.equal(await modal.locator('.selector-record-hint').count(), 0);
       await canvasLink.click();
       await modal.waitFor({state: 'hidden'});
       await page.locator('#outbound-canvas-page .ob-node').first().waitFor({state: 'visible'});
       assert.equal(await page.locator('.ob-title').textContent(), 'Tokyo-Edge-1 · 出站画布');
-      assert.match(await page.locator('.ob-subtitle').textContent(), /当前选择更新于 .+前 · 顺序按配置文件/);
+      assert.match(await page.locator('.ob-subtitle').textContent(), /^更新于 .+前$/);
 
       // --- First-time guided tour (4 steps) ---
       const tourLayer = page.locator('.ob-tour-layer');
@@ -603,7 +606,7 @@ for (const theme of ['dark', 'light']) {
       const reqBeforeSubClick = s.switchRequests.length;
       const backupSubItem = page.locator('.ob-sub-item[data-sub-group="Streaming"][data-sub-choice="Backup-Sub"]');
       await backupSubItem.click();
-      await page.waitForFunction(() => document.querySelector('.ob-toast')?.textContent.includes('把 Backup-Sub 拖到画布上松开，才会切换'));
+      await page.waitForFunction(() => document.querySelector('.ob-toast')?.textContent.includes('拖到画布上松开才会切换'));
       assert.equal(s.switchRequests.length, reqBeforeSubClick);
 
       // Drag Backup-Sub out to canvas (x=360, y=140 relative to stage) -> capture mid-drag, verify drop position & reload retention
@@ -657,7 +660,7 @@ for (const theme of ['dark', 'light']) {
       await page.mouse.down();
       await page.mouse.move(stageBox2.x + 460, stageBox2.y + 320, {steps: 8});
       await page.mouse.up();
-      await page.waitForFunction(() => document.querySelector('.ob-toast')?.textContent.includes('已切换 Proxy → Manual-JP（与画布上已有的 Manual-JP 合并）'));
+      await page.waitForFunction(() => document.querySelector('.ob-toast')?.textContent.includes('已切换 Proxy → Manual-JP'));
       // Wait for 0.35s merge animation to finish
       await page.waitForTimeout(460);
       assert.equal(await page.locator('.ob-ghost').count(), 0);
@@ -766,7 +769,7 @@ for (const theme of ['dark', 'light']) {
       // --- Stale snapshot & all status messages (invariants) ---
       await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(2)}"]`).click();
       await page.locator('.ob-stale-banner').waitFor({state: 'visible'});
-      assert.match(await page.locator('.ob-stale-banner').textContent(), /数据已过期，最后更新于 .+前/);
+      assert.match(await page.locator('.ob-stale-banner').textContent(), /数据已过期，.+前更新/);
       const stalePort = page.locator('.ob-out-port[data-out-port-group="Streaming"]');
       const staleExit = page.locator('.ob-node[data-node-name="direct"]');
       assert.match(await stalePort.getAttribute('class'), /\bis-disabled\b/);
@@ -790,7 +793,7 @@ for (const theme of ['dark', 'light']) {
       await page.waitForFunction(() => document.querySelector('.ob-state-text')?.textContent === '这台机器没有配置 sing-box Clash API');
 
       await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(5)}"]`).click();
-      await page.waitForFunction(() => document.querySelector('.ob-state-text')?.textContent === '检测到 Clash API 鉴权；请移除 secret，404-probe 不读取密钥');
+      await page.waitForFunction(() => document.querySelector('.ob-state-text')?.textContent === 'Clash API 设置了密钥，请移除 secret');
 
       await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(6)}"]`).click();
       await page.waitForFunction(() => document.querySelector('.ob-state-text')?.textContent === '配置里没有 selector 或 urltest 分组');
@@ -1071,7 +1074,7 @@ test('browser: switch result vs refresh separation via wire-drag (success+refres
       // Case 1: success + follow-up refresh fail
       wireSwitch('b');
       await until(() => host.querySelector('.ob-toast')?.dataset.tone === 'warning'
-        && host.querySelector('.ob-toast')?.textContent.includes('已切换，但刷新画布失败，30 秒后自动重试'));
+        && host.querySelector('.ob-toast')?.textContent.includes('已切换，画布刷新失败，稍后重试'));
       const case1 = {
         toastTone: host.querySelector('.ob-toast').dataset.tone,
         toastText: host.querySelector('.ob-toast .ob-toast-text').textContent,
@@ -1114,7 +1117,7 @@ test('browser: switch result vs refresh separation via wire-drag (success+refres
     assert.equal(res.case2.toastTone, 'error');
     assert.equal(res.case2.toastText, '切换失败：Clash API 拒绝了切换（已保持原出站）');
     assert.equal(res.case2.cur, 'b');
-    assert.equal(res.case3.toastText, '切换结果未知，正在刷新确认…');
+    assert.equal(res.case3.toastText, '切换结果确认中…');
     assert.equal(res.case3.toastCleared, true);
     assert.equal(res.case3.cur, 'c');
     assert.deepEqual(f.errors, []);

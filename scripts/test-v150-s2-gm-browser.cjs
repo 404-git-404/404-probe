@@ -330,6 +330,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await page.evaluate(() => window.ProbeTheme.set('light'));
 
       await confirmDialog.getByRole('button', {name: '删除'}).click();
+      await confirmDialog.getByRole('button', {name: '再点一次确认'}).click();
       await confirmDialog.waitFor({state: 'detached'});
       await page.waitForFunction(() => document.querySelectorAll('#nt-tbody tr').length === 1);
       assert.equal(await page.locator('#nt-count').textContent(), '1 / 64');

@@ -34,7 +34,7 @@
     if (!agent.online) return 'Agent 离线';
     const unavailable = statusText(out);
     if (unavailable) return unavailable;
-    if (out.stale) return '状态已过期，等待设备更新';
+    if (out.stale) return '状态已过期';
     if (!csrf) return '等待安全会话';
     return '';
   }
@@ -116,7 +116,7 @@
         await Promise.all([worker(), worker()]);
         if (!valid()) return;
         m.recoveryIncomplete = pages.some(page => Boolean(page.next_cursor) || page.items?.length > 10);
-        m.recoveryMessage = m.recoveryIncomplete ? '待执行状态未完全核实，请在 Probe Jobs 查看；重新打开可核对' : '';
+        m.recoveryMessage = m.recoveryIncomplete ? '状态未核实，重新打开可核对' : '';
         for (const [name, generations] of before) {
           const g = group(id, name);
           if (g.operationVersion !== generations[1] || m.active) continue;
@@ -126,11 +126,11 @@
           // pending guard still prevents a duplicate write of that new draft.
           if (g.generation !== generations[0]) continue;
           g.recovered = job ? {pending: true, error: false, jobID: job.job_id,
-            message: `${job.operation_status === 'queued' ? '等待' : '正在'}切换至 ${job.config.choice || ''} · Probe Jobs 可查看`} : null;
+            message: `${job.operation_status === 'queued' ? '等待' : '正在'}切换至 ${job.config.choice || ''}`} : null;
         }
       } catch (error) {
         if (m.inspection === inspection && m.open && !disposed && state.agents.has(id) && !state.blocked(id)) {
-          m.recoveryIncomplete = true; m.recoveryMessage = '待执行状态尚未核实，请重新打开核对或在 Probe Jobs 查看';
+          m.recoveryIncomplete = true; m.recoveryMessage = '状态未核实，重新打开可核对';
         }
       } finally {
         clearTimeout(timer); controller.signal.removeEventListener('abort', cancelRead);
@@ -205,7 +205,7 @@
         }
         if (!state.finishMutation(mutation, {outbounds: latest.outbounds})) return false;
         if (g.generation === operation.generation) {
-          g.feedback = m.intent===operation.intent ? {message: reflected ? '✓ 已切换' : '已完成，等待设备确认', error:false,uncertain:!reflected,completed:!reflected,target} : null;
+          g.feedback = m.intent===operation.intent ? {message: reflected ? '✓ 已切换' : '已切换，等待确认', error:false,uncertain:!reflected,completed:!reflected,target} : null;
           if(reflected&&m.open){const feedback=g.feedback;g.feedbackTimer=setTimeout(()=>{if(g.feedback===feedback){g.feedback=null;changed(id);}},3000);}
           if (reflected) {
             g.draft = null;
@@ -318,6 +318,7 @@
       const heading=el('h2','出站选择');heading.id='selector-dialog-title';
       const device=el('p',agent.name||agent.state?.hostname||'未命名设备','selector-device dialog-device-name');device.id='selector-dialog-device';device.title=device.textContent;
       const header=el('div','','shell-head'),group=el('div','');group.append(heading,device);header.append(group);content.append(header);
+      const body=el('div','','selector-body');body.dataset.selectorKind='body';
       const out=agent.outbounds||{},blocked=reason(agent,csrf());
       let index=0;
       for(const selector of out.selectors||[]){
@@ -325,7 +326,6 @@
         const row=el('div','','selector-row'),label=el('label',selector.name,'selector-label'),select=el('select','');
         select.id=`selector-choice-${index++}`;label.setAttribute('for',select.id);
         select.dataset.selectorKind='choice';select.dataset.selectorName=selector.name;
-        select.title=`当前：${selector.current||'—'}`;
         const value=g.draft??selector.current;
         if(value!=null&&!selector.choices?.includes(value)){
           const missing=el('option',`${value}（已失效）`);missing.value=value;missing.disabled=true;select.append(missing);
@@ -339,12 +339,13 @@
         submit.dataset.selectorKind='submit';submit.dataset.selectorName=selector.name;
         submit.disabled=Boolean(success||blocked||m.active||m.inspection||m.recoveryIncomplete||g.remotePending||!selector.choices?.includes(value)||value===selector.current);
         row.append(label,select,submit);section.append(row);
-        if(value!==selector.current)section.append(el('p',`当前：${selector.current||'—'} → 切换后：${value||'—'}`,'selector-draft'));
+        if(value!==selector.current)section.append(el('p',`切换后：${value||'—'}`,'selector-draft'));
         if(status&&!status.pending&&!success){const feedback=el('p',status.message,status.error?'selector-error':'selector-feedback');feedback.setAttribute('aria-live','polite');feedback.title=status.detail||'';section.append(feedback);}
-        content.append(section);
+        body.append(section);
       }
-      const message=blocked||(m.inspection?'正在核对待执行切换…':m.recoveryMessage)||(!out.selectors?.length?'未发现 Selector':'');
-      if(message)content.append(el('p',message,'selector-status'));
+      const message=blocked||(m.inspection?'正在核对待执行切换…':m.recoveryMessage)||(!out.selectors?.length?'没有可切换的分组':'');
+      if(message)body.append(el('p',message,'selector-status'));
+      content.append(body);
       const actions=el('div','','selector-actions'),cancel=el('button','关闭');
       cancel.type='button';cancel.dataset.selectorKind='close';
       const right=el('div','','selector-actions-right');
@@ -355,7 +356,7 @@
         right.append(canvasLink);
       }
       right.append(cancel);
-      actions.append(el('span','切换记录可在 Probe Jobs 查看','selector-record-hint'),right);content.append(actions);
+      actions.append(right);content.append(actions);
       patchChildren(panel,content);
       if (focus?.isConnected && panel.contains(focus)) return;
       const liveClose = panel.querySelector('[data-selector-kind="close"]');

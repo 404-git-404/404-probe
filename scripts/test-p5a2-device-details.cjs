@@ -48,7 +48,7 @@ test('old Agent detail summary gives reinstall guidance in both target and updat
  for(const health of [undefined,{status:'unreachable'}]){
   summary.update({...agent,updater_health:health},{version:'v1.1.0',supported:false,reason_code:'updater_unavailable'},{version:'v1.1.0'});
   const text=summary.management.all().map(n=>n.textContent).join(' ');
-  assert.match(text,/请在机器上重新安装/);assert.doesNotMatch(text,/不用重装/);
+  assert.match(text,/版本太旧，请在机器上重装/);assert.doesNotMatch(text,/不用重装/);
  }
 });
 test('management shows upgrade failure text safely and keeps the rollback help link',()=>{
@@ -77,13 +77,13 @@ test('management shows upgrade failure text safely and keeps the rollback help l
   const summary=context.DetailSummary.create({document:doc,actions,egress:{addresses:new Element('div'),controls:new Element('div')},country:new Element('div'),canWrite:()=>true});
   summary.update({version:'v1.2.0',online:true,upgrade:{status,failure_code:code,failure_message:'untrusted detail'}},{version:'v1.2.0',supported:false,reason_code:'already_latest'},{version:'v1.2.0'});
   const note=summary.management.querySelector('.details-upgrade-failure');
-  const prefix=status==='rolled_back'?'上次升级失败，已自动恢复到原版本：':'上次升级失败：';
+  const prefix=status==='rolled_back'?'上次升级失败，已恢复原版本：':'上次升级失败：';
   assert.equal(note?.textContent,reason===null?undefined:prefix+reason);
   if(code==='rollback_failed')assert.equal(note.querySelector('a').href,S.updaterTroubleshootingURL({version:'v1.2.0'}));
   assert.equal(summary.management.querySelector('img'),undefined);
   const text=summary.management.all().map(n=>n.textContent).join(' ');
   assert.doesNotMatch(text,/untrusted detail/);
-  assert.match(text,/这台机器已与面板版本相同，无需升级/);
+  assert.match(text,/已是最新/);
  }
 });
 
@@ -162,5 +162,5 @@ test('R09 four tabs exclude network and attempts cannot open its removed host',(
 test('R09 security records are bounded, incomplete sources are explicit, and shares use total events',()=>{
  const f=fixture(),sources=Array.from({length:100},(_,i)=>({ip:'198.51.100.'+(i+1),count:100-i,first_seen:now-60000,last_seen:now}));
  f.agents.get(id).security={supported:true,status:'partial',updated_at:now,current:{status:'partial',window_start:now-86400000,window_end:now,collected_at:now,total_events:10000,tracked_sources:154,dropped_sources:54,sources}};
- f.details.open(id,'security');const text=f.dialog.all().map(n=>n.textContent).join(' ');assert.match(text,/最近一次检查/);assert.doesNotMatch(text,/近 24 小时/);assert.match(text,/只记录了次数最多的 100 个来源/);assert.match(text,/1.0%/);const rows=f.dialog.querySelectorAll('.details-security-row').slice(1);assert.equal(rows.filter(n=>!n.hidden).length,8);const toggle=f.dialog.all().find(n=>n.textContent==='显示全部已记录来源（100 个）');toggle.dispatch('click');assert.equal(rows.filter(n=>!n.hidden).length,100);f.close();
+ f.details.open(id,'security');const text=f.dialog.all().map(n=>n.textContent).join(' ');assert.doesNotMatch(text,/近 24 小时/);assert.match(text,/只显示前 100 个来源/);assert.match(text,/1.0%/);const rows=f.dialog.querySelectorAll('.details-security-row').slice(1);assert.equal(rows.filter(n=>!n.hidden).length,8);const toggle=f.dialog.all().find(n=>n.textContent==='显示全部已记录来源（100 个）');toggle.dispatch('click');assert.equal(rows.filter(n=>!n.hidden).length,100);f.close();
 });

@@ -179,7 +179,7 @@
       const threshold=summary?.threshold_ms??card.config?.slow_threshold_ms??C.THRESHOLD_DEFAULT,interval=summary?.interval_ms??card.config?.effective_interval_ms??30000;
       const subText=`门槛 ${threshold}黄 / ${2*threshold}红 ms`;
       if(card.sub.textContent!==subText)card.sub.textContent=subText;
-      card.sub.title=`门槛 ${threshold} ms（黄）/ ${2*threshold} ms（红） · 当前所选地址族 · 最近 1 小时，每格 3 分钟 · 按格内中位延迟、丢包率和错误率判色 · 检测间隔 ${interval/1000} 秒${interval>=240000?'；检测间隔较长，部分方块没有样本':''}`;
+      card.sub.title=`门槛 ${threshold} / ${2*threshold} ms · 最近 1 小时`;
       const live=new Set();let position=card.content.firstElementChild;
       const selected=targets(card);
       for(const key of C.cardSlots(card.config)) {
@@ -214,7 +214,7 @@
           const change=lane.tcp.semantics_change_at;
           if(change!=null&&change>=from&&change<from+span){
             const mark=el('span','nq7-mark nq7-sem-change');
-            mark.style.left=pos(change)+'%';mark.title='TCP 丢包口径变更';view.blocks.append(mark);
+            mark.style.left=pos(change)+'%';mark.title='统计方式变更';view.blocks.append(mark);
           }
           view.text.title='';
           view.node.setAttribute('aria-label',`${label}，${lane.tcp.status==='active'?'TCP':'ICMP'} 最近 1 小时：绿 ${counts.green} 格，黄 ${counts.yellow} 格，红 ${counts.red} 格，灰 ${counts.gray} 格；${right.text}`);
@@ -227,12 +227,12 @@
         view.node.dataset.stale=String(!!card.summaryError&&!!summary);
       }
       for(const [key,view]of card.rows)if(!live.has(key)){view.node.remove();card.rows.delete(key);}
-      // One line for the whole card: a failed read says so (the old blocks stay, marked as not current).
+      // One line for the whole card: a failed read or status notice says so.
       let reason=card.summaryError||card.error||C.cardNotice(card.config);
       if(device)reason=card.agent.removal?'设备正在移除，当前数据不可用':'设备已撤销/暂停，当前数据不可用';
-      card.head.title=card.sub.title+' · 红线标记告警时段，竖虚线标记 TCP 丢包口径变更'+(reason?' · '+reason:'');
+      if(reason)card.head.title=reason;else{card.head.title='';card.head.removeAttribute?.('title');}
       card.node.dataset.alertActive=String(!!summary?.alert_active);
-      const settings=card.head.querySelector('.nq-link');settings.title='网络质量设置：目标地址、检测频率、慢连接门槛、总开关';
+      const settings=card.head.querySelector('.nq-link');settings.title='网络质量设置';
     }
     function mount(agent) {
       let card=cards.get(agent.agent_id);
@@ -293,7 +293,7 @@
       if(first||!dirty(p)||sameDraft){const changed=!first&&!sameBase;p.base=config.settings_revision;replaceDraft(p,latest,config.enabled);if(changed)p.message=sameDraft?'已确认：当前设置已保存':'设置已改变，已载入最新内容';}
       else if(sameBase)p.base=config.settings_revision;
       else if(p.guard!=='conflict'&&p.dismissed!==config.settings_revision){p.guard='conflict';p.message=CONFLICT;}
-      if(p.partial){p.message=p.partial+'设备当前'+(config.enabled?'已启用':'未启用')+'检测；请核对后再保存。';p.partial='';}
+      if(p.partial){p.message=p.partial;p.partial='';}
       renderPanel();
     }
     function closePanel(force=false) {
@@ -335,7 +335,7 @@
       if(!libraryId||p.saving||p.toggling)return;
       if(dirty(p)){
         const accepted=root.DialogShell?.confirm
-          ?await root.DialogShell.confirm({title:'放弃修改？',device:'网络质量设置',message:'改动还没保存，关掉就没了。',cancelText:'继续编辑',confirmText:'放弃修改',danger:true,trigger})
+          ?await root.DialogShell.confirm({title:'放弃修改？',device:'网络质量设置',message:'改动还没保存，关掉就没了。',cancelText:'继续编辑',confirmText:'放弃修改',danger:true,doubleConfirm:false,trigger})
           :true;
         if(!accepted||panel!==p)return;
       }
@@ -435,7 +435,7 @@
       function renderPickerList(){
         const full=allTargets.length>=64;
         newToggle.disabled=creating||full||!csrf();
-        newToggle.title=full?'最多只能保存 64 个目标':'';
+        newToggle.title=full?'最多 64 个':'';
         if(!loaded)return;
         const available=allTargets.filter(t=>!usedLibraryIds.has(t.id));
         const q=search.value.trim().toLocaleLowerCase();
@@ -444,13 +444,13 @@
           return hay.includes(q);
         }):available;
         if(!allTargets.length){
-          status.textContent='目标库中还没有目标，可在下方新建。';
+          status.textContent='目标库是空的，在下方新建';
           status.hidden=false;
           list.replaceChildren();
           return;
         }
         if(!available.length){
-          status.textContent='目标库中的目标都已添加到这台设备，可在下方新建。';
+          status.textContent='已全部添加，可在下方新建';
           status.hidden=false;
           list.replaceChildren();
           return;
@@ -575,23 +575,23 @@
           });
           p.draft={...copied,objects:true,slots:copiedSlots};p.guard=null;p.errors={};p.message='已复制到当前草稿，保存后生效';d.close();renderPanel();
         }catch(error){if(panel===p&&d.open)status.textContent=error.message||'无法读取来源设备';}finally{copying=false;if(d.open)apply.disabled=!choose.value;}
-      },'primary-action');apply.disabled=!choose.value;choose.addEventListener('change',()=>{apply.disabled=!choose.value;});status.textContent=choose.children.length?'只复制间隔、慢阈值和线路内容，会替换当前的线路设置；保存后才生效。':'没有其他可复制的设备。';body.append(choose,status);actions.append(cancel,apply);d.append(body,actions);doc.body.append(d);p.copyDialog=d;p.copyOwner={};
+      },'primary-action');apply.disabled=!choose.value;choose.addEventListener('change',()=>{apply.disabled=!choose.value;});status.textContent=choose.children.length?'会替换当前的线路设置，保存后生效':'没有其他可复制的设备。';body.append(choose,status);actions.append(cancel,apply);d.append(body,actions);doc.body.append(d);p.copyDialog=d;p.copyOwner={};
       const shell=root.DialogShell?.attach(d,{title:'从其他设备复制',size:'small',subtitle:p.card.agent.name||'',busy:()=>copying});d.addEventListener('close',()=>{queue.release(p.copyOwner);if(p.copyDialog===d)p.copyDialog=null;d.remove();});if(shell)shell.open(p.copyButton);else d.showModal();choose.focus({preventScroll:true});
     }
     function buildPanel(p) {
       const n=p.node;p.box=el('section','nq-dialog');const header=el('div','nq-dialog-head shell-head'),titleGroup=el('div'),title=el('h2','','网络质量设置'),subtitle=el('p','nq-device dialog-device-name',p.card.agent.name||p.card.agent.state?.hostname||'未命名设备');title.id='nq-dialog-title';subtitle.title=subtitle.textContent;titleGroup.append(title,subtitle);
       header.append(titleGroup);
-      p.guardConflict=el('div','nq-status nq-guard');p.guardConflict.setAttribute('role','alertdialog');p.loadLatest=button('载入最新配置',()=>{const latest=p.latest;if(!latest||p.saving||p.toggling)return;p.base=latest.settings_revision;replaceDraft(p,C.draftOf(latest),latest.enabled);p.guard=null;p.errors={};p.message='已载入最新配置，本页草稿已放弃';renderPanel();},'nq-link');p.loadLatest.dataset.nqField='guard-load-latest';const keepDraft=button('继续编辑',()=>{p.dismissed=p.latest?.settings_revision;p.guard=null;p.message='';renderPanel();},'nq-link');keepDraft.dataset.nqField='guard-conflict-cancel';p.guardConflict.append(el('p','',CONFLICT),p.loadLatest,keepDraft);
-      p.guardEnable=el('div','nq-status nq-guard');p.guardEnable.setAttribute('role','alertdialog');const enable=button('保存并开启',()=>savePanel({confirmedEnable:true}),'nq-link'),enableCancel=button('取消',()=>{p.guard=null;renderPanel();},'nq-link');enable.dataset.nqField='guard-save-enable';enableCancel.dataset.nqField='guard-cancel';p.guardEnable.append(el('p','','开启后会开始检测这些目标。请仅检测你有权检测的目标。'),enable,enableCancel);
+      p.guardConflict=el('div','nq-status nq-guard');p.guardConflict.setAttribute('role','alertdialog');p.loadLatest=button('载入最新配置',()=>{const latest=p.latest;if(!latest||p.saving||p.toggling)return;p.base=latest.settings_revision;replaceDraft(p,C.draftOf(latest),latest.enabled);p.guard=null;p.errors={};p.message='已载入最新配置';renderPanel();},'nq-link');p.loadLatest.dataset.nqField='guard-load-latest';const keepDraft=button('继续编辑',()=>{p.dismissed=p.latest?.settings_revision;p.guard=null;p.message='';renderPanel();},'nq-link');keepDraft.dataset.nqField='guard-conflict-cancel';p.guardConflict.append(el('p','',CONFLICT),p.loadLatest,keepDraft);
+      p.guardEnable=el('div','nq-status nq-guard');p.guardEnable.setAttribute('role','alertdialog');const enable=button('保存并开启',()=>savePanel({confirmedEnable:true}),'nq-link'),enableCancel=button('取消',()=>{p.guard=null;renderPanel();},'nq-link');enable.dataset.nqField='guard-save-enable';enableCancel.dataset.nqField='guard-cancel';p.guardEnable.append(el('p','','开始检测这些目标？'),enable,enableCancel);
       const body=el('div','nq-dialog-body'),settings=el('div','nq-settings-line'),master=el('label','nq-master');p.enabled=el('input');p.enabled.type='checkbox';p.enabled.dataset.nqField='enabled';p.enabled.addEventListener('change',()=>{p.draftEnabled=p.enabled.checked;changed();});master.append(p.enabled,el('strong','','启用检测'));settings.append(master,el('span','','每隔'));
       p.interval=el('select');p.interval.setAttribute('aria-label','检测间隔');p.interval.dataset.nqField='interval';for(const ms of C.intervals){const option=el('option','',ms/1000+' 秒');option.value=String(ms);p.interval.append(option);}p.interval.addEventListener('change',()=>{p.draft.interval_ms=Number(p.interval.value);changed();});settings.append(p.interval,el('span','','测一次'),el('span','','超过'));
       p.threshold=el('input');p.threshold.setAttribute('aria-label','慢阈值');p.threshold.dataset.nqField='threshold';p.threshold.inputMode='numeric';p.threshold.maxLength=4;p.threshold.addEventListener('input',()=>{p.draft.slow_threshold_ms=p.threshold.value;delete p.errors.threshold;p.guard=null;p.message='';renderPanel();});settings.append(p.threshold,el('span','','ms 算慢'));p.thresholdError=el('small','nq-field-error');p.masterNote=el('small','nq-muted');p.frequencyNote=el('small','nq-muted');body.append(settings,p.masterNote,p.frequencyNote,p.thresholdError);
       p.capabilityNote=el('p','nq-capability-note');body.append(p.capabilityNote);
-      p.columns=el('div','nq-columns');for(const label of ['目标','测什么（默认全测）',''])p.columns.append(el('span','',label));body.append(p.columns);p.slots=new Map();
+      p.columns=el('div','nq-columns');for(const label of ['目标','测什么',''])p.columns.append(el('span','',label));body.append(p.columns);p.slots=new Map();
       p.rows=el('div','nq-object-rows');body.append(p.rows);
-      p.emptyRows=el('p','nq-empty-rows','尚未添加监测目标，点击下方“添加目标”从目标库选择。');body.append(p.emptyRows);
+      p.emptyRows=el('p','nq-empty-rows','还没有监测目标，点“添加目标”');body.append(p.emptyRows);
       p.cardLimit=el('p','nq-muted');p.cardLimit.setAttribute('role','status');body.append(p.cardLimit);
-      p.add=button('+ 添加目标',()=>openPicker(p),'nq-add');p.add.dataset.nqField='add';body.append(p.add,el('p','nq-footnote','亮着的就会测，点一下关掉。这台机器没有 IPv6 时自动跳过 v6；容器里测不了 ICMP 时会自动变灰。ICMP 可能被目标过滤，过滤时只看 TCP。'),el('p','nq-footnote','只检测你有权检测的目标。目标的地区、运营商、地址和端口在目标库中统一管理。'));
+      p.add=button('+ 添加目标',()=>openPicker(p),'nq-add');p.add.dataset.nqField='add';body.append(p.add);
       p.messageNode=el('p','nq-status');p.messageNode.setAttribute('role','status');p.saveBottom=button('保存',()=>savePanel(),'nq-save');p.saveBottom.dataset.nqField='save-bottom';p.copyButton=button('从其他设备复制…',()=>openCopy(p),'nq-link');p.copyButton.dataset.nqField='copy';const cancel=button('取消',()=>{if(!p.saving&&!p.toggling)closePanel(true);},'nq-link');cancel.dataset.nqField='cancel';const foot=el('div','nq-dialog-foot');foot.append(p.copyButton,cancel,p.saveBottom);p.box.tabIndex=-1;p.box.append(header,p.guardEnable,p.guardConflict,body,p.messageNode,foot);n.append(p.box);
       let pressed=false;const outside=e=>{if(e.target!==n)return false;const r=n.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom;};n.addEventListener('pointerdown',e=>{pressed=e.button===0&&outside(e);});n.addEventListener('pointercancel',()=>{pressed=false;});n.addEventListener('click',e=>{const dismiss=pressed&&outside(e);pressed=false;if(dismiss&&!root.DialogShell)closePanel();});
     }
@@ -620,9 +620,9 @@
 
     function renderPanel(){if(!panel)return;const p=panel;if(!p.box)buildPanel(p);const config=p.config||p.card.config,locked=p.saving||p.toggling,value=(node,next)=>{if(doc.activeElement!==node&&node.value!==next)node.value=next;};
       p.guardEnable.hidden=p.guard!=='enable';p.guardConflict.hidden=p.guard!=='conflict';p.loadLatest.disabled=!p.latest||locked;p.enabled.checked=p.draftEnabled;p.enabled.disabled=locked||p.outdated||!config||!config.supported&&!config.enabled;p.interval.disabled=p.threshold.disabled=locked;
-      p.masterNote.textContent=!config?'正在读取设置…':!config.supported?C.cardNotice(config)||'Agent 尚未支持':'';p.masterNote.hidden=!p.masterNote.textContent;value(p.interval,String(p.draft.interval_ms));value(p.threshold,String(p.draft.slow_threshold_ms));p.thresholdError.textContent=(C.errorText[p.errors.threshold||C.thresholdHint(p.draft)]||'');p.thresholdError.hidden=!p.thresholdError.textContent;p.frequencyNote.textContent=config&&config.effective_interval_ms!==config.interval_ms?'实际每隔 '+config.effective_interval_ms/1000+' 秒检测一次（当前负载限制）':'';p.frequencyNote.hidden=!p.frequencyNote.textContent;
+      p.masterNote.textContent=!config?'正在读取设置…':!config.supported?C.cardNotice(config)||'Agent 尚未支持':'';p.masterNote.hidden=!p.masterNote.textContent;value(p.interval,String(p.draft.interval_ms));value(p.threshold,String(p.draft.slow_threshold_ms));p.thresholdError.textContent=(C.errorText[p.errors.threshold||C.thresholdHint(p.draft)]||'');p.thresholdError.hidden=!p.thresholdError.textContent;p.frequencyNote.textContent=config&&config.effective_interval_ms!==config.interval_ms?'实际每 '+config.effective_interval_ms/1000+' 秒一次（负载限制）':'';p.frequencyNote.hidden=!p.frequencyNote.textContent;
       const noV6=config&&[...config.lanes.values()].some(l=>l.status==='no_ipv6'),icmpOff=new Set(['ipv4','ipv6'].filter(f=>config?.icmpSupport?.[f]==='unsupported'));
-      p.capabilityNote.textContent=[noV6?'这台机器没有 IPv6，v6 会自动跳过':'',icmpOff.size?'这台机器不支持 '+[...icmpOff].map(f=>(f==='ipv4'?'v4':'v6')+' ICMP').join(' / ')+'，相关开关已置灰，已勾选的仍可取消':''].filter(Boolean).join('；');p.capabilityNote.hidden=!p.capabilityNote.textContent;
+      p.capabilityNote.textContent=[noV6?'本机无 IPv6，v6 会跳过':'',icmpOff.size?'本机不支持 '+[...icmpOff].map(f=>(f==='ipv4'?'v4':'v6')+' ICMP').join(' / '):''].filter(Boolean).join('；');p.capabilityNote.hidden=!p.capabilityNote.textContent;
       const slots=p.draft.slots,shown=slots.filter(row=>row.show_on_card).length;
       const current=new Set(slots.map(row=>row.slot));
       for(const [slot,v] of p.slots)if(!current.has(slot)){v.set.remove();p.slots.delete(slot);}
@@ -648,11 +648,11 @@
         v.set.hidden=false;v.set.disabled=locked;
         const hints=['library_id','region','isp','host','port','ipv4_tcp','ipv4_icmp','ipv6_tcp','ipv6_icmp'].map(field=>fieldError(p,row.slot,field));
         v.errors.textContent=[...new Set(hints.filter(Boolean))].join(' · ');v.errors.hidden=!v.errors.textContent;
-        const literal=C.disabledSubs(row.host);for(const [key,,family,protocol]of C.subItems){const input=v.checks.get(key),unsupported=protocol==='icmp'&&icmpOff.has(family);input.checked=!!row[key];input.disabled=locked||(literal[key]||unsupported)&&!row[key];input.title=literal[key]?'地址属于另一个地址族，请取消不匹配的勾选':unsupported?'当前环境不支持 ICMP；已选项仍可取消':'';v.subNotes.get(key).dataset.unavailable=String(unsupported);}
+        const literal=C.disabledSubs(row.host);for(const [key,,family,protocol]of C.subItems){const input=v.checks.get(key),unsupported=protocol==='icmp'&&icmpOff.has(family);input.checked=!!row[key];input.disabled=locked||(literal[key]||unsupported)&&!row[key];input.title=literal[key]?'地址族不匹配':unsupported?'本机不支持 ICMP':'';v.subNotes.get(key).dataset.unavailable=String(unsupported);}
       }
       p.columns.hidden=slots.length===0;
       p.emptyRows.hidden=slots.length>0;
-      p.cardLimit.textContent=slots.length?(shown>=C.MAX_CARD_OBJECTS?'卡片已选满 3 个，取消勾选后可换选。':'卡片显示 '+shown+' / 3 个对象'):'';
+      p.cardLimit.textContent=slots.length?(shown>=C.MAX_CARD_OBJECTS?'卡片最多 3 个':'卡片 '+shown+'/3'):'';
       p.cardLimit.hidden=!p.cardLimit.textContent;
       const full=slots.length>=C.MAX_OBJECTS;
       p.add.textContent='+ 添加目标';p.add.disabled=locked||full;p.add.hidden=false;p.add.title=full?'每台最多 8 个':'';
@@ -676,7 +676,7 @@
       try{let {raw,config}=await submit(p,'v4/config',data);if(p.card.dead||panel!==p)return;configurationSaved=true;p.card.raw=raw;p.config=config;p.base=config.settings_revision;p.baseDraft=C.draftOf(config);p.baseEnabled=config.enabled;bindConfig(p.card,config);
         if(config.enabled!==wanted){const enabledResult=await submit(p,'v4/enabled',C.enabledPayload(config.settings_revision,wanted));if(p.card.dead||panel!==p)return;raw=enabledResult.raw;config=enabledResult.config;}
         p.saving=false;p.card.raw=raw;p.config=config;p.base=config.settings_revision;replaceDraft(p,C.draftOf(config),config.enabled);p.message=config.enabled?'已保存，已按新配置执行':'已保存（未开启检测）';bindConfig(p.card,config);renderPanel();
-      }catch(error){if(configurationSaved&&panel===p){p.saving=false;p.partial='线路配置已保存；启用状态未确认。';p.message=p.partial+'正在读取实际状态。';if(error.status===409&&error.code==='revision_conflict')p.guard='conflict';renderPanel();loadConfig(p.card,true);}else failed(p,error);}
+      }catch(error){if(configurationSaved&&panel===p){p.saving=false;p.partial='已保存，检测开关状态未确认，请核对';p.message=p.partial;if(error.status===409&&error.code==='revision_conflict')p.guard='conflict';renderPanel();loadConfig(p.card,true);}else failed(p,error);}
     }
     function destroyPlot(){resize?.disconnect();resize=null;plot?.destroy();plot=null;}
     function closeHistory(){if(!history)return;const old=history;history=null;queue.release(dialogOwner);destroyPlot();if(historyHost){historyContainer()?.replaceChildren();return;}if(dialog.open)dialog.close();if(!historyShell){doc.body.style.overflow=old.overflow;old.trigger?.isConnected&&old.trigger.focus();root.scrollTo?.(old.scrollX,old.scrollY);}}
@@ -737,13 +737,13 @@
       for(const [kind,text]of [['latency','延迟'],['ratio',C.ratio(h.data?.window,h.target.protocol).label]]){const b=button(text,()=>changeHistory('kind',kind));b.dataset.nqField=`kind-${kind}`;b.setAttribute('aria-pressed',String(h.kind===kind));controls.append(b);}
       const stats=h.data?.window||{},r=C.ratio(stats,h.target.protocol);
       const summary=el('p','nq-window',`窗口统计：P50 ${C.ms(stats.p50_ms)} · P95 ${C.ms(stats.p95_ms)} · P95−P50 ${C.ms(stats.p95_minus_p50_ms)} · Jitter ${C.ms(stats.jitter_ms)}（${stats.jitter_pairs||0} 对） · ${r.label} ${C.percent(r.value)} (${r.fraction})  ${stats.error_percent!=null?'· 错误 '+C.percent(stats.error_percent):''} · 端点成功 ${stats.probe_successes||0}/${stats.probe_attempts||0} · 样本 ${stats.count||0} · 未执行 ${stats.not_executed||0}`);
-      const status=el('p','nq-status',h.error||(!h.data?'正在读取指定目标…':`${C.cardGroup(h.data,h.target)?.stale?'当前过期；历史独立保留 · ':''}${stats.completeness||'no_data'} · ${stats.execution_coverage||'unverified'}（不承诺完整采集）${h.data.migration_pending?' · 正在回填':''} · Server ${C.time(h.data.now)}`));
+      const status=el('p','nq-status',h.error||(!h.data?'正在读取指定目标…':`${C.cardGroup(h.data,h.target)?.stale?'当前已过期 · ':''}${stats.completeness||'no_data'} · ${stats.execution_coverage||'unverified'}${h.data.migration_pending?' · 正在回填':''} · Server ${C.time(h.data.now)}`));
       const chart=el('div','nq-plot'),tooltip=el('output','nq-chart-detail');tooltip.setAttribute('aria-live','polite');
-      dialog.replaceChildren(header,controls,summary,status,el('small','nq-muted','每点为 Server 时间桶聚合，缺测处断线。TCP 延迟为连接耗时。'),chart,tooltip);
+      dialog.replaceChildren(header,controls,summary,status,chart,tooltip);
       if(focused)dialog.querySelector(`[data-nq-field="${focused}"]`)?.focus();
       const adapted=C.columns(h.data?.blocks,h.target.protocol,h.kind),data=adapted.data;
       const measured=data[0].filter((_x,i)=>data.slice(1).some(col=>C.finite(col[i]))).length;
-      if(measured<2){chart.append(el('p','nq-empty',measured===1?'只有一个真实测量时间桶；不补点绘图':'暂无可绘制测量数据'));return;}
+      if(measured<2){chart.append(el('p','nq-empty',measured===1?'只有一个数据点':'暂无数据'));return;}
       if(!Plot){chart.append(el('p','nq-empty','本地图表库未加载'));return;}
       const color=root.getComputedStyle?.(dialog)?.color||colorToken('text-77');
       const width=()=>Math.max(240,Math.floor(chart.getBoundingClientRect().width));

@@ -22,7 +22,7 @@
     if (response.status === 204) return null;
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 401 && (result.code || result.error?.code) !== 'locked_out' && !locked) location.assign('/login');
+      if (response.status === 401 && (result.code || result.error?.code) !== 'locked_out' && !locked) location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login');
       throw Object.assign(new Error('request failed'), {status: response.status, details: result.error || result});
     }
     return result;
@@ -159,7 +159,7 @@
       updateRegions();
       updateSkinControls();
       updateTargetControls();
-      passwordStatus('密码已修改。所有浏览器都已退出，3 秒后跳到登录页。', true);
+      passwordStatus('密码已修改，3 秒后跳到登录页', true);
       setTimeout(() => location.assign('/login'), 3000);
     } catch (error) {
       showPasswordError(error);
@@ -683,7 +683,7 @@
     if (ntCount) ntCount.textContent = `${ntTargets.length} / ${NT_LIMIT}`;
     if (ntCreate) {
       ntCreate.disabled = disabled || full;
-      ntCreate.title = full ? `最多只能保存 ${NT_LIMIT} 个目标` : '';
+      ntCreate.title = full ? `最多 ${NT_LIMIT} 个` : '';
     }
     if (ntTbody) {
       for (const btn of ntTbody.querySelectorAll('button[data-nt-action]')) {
@@ -924,13 +924,13 @@
         if (familyAdjusted.length || skipped.length) {
           const lines = [isEdit ? `已保存目标「${label}」` : `已新建目标「${label}」`];
           if (familyAdjusted.length) {
-            lines.push(`以下设备已自动关闭另一地址族的检测：${familyAdjusted.map(a => ntAgentName(a.agent_id, a.name)).join('、')}`);
+            lines.push(`这些设备已自动关闭另一地址族：${familyAdjusted.map(a => ntAgentName(a.agent_id, a.name)).join('、')}`);
           }
           if (skipped.length) {
             const skippedNames = skipped.map(item => typeof item === 'string'
               ? ntAgentName(item)
               : ntAgentName(item?.agent_id, item?.name)).join('、');
-            lines.push(`以下设备未修改（已撤销 / 正在删除 / 不支持）：${skippedNames}`);
+            lines.push(`未修改：${skippedNames}`);
           }
           setNtNotice(lines, [], 'warn');
         } else {
@@ -1021,11 +1021,11 @@
       await loadTargets();
       window.dispatchEvent(new CustomEvent('404-probe:network-targets-changed'));
       const removedFrom = Number(result?.removed_from || 0);
-      const deletedText = removedFrom > 0 ? `已删除目标「${label}」（已从 ${removedFrom} 台设备移除）` : `已删除目标「${label}」`;
+      const deletedText = removedFrom > 0 ? `已删除「${label}」，${removedFrom} 台设备已移除` : `已删除目标「${label}」`;
       const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
       if (skipped.length) {
         const skippedNames = skipped.map(item => ntAgentName(item?.agent_id, item?.name)).join('、');
-        setNtNotice([deletedText, `以下设备未修改（已撤销 / 正在删除 / 不支持）：${skippedNames}`], [], 'warn');
+        setNtNotice([deletedText, `未修改：${skippedNames}`], [], 'warn');
       } else {
         setNtStatus(deletedText, true);
       }
@@ -1074,7 +1074,7 @@
     if (!deviceList.length) {
       const emptyNote = document.createElement('p');
       emptyNote.className = 'dashboard-dialog-note';
-      emptyNote.textContent = '暂无可应用的设备。';
+      emptyNote.textContent = '没有可选设备';
       content.append(emptyNote);
     } else {
       for (const agent of deviceList) {
@@ -1208,9 +1208,28 @@
     onOpenManagement: (agentId, trigger) => {
       if (typeof deviceDetails !== 'undefined') deviceDetails.open(agentId, 'management', trigger);
     },
+    onOpenSystem: (agentId, trigger) => {
+      if (typeof deviceDetails !== 'undefined') deviceDetails.open(agentId, 'system', trigger);
+    },
+    onOpenReboot: (item, trigger) => {
+      if (typeof openRebootAgentDialog === 'function') {
+        const agent = (typeof agents !== 'undefined' && agents.get(item.agent_id)) || {agent_id: item.agent_id, name: item.name};
+        openRebootAgentDialog(agent, trigger);
+      }
+    },
     onRefreshDashboard: () => {
       if (typeof dashboardData !== 'undefined') void dashboardData.reload();
     },
+  });
+
+  window.addEventListener('404-probe:system-updates-changed', () => {
+    if (dashboardUI.page() === 'system-updates') void systemUpdatesSettings?.load();
+  });
+
+  const clockSettings = globalThis.ClockWidget?.createClockSettings({
+    doc: document,
+    section: get('clock'),
+    request,
   });
 
   let sessionReady, versionReady, regionsReady;
@@ -1246,6 +1265,11 @@
         showCountryList();
       }, () => { regionStatus.textContent = '读取地区失败，请刷新后重试。'; });
     }
+    if (section === 'clock') {
+      void Promise.resolve(sessionReady).catch(() => {}).then(() => {
+        if (dashboardUI.page() === 'clock') void clockSettings?.load();
+      });
+    }
     if (section === 'appearance') {
       paintAppearanceMode();
       void loadSkins();
@@ -1255,9 +1279,10 @@
   document.addEventListener('dashboard:settings', event => initialize(event.detail));
   document.addEventListener('dashboard:page', event => {
     if (event.detail !== 'system-updates') systemUpdatesSettings?.close();
+    if (event.detail !== 'clock') clockSettings?.close();
   });
-  window.addEventListener('pagehide', () => systemUpdatesSettings?.close());
+  window.addEventListener('pagehide', () => { systemUpdatesSettings?.close(); clockSettings?.close(); });
   ProbeBackupSettings.attach({request, session: () => sessionReady || readSession(), page: dashboardUI.page, backupAvailable: dashboardUI.backupAvailable});
   const section = dashboardUI.page();
-  if (section !== 'devices' && section !== 'network') initialize(section);
+  if (section !== 'devices' && section !== 'network' && section !== 'outbounds' && !section.startsWith('outbounds/')) initialize(section);
 })();

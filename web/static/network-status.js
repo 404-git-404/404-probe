@@ -50,13 +50,13 @@
   function info(label,value){
     return '<div><span>'+label+'</span><strong>'+value+'</strong></div>';
   }
-  function create({host,nav,read,select}){
+  function create({host,nav,read,select,onClearFilter=()=>{}}){
     const state={agent:null,window:'24h',family:'ipv4',protocol:'tcp',metric:'p50_ms',chart:'latency',smooth:false,
       customOpen:false,custom:null,zoom:null,hidden:new Set(),heatSlot:null,heatMetric:'p50_ms'};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
     let pageRead,heatRead,disposeCharts,lastResult,heatResult,heatError='',loadError='',customError='';
-    let summaries=[],agents=[],navKey='',clockOffset=0,loading=false;
+    let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
     const now=()=>Date.now()+clockOffset;
     const heatDays=()=>state.window==='30d'&&!state.custom?30:7;
     const currentRange=()=>state.zoom||state.custom;
@@ -70,17 +70,56 @@
     function renderNav(){
       if(!nav)return;
       const fallback=new Map(summaries.map(m=>[m.agent_id,m]));
-      const list=agents.length?agents.map(m=>({...fallback.get(m.agent_id),...m})):summaries;
-      list.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
-      const key=JSON.stringify([state.agent,list.map(m=>[m.agent_id,m.name,m.status,m.server_local,m.current_alerts])]);
+      const byId=new Map(agents.map(m=>[m.agent_id,m]));
+      const toNavItem=a=>{
+        const base=byId.get(a.agent_id)||a;
+        const sum=fallback.get(a.agent_id);
+        return {...sum,...base,name:base.name||sum?.name||a.agent_id};
+      };
+      const filterLabel=filterView?.filterLabel||'';
+      const segmented=Boolean(filterView?.segmented);
+      let sections;
+      if(filterView){
+        sections=filterView.sections.map(s=>({id:s.id,name:s.name,items:s.items.map(toNavItem)}));
+      }else{
+        const list=agents.length?agents.map(m=>({...fallback.get(m.agent_id),...m})):[...summaries];
+        list.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
+        sections=[{id:'__all',name:'全部设备',items:list}];
+      }
+      const key=JSON.stringify([state.agent,filterLabel,segmented,filterView?.totalCount||0,
+        sections.map(s=>[s.id,s.name,s.items.map(m=>[m.agent_id,m.name,m.status,m.server_local,m.current_alerts])])]);
       if(key===navKey)return;
       navKey=key;
-      nav.innerHTML=list.map(m=>'<button type="button" class="panel-item net-machine-nav" data-net-agent="'+escape(m.agent_id)+'"'+
-        (state.agent===m.agent_id?' aria-current="page"':'')+'>'+symbol(machineTone(m))+'<span>'+escape(m.name)+'</span>'+badge(m)+'</button>').join('');
+      const parts=[];
+      if(filterLabel){
+        parts.push('<div class="panel-filter-bar" data-filter-bar><span class="panel-filter-label" title="筛选：'+escape(filterLabel)+'">筛选：'+escape(filterLabel)+'</span>'+
+          '<button type="button" class="panel-filter-clear" data-clear-filter aria-label="清除筛选" title="清除筛选">×</button></div>');
+      }
+      const renderRow=m=>'<button type="button" class="panel-item net-machine-nav" data-net-agent="'+escape(m.agent_id)+'"'+
+        (state.agent===m.agent_id?' aria-current="page"':'')+'>'+symbol(machineTone(m))+'<span>'+escape(m.name)+'</span>'+badge(m)+'</button>';
+      const totalShown=sections.reduce((n,s)=>n+s.items.length,0);
+      if(totalShown===0&&filterView&&filterView.totalCount>0){
+        parts.push('<div class="panel-drawer-empty">没有符合筛选的设备</div>');
+      }else if(segmented){
+        for(const sec of sections){
+          if(!sec.items.length)continue;
+          parts.push('<div class="panel-group-header" data-group-id="'+escape(sec.id)+'"><span>'+escape(sec.name)+'</span><small>'+sec.items.length+'</small></div>');
+          for(const m of sec.items)parts.push(renderRow(m));
+        }
+      }else{
+        for(const m of sections[0]?.items||[])parts.push(renderRow(m));
+      }
+      nav.innerHTML=parts.join('');
     }
-    function updateAgents(map){
+    function updateAgents(map,view=null){
       agents=[...map.values()].filter(a=>!a.revoked).map(a=>({agent_id:a.agent_id,name:a.name||a.agent_id,server_local:!!a.server_local,status:root.DashboardModel.lifecycle(a)}));
+      filterView=view||null;
       renderNav();
+      const nextFleetKey=filterView?JSON.stringify([filterView.segmented,filterView.filterLabel,filterView.sections.map(s=>[s.id,s.name,s.items.map(a=>a.agent_id)])]):'';
+      if(nextFleetKey!==fleetViewKey){
+        fleetViewKey=nextFleetKey;
+        if(state.agent===''&&lastResult&&!loading&&!loadError)repaint();
+      }
     }
     function show(id){
       if(id===state.agent)return;
@@ -101,17 +140,17 @@
         const at=now(),range=state.custom||[lastResult?.start??at-windows[state.window],lastResult?.end??at];
         custom='<form class="net-custom"><label>从 <input name="start" type="datetime-local" required value="'+inputTime(range[0])+'"></label>'+
           '<label>到 <input name="end" type="datetime-local" required value="'+inputTime(range[1])+'"></label><button type="submit">应用</button>'+
-          '<small class="net-muted">北京时间，最多 30 天前。分辨率按起点距今自动选择。</small><span role="alert" class="net-custom-error">'+escape(customError)+'</span></form>';
+          '<small class="net-muted">北京时间，最多 30 天前</small><span role="alert" class="net-custom-error">'+escape(customError)+'</span></form>';
       }
       return '<div class="net-controls">'+win+family+proto+detail+'</div>'+custom;
     }
-    function renderFleet(result){
-      const {machines}=result,count=Math.max(0,...machines.map(m=>m.objects.length));
+    function renderFleetTable(result,machines){
+      const count=Math.max(0,...machines.map(m=>m.objects.length));
       const objects=Array.from({length:count},(_,i)=>{
         const names=new Set(machines.map(m=>m.objects[i]).filter(Boolean).map(o=>targetLabel(o,i)));
         return names.size===1?[...names][0]:null;
       });
-      const loss=lossName(state.protocol),key=lossKey(state.protocol);
+      const loss=lossName(state.protocol);
       const rows=machines.map(machine=>{
         const lines=new Map(machine.lines.map(line=>[line.slot,line]));
         const quality=objects.map((name,i)=>{
@@ -135,9 +174,43 @@
         return '<tr data-net-agent="'+id+'"><th scope="row"><button type="button" class="net-machine-link" data-net-agent="'+id+'">'+
           symbol(status)+escape(machine.name)+badge(machine)+'</button></th>'+quality+cell(pill(status,description),'')+cell(machine.alerts_30d||'—')+'</tr>';
       }).join('');
-      return title('网络状态','全部 '+machines.length+' 台 · 每格显示所选时间的 p50 延迟')+controls()+
-        (machines.length?table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet'):'<p class="net-empty">尚无活动 Agent。</p>')+
-        '<p class="net-note">颜色按格内中位延迟、丢包和错误判断。'+scopeNote+'点一行进入这台机器。</p>';
+      return table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet');
+    }
+    function fleetGroupStatus(machines){
+      const counts={online:0,offline:0,paused:0,unknown:0};
+      for(const m of machines)counts[Object.hasOwn(counts,m.status)?m.status:'unknown']++;
+      const allOnline=counts.online===machines.length;
+      const statusText=allOnline?'全部在线':Object.entries(counts).filter(([,n])=>n).map(([key,n])=>({online:'在线',offline:'离线',paused:'暂停',unknown:'状态未知'}[key]+' '+n)).join(' · ');
+      return {allOnline,statusText};
+    }
+    function renderFleet(result){
+      const allMachines=result.machines||[];
+      if(!filterView){
+        return title('网络状态','全部 '+allMachines.length+' 台')+controls()+
+          (allMachines.length?renderFleetTable(result,allMachines):'<p class="net-empty">还没有设备</p>');
+      }
+      const byId=new Map(allMachines.map(m=>[m.agent_id,m]));
+      const sections=filterView.sections.map(s=>({
+        id:s.id,
+        name:s.name,
+        machines:s.items.map(a=>byId.get(a.agent_id)).filter(Boolean),
+      })).filter(s=>s.machines.length>0);
+      const visibleCount=sections.reduce((n,s)=>n+s.machines.length,0);
+      const aside=filterView.filterLabel?visibleCount+' / '+allMachines.length+' 台':'全部 '+allMachines.length+' 台';
+      if(visibleCount===0){
+        return title('网络状态',aside)+controls()+'<p class="net-empty">'+(allMachines.length?'没有符合筛选的设备':'还没有设备')+'</p>';
+      }
+      if(!filterView.segmented){
+        return title('网络状态',aside)+controls()+renderFleetTable(result,sections.flatMap(s=>s.machines));
+      }
+      const body=sections.map(sec=>{
+        const {allOnline,statusText}=fleetGroupStatus(sec.machines);
+        return '<section class="dashboard-group net-fleet-group" data-group-id="'+escape(sec.id)+'">'+
+          '<div class="dashboard-group-header net-group-header"><span>'+escape(sec.name)+' · '+sec.machines.length+' 台</span>'+
+          '<small'+(allOnline?' class="all-online"':'')+'>'+escape(statusText)+'</small></div>'+
+          renderFleetTable(result,sec.machines)+'</section>';
+      }).join('');
+      return title('网络状态',aside)+controls()+'<div class="dashboard-groups">'+body+'</div>';
     }
     function objectLines(result){
       const machine=result.machines[0],histories=result.histories;
@@ -150,7 +223,7 @@
       const machine=result.machines[0], loss=lossName(state.protocol),key=lossKey(state.protocol),lines=objectLines(result);
       const lastData=machine.last_seen??Math.max(0,...machine.lines.map(line=>line.latest_bucket_at??0));
       const seen=lastData?dateTime(lastData)+'（北京时间）':'—';
-      const skew=machine.quality_clock_skewed?' <small class="net-warn" title="Server 接收时间和 Agent 样本结束时间相差超过 1 分钟">Agent 时钟偏差超过 1 分钟</small>':'';
+      const skew=machine.quality_clock_skewed?' <small class="net-warn">Agent 时钟偏差超过 1 分钟</small>':'';
       const strip='<div class="net-strip">'+info('出口地区',escape(machine.country_code||'—'))+
         info('监测对象',lines.length+' 个 · '+(state.family==='ipv6'?'IPv6':'IPv4')+' · '+state.protocol.toUpperCase())+
         info('当前告警',machine.current_alerts?'<span class="net-danger">'+machine.current_alerts+'</span>':'0')+
@@ -165,12 +238,12 @@
         const status=machine.status==='paused'&&laneStatus!=='disabled'?'paused':laneStatus;
         const text=status==='alert'?'告警 · 已持续 '+duration(line.alert?.duration_ms||0):labels[status];
         return '<tr><th scope="row">'+swatch(color)+escape(name)+(days==null?'':'<small class="net-changed">'+(days<1?'今天':days+' 天前')+'换过目标</small>')+
-          '</th>'+cell(targetText(object,state.protocol)+(stats.relaxed_tcp?'<small class="net-changed">高延迟线路，丢包判断放宽</small>':''),'net-address')+cell(number(line?.latest_p50_ms))+cell(number(stats.p50_ms))+
+          '</th>'+cell(targetText(object,state.protocol),'net-address')+cell(number(line?.latest_p50_ms))+cell(number(stats.p50_ms))+
           cell(number(stats.p95_ms))+cell(number(stats.jitter_ms))+cell('<strong>'+number(evening)+'</strong>'+comparison)+
           cell(lossText(stats))+(state.protocol==='tcp'?cell(stats.error_attempts?stats.error_count+'（'+percent(stats.error_percent)+'）':'—'):'')+cell(pill(status,text),'')+'</tr>';
       }).join('');
-      const tableHTML=lines.length?table(['名称','目标','最近','p50','p95','抖动','晚高峰 p50',loss,...(state.protocol==='tcp'?['错误']:[]),'状态'],rows):'<p class="net-empty">这台机器还没有监测对象。</p>';
-      const note='<p class="net-note">单位 ms。抖动：TCP = 相邻两次连接耗时之差，ICMP = 同一次探测内相邻回包之差，两者不要相比。晚高峰 = 北京时间 20:00–23:00。'+scopeNote+'</p>';
+      const tableHTML=lines.length?table(['名称','目标','最近','p50','p95','抖动','晚高峰 p50',loss,...(state.protocol==='tcp'?['错误']:[]),'状态'],rows):'<p class="net-empty">还没有监测目标</p>';
+      const note='<p class="net-note">单位 ms，晚高峰 = 北京时间 20:00–23:00</p>';
       return title(escape(machine.name)+badge(machine),'网络状态')+controls()+strip+tableHTML+note+
         (lines.length?chartSection(lines,loss)+heatSection(lines):'')+alertSection(result,lines);
     }
@@ -184,11 +257,11 @@
     function chartSection(lines,loss){
       const resolution=lines.find(line=>line.history)?.history.resolution_ms;
       return '<section class="net-panel net-charts"><header class="net-panel-head">'+segment('chart','上图指标',[['latency','延迟'],['jitter','抖动']],state.chart)+chips(lines,false)+
-        '<span class="net-spacer"></span><small class="net-muted">分辨率 '+charts.resolutionLabel(resolution)+' · 拖动放大</small>'+
+        '<span class="net-spacer"></span><small class="net-muted">拖动放大</small>'+
         (state.zoom?'<button type="button" data-net-reset>重置</button>':'')+'</header>'+
         '<div class="net-chart" tabindex="0" role="group" aria-label="延迟或抖动图，方向键查看数据"></div>'+
         '<header class="net-panel-head"><h3>'+loss+'</h3></header><div class="net-chart" tabindex="0" role="group" aria-label="'+loss+'图，方向键查看数据"></div>'+
-        '<p class="net-note">竖虚线标记换目标和 TCP 口径变更，红线标记告警时段，悬停查看格子颜色原因。</p></section>';
+        '</section>';
     }
     function heatSection(lines){
       return '<section class="net-panel" aria-label="晚高峰热力图"><header class="net-panel-head"><h3>晚高峰 · 时段 × 日期</h3>'+
@@ -214,8 +287,7 @@
           return '<span class="net-heat-cell'+evening(j)+(i===heatResult.days.length-1?' net-heat-last':'')+'" title="'+escape(hint)+'"'+
             ' data-tone="'+tone+'">'+(overlapMS>0?'<span class="nq7-alert-run net-heat-alert"></span>':'')+'</span>';
         }).join('')).join('');
-      return '<div class="net-heat-scroll"><div class="net-heat"><span></span>'+hours+days+'</div></div>'+
-        '<div class="net-heat-legend"><span>框出的三列是 20:00–23:00，悬停查看数据和判色原因。</span></div>';
+      return '<div class="net-heat-scroll"><div class="net-heat"><span></span>'+hours+days+'</div></div>';
     }
     function alertSection(result,lines){
       const bySlot=new Map(lines.map(line=>[line.object.slot,line])),alerts=result.alerts;
@@ -235,7 +307,7 @@
         lines.map(line=>{
           const p=line.points.find(p=>p.start<=at&&p.end>at);
           const heading='<b>'+swatch(line.color)+escape(line.name)+'</b>';
-          if(!p?.samples)return '<div>'+heading+' <small>没有数据</small></div>';
+          if(!p?.samples)return '<div>'+heading+' <small>无数据</small></div>';
           const reasons=Object.entries(p.categories||{}).filter(([k,n])=>n>0&&!['success','ok'].includes(k))
             .map(([k,n])=>escape(reasonLabels[k]||k)+' '+n).join(' · ');
           return '<div>'+heading+'<small>'+escape(root.NetworkQualityCore.cellDetails(p))+'</small><small>p95 '+ms(p.p95_ms)+' · 抖动 '+ms(p.jitter_ms)+'</small>'+
@@ -313,6 +385,7 @@
       }
     }
     function handleClick(e){
+      if(e.target.closest('[data-clear-filter]')){onClearFilter();return;}
       const destination=e.target.closest('[data-net-agent]');
       if(destination){select(destination.dataset.netAgent);return;}
       const control=e.target.closest('[data-net-control]');

@@ -15,7 +15,7 @@ const testCases=[
  ['出口选择','#selector-popover',`document.querySelector('.selector-trigger').click()`,'[data-selector-kind=choice]'],
  ['添加 Agent','#add-agent-dialog',`document.querySelector('#add-agent').click()`,'#add-agent-choice-name'],
  ['升级 Agent','#upgrade-agent-dialog',`openUpgradeAgentDialog(agents.get('${ID(0)}'))`,'#upgrade-release'],
- ['撤销 Agent','#remove-agent-dialog',`openRemoveAgentDialog(agents.get('${ID(0)}'))`,'#remove-agent-input'],
+ ['撤销 Agent','#remove-agent-dialog',`openRemoveAgentDialog(agents.get('${ID(0)}'))`],
  ['操作确认','#action-confirm',`void DialogShell.confirm({title:'合成操作确认',message:'合成数据'})`],
 ];
 const waitClosed=(p,s)=>p.waitForFunction(s=>!document.querySelector(s)?.open,s);

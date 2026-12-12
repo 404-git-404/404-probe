@@ -39,6 +39,7 @@
     }
     return '高性价比';
   }
+  const formatPoints = value => new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Math.round(value));
   const format = value => new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(Math.floor(value*10+1e-8)/10);
   const reason = code => reasons[code] || '数据不足';
   const element = (doc, tag, className, text) => {
@@ -92,7 +93,7 @@
     }
     const icmpLoss = model?.network?.icmp_loss_percent;
     const addICMP = () => {
-      if(Number.isFinite(icmpLoss)) content.append(element(doc,'div','score-note','ICMP 丢包 '+format(icmpLoss)+'%（仅参考，不计分）'));
+      if(Number.isFinite(icmpLoss)) content.append(element(doc,'div','score-note','ICMP 丢包 '+format(icmpLoss)+'%（不计分）'));
     };
     if(network) addICMP();
     for(const part of score?.parts || []){
@@ -125,19 +126,16 @@
       if(part.key==='resources' && typeof part.score==='number' && typeof part.headroom==='number'){
         let resNote = '';
         if(typeof part.performance==='number'){
-          resNote = '性能 '+format(part.performance)+' · 余量 '+format(part.headroom);
+          resNote = '性能 '+formatPoints(part.performance)+' · 余量 '+format(part.headroom);
         }else if(part.performance_state==='disabled'){
-          resNote = '性能未测（已关闭）· 余量 '+format(part.headroom);
+          resNote = '性能未测 · 余量 '+format(part.headroom);
         }else if(part.performance_state==='pending'){
-          resNote = '性能待测 · 余量 '+format(part.headroom);
+          resNote = '性能评分中 · 余量 '+format(part.headroom);
         }
         if(resNote){
           content.append(element(doc,'div','score-note score-resource-note',resNote));
         }
       }
-    }
-    if(!network && score?.parts?.some(part => part.score==null) && shown(score)){
-      content.append(element(doc,'div','score-note','已按原比例放大计入项的权重。'));
     }
     if(!network){
       const text = model?.value_rank>0

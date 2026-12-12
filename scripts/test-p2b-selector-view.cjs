@@ -53,7 +53,7 @@ test('outbound modal: one row per group, current preselection and independent dr
  const f=setup();assert.equal(f.panel.tagName,'DIALOG');assert.equal(f.panel.open,true);
  assert.equal(f.trigger.children.filter(n=>n.tagName==='SPAN').map(n=>n.textContent).join(''),'出站选择 ⌄');
  assert.equal(f.trigger.children[0].getAttribute('stroke'),'currentColor');assert.equal(f.trigger.title,'z：old\na：old');
- assert.deepEqual(f.panel.children.filter(n=>n.dataset.selectorGroup).map(n=>n.dataset.selectorGroup),['z','a']);
+ assert.deepEqual(f.get('body').children.filter(n=>n.dataset.selectorGroup).map(n=>n.dataset.selectorGroup),['z','a']);
  const choice=f.get('choice','z');assert.equal(choice.tagName,'SELECT');assert.equal(choice.value,'old');
  assert.deepEqual(choice.children.map(n=>n.value),['old','new']);assert.equal(f.get('choice','a').value,'old');
  assert.equal(f.get('submit','z').disabled,true);assert.equal(f.get('submit','a').disabled,true);
@@ -86,7 +86,7 @@ test('outbound modal: each switch submits only its own group and preserves the o
 });
 test('outbound modal: single group keeps the same row and an invalid draft stays disabled',()=>{
  const f=setup();f.agent.outbounds.selectors.splice(1);f.view.refresh('a');
- assert.equal(f.panel.children.filter(n=>n.dataset.selectorGroup).length,1);
+ assert.equal(f.get('body').children.filter(n=>n.dataset.selectorGroup).length,1);
  const select=f.get('choice','z');select.value='new';select.dispatch('change');
  f.agent.outbounds.selectors[0].choices=['old'];f.view.refresh('a');
  assert.equal(f.get('choice','z').value,'new');assert.equal(f.get('choice','z').children[0].disabled,true);assert.equal(f.get('submit','z').disabled,true);

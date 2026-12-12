@@ -27,15 +27,24 @@ body{background:var(--color-page);color:var(--color-text)}
 #panel-view-toggle svg{width:1.2rem;height:1.2rem;flex:none}
 #panel-view-toggle[data-current-view=cards] .view-icon-list,#panel-view-toggle[data-current-view=list] .view-icon-cards{display:none}
 .panel-scroll{flex:1 1 auto;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;min-height:0;padding:.3rem .6rem .7rem;border-top:1px solid var(--color-line)}
-.dashboard-panel :is(.panel-row,.panel-item){box-sizing:border-box;display:flex;align-items:center;width:100%;gap:.5rem;min-width:0;text-align:left;border:0;border-radius:.5rem;background:none;color:var(--color-text);padding:.38rem .55rem;line-height:1.35}
+.dashboard-panel :is(.panel-row,.panel-item){box-sizing:border-box;display:flex;align-items:center;width:100%;gap:.5rem;min-width:0;text-align:left;border:0;border-radius:.5rem;background:transparent;color:var(--color-text);padding:.38rem .55rem;line-height:1.35}
 .dashboard-panel .panel-row{font-weight:600;padding:.52rem .55rem;font-size:.95rem}
 .dashboard-panel summary,.dashboard-panel label.dashboard-option{cursor:pointer;list-style:none}
 .dashboard-panel summary::-webkit-details-marker,.dashboard-tagbar summary::-webkit-details-marker{display:none}
 .panel-row svg{width:1.2rem;height:1.2rem;flex:none;color:var(--color-text-muted)}
-.dashboard-panel :is(.panel-row,.panel-item):is(:hover,:focus-visible,[aria-current],[aria-pressed=true],:has(>input:checked)):not(:disabled){background:var(--color-surface-hover)}
-.dashboard-panel :is(.panel-row,.panel-item)[aria-pressed=true]{font-weight:650}
+.dashboard-panel :is(.panel-row,.panel-item):is(:hover,:focus-visible):not(:disabled){background:var(--color-panel-hover)}
+.dashboard-panel :is(.panel-row,.panel-item):is([aria-current=page],[aria-pressed=true],:has(>input:checked)):not(:disabled){background:var(--color-surface-hover);color:var(--color-text);font-weight:650}
 .panel-items{padding:.05rem 0 .3rem .9rem}
 .panel-drawer>.panel-items{padding-left:1.8rem}
+.panel-filter-bar{display:flex;align-items:center;gap:.3rem;margin:.12rem .15rem .32rem .25rem;padding:.24rem .35rem .24rem .55rem;border:1px solid var(--color-line);border-radius:.45rem;background:var(--color-surface-module);font-size:.75rem;color:var(--color-text-secondary);min-width:0}
+.panel-filter-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dashboard-panel .panel-filter-clear{flex:none;display:inline-flex;align-items:center;justify-content:center;width:1.25rem;height:1.25rem;padding:0;border:0;border-radius:50%;background:transparent;color:var(--color-text-muted);font-size:.9rem;line-height:1;cursor:pointer}
+.dashboard-panel .panel-filter-clear:is(:hover,:focus-visible){background:var(--color-surface-hover);color:var(--color-text)}
+.panel-group-header{display:flex;align-items:center;gap:.45rem;padding:.45rem .35rem .22rem .55rem;color:var(--color-text-14);font-size:.78rem;font-weight:600;min-width:0}
+.panel-group-header::after{content:'';height:1px;background:var(--color-surface-22);flex:1;min-width:12px}
+.panel-group-header span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panel-group-header small{flex:none;font-size:.72rem;font-weight:400;color:var(--color-text-muted)}
+.panel-drawer-empty{padding:.42rem .55rem;font-size:.78rem;color:var(--color-text-muted)}
 .panel-scroll details:not(#dashboard-settings)>.panel-items{border-left:1px solid var(--color-line-soft);margin-left:.5rem}
 .panel-scroll #dashboard-devices>.panel-items{padding-left:.5rem;margin-left:1.7rem}
 .dashboard-options{display:flex;flex-direction:column}
@@ -54,8 +63,33 @@ details[open]>summary .panel-summary{visibility:hidden}
 .panel-youtube-dot{width:.42rem;height:.42rem;flex:none;border-radius:50%;background:var(--color-danger)}
 .dashboard-panel #logout{color:var(--color-danger-text)}
 .panel-bottom{flex:none;border-top:1px solid var(--color-line);padding:.5rem .6rem .65rem;font-size:.75rem}
-.panel-overview>small,.overview-device span{color:var(--color-text-muted)}
-.panel-overview>small,.overview-device,.overview-expense{margin-inline:.55rem}
+.panel-clock{margin:0}
+.panel-clock[hidden]{display:none!important}
+.clock-list-wrap{display:flex;align-items:flex-start;gap:.2rem;margin-inline:.35rem}
+.clock-list{flex:1 1 auto;min-width:0;display:grid;gap:.22rem}
+.clock-row{display:flex;align-items:center;gap:.32rem;min-width:0;font-size:.72rem;line-height:1.35}
+.clock-city{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text);font-weight:550}
+.clock-time{flex:none;font-variant-numeric:tabular-nums;color:var(--color-text);font-weight:600}
+.clock-weather{flex:none;display:inline-flex;align-items:center;gap:.18rem;color:var(--color-text-muted);white-space:nowrap}
+.clock-temp{font-variant-numeric:tabular-nums;color:var(--color-text-secondary)}
+.clock-weather-icon{flex:none;width:13px;height:13px;color:var(--color-text-secondary)}
+.clock-weather-text{color:var(--color-text-muted)}
+.panel-clock:not([hidden])+.panel-overview{margin-top:.44rem;padding-top:.44rem;border-top:1px solid var(--color-line-soft)}
+.dashboard-panel .panel-mini-toggle{flex:none;display:inline-flex;align-items:center;justify-content:center;width:1.25rem;height:1.25rem;padding:0;border:0;border-radius:.32rem;background:transparent;color:var(--color-text-muted);font-size:.82rem;line-height:1;cursor:pointer}
+.dashboard-panel .panel-mini-toggle:is(:hover,:focus-visible){background:var(--color-surface-hover);color:var(--color-text)}
+.overview-head{display:flex;align-items:center;justify-content:space-between;gap:.3rem;margin-inline:.55rem}
+.overview-head>small,.overview-expanded>small,.overview-device span{color:var(--color-text-muted)}
+.overview-expanded>small,.overview-device,.overview-expense{margin-inline:.55rem}
+.overview-expanded>small{display:block}
+.overview-compact{display:flex;align-items:center;justify-content:space-between;gap:.18rem;margin-inline:.35rem;font-size:.69rem;line-height:1.35;color:var(--color-text-muted)}
+.overview-compact-line{display:inline-flex;align-items:center;flex-wrap:nowrap;gap:.16rem;min-width:0;overflow:hidden;white-space:nowrap}
+.overview-compact-item{white-space:nowrap}
+.overview-compact-item strong{color:var(--color-text);font-weight:650;font-variant-numeric:tabular-nums}
+.overview-compact-sep{color:var(--color-text-muted);opacity:.65;flex:none}
+.dashboard-panel .overview-compact-btn{display:inline-flex;align-items:center;gap:.12rem;padding:.08rem .16rem;border:0;border-radius:.3rem;background:transparent;color:var(--color-text-muted);font-size:inherit;line-height:inherit;white-space:nowrap}
+.dashboard-panel .overview-compact-btn:not(:disabled):is(:hover,:focus-visible,[aria-pressed=true]){background:var(--color-surface-hover);color:var(--color-text)}
+.overview-compact-btn strong{font-weight:600;font-variant-numeric:tabular-nums}
+.overview-compact-btn strong.is-attention{color:var(--color-warning-text);font-weight:700}
 .overview-device{display:flex;gap:.3rem;align-items:baseline}.overview-device strong{font-size:1.75rem}
 .dashboard-panel .overview-link{padding:.13rem .2rem;border:0;color:var(--color-accent-text);text-decoration:underline;font-size:inherit}
 .dashboard-panel .overview-link:is(:hover,:focus-visible,[aria-pressed=true]):not(:disabled){background:var(--color-surface-hover)}
@@ -82,7 +116,7 @@ details[open]>summary .panel-summary{visibility:hidden}
 .panel-status #stream.live{color:var(--color-accent-text)}
 .panel-collapsed{--panel-width:4rem}
 .panel-collapsed .panel-brand{justify-content:center}.panel-collapsed .panel-brand button{margin:0}
-.panel-collapsed :is(.panel-brand h1,.panel-brand small,.panel-search input,.panel-search kbd,.panel-row span,.panel-row small,.panel-items,.panel-overview,.panel-status,.panel-view-switch .dashboard-views,.panel-add-agent span),.panel-collapsed summary::after{display:none!important}
+.panel-collapsed :is(.panel-brand h1,.panel-brand small,.panel-search input,.panel-search kbd,.panel-row span,.panel-row small,.panel-items,.panel-clock,.panel-overview,.panel-status,.panel-view-switch .dashboard-views,.panel-add-agent span),.panel-collapsed summary::after{display:none!important}
 .panel-collapsed .panel-search{border:0;justify-content:center}
 .panel-collapsed #panel-search-open{padding:.52rem}
 .panel-collapsed .panel-view-switch{margin:0 .5rem .45rem}

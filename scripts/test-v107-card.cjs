@@ -62,7 +62,7 @@ test('a module shows one face at a time and says which',()=>{
  for(const n of [host,a,b]){n.classList={add(){}};n.closest=()=>null;}
  host.focus=()=>{};
  const m=Card.createModule({document:doc,key:'machine',label:'机器',host,a,b,onFace:f=>seen.push(f)});
- assert.equal(host.title,'点击空白处切换 简要 / 详细');
+ assert.equal(host.title,undefined);
  m.set('A');assert.deepEqual([a.hidden,b.hidden,host.dataset.face],[false,true,'A']);assert.equal(b.inert,true);assert.equal(a.inert,false);
  assert.equal(m.toggle(),'B');assert.deepEqual([a.hidden,b.hidden],[true,false]);
  m.set('x');assert.equal(m.face,'B');assert.deepEqual(seen,['A','B']);
@@ -103,7 +103,7 @@ test('machine face B: the IP row follows the existing masking and freshness rule
   assert.equal(Card.ipRow(egress({ipv4:fresh('203.0.113.9')})),'IPv4 203.0.*.* · IPv6 —');
   assert.equal(Card.ipRow(egress({ipv4:{status:'unavailable',checked_at:1}})),'IPv4 不可用 · IPv6 —');
   assert.match(Card.ipRow(agent({online:false,state:{...agent().state,public_egress:{ipv4:fresh('203.0.113.9')}}})),/IPv4 旧 203/);
-  assert.match(Card.ipRow(agent({public_egress_check:{enabled:false}})),/未检测/);
+  assert.match(Card.ipRow(agent({public_egress_check:{enabled:false}})),/未开启检测/);
   assert.doesNotMatch(Card.ipRow(egress({ipv4:fresh('203.0.113.9')})),/203\.0\.113\.9/,'never the whole address');
  }finally{delete globalThis.PublicEgressCheck;}
 });
@@ -123,7 +123,7 @@ test('traffic face A: rates, the cycle amounts, and the quota bar in each plan s
  assert.equal(unlimited.bar.left,'已用 36.6 GB · ');assert.equal(unlimited.bar.percent,'无限');assert.equal(unlimited.bar.tone,'neutral');
  for(const [used,scale] of [[0,1000],[300,1000],[1000,1000],[1500,2000],[2000,2000],[2500,3000]]){
   const bar=Card.unlimitedQuota(used*1e9);
-  assert.equal(bar.title,`流量条满格 ${scale} GB`);
+  assert.equal(bar.title,'');
   assert.equal(bar.fill,used/scale*100);
  }
  const none=Card.trafficView(agent({plan:undefined,traffic:{rx_total:79.3e9,tx_total:79.1e9}}),{now:NOW});
@@ -145,9 +145,9 @@ test('B3: a plan whose cycle has not started yet shows the device total, like a 
 
 test('the first cycle after the upgrade says where its direction split starts',()=>{
  const since=Card.trafficView(agent({plan:plan({cycle_dir_basis:'since',cycle_dir_since:Date.UTC(2026,9,5,12)})}),{now:NOW});
- assert.equal(since.mark,'*');assert.match(since.markTitle,/自 10-0\d 起统计；此前的用量没有分方向记录/);
+ assert.equal(since.mark,'*');assert.match(since.markTitle,/10-0\d 起才分上下行/);
  const back=Card.trafficView(agent({plan:plan({cycle_dir_basis:'backfill',cycle_dir_since:Date.UTC(2026,9,1)})}),{now:NOW});
- assert.equal(back.mark,'≈');assert.match(back.markTitle,/回填/);
+ assert.equal(back.mark,'≈');assert.match(back.markTitle,/按分钟数据补算/);
  assert.equal(Card.trafficView(agent({plan:plan()}),{now:NOW}).mark,'');
 });
 

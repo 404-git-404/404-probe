@@ -1,3 +1,4 @@
+[hidden]{display:none!important}
 html{background:var(--color-page)}
 :root{
   --theme-search-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236E655B' stroke-width='1.6'%3E%3Ccircle cx='10' cy='10' r='6'/%3E%3Cpath d='m15 15 5 5'/%3E%3C/svg%3E");
@@ -23,6 +24,7 @@ html{background:var(--color-page)}
   --color-line:#E4DDD2;
   --color-surface-module:#FFFDFA;
   --color-surface-hover:#EFE9E0;
+  --color-panel-hover:#F3EFE7;
   --color-line-soft:#EEE8DF;
   --color-line-strong:#D8CEBF;
   --color-text:#26221E;
@@ -406,6 +408,7 @@ html{background:var(--color-page)}
   --color-outbound-canvas-row-hover:var(--color-surface-hover);
   --color-outbound-canvas-row-current:var(--color-accent-soft);
   --color-outbound-canvas-edge-current:var(--color-success);
+  --color-outbound-canvas-edge-flow:#D6FFF0;
   --color-outbound-canvas-edge-candidate:var(--color-text-muted);
   --color-outbound-canvas-edge-switching:var(--color-status-02);
   --color-outbound-canvas-drop-border:var(--color-success);
@@ -596,7 +599,7 @@ body :is(.agent-dialog,.login-card,.selector-popover,.plan-drawer,.device-detail
 .public-egress-panel{margin:10px 0;padding:10px 0;border-top:1px solid var(--line)}.pe-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pe-head strong{margin-right:auto;font-size:13px}.pe-switch{display:inline-flex;align-items:center;gap:6px;margin:8px 0;font-size:13px}.pe-note,.pe-times{margin:4px 0;color:var(--muted);font-size:12px}.pe-feedback{margin:4px 0;min-height:1.2em;color:var(--red);font-size:12px}.pe-row{display:flex;gap:8px;align-items:center;padding:2px 0;font-size:13px}.pe-text{font-variant-numeric:tabular-nums}.pe-source{color:var(--muted);font-size:12px}.pe-copy,.pe-eye{padding:0 8px;height:24px;font-size:12px}.pe-row[hidden],.pe-copy[hidden],.pe-eye[hidden],.pe-times[hidden]{display:none}
 
 /* R38 login remains a standalone authenticated form. */
-body .login-card{background:var(--color-card);border-color:var(--color-line);color:var(--color-text)}body .login-card :is(input,button){height:38px;padding:0 12px}body .login-card button{background:var(--color-accent);color:var(--color-text-02)}body .login-card form{gap:12px}
+body .login-card{background:var(--color-card);border-color:var(--color-line);color:var(--color-text)}body .login-card>h1+p:not(.login-error){display:none}body .login-card h1{margin-bottom:18px}body .login-card :is(input,button){height:38px;padding:0 12px}body .login-card button{background:var(--color-accent);color:var(--color-text-02)}body .login-card form{gap:12px}.login-notice.is-error{border-color:var(--color-danger);color:var(--color-danger-text);background:var(--color-danger-soft)}.login-notice{margin:0 0 16px;padding:9px 12px;border:1px solid var(--color-accent);border-radius:8px;color:var(--color-accent-text);background:var(--color-accent-soft);font-size:13px;line-height:1.5}
 
 /* R38: bounded modal sizes, independent content scrolling, stable page geometry. */
 html{scrollbar-gutter:stable}
@@ -632,9 +635,21 @@ body dialog.selector-dialog>.selector-options{padding:8px 0;margin:0 24px;border
 .dialog-shell>.upgrade-versions{padding:0;justify-content:flex-start;gap:14px;font-size:24px;margin:18px 24px 0}.dialog-shell .upgrade-versions>strong:first-child{color:var(--color-text-muted)}.dialog-shell .upgrade-same-server{display:inline-block;background:var(--color-accent-soft);color:var(--color-accent-text);font-size:12px;font-weight:600;border-radius:6px;padding:2px 7px;margin:0}.dialog-shell .upgrade-versions+form{padding-top:0}.dialog-shell .upgrade-notes{line-height:1.9;margin:10px 0 60px}.dialog-shell #upgrade-target-label{margin-top:14px}.install-recommended{display:inline-block;font-size:11px;padding:1px 6px;margin-left:5px;background:var(--color-accent);color:var(--color-text-01);border-radius:99px}.dialog-shell .install-choices{gap:10px;margin:8px 0 42px}.dialog-shell .install-choices strong{font-size:15px}.dialog-shell .install-choices small{font-size:12px;line-height:1.5}.dialog-shell .install-choices button{border-radius:12px}.dialog-shell #add-agent-choice>.dialog-actions{border-top:1px solid var(--color-line);margin:0 -24px -18px;padding:14px 24px}.dialog-shell #add-agent-choice>p{font-weight:600;margin:14px 0 8px}.dialog-shell #add-agent-choice>label{font-weight:600;display:block;margin-bottom:6px}
 @media(max-width:620px){body dialog.selector-dialog .selector-row{grid-template-columns:70px minmax(0,1fr) 76px}.selector-options :is(.selector-draft,.selector-feedback,.selector-error){margin-left:80px}.dialog-shell .upgrade-versions{flex-wrap:wrap}.dialog-shell .install-choices{margin-bottom:20px}}
 
-body .dialog-shell [hidden]{display:none!important}body .dialog-shell>.upgrade-versions{padding:0;border:0;background:none;border-radius:0;line-height:32px}body #upgrade-agent-dialog .upgrade-versions>strong:first-child{color:var(--color-text-muted)}body .dialog-shell .remove-warning{color:var(--color-text)!important}body .dialog-shell .shell-head p{margin:3px 0 0;color:var(--color-text-muted);font-size:13px;line-height:18px}.dialog-shell .shell-head{align-items:flex-start}.dialog-shell .shell-head h2{line-height:25px}body .dialog-shell .shell-head>button{height:32px;padding:0}.dialog-shell form .dialog-actions{border-top:1px solid var(--color-line);margin:0 -24px -18px;padding:14px 24px}.dialog-shell #upgrade-agent-form{gap:0}.dialog-shell .upgrade-notes{margin-top:10px;margin-bottom:60px}.dialog-shell #add-agent-choice>label{margin-top:0;color:var(--color-text);font-size:14px}.dialog-shell #add-agent-choice .install-choices button{min-height:110px;padding:14px;vertical-align:top}.dialog-shell .install-choices strong{line-height:21px}.dialog-shell .install-choices [aria-checked=true]{background:var(--color-surface-101);outline:none;border:2px solid var(--color-accent)}.dialog-shell .install-choices small{margin-top:6px}body dialog.selector-dialog .selector-row{padding:0}body dialog.selector-dialog>.selector-actions{justify-content:space-between}body dialog.selector-dialog .selector-device{margin:3px 0 0}.dialog-shell input{box-shadow:none}
+body .dialog-shell [hidden]{display:none!important}body .dialog-shell>.upgrade-versions{padding:0;border:0;background:none;border-radius:0;line-height:32px}body #upgrade-agent-dialog .upgrade-versions>strong:first-child{color:var(--color-text-muted)}body .dialog-shell .remove-warning{color:var(--color-text)!important}body .dialog-shell .shell-head p{margin:3px 0 0;color:var(--color-text-muted);font-size:13px;line-height:18px}.dialog-shell .shell-head{align-items:flex-start}.dialog-shell .shell-head h2{line-height:25px}body .dialog-shell .shell-head>button{height:32px;padding:0}.dialog-shell form .dialog-actions{border-top:1px solid var(--color-line);margin:0 -24px -18px;padding:14px 24px}.dialog-shell #upgrade-agent-form{gap:0}.dialog-shell .upgrade-notes{margin-top:10px;margin-bottom:60px}.dialog-shell #add-agent-choice>label{margin-top:0;color:var(--color-text);font-size:14px}.dialog-shell #add-agent-choice .install-choices button{min-height:110px;padding:14px;vertical-align:top}.dialog-shell .install-choices strong{line-height:21px}.dialog-shell .install-choices [aria-checked=true]{background:var(--color-surface-101);outline:none;border:2px solid var(--color-accent)}.dialog-shell .install-choices small{margin-top:6px}body dialog.selector-dialog .selector-row{padding:0}body dialog.selector-dialog>.selector-actions{justify-content:flex-end}body dialog.selector-dialog .selector-device{margin:3px 0 0}.dialog-shell input{box-shadow:none}
 
 body #upgrade-agent-dialog.dialog-shell>.upgrade-versions{padding:0;margin:18px 24px 0;line-height:32px}body #upgrade-agent-dialog.dialog-shell .upgrade-same-server{padding:2px 7px;line-height:17px}.dialog-shell .upgrade-notes{margin-bottom:58px}body dialog.dialog-shell.selector-dialog>.selector-options{padding:8px 0;margin:0 24px}body dialog.dialog-shell.selector-dialog>.selector-options:nth-child(2){padding-top:24px}body dialog.dialog-shell.selector-dialog>.selector-options:has(+.selector-actions){padding-bottom:36px}body dialog.dialog-shell.selector-dialog .selector-label{font-size:14px;font-weight:600}body .dialog-shell .shell-head p{color:var(--color-text-muted)!important}.dialog-shell #add-agent-choice .install-choices button{display:block}.dialog-shell #add-agent-choice .install-choices strong{text-align:left}.dialog-shell #add-agent-choice .install-choices{margin-bottom:42px}
+
+body dialog.dialog-shell.selector-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+body dialog.dialog-shell.selector-dialog>.shell-head{flex:0 0 auto;position:static}
+body dialog.dialog-shell.selector-dialog>.selector-body{flex:0 1 auto;min-height:0;overflow-y:auto;padding:0}
+body dialog.dialog-shell.selector-dialog>.selector-body>.selector-options{padding:8px 0;margin:0 24px;border-bottom:1px solid var(--color-bar)}
+body dialog.dialog-shell.selector-dialog>.selector-body>.selector-options:first-of-type{padding-top:24px}
+body dialog.dialog-shell.selector-dialog>.selector-body>.selector-options:last-of-type{border:0;padding-bottom:24px}
+body dialog.dialog-shell.selector-dialog>.selector-body>.selector-status{margin:16px 24px}
+body dialog.dialog-shell.selector-dialog>.selector-actions{flex:0 0 auto;background:var(--color-card)}
+body .dialog-shell button.danger-action.double-confirm-btn,body .dashboard-dialog button.danger-action.double-confirm-btn,body button.double-confirm-btn{background:transparent;color:var(--color-danger-text);border-color:var(--color-danger);display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;box-sizing:border-box;min-width:120px}
+body .dialog-shell button.danger-action.double-confirm-btn:not(:disabled):hover,body .dashboard-dialog button.danger-action.double-confirm-btn:not(:disabled):hover,body button.double-confirm-btn:not(:disabled):hover{background:var(--color-surface-hover);color:var(--color-danger-text);border-color:var(--color-danger)}
+body .dialog-shell button.danger-action.double-confirm-btn.is-confirm-armed,body .dashboard-dialog button.danger-action.double-confirm-btn.is-confirm-armed,body button.double-confirm-btn.is-confirm-armed,body .dialog-shell button.danger-action.double-confirm-btn.is-confirm-armed:not(:disabled):hover,body .dashboard-dialog button.danger-action.double-confirm-btn.is-confirm-armed:not(:disabled):hover,body button.double-confirm-btn.is-confirm-armed:not(:disabled):hover,body .dialog-shell button.danger-action.double-confirm-btn.is-confirm-armed:not(:disabled):active,body .dashboard-dialog button.danger-action.double-confirm-btn.is-confirm-armed:not(:disabled):active,body button.double-confirm-btn.is-confirm-armed:not(:disabled):active{background:var(--color-danger);color:var(--color-text-02);border-color:var(--color-danger)}
 
 /* Mock v2 dark palette, shared by every surface and chart. */
 :root[data-theme=dark]{
@@ -669,6 +684,7 @@ body #upgrade-agent-dialog.dialog-shell>.upgrade-versions{padding:0;margin:18px 
   --color-line:#2A2F34;
   --color-surface-module:#1B1F23;
   --color-surface-hover:#1C2024;
+  --color-panel-hover:#15181C;
   --color-line-soft:#202428;
   --color-line-strong:#2A2F34;
   --color-text:#E7E4DF;
@@ -1050,6 +1066,7 @@ body #upgrade-agent-dialog.dialog-shell>.upgrade-versions{padding:0;margin:18px 
   --color-outbound-canvas-row-hover:var(--color-surface-hover);
   --color-outbound-canvas-row-current:var(--color-accent-soft);
   --color-outbound-canvas-edge-current:var(--color-success);
+  --color-outbound-canvas-edge-flow:#C8FFE9;
   --color-outbound-canvas-edge-candidate:var(--color-text-muted);
   --color-outbound-canvas-edge-switching:var(--color-warning);
   --color-outbound-canvas-drop-border:var(--color-success);

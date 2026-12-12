@@ -209,10 +209,10 @@ test('K2 dialog: the page wires the dialog, nothing is persisted, and the manual
   assert.ok(app.includes('serverBuild.one_click_install'), 'availability comes from the Server version endpoint');
   assert.ok(app.includes('AgentEnrollment.createController') && app.includes('enrollmentDialog.reset()'));
   assert.ok(app.includes("fetch('/api/v1/web/agents'"), 'manual install still uses the existing endpoint');
-  assert.match(html, /以 root 运行（非 root 先 <code>sudo -i<\/code>）/);
+  assert.match(html, /在新机器上以 root 运行/);
   assert.doesNotMatch(COMMAND, /sudo|env/);
   assert.doesNotMatch(module_, /localStorage|sessionStorage|document\.cookie|indexedDB/);
-  assert.match(html, /<p class="install-note">在目标 Linux 主机执行命令，然后在隐藏提示中粘贴下面的 enrollment value/, 'the manual instructions are unchanged');
+  assert.match(html, /<p class="install-note">在新机器上运行命令，按提示粘贴下面的注册码/, 'the manual instructions are updated');
 });
 
 test('N1: every failure reason has its own text; only a truly unknown one is generic', async () => {

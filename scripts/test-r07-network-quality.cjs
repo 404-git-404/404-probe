@@ -80,7 +80,7 @@ test('save payload carries exactly the Server fields; ports and hosts are normal
 test('the dialog renders only configured targets, opens library picker on add, one save and a truthful unsupported master',async()=>{
  const f=setup({raw:load('v4-empty-unreported')});const panel=await f.open();assert.equal(panel.tagName,'DIALOG');assert.equal(panel.querySelectorAll('.nq-save').length,1);assert.equal(f.field('interval').children.length,10);
  assert.equal(panel.querySelectorAll('.nq-slot').length,0,'empty placeholder rows are not shown');
- assert.equal(f.field('enabled').disabled,true);assert.equal(f.field('save-bottom').disabled,false);assert.match(panel.textContent,/只检测你有权检测的目标/);assert.match(panel.textContent,/目标库/);assert.doesNotMatch(panel.textContent,/立即生效/);
+ assert.equal(f.field('enabled').disabled,true);assert.equal(f.field('save-bottom').disabled,false);assert.match(panel.textContent,/还没有监测目标/);assert.doesNotMatch(panel.textContent,/立即生效/);
  f.field('add').click();await flush();
  const picker=f.doc.body.children.find(n=>n.id==='nq-target-picker');assert.ok(picker,'picker dialog opened');
  picker.querySelector('.nq-picker-item').click();
@@ -171,7 +171,7 @@ test('ICMP: the Server\'s capability answer disables the ICMP boxes of that fami
   // (unicom's address is an IPv4 literal, which locks its IPv6 boxes on its own account; telecom is a name.)
   assert.deepEqual(icmpBoxes(f, 'telecom'), {ipv4: true, ipv6: true, tcp4: false, tcp6: false});
   assert.equal(f.field('unicom-ipv4_icmp').disabled, true);
-  assert.match(f.panel().all().map(n => n.textContent).join('|'), /这台机器不支持 .* ICMP/);
+  assert.match(f.panel().all().map(n => n.textContent).join('|'), /本机不支持 .* ICMP/);
   // A saved tick is kept, shown, and can be taken back - it only cannot be put there.
   const g = setup({raw: load('v4-no-ipv6-no-icmp')});
   await g.open();
@@ -194,7 +194,7 @@ test('ICMP matrix (review M5): the same unsupported answer disables the boxes wi
       const got = icmpBoxes(f); assert.deepEqual([got.ipv4, got.ipv6], expect[what], what);
       assert.equal(got.tcp4 || got.tcp6, false, 'TCP is never affected');
     }
-    const note=f.panel().all().filter(n=>n.className==='nq-capability-note');assert.equal(note.length,1);const families=expect[what].flatMap((off,i)=>off?[(i?'v6':'v4')+' ICMP']:[]).join(' / ');assert.ok(note[0].textContent.includes('这台机器不支持 '+families+'，'),what);
+    const note=f.panel().all().filter(n=>n.className==='nq-capability-note');assert.equal(note.length,1);const families=expect[what].flatMap((off,i)=>off?[(i?'v6':'v4')+' ICMP']:[]).join(' / ');assert.ok(note[0].textContent.includes('本机不支持 '+families),what);
   }
 });
 
@@ -289,7 +289,7 @@ test('cards: the v5 answer is read for the shown family; blocks come from it, a 
   assert.ok(!f.requests.some(r => r.url.includes('card-history')), 'the retired per-lane read is gone');
   const cells = f.node.querySelectorAll('.nq7-row')[0].querySelector('.nq7-blocks').querySelectorAll('.nq7-b');
   assert.equal(cells.length, 20); assert.ok(cells.every(c => /nq7-b-green/.test(c.className)));
-  assert.match(cells[0].tipText, /正常/); assert.match(cells[19].tipText, /数据仍在到达/);
+  assert.match(cells[0].tipText, /正常/); assert.match(cells[19].tipText, /正常/);
   assert.match(f.node.querySelector('.nq7-sub').textContent, /门槛 500黄 \/ 1000红 ms/);
   const relabelled = clone(f.raw()); relabelled.settings_revision = inc(relabelled.settings_revision);
   relabelled.slots[0].region = '浙江'; relabelled.slots[0].isp = 'unicom';
@@ -466,7 +466,7 @@ test('M1: the guards are hidden unless asked for, and the stylesheet lets hidden
   await f.open();
   assert.deepEqual(guards(f), [], 'a clean dialog shows no question');
   f.type('threshold','555');f.check('enabled',true);assert.deepEqual(guards(f),[]);f.field('save-bottom').click();
-  assert.deepEqual(guards(f),['开启后会开始检测这些目标。请仅检测你有权检测的目标。']);
+  assert.deepEqual(guards(f),['开始检测这些目标？']);
   f.byText(f.panel(), '取消').click();
   assert.deepEqual(guards(f), []);
   f.field('cancel').click();
@@ -548,7 +548,7 @@ test('M4: a refused save is never merged: the user is asked, "load the latest" d
   const now = f.ui.snapshot().panel;
   assert.equal(now.dirty, false); assert.equal(now.base, '7'); assert.equal(now.guard, null);
   assert.equal(f.panel().querySelector('.nq-target-endpoint').textContent, 'new.example.net:8443'); assert.equal(f.field('telecom-ipv4_icmp').checked, false);
-  assert.match(statusOf(f.panel()), /已载入最新配置，本页草稿已放弃/);
+  assert.match(statusOf(f.panel()), /已载入最新配置/);
   assert.equal(f.writes.length, 1);
 });
 

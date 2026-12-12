@@ -16,14 +16,12 @@
 .network-nav-arrow{
   margin-left:auto;
   width:.45rem;height:.45rem;
-  border:solid currentColor;border-width:0 1px 1px 0;
+  border:solid var(--color-text-muted);border-width:0 1.5px 1.5px 0;
   transform:rotate(-45deg);
 }
 #dashboard-network[aria-expanded=true] .network-nav-arrow{transform:rotate(45deg)}
-#dashboard-network[aria-pressed=true]{background:var(--color-accent-soft);color:var(--color-accent-text)}
 #dashboard-network-machines .net-machine-nav{padding-inline-start:.85rem}
 .net-machine-nav>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.net-machine-nav[aria-current=page]{background:var(--color-accent-soft);color:var(--color-accent-text)}
 .net-dot{
   --net-good:var(--color-net-good);
   display:inline-block;
@@ -164,6 +162,8 @@
 .net-heat-legend i{width:5rem;height:.45rem;border-radius:99px;background:linear-gradient(90deg,var(--net-heat-low),var(--net-heat-high))}
 .net-heat-legend span:last-child{margin-left:.35rem}
 .net-empty{margin:.25rem 0;padding:.45rem;font-size:.82rem}
+.net-fleet-group:first-child{margin-top:0}
+.net-group-header{cursor:default}
 @media(max-width:44rem){
   #network-placeholder{gap:.65rem}
   .net-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
