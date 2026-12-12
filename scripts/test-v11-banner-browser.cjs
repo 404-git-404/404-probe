@@ -142,7 +142,7 @@ test('navigation shows grouped and flat rows, keeps the rail aligned and uses on
  assert(await p.locator('#dashboard-network svg').isVisible());
  assert.equal(await p.locator('#dashboard-network span').isVisible(),false);
  await p.keyboard.press('Control+k');await p.locator('#dashboard-search').fill('synthetic');
- assert.equal(await p.locator('#network-placeholder').isVisible(),false);
+ assert.equal(await p.locator('#network-placeholder').isVisible(),true);
  await p.locator('#add-agent').click();assert.equal(await p.locator('[data-step="1"] .step-circle').textContent(),'1');
  await p.locator('#add-agent-choice-name').fill('Synthetic');await p.locator('#add-agent-next').click();
  await p.waitForSelector('#oneclick-result:not(.hidden)');

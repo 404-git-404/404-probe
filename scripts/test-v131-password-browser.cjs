@@ -30,7 +30,7 @@ const {launch,open}=require('./lib/v11-panel-fixture.cjs');
  await p.locator('#pw-save').click();await p.waitForFunction(()=>document.querySelector('#pw-new-msg').textContent==='太短了：至少 12 个字符，现在 11 个');await shot('error-11');
  await show.check();for(const field of ['new','confirm'])await p.locator('#pw-'+field).fill('密'.repeat(12));
  assert.equal(await p.locator('#pw-new-preview').textContent(),'密'.repeat(12));await passwordTypes();
- await p.locator('#pw-save').click();await p.waitForFunction(()=>document.querySelector('#pw-banner').textContent==='密码已修改。所有浏览器都已退出，3 秒后跳到登录页。');await shot('accepted-12');await shot('success');assert.equal(await p.locator('#pw-save').isDisabled(),true);
+ await p.locator('#pw-save').click();await p.waitForFunction(()=>document.querySelector('#pw-banner').textContent==='密码已修改，3 秒后跳到登录页');await shot('accepted-12');await shot('success');assert.equal(await p.locator('#pw-save').isDisabled(),true);
  assert.equal(await show.isChecked(),false);assert.equal(await p.locator('#pw-new-preview').textContent(),'');await passwordTypes();
  await p.route('**/login',r=>r.fulfill({contentType:'text/html',body:'<title>合成登录</title>'}));await p.clock.fastForward(2999);assert(new URL(p.url()).hash==='#password');await p.clock.fastForward(1);await p.waitForURL('**/login');assert.deepEqual(posts,[11,12]);assert.deepEqual(f.errors,[]);console.log('PASS '+theme+' password DOM, exact request keys, 11/12 code points, banner and 3-second redirect');
  }finally{await f.close();}

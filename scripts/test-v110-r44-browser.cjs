@@ -48,7 +48,7 @@ test('R44 actual 1440/390 layout: full plot, peak/hover, independent scale, miss
     });
     assert.equal(facts.overflow,false);assert.deepEqual(errors,[]);
     if(changed){
-      assert.equal(facts.axes,0);assert.equal(facts.empty.labelText,'近 24h');assert.match(facts.empty.text,/没有分钟数据/);assert.equal(facts.empty.clipped,false);assert.ok(facts.empty.status.top>=Math.max(facts.empty.label.bottom,facts.empty.peak.bottom)+2,'empty status is below the header labels');assert.ok(Math.abs((facts.empty.status.top+facts.empty.status.bottom-facts.empty.plot.top-facts.empty.plot.bottom)/2)<20,'empty status is near the plot centre');
+      assert.equal(facts.axes,0);assert.equal(facts.empty.labelText,'近 24h');assert.match(facts.empty.text,/暂无数据/);assert.equal(facts.empty.clipped,false);assert.ok(facts.empty.status.top>=Math.max(facts.empty.label.bottom,facts.empty.peak.bottom)+2,'empty status is below the header labels');assert.ok(Math.abs((facts.empty.status.top+facts.empty.status.bottom-facts.empty.plot.top-facts.empty.plot.bottom)/2)<20,'empty status is near the plot centre');
       for(const c of facts.cards){assert.ok(Math.abs(c.plot.width-c.root.width)<1);assert.ok(c.label.right<=c.peakRect.left+1,'label and peak do not overlap');assert.match(c.peak,/峰值 .*\/s/);assert.ok((c.line.match(/M/g)||[]).length>=2,'missing minutes split lines');}
       assert.equal(facts.cards[0].line,facts.cards[1].line,'each card independently rescales the same proportional data');
       await page.locator('.tc7-spark').first().hover({position:{x:20,y:25}});

@@ -95,7 +95,7 @@ for (const theme of ['dark', 'light']) {
       const system = page.locator('#details-pane-system');
       await system.getByText('node-a.example.test', {exact: true}).waitFor();
       assert.equal(await system.getByText('5 天', {exact: true}).getAttribute('data-tone'), 'warning');
-      assert.match(await system.textContent(), /有 1 个目录没有权限读取/);
+      assert.match(await system.textContent(), /1 个目录无权读取/);
       assert.match(await system.textContent(), /404-probe-install setup-root-collector/);
       assert.match(await system.textContent(), /待更新软件包未开启/);
       assert.match(await page.locator('.details-machine').textContent(), /Debian 13.6 · KVM/);

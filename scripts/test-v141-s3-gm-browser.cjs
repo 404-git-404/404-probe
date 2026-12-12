@@ -77,7 +77,7 @@ test('unit: hover reason formatting, remediation templates, unknown kind badges,
     dns.steps.flatMap(s => s.commands),
     ['dig @127.0.0.1 cloudflare.com +short', "ss -lunpt 'sport = :53'"]
   );
-  assert.equal(dns.note, '重启该 DNS 服务（如 smartdns）后再观察');
+  assert.equal(dns.note, '重启 DNS 服务（如 smartdns）后再看');
 
   assert.equal(StatusRow.remediationFor('custom_unknown', 'foo'), null);
 
@@ -475,7 +475,7 @@ for (const theme of ['dark', 'light']) {
       await svcBadge.hover();
       const tip = page.locator('.status-fault-tip');
       await tip.waitFor();
-      assert.equal(await tip.textContent(), 'exim4.service 处于 failed 状态 等 2 项');
+      assert.equal(await tip.textContent(), 'exim4.service 运行失败 等 2 项');
 
       // Screenshot: hover reason tooltip on card 0.
       const c0Box = await cardOf(page, 0).boundingBox();
@@ -500,7 +500,7 @@ for (const theme of ['dark', 'light']) {
       assert.equal(await faultPop.locator('.status-fault-popover-device').textContent(), 'Tokyo-Core-01');
       assert.equal(await faultPop.locator('.fault-popover-item').count(), 2);
       const eximCard = faultPop.locator('.fault-popover-item[data-item="exim4.service"]');
-      assert.equal(await eximCard.locator('.fault-item-detail').textContent(), 'exim4.service 处于 failed 状态');
+      assert.equal(await eximCard.locator('.fault-item-detail').textContent(), 'exim4.service 运行失败');
       const eximCmds = await eximCard.locator('.fault-cmd-row code').allTextContents();
       assert.deepEqual(eximCmds, [
         'systemctl status exim4.service --no-pager',
@@ -510,7 +510,7 @@ for (const theme of ['dark', 'light']) {
       ]);
       assert.equal(
         await faultPop.locator('.fault-popover-footer').textContent(),
-        '忽略后这一项不再提醒，可在 详情 → 系统 里取消。'
+        '忽略后不再提醒，可在 详情 → 系统 取消'
       );
 
       // Screenshot: service fault popover.
@@ -615,7 +615,7 @@ for (const theme of ['dark', 'light']) {
         'dig @127.0.0.1 cloudflare.com +short',
         "ss -lunpt 'sport = :53'",
       ]);
-      assert.match(await faultPop.textContent(), /重启该 DNS 服务（如 smartdns）后再观察/);
+      assert.match(await faultPop.textContent(), /重启 DNS 服务（如 smartdns）后再看/);
       await page.keyboard.press('Escape');
       await faultPop.waitFor({state: 'detached'});
 
@@ -637,7 +637,7 @@ for (const theme of ['dark', 'light']) {
       await faultPop.waitFor();
       assert.equal(await faultPop.locator('.status-fault-popover-title').textContent(), '网络异常');
       assert.equal(await faultPop.locator('.status-fault-popover-device').textContent(), 'LosAngeles-Net-04');
-      assert.equal(await faultPop.locator('.fault-network-desc').textContent(), '这台机器有线路在持续丢包或延迟超过门槛');
+      assert.equal(await faultPop.locator('.fault-network-desc').textContent(), '有线路持续丢包或延迟过高');
       assert.equal(await faultPop.locator('.fault-ignore-btn').count(), 0);
       assert.equal(await faultPop.locator('.fault-popover-footer').count(), 0);
       await capture(page, `${theme}-fault-network`);

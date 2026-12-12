@@ -77,7 +77,7 @@ for (const theme of ['light', 'dark']) {
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
       const scoreTip = page.locator('#device-score-tooltip');
       await cardOf(page, 0).locator('.score-stamp:visible').first().hover();
-      await scoreTip.getByText('ICMP 丢包 12.5%（仅参考，不计分）', {exact: true}).waitFor();
+      await scoreTip.getByText('ICMP 丢包 12.5%（不计分）', {exact: true}).waitFor();
       if (screens) {
         fs.mkdirSync(screens, {recursive: true});
         await page.evaluate(() => document.fonts.ready);

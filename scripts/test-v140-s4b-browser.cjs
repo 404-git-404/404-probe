@@ -172,7 +172,7 @@ test('R45 private key, backup operations, report continuity and failure notice i
     await page.locator('#backup-access').fill(access);
     await page.locator('#backup-secret').fill(secret);
     await page.locator('#backup-test').click();
-    await page.getByText('连接成功，测试对象已删除。', {exact: true}).waitFor();
+    await page.getByText('连接成功', {exact: true}).waitFor();
     assert.equal(server.objects.size, 0);
     await page.locator('#backup-enabled').check();
     await page.locator('#backup-private').waitFor();

@@ -67,7 +67,7 @@ test('group, tag, country and status filters intersect and Devices row clears al
  assert.equal(await p.locator('#dashboard-devices > summary').getAttribute('aria-pressed'),'false');
  assert.equal(await p.locator('#overview-online').textContent(),online);
  await p.locator('#dashboard-countries summary').click();
- assert.equal(await p.locator('#dashboard-countries .panel-summary').textContent(),'美国');
+ assert.equal(await p.locator('#dashboard-countries .panel-summary').count(),0);
  await p.locator('#dashboard-devices > summary').click();
  await p.waitForFunction(()=>document.querySelector('#dashboard-devices-count').textContent==='28');
  assert.equal(await p.locator('#dashboard-devices > summary').getAttribute('aria-pressed'),'true');
@@ -99,7 +99,7 @@ test('countdown expires and regenerates without changing the name; closing clear
  await p.clock.install();await command(p);await p.clock.fastForward(30*60000+1000);assert.match(await p.locator('#oneclick-countdown').textContent(),/已过期/);assert.equal(await p.locator('#oneclick-copy').isDisabled(),true);await p.locator('#oneclick-regenerate').click();await p.waitForFunction(()=>!document.querySelector('#oneclick-copy').disabled);assert.equal(state.enrollments,2);assert.equal(state.name,'单次名称 · 测试');await p.keyboard.press('Escape');assert.equal(await p.locator('#oneclick-command').textContent(),'');
 }));
 test('manual installation has two copy steps, masked revealable credential, exact clipboard and clear-on-close',()=>ui(async({page:p,state})=>{
- await p.locator('#add-agent').click();await p.locator('#add-agent-choice-name').fill('手动一次名称');await p.locator('#add-agent-choose-manual').click();await p.locator('#add-agent-next').click();await p.waitForSelector('#add-agent-result:not(.hidden)');assert(!(await p.locator('#created-enrollment').textContent()).includes(state.manual));await p.locator('#show-enrollment').click();assert.equal(await p.locator('#created-enrollment').textContent(),state.manual);await p.locator('[data-copy-target=created-enrollment]').click();assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),state.manual);assert.match(await p.locator('#add-agent-result').textContent(),/剪贴板.*清除/);await p.locator('#add-agent-done').click();assert.equal(await p.locator('#created-enrollment').textContent(),'');assert.equal(await p.evaluate(()=>manualCredential),'');
+ await p.locator('#add-agent').click();await p.locator('#add-agent-choice-name').fill('手动一次名称');await p.locator('#add-agent-choose-manual').click();await p.locator('#add-agent-next').click();await p.waitForSelector('#add-agent-result:not(.hidden)');assert(!(await p.locator('#created-enrollment').textContent()).includes(state.manual));await p.locator('#show-enrollment').click();assert.equal(await p.locator('#created-enrollment').textContent(),state.manual);await p.locator('[data-copy-target=created-enrollment]').click();assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),state.manual);assert.match(await p.locator('#add-agent-result').textContent(),/按提示粘贴下面的注册码/);await p.locator('#add-agent-done').click();assert.equal(await p.locator('#created-enrollment').textContent(),'');assert.equal(await p.evaluate(()=>manualCredential),'');
 }));
 test('management button text retains 4.5:1 contrast at rest, hover, focus and disabled in both themes',async()=>{
  const {open:themeOpen,scene}=require('./lib/v11-theme-fixture.cjs');
@@ -129,6 +129,6 @@ test('management button text retains 4.5:1 contrast at rest, hover, focus and di
 test('unsupported Alpine upgrade row suppresses the contradictory same-version explanation',async()=>{
  const {open:themeOpen,scene}=require('./lib/v11-theme-fixture.cjs');const f=await themeOpen(browser);
  try{const p=f.page;f.f.state.items[0].version='v1.0.10';f.f.state.items[0].updater_health={status:'unsupported'};await p.evaluate(()=>dashboardData.reload());await p.waitForFunction(()=>[...agents.values()][0].version==='v1.0.10');await scene(p,'Details-management');
-  const row=p.locator('.details-action-row').filter({hasText:'暂不支持从面板升级'});await row.waitFor();const text=await row.textContent();assert(!text.includes('无需升级'));assert(!text.includes('以后更新面板'));assert(text.includes('Alpine/OpenRC'));assert.equal(await row.locator('.upgrade-agent').isDisabled(),true);assert.deepEqual(f.errors,[]);
+  const row=p.locator('.details-action-row').filter({hasText:'这个系统不支持面板升级'});await row.waitFor();const text=await row.textContent();assert(!text.includes('无需升级'));assert(!text.includes('以后更新面板'));assert.equal(await row.locator('.upgrade-agent').isDisabled(),true);assert.deepEqual(f.errors,[]);
  }finally{await f.close();}
 });

@@ -93,7 +93,7 @@ test('logout requires confirmation and a canceled prompt sends no request',async
     await prompt.getByRole('button',{name:'取消'}).click();
     assert.equal(writes,0);
     await page.locator('#logout').click();
-    await prompt.getByRole('button',{name:'退出登录'}).click();
+    const confirmBtn=prompt.locator('.double-confirm-btn');await confirmBtn.click();assert.equal(writes,0);await confirmBtn.click();
     await page.waitForURL('**/login');
     assert.equal(writes,1);
   });

@@ -92,9 +92,9 @@ function loadApp() {
     requestAnimationFrame: fn => schedule(() => fn(Date.now()), 0), cancelAnimationFrame: cancel,
     navigator: {clipboard: {writeText: async () => {}}}, crypto: {randomUUID: () => 'b'.repeat(32)},
     fetch: () => new Promise(() => {}), EventSource: class {addEventListener() {} close() {}}};
-  sandbox.DialogShell={attach:()=>({heading(){},setGuard(){},markSaved(){}}),confirm:async()=>sandbox.confirm?sandbox.confirm():true};sandbox.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});vm.createContext(sandbox);
+  sandbox.DialogShell={attach:()=>({heading(){},setGuard(){},markSaved(){}}),confirm:async()=>sandbox.confirm?sandbox.confirm():true,doubleConfirm:()=>({reset(){}})};sandbox.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});vm.createContext(sandbox);
   for (const file of ['dashboard-model.js','dashboard-data.js','management.js', 'selector.js', 'range-slider.js', 'network-quality-core.js', 'network-quality.js', 'traffic-chart.js', 'card-metrics.js', 'card.js', 'resource-history.js', 'system-checks.js', 'device-details.js', 'plan-editor.js', 'plan-renewal.js', 'overview.js','dashboard-view.js','organization-name.js','organization-api.js','organization-dialogs.js','expense-dialog.js', 'plan-units.js', 'youtube-status.js', 'public-egress-check.js', 'agent-enrollment.js', 'latency-mini.js', 'banner-view.js', 'app.js'])
-    vm.runInContext((file==='app.js'?"globalThis.DialogShell={attach:()=>({heading(){},setGuard(){},markSaved(){}}),confirm:async()=>true};\n":'')+fs.readFileSync(path.join(__dirname, '../web/static', file), 'utf8'), sandbox);
+    vm.runInContext((file==='app.js'?"globalThis.DialogShell={attach:()=>({heading(){},setGuard(){},markSaved(){}}),confirm:async()=>true,doubleConfirm:()=>({reset(){}})};\n":'')+fs.readFileSync(path.join(__dirname, '../web/static', file), 'utf8'), sandbox);
   const render = input => {sandbox.input = input; return vm.runInContext('(()=>{const e=createPublicEgress("a");e.update(input);return e.element;})()', sandbox);};
   render.live = () => {const e = vm.runInContext('createPublicEgress("a")', sandbox); return input => {sandbox.live = e; sandbox.input = input; vm.runInContext('live.update(input)', sandbox); return e.element;};};
   return render;
@@ -213,7 +213,7 @@ test('M10 panel: cooling down always shows the local date and 24-hour time', () 
   const view = PublicEgressCheck.view(panelAgent({cooldown_until: until}), now);
   assert.equal(view.state, 'cooldown');
   assert.equal(view.buttonDisabled, true);
-  assert.equal(view.note, '可在 10-20 23:59 后再次检测');
+  assert.equal(view.note, '10-20 23:59 后可再测');
   // A cooldown that has ended no longer blocks the button.
   assert.equal(PublicEgressCheck.view(panelAgent({cooldown_until: now - 1}), now).state, 'ready');
 });
@@ -222,14 +222,14 @@ test('M10 panel: cooling down across days includes the date and pads midnight', 
   const now = new Date(2026, 9, 20, 23, 59).getTime();
   const until = new Date(2026, 9, 21, 0, 5).getTime();
   const view = PublicEgressCheck.view(panelAgent({cooldown_until: until}), now);
-  assert.equal(view.note, '可在 10-21 00:05 后再次检测');
+  assert.equal(view.note, '10-21 00:05 后可再测');
 });
 
 test('M10 panel: cooling down across years includes the destination year', () => {
   const now = new Date(2026, 11, 31, 23, 59).getTime();
   const until = new Date(2027, 0, 1, 0, 0).getTime();
   const view = PublicEgressCheck.view(panelAgent({cooldown_until: until}), now);
-  assert.equal(view.note, '可在 2027-01-01 00:00 后再次检测');
+  assert.equal(view.note, '2027-01-01 00:00 后可再测');
 });
 
 test('M10 panel: a check in flight shows 检测中, ahead of the cooldown', () => {
@@ -244,7 +244,7 @@ test('M10 panel: an old Agent is unsupported, while the switch and any legacy re
   const agent = panelAgent({supported: false}, {state: {public_egress: {ipv4: {status: 'available', ip: '8.8.8.8', checked_at: T0 - 1000, valid_until: T0 + 1000000}, ipv6: {status: 'unknown', checked_at: 0}}}});
   const view = PublicEgressCheck.view(agent, T0);
   assert.equal(view.state, 'unsupported');
-  assert.equal(view.note, 'Agent 版本不支持，升级 Agent 后可用');
+  assert.equal(view.note, '需升级 Agent');
   assert.equal(view.buttonDisabled, true);
   assert.equal(view.switchDisabled, false);
   assert.match(view.lines.join('\n'), /IPv4：8\.8\.\*\.\*/);
@@ -285,8 +285,8 @@ test('M10 detail read shows the current failure even after an earlier success', 
   const agent=store.agents.get(id);
   assert.equal(agent.state.public_egress.ipv4.ip,success.ip);
   const rows=PublicEgressCheck.view(agent,T0).rows;
-  assert.equal(rows.ipv4.text,'IPv4：未知 · 超时（3 个网站都失败）');
-  assert.match(rows.last_ipv4.text,/最后成功 IPv4：203\.0\.\*\.\*/);
+  assert.equal(rows.ipv4.text,'IPv4：未知 · 超时（检测失败）');
+  assert.match(rows.last_ipv4.text,/上次：203\.0\.\*\.\*/);
   store.commitDetail(store.read(id),panelAgent({}, {agent_id:id,state:{public_egress:{ipv4:{checked_at:0,status:'unknown',reason:'not_reported'}}}}));
   assert.equal(PublicEgressCheck.view(store.agents.get(id),T0).rows.ipv4.text,rows.ipv4.text);
 });

@@ -80,7 +80,7 @@ for (const theme of ['dark', 'light']) {
           const bar = page.locator(view(i)).locator(barSelector);
           await bar.and(page.locator('[data-tone=neutral]')).waitFor();
           assert.equal(await bar.getAttribute('data-tone'), 'neutral');
-          assert.equal(await bar.getAttribute('title'), `流量条满格 ${scale} GB`);
+          assert.equal(await bar.getAttribute('title'), null);
           assert.match(await bar.textContent(), /无限/);
           const fill = await bar.locator(fillSelector).evaluate(el => parseFloat(el.style.width));
           assert(Math.abs(fill - [30, 75, 250 / 3][i]) < 0.001, `fill ${i}: ${fill}`);

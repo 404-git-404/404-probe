@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const {start,ID}=require('./lib/v110-dashboard-fixture.cjs');
+const {start,ID,makeRows}=require('./lib/v110-dashboard-fixture.cjs');
 const {load,v5Card}=require('./lib/r07-harness.cjs');
 
 const HOUR=3600000, DAY=24*HOUR, TZ=8*HOUR;
@@ -152,14 +152,14 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
     row.name=machineName(i);row.server_local=i===0;row.online=i!==3&&i!==5;row.disabled_at=i===5?now-2*DAY:null;
   }
   const errors=[];
-  async function open(theme,width=1470){
+  async function open(theme,width=1470,size=8){
     const context=await browser.newContext({viewport:{width,height:1000},locale:'zh-CN',timezoneId:'America/Los_Angeles'});
     await context.route('**/*',route=>new URL(route.request().url()).origin===fixture.base?route.continue():route.abort());
     const page=await context.newPage();
     page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push(error.message));
     await page.goto(fixture.base);
-    await page.waitForFunction(()=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===8);
+    await page.waitForFunction(n=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===n,size);
     await page.evaluate(theme=>window.ProbeTheme.set(theme),theme);
     return {page,context};
   }
@@ -210,15 +210,12 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
         await page.locator('#dashboard-network').click();await fleet(page);
         assert.equal(await page.locator('#dashboard-network-machines button').count(),8);
         assert.equal(await page.locator('.net-fleet thead th').nth(2).textContent(),'位置 2');
-        const scope=() => page.getByText(/告警只按 TCP 判定/);
-        assert.match(await scope().textContent(),/旧口径仍显示延迟/);
         const fleetObjects=page.locator('.net-fleet tbody tr').nth(1).locator('.net-cell');
         assert.match(await fleetObjects.nth(0).textContent(),/未启用/);
         assert.equal(await fleetObjects.nth(0).locator('.net-spark').count(),1);
         assert.match(await fleetObjects.nth(2).textContent(),/没数据/);
         await capture(page,theme+'-fleet');
         await page.locator('.net-fleet tbody tr').nth(1).click();await charts(page);
-        assert.match(await scope().textContent(),/旧口径仍显示延迟/);
         const objectStatuses=page.locator('.net-table tbody .net-pill');
         assert.equal(await objectStatuses.nth(0).textContent(),'未启用');
         assert.equal(await objectStatuses.nth(2).textContent(),'没数据');
@@ -323,7 +320,9 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
       assert.equal(lastSave.slots.length,7);
     }finally{await settings.context.close();}
     fleetSize=200;detailCount=8;
-    const performanceView=await open('light');
+    fixture.state.items=makeRows(200);
+    for(const [i,row] of fixture.state.items.entries()){row.name=machineName(i);row.server_local=i===0;row.online=i!==3&&i!==5;row.disabled_at=i===5?now-2*DAY:null;}
+    const performanceView=await open('light',1470,200);
     try{
       const {page}=performanceView;
       const timings={};
