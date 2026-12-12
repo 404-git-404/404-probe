@@ -579,6 +579,7 @@ test('v1.8.2 GM-S5 browser: test all 70 visible exits in order and pause or disc
   assert.deepEqual(polls, ['batch-1','batch-1','batch-2']);
   assert.deepEqual(timeline, ['post:batch-1','done:batch-1','post:batch-2','done:batch-2']);
 
+  const priorPostAborts = await page.evaluate(() => abortedDelayRequests.filter(url => url.endsWith('/outbound-delay')).length);
   const lateRequest = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/outbound-delay'));
   await page.locator('.ob-node[data-node-name="group-0"] .ob-test-btn').click();
   await lateRequest;
@@ -586,7 +587,7 @@ test('v1.8.2 GM-S5 browser: test all 70 visible exits in order and pause or disc
   assert.equal(typeof releaseLatePost, 'function');
   await page.evaluate(id => { location.hash = '#outbounds/' + id; }, ID(1));
   await page.waitForFunction(id => location.hash === '#outbounds/' + id, ID(1));
-  await page.waitForFunction(() => abortedDelayRequests.some(url => url.endsWith('/outbound-delay')));
+  await page.waitForFunction(previous => abortedDelayRequests.filter(url => url.endsWith('/outbound-delay')).length === previous + 1, priorPostAborts);
   releaseLatePost();
   await page.evaluate(id => { location.hash = '#outbounds/' + id; }, ID(0));
   await page.waitForTimeout(1200);

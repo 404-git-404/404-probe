@@ -1527,7 +1527,7 @@
 
   function stopDelayRun(){
    pauseDelayPolling();
-   delayRun?.post.abort();
+   delayRun?.post?.abort();
    delayRun=null;
   }
 
@@ -1611,7 +1611,8 @@
    const names=run.names.slice(run.next,run.next+MAX_DELAY_BATCH_NAMES);
    run.next+=names.length;
    const batch={names,previous:new Map(names.map(name=>[name,delayResults.get(name)])),requestId:''};
-   run.batch=batch;
+   const controller=new AbortController();
+   run.batch=batch;run.post=controller;
    for(const name of names)updateDelayResult(name,{state:'testing',text:'测试中…'});
    const rejectBatch=(code,message)=>{
     for(const name of names)updateDelayResult(name,batch.previous.get(name));
@@ -1622,12 +1623,13 @@
    try{
     // Keep an already-sent POST until it returns its request ID. While hidden,
     // only the status GET is cancelled and the next batch waits for visibility.
-    const res=await fetcher(run.url,{method:'POST',cache:'no-store',signal:run.post.signal,
+    const res=await fetcher(run.url,{method:'POST',cache:'no-store',signal:controller.signal,
      headers:{'Content-Type':'application/json','X-CSRF-Token':run.token},body:JSON.stringify({names})});
     if(delayRun!==run)return;
     if(res.status===401){stopDelayRun();unauthorized();return;}
     const body=await res.json().catch(()=>null);
     if(delayRun!==run)return;
+    run.post=null;
     if(!res.ok){
      const code=body?.error?.code||body?.code||'';
      rejectBatch(code,translateDelayError(code));
@@ -1640,7 +1642,7 @@
     batch.requestId=body.request_id;
     continueDelayRun();
    }catch{
-    if(delayRun===run)rejectBatch('','测试失败');
+    if(delayRun===run){run.post=null;rejectBatch('','测试失败');}
    }
   }
 
@@ -1652,7 +1654,7 @@
    const token=csrf();
    if(!token){setToast('error','测试失败：等待安全会话',{autoHideMs:3500,kind:'delay-error'});return;}
    delayRun={url:`/api/v1/web/agents/${encodeURIComponent(activeId)}/outbound-delay`,names,token,
-    post:new AbortController(),next:0,batch:null};
+    post:null,next:0,batch:null};
    continueDelayRun();
   }
 
