@@ -153,6 +153,7 @@
     let collapsed = readCollapsed(getStorage());
     let tickTimer = null, refreshTimer = null, followUpTimer = null, fetchController = null, closed = false;
     let timeEls = [];
+    let nextWeatherAt = 0;
 
     function syncCollapseUI(){
       if(!host) return;
@@ -250,7 +251,8 @@
     }
 
     async function refresh(){
-      if(closed) return;
+      if(closed || doc.hidden) return;
+      nextWeatherAt = now() + refreshMs;
       fetchController?.abort();
       const controller = new AbortController();
       fetchController = controller;
@@ -271,28 +273,46 @@
       render();
     });
 
+    function stopWeather(){
+      clearTimeout(refreshTimer); refreshTimer = null;
+      clearTimeout(followUpTimer); followUpTimer = null;
+      fetchController?.abort(); fetchController = null;
+    }
+
+    function scheduleWeather(){
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        if(closed || doc.hidden) return;
+        void refresh();
+        scheduleWeather();
+      }, Math.max(0, nextWeatherAt - now()));
+    }
+
     const onVisibility = () => {
-      if(doc.hidden) stopTick();
-      else { updateTimes(); startTick(); }
+      if(doc.hidden){
+        stopTick();
+        stopWeather();
+      }else if(!closed){
+        updateTimes();
+        startTick();
+        if(now() >= nextWeatherAt) void refresh();
+        scheduleWeather();
+      }
     };
     const onClockUpdated = event => {
       if(Array.isArray(event.detail?.cities)){
         setCities(event.detail.cities);
         clearTimeout(followUpTimer);
-        if(event.detail.cities.some(c => !c?.weather)){
-          followUpTimer = setTimeout(() => { if(!closed && !doc.hidden) void refresh(); }, 3000);
+        if(!closed && !doc.hidden && event.detail.cities.some(c => !c?.weather)){
+          followUpTimer = setTimeout(() => { void refresh(); scheduleWeather(); }, 3000);
         }
       }
     };
     doc.addEventListener('visibilitychange', onVisibility);
     doc.addEventListener('404-probe:clock-updated', onClockUpdated);
 
-    refreshTimer = setInterval(() => {
-      if(!closed && !doc.hidden) void refresh();
-    }, refreshMs);
-
     syncCollapseUI();
-    void refresh();
+    onVisibility();
 
     return {
       refresh,
@@ -302,9 +322,7 @@
       close(){
         closed = true;
         stopTick();
-        if(refreshTimer !== null){ clearInterval(refreshTimer); refreshTimer = null; }
-        clearTimeout(followUpTimer); followUpTimer = null;
-        fetchController?.abort(); fetchController = null;
+        stopWeather();
         doc.removeEventListener('visibilitychange', onVisibility);
         doc.removeEventListener('404-probe:clock-updated', onClockUpdated);
       },

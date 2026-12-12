@@ -129,7 +129,7 @@
     let operation = 0, formRevision = 0;
     let restoreObjects = [], selectedRestoreObject = '';
     let restoreListing = false, restoreSubmitting = false, restoreActive = false, sawRestoring = false;
-    let restorePollTimer = null, restorePollSeq = 0;
+    let restorePollTimer = null, restorePollController = null, restorePollSeq = 0;
     const localTime = at => at ? formatTime.format(new Date(at)) : '—';
     const sizeText = size => size >= 1048576 ? `${formatSize.format(size / 1048576)} MiB`
       : size >= 1024 ? `${formatSize.format(size / 1024)} KiB` : `${size} B`;
@@ -251,28 +251,35 @@
     }
     function stopRestorePoll() {
       restorePollSeq++;
+      restorePollController?.abort();
+      restorePollController = null;
       if (restorePollTimer != null) {
         clearTimeout(restorePollTimer);
         restorePollTimer = null;
       }
     }
     function scheduleRestorePoll(seq) {
+      if (seq !== restorePollSeq || document.hidden || page() !== 'backup') return;
       if (restorePollTimer != null) clearTimeout(restorePollTimer);
       restorePollTimer = setTimeout(() => {
         restorePollTimer = null;
-        if (seq === restorePollSeq && page() === 'backup') {
+        if (seq === restorePollSeq && !document.hidden && page() === 'backup') {
           void pollRestoreStatus({initial: false, seq});
         }
       }, 2000);
     }
     async function pollRestoreStatus({initial = false, seq = null} = {}) {
+      if (document.hidden || page() !== 'backup') return;
       if (seq == null) {
         stopRestorePoll();
         seq = restorePollSeq;
       }
       if (seq !== restorePollSeq) return;
+      const controller = new AbortController();
+      restorePollController = controller;
       try {
-        const response = await fetch(`${restoreBase}/restore/status`, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+        const response = await fetch(`${restoreBase}/restore/status`, {cache: 'no-store', signal});
         if (seq !== restorePollSeq) return;
         if (response.status === 401) {
           stopRestorePoll();
@@ -281,6 +288,7 @@
         }
         if (response.status >= 500) {
           const errBody = await response.json().catch(() => ({}));
+          if (seq !== restorePollSeq) return;
           const errCode = errBody?.error?.code || errBody?.code || '';
           if (restoreActive || errCode === 'restore_running') {
             restoreActive = true;
@@ -354,6 +362,8 @@
           controls();
           scheduleRestorePoll(seq);
         }
+      } finally {
+        if (restorePollController === controller) restorePollController = null;
       }
     }
     async function listRestoreObjects() {
@@ -553,6 +563,10 @@
         stopRestorePoll();
         result();
       }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopRestorePoll();
+      else if (page() === 'backup') void pollRestoreStatus({initial: !restoreActive});
     });
     document.addEventListener('dashboard:backup-available', () => {
       if (!available) {

@@ -1693,8 +1693,10 @@
       overviewCache.set(id,entry);
       paintOverviewCardThumb(id,entry);
      }finally{
-      overviewInFlight.delete(id);
-      if(!signal.aborted&&mode==='overview')pumpOverviewQueue();
+      if(!signal.aborted&&mode==='overview'){
+       overviewInFlight.delete(id);
+       pumpOverviewQueue();
+      }
      }
     })();
    }
