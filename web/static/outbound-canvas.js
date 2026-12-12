@@ -9,6 +9,7 @@
  const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,EXIT_GAP=COL_STEP-GROUP_WIDTH,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
  const MIN_ZOOM=0.5,MAX_ZOOM=2.0,ZOOM_STEP=0.1,DRAG_THRESHOLD=4;
  const DEFAULT_REFRESH_MS=30000,DEFAULT_SWITCH_BUDGET_MS=30000,DEFAULT_SWITCH_POLL_MS=250;
+ const MAX_DELAY_BATCH_NAMES=64;
  const DEFAULT_TRAFFIC_POLL_MS=2000,DEFAULT_DELAY_POLL_MS=1000,OVERVIEW_MAX_CONCURRENT=4;
 
  const isGroupNode=n=>Boolean(n&&(n.type==='selector'||n.type==='urltest'));
@@ -524,7 +525,7 @@
   let trafficState=null,trafficEdges=new Map(),trafficTimer=null,trafficController=null,hoveredEdgeKey=null;
   // Connectivity delay test state (canvas only, kept until next test or refresh/machine switch)
   const delayResults=new Map();
-  let delayUnsupported=false,delayPollTimer=null,delayController=null,activeDelayBatch=null;
+  let delayUnsupported=false,delayPollTimer=null,delayPollController=null,delayRun=null;
   // Overview state
   let overviewKey='',overviewAbort=null,overviewObserver=null;
   const overviewCache=new Map(),overviewQueue=[],overviewInFlight=new Set(),overviewCardRefs=new Map();
@@ -1519,129 +1520,142 @@
   }
 
   // ---- Connectivity Delay Testing (POST /outbound-delay + 1s poll) ----
-  function stopDelayPolling(){
+  function pauseDelayPolling(){
    clearTimeout(delayPollTimer);delayPollTimer=null;
-   delayController?.abort();delayController=null;
-   activeDelayBatch=null;
+   delayPollController?.abort();delayPollController=null;
   }
 
-  async function pollDelayOnce(targetId,requestId,names,controller){
-   if(controller!==delayController||targetId!==activeId||mode!=='canvas'||controller.signal.aborted)return;
-   try{
-    const res=await fetcher(`/api/v1/web/agents/${encodeURIComponent(targetId)}/outbound-delay/${encodeURIComponent(requestId)}`,{cache:'no-store',signal:controller.signal});
-    if(controller!==delayController||targetId!==activeId||mode!=='canvas'||controller.signal.aborted)return;
-    if(res.status===401){unauthorized();return;}
-    const body=await res.json().catch(()=>null);
-    if(controller!==delayController||targetId!==activeId||mode!=='canvas'||controller.signal.aborted)return;
-    if(!res.ok||!body||typeof body!=='object'){
-     activeDelayBatch=null;
-     for(const n of names){delayResults.set(n,{state:'failed',text:'测试失败'});applyNodeDelayUI(n);}
-     return;
+  function stopDelayRun(){
+   pauseDelayPolling();
+   delayRun?.post.abort();
+   delayRun=null;
+  }
+
+  function updateDelayResult(name,result){
+   if(result)delayResults.set(name,result);else delayResults.delete(name);
+   applyNodeDelayUI(name);
+  }
+
+  function disableDelayTests(){
+   delayUnsupported=true;
+   syncDelayControls();
+   setToast('warning','需升级 Agent',{autoHideMs:3500,kind:'delay-error'});
+  }
+
+  function continueDelayRun(){
+   const run=delayRun;
+   if(!run||doc.hidden)return;
+   if(run.batch){
+    if(run.batch.requestId&&delayPollTimer===null&&!delayPollController){
+     delayPollTimer=setTimeout(()=>{
+      delayPollTimer=null;
+      void pollDelayOnce(run,run.batch);
+     },delayPollMs);
     }
-    if(body.state==='pending'){
-     delayPollTimer=setTimeout(()=>void pollDelayOnce(targetId,requestId,names,controller),delayPollMs);
-     return;
-    }
-    activeDelayBatch=null;
-    if(body.state==='done'){
-     const seen=new Set();
-     for(const item of Array.isArray(body.results)?body.results:[]){
-      if(!item||typeof item.name!=='string')continue;
-      seen.add(item.name);
-      if(item.error==='timeout'||item.error==='failed'||typeof item.delay_ms!=='number'||!Number.isFinite(item.delay_ms)){
-       delayResults.set(item.name,{state:'error',text:'不通'});
-      }else{
-       delayResults.set(item.name,{state:'ok',text:`${Math.round(item.delay_ms)} ms`});
-      }
-      applyNodeDelayUI(item.name);
-     }
-     for(const n of names)if(!seen.has(n)){delayResults.set(n,{state:'error',text:'不通'});applyNodeDelayUI(n);}
-     return;
-    }
-    if(body.state==='failed'){
-     if(body.error_code==='unsupported'){
-      delayUnsupported=true;
-      for(const n of names){if(delayResults.get(n)?.state==='testing')delayResults.delete(n);applyNodeDelayUI(n);}
-      syncDelayControls();
-      setToast('warning','需升级 Agent',{autoHideMs:3500,kind:'delay-error'});
-     }else{
-      for(const n of names){delayResults.set(n,{state:'failed',text:'测试失败'});applyNodeDelayUI(n);}
-      if(body.error_code&&body.error_code!=='timeout')setToast('error',translateDelayError(body.error_code),{autoHideMs:3500,kind:'delay-error'});
-     }
-    }
-   }catch(err){
-    if(err?.name==='AbortError')return;
-    if(controller===delayController&&targetId===activeId&&mode==='canvas'){
-     activeDelayBatch=null;
-     for(const n of names){delayResults.set(n,{state:'failed',text:'测试失败'});applyNodeDelayUI(n);}
-    }
+   }else if(run.next<run.names.length){
+    void submitDelayBatch(run);
+   }else{
+    stopDelayRun();
    }
   }
 
-  async function triggerDelayTest(rawNames){
-   if(mode!=='canvas'||!activeId||!layout?.hasGroups||delayUnsupported)return false;
-   const names=[...new Set((rawNames||[]).filter(n=>typeof n==='string'&&layout.nodes.has(n)))].slice(0,64);
-   if(!names.length)return false;
-   const token=csrf();
-   if(!token){setToast('error','测试失败：等待安全会话',{autoHideMs:3500,kind:'delay-error'});return false;}
-   const targetId=activeId;
-   const prevSnapshot=new Map(names.map(n=>[n,delayResults.get(n)]));
-   const restorePrev=()=>{
-    for(const [n,v] of prevSnapshot){
-     if(v)delayResults.set(n,v);else delayResults.delete(n);
-     applyNodeDelayUI(n);
-    }
+  async function pollDelayOnce(run,batch){
+   if(delayRun!==run||doc.hidden)return;
+   const controller=new AbortController();
+   delayPollController=controller;
+   const current=()=>delayRun===run&&delayPollController===controller&&!doc.hidden;
+   const failBatch=()=>{
+    for(const name of batch.names)updateDelayResult(name,{state:'failed',text:'测试失败'});
    };
-   const hasRunning=Boolean(activeDelayBatch);
-   if(!hasRunning){
-    for(const n of names){delayResults.set(n,{state:'testing',text:'测试中…'});applyNodeDelayUI(n);}
-   }
-   const postController=new AbortController();
    try{
-    const res=await fetcher(`/api/v1/web/agents/${encodeURIComponent(targetId)}/outbound-delay`,{
-     method:'POST',cache:'no-store',signal:postController.signal,
-     headers:{'Content-Type':'application/json','X-CSRF-Token':token},
-     body:JSON.stringify({names}),
-    });
-    if(targetId!==activeId||mode!=='canvas')return false;
-    if(res.status===401){unauthorized();return false;}
+    const res=await fetcher(`${run.url}/${encodeURIComponent(batch.requestId)}`,{cache:'no-store',signal:controller.signal});
+    if(!current())return;
+    if(res.status===401){stopDelayRun();unauthorized();return;}
     const body=await res.json().catch(()=>null);
-    if(targetId!==activeId||mode!=='canvas')return false;
-    if(!res.ok){
-     if(!hasRunning)restorePrev();
-     const code=body?.error?.code||body?.code||'';
-     if(code==='unsupported'){
-      delayUnsupported=true;syncDelayControls();
-      setToast('warning','需升级 Agent',{autoHideMs:3500,kind:'delay-error'});
-     }else{
-      setToast(code==='delay_running'?'warning':'error',translateDelayError(code),{autoHideMs:3500,kind:'delay-error'});
+    if(!current())return;
+    if(!res.ok||!['pending','done','failed'].includes(body?.state)){
+     failBatch();stopDelayRun();return;
+    }
+    if(body.state==='pending')return;
+    if(body.state==='done'){
+     const results=new Map();
+     for(const item of Array.isArray(body.results)?body.results:[]){
+      if(typeof item?.name==='string')results.set(item.name,item);
      }
-     return false;
+     for(const name of batch.names){
+      const item=results.get(name);
+      const passed=!item?.error&&Number.isFinite(item?.delay_ms);
+      updateDelayResult(name,passed?{state:'ok',text:`${Math.round(item.delay_ms)} ms`}:{state:'error',text:'不通'});
+     }
+    }else if(body.error_code==='unsupported'){
+     for(const name of batch.names)updateDelayResult(name,batch.previous.get(name));
+     stopDelayRun();
+     disableDelayTests();
+     return;
+    }else{
+     failBatch();
+     if(body.error_code&&body.error_code!=='timeout')setToast('error',translateDelayError(body.error_code),{autoHideMs:3500,kind:'delay-error'});
     }
-    const requestId=body?.request_id;
-    if(!requestId){
-     if(!hasRunning)restorePrev();
-     setToast('error','测试失败',{autoHideMs:3500,kind:'delay-error'});
-     return false;
+    run.batch=null;
+   }catch{
+    if(current()){failBatch();stopDelayRun();}
+   }finally{
+    if(delayPollController===controller){
+     delayPollController=null;
+     continueDelayRun();
     }
-    if(hasRunning){
-     stopDelayPolling();
-     for(const n of names){delayResults.set(n,{state:'testing',text:'测试中…'});applyNodeDelayUI(n);}
-    }
-    const pollCtrl=new AbortController();
-    delayController=pollCtrl;
-    activeDelayBatch={requestId,names};
-    delayPollTimer=setTimeout(()=>void pollDelayOnce(targetId,requestId,names,pollCtrl),delayPollMs);
-    return true;
-   }catch(err){
-    if(err?.name==='AbortError')return false;
-    if(targetId===activeId&&mode==='canvas'){
-     if(!hasRunning)restorePrev();
-     setToast('error','测试失败',{autoHideMs:3500,kind:'delay-error'});
-    }
-    return false;
    }
   }
+
+  async function submitDelayBatch(run){
+   const names=run.names.slice(run.next,run.next+MAX_DELAY_BATCH_NAMES);
+   run.next+=names.length;
+   const batch={names,previous:new Map(names.map(name=>[name,delayResults.get(name)])),requestId:''};
+   run.batch=batch;
+   for(const name of names)updateDelayResult(name,{state:'testing',text:'测试中…'});
+   const rejectBatch=(code,message)=>{
+    for(const name of names)updateDelayResult(name,batch.previous.get(name));
+    stopDelayRun();
+    if(code==='unsupported')disableDelayTests();
+    else setToast(code==='delay_running'?'warning':'error',message,{autoHideMs:3500,kind:'delay-error'});
+   };
+   try{
+    // Keep an already-sent POST until it returns its request ID. While hidden,
+    // only the status GET is cancelled and the next batch waits for visibility.
+    const res=await fetcher(run.url,{method:'POST',cache:'no-store',signal:run.post.signal,
+     headers:{'Content-Type':'application/json','X-CSRF-Token':run.token},body:JSON.stringify({names})});
+    if(delayRun!==run)return;
+    if(res.status===401){stopDelayRun();unauthorized();return;}
+    const body=await res.json().catch(()=>null);
+    if(delayRun!==run)return;
+    if(!res.ok){
+     const code=body?.error?.code||body?.code||'';
+     rejectBatch(code,translateDelayError(code));
+     return;
+    }
+    if(typeof body?.request_id!=='string'||!body.request_id){
+     rejectBatch('','测试失败');
+     return;
+    }
+    batch.requestId=body.request_id;
+    continueDelayRun();
+   }catch{
+    if(delayRun===run)rejectBatch('','测试失败');
+   }
+  }
+
+  function triggerDelayTest(rawNames){
+   if(mode!=='canvas'||!activeId||!layout?.hasGroups||delayUnsupported||doc.hidden)return;
+   if(delayRun){setToast('warning',translateDelayError('delay_running'),{autoHideMs:3500,kind:'delay-error'});return;}
+   const names=[...new Set(rawNames.filter(name=>layout.nodes.has(name)))];
+   if(!names.length)return;
+   const token=csrf();
+   if(!token){setToast('error','测试失败：等待安全会话',{autoHideMs:3500,kind:'delay-error'});return;}
+   delayRun={url:`/api/v1/web/agents/${encodeURIComponent(activeId)}/outbound-delay`,names,token,
+    post:new AbortController(),next:0,batch:null};
+   continueDelayRun();
+  }
+
 
   // ---- Outbound Overview Page (Lazy thumbnails, max 4 concurrent, NO traffic calls) ----
   function stopOverview(){
@@ -1822,8 +1836,11 @@
   tourBtn.addEventListener('click',()=>openTour(),sig);
   testAllBtn.addEventListener('click',()=>{
    if(!layout?.hasGroups||layout.exitCol<0)return;
-   const names=(layout.columns[layout.exitCol]||[]).map(n=>n.name);
-   void triggerDelayTest(names);
+   const names=layout.columns[layout.exitCol].map(n=>n.name).sort((a,b)=>{
+    const first=positions.get(a),second=positions.get(b);
+    return first&&second?first.y-second.y||first.x-second.x:0;
+   });
+   triggerDelayTest(names);
   },sig);
   tourBackdrop.addEventListener('click',()=>nextTour(),sig);
   tourNextBtn.addEventListener('click',()=>nextTour(),sig);
@@ -2002,7 +2019,7 @@
 
   nodesLayer.addEventListener('click',e=>{
    const testBtn=e.target.closest('.ob-test-btn');
-   if(testBtn){e.stopPropagation();if(testBtn.dataset.testNode)void triggerDelayTest([testBtn.dataset.testNode]);return;}
+   if(testBtn){e.stopPropagation();if(testBtn.dataset.testNode)triggerDelayTest([testBtn.dataset.testNode]);return;}
    if(e.target.closest('.ob-out-port')||e.target.closest('.ob-sub-item'))return;
    const drBtn=e.target.closest('.ob-drawer-toggle');
    if(drBtn){if(drBtn.dataset.drawerGroup)toggleDrawer(drBtn.dataset.drawerGroup);return;}
@@ -2025,8 +2042,10 @@
   doc.addEventListener('visibilitychange',()=>{
    if(doc.hidden){
     stopTrafficPolling();
+    pauseDelayPolling();
    }else if(mode==='canvas'&&activeId){
     startTrafficPolling();
+    continueDelayRun();
     if(Date.now()-lastLoadedAt>=refreshMs)void load(false);
    }
   },sig);
@@ -2037,7 +2056,7 @@
   function resetCanvasRuntime(){
    cancelAllDrags();closeTour(false);switching?.controller.abort();switching=null;clearSwitchingPath();clearGhost();
    fetchController?.abort();fetchController=null;setToast('','');stopTimer();
-   stopTrafficPolling();stopDelayPolling();
+   stopTrafficPolling();stopDelayRun();
    trafficState=null;trafficEdges=new Map();delayResults.clear();delayUnsupported=false;hideEdgeTip();
    data=null;layout=null;savedPositions=new Map();positions=new Map();openDrawers=new Set();
    selectedGroup=null;showAllCandidates=false;panX=0;panY=0;zoom=1;loading=false;loadError='';tourCheckedForShow=false;

@@ -487,6 +487,112 @@ test('v1.8.2 GM-S5 browser: outbound canvas on-demand exits, traffic flow, and c
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
 });
 
+
+test('v1.8.2 GM-S5 browser: test all 70 visible exits in order and pause or discard outstanding delay requests', {timeout: 30000}, async t => {
+  const groups = Array.from({length: 7}, (_, group) => {
+    const choices = Array.from({length: 10}, (_, index) => `exit-${group}-${index}`);
+    return {name: `group-${group}`, type: 'selector', current: choices[0], choices};
+  });
+  const graph = makeRichGraph();
+  graph.graph.nodes = [...groups, ...groups.flatMap(group => group.choices.map(name => ({name, type: 'vless'})))];
+  const requests = [];
+  const polls = [];
+  const timeline = [];
+  let releaseFirstPoll, releaseLatePost;
+  const server = await start({
+    n: 2,
+    handle({req, res, url, body, json}) {
+      if (url.pathname === '/skin.css') { res.writeHead(200, {'Content-Type':'text/css'}); res.end(''); return true; }
+      if (url.pathname.endsWith('/clock')) { json({cities: []}); return true; }
+      if (url.pathname.endsWith('/outbound-graph')) { json(graph); return true; }
+      if (url.pathname.endsWith('/outbound-traffic')) { json({state: 'ok', edges: []}); return true; }
+      if (req.method === 'POST' && url.pathname.endsWith('/outbound-delay')) {
+        const id = 'batch-' + (requests.length + 1);
+        requests.push({id, path: url.pathname, names: body.names});
+        timeline.push('post:' + id);
+        const accepted = () => { if (!res.destroyed) json({request_id: id}, 202); };
+        if (requests.length === 3) releaseLatePost = accepted;
+        else accepted();
+        return true;
+      }
+      const id = url.pathname.match(/\/outbound-delay\/(batch-\d+)$/)?.[1];
+      if (id) {
+        const names = requests.find(entry => entry.id === id).names;
+        polls.push(id);
+        if (id === 'batch-1' && polls.length === 1) {
+          releaseFirstPoll = () => { if (!res.destroyed) json({state: 'pending'}); };
+        } else {
+          timeline.push('done:' + id);
+          json({state: 'done', results: names.map(name => ({name, delay_ms: 25, error: null}))});
+        }
+        return true;
+      }
+      return false;
+    },
+  });
+  t.after(() => server.close());
+  const context = await browser.newContext({viewport: {width: 1440, height: 920}});
+  t.after(() => context.close());
+  await context.route('**/*', route => new URL(route.request().url()).origin === server.base ? route.continue() : route.abort());
+  await context.addInitScript(() => {
+    localStorage.setItem('probe.outboundCanvas.tourDone', '1');
+    window.showTestTab = visible => {
+      Object.defineProperty(document, 'hidden', {configurable: true, value: !visible});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    window.abortedDelayRequests = [];
+    const fetch = window.fetch.bind(window);
+    window.fetch = (url, options) => {
+      if (String(url).includes('/outbound-delay')) {
+        options.signal.addEventListener('abort', () => window.abortedDelayRequests.push(String(url)), {once: true});
+      }
+      return fetch(url, options);
+    };
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const canvasURL = id => `${server.base}/#outbounds/${id}`;
+  await page.goto(canvasURL(ID(0)));
+  await page.waitForFunction(() => document.querySelectorAll('.ob-node[data-node-type="vless"]').length === 70);
+  const visibleOrder = await page.locator('.ob-node[data-node-type="vless"]').evaluateAll(nodes => nodes
+    .sort((a,b) => parseFloat(a.style.top) - parseFloat(b.style.top) || parseFloat(a.style.left) - parseFloat(b.style.left))
+    .map(node => node.dataset.nodeName));
+
+  const firstRequest = page.waitForRequest(req => req.url().endsWith('/outbound-delay/batch-1'));
+  await page.locator('[data-ob-test-all]').click();
+  await firstRequest;
+  await page.waitForFunction(() => document.querySelectorAll('.ob-node-delay[data-delay-state="testing"]').length === 64);
+  // Wait until the HTTP fixture holds the status request, then cancel it by hiding.
+  for (let n = 0; !releaseFirstPoll && n < 40; n++) await page.waitForTimeout(25);
+  assert.equal(typeof releaseFirstPoll, 'function');
+  await page.evaluate(() => showTestTab(false));
+  await page.waitForFunction(() => abortedDelayRequests.some(url => url.endsWith('/batch-1')));
+  const beforeHidden = polls.length;
+  releaseFirstPoll();
+  await page.waitForTimeout(2200);
+  assert.equal(polls.length, beforeHidden, 'hidden tab issues zero status GETs');
+  assert.equal(requests.length, 1, 'hidden tab may not start the next batch');
+  await page.evaluate(() => showTestTab(true));
+  await page.waitForFunction(() => document.querySelectorAll('.ob-node-delay[data-delay-state="ok"]').length === 70);
+  assert.deepEqual(requests.map(entry => entry.names.length), [64,6]);
+  assert.deepEqual(requests.flatMap(entry => entry.names), visibleOrder);
+  assert.deepEqual(polls, ['batch-1','batch-1','batch-2']);
+  assert.deepEqual(timeline, ['post:batch-1','done:batch-1','post:batch-2','done:batch-2']);
+
+  const lateRequest = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/outbound-delay'));
+  await page.locator('.ob-node[data-node-name="group-0"] .ob-test-btn').click();
+  await lateRequest;
+  for (let n = 0; !releaseLatePost && n < 40; n++) await page.waitForTimeout(25);
+  assert.equal(typeof releaseLatePost, 'function');
+  await page.evaluate(id => { location.hash = '#outbounds/' + id; }, ID(1));
+  await page.waitForFunction(id => location.hash === '#outbounds/' + id, ID(1));
+  await page.waitForFunction(() => abortedDelayRequests.some(url => url.endsWith('/outbound-delay')));
+  releaseLatePost();
+  await page.evaluate(id => { location.hash = '#outbounds/' + id; }, ID(0));
+  await page.waitForTimeout(1200);
+  assert.equal(polls.includes('batch-3'), false, 'returning to the old machine must discard its pending POST');
+});
+
 // ---------------------------------------------------------------------------
 // 3. Browser test: Outbound Overview page (Item 14)
 //    Filter/group parity, status text for offline/stale/unconfigured, lazy load <=4 concurrent,

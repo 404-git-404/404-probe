@@ -11,7 +11,7 @@ const StatusRow = require('../web/static/status-row.js');
 const {launch, open, ID} = require('./lib/v11-panel-fixture.cjs');
 
 const screensDir = process.env.V150_S3_GM_SCREENS || '';
-const NOTE_TEXT = '确认是你自己做的修改后点“知道了”；如果不是你做的，请立即检查这台机器。';
+const NOTE_TEXT = '如果不是你改的，请立即检查这台机器';
 const SETUP_CMD = '404-probe-install setup-root-collector';
 const FULL_FP_1 = 'SHA256:AbCdEf0123456789GhIjKlMnOpQrStUvWxYz0123456';
 const FULL_FP_2 = 'SHA256:9876543210FeDcBaZyXwVuTsRqPoNmLkJiHgFeDcBa0';
