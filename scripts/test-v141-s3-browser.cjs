@@ -193,7 +193,7 @@ test('S3 DNS detail shows server results and supports per-address ignore', {time
   agent.system_checks.local_dns.servers[0] = {address: '127.0.0.53', result: 'no_record', checked_at: Date.now(), consecutive_failures: 0};
   agent.system_attention = {};
   f.publish('dashboard', {agent_id: ID(0), kind: 'dns-test-update', revoked: false});
-  await dns.getByText('正常（无 A 记录）', {exact: true}).waitFor();
+  await dns.getByText('解析正常（无 A 记录）', {exact: true}).waitFor();
   assert.equal(await dns.getByText('DNS 异常', {exact: true}).count(), 0);
   await capture(page, '07-本机-DNS-无-A-记录状态正常');
   assert.deepEqual(requests, ['PUT', 'DELETE'].map(method => ({method, body: {kind: 'dns', item: '127.0.0.53'}})));

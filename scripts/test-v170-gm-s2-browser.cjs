@@ -762,7 +762,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await details.locator('#details-tab-system').click();
         const sysPane = details.locator('#details-pane-system');
         await sysPane.locator('[data-section="system-update"]').waitFor();
-        assert.match(await sysPane.locator('[data-section="system-update"]').textContent(), /12 个（其中安全更新 3 个）/);
+        assert.match(await sysPane.locator('[data-section="system-update"]').textContent(), /12 个（安全 3）/);
         assert.match(await sysPane.locator('[data-section="system-update"]').textContent(), /需要重启/);
         await sysPane.locator('.su-log-details summary').click();
         assert.match(await sysPane.locator('.su-log-tail').textContent(), /Unpacking openssl/);
@@ -1142,7 +1142,7 @@ test('v1.7.0 GM-S2: S1-only backend compatibility (no S2 fields -> no S2 UI, zer
   const details = page.locator('#device-details[open]');
   await details.waitFor();
   await details.locator('#details-tab-system').click();
-  assert.match(await details.locator('#details-pane-system').textContent(), /待更新软件包/);
+  assert.match(await details.locator('#details-pane-system').textContent(), /待更新/);
   assert.equal(await details.locator('#details-pane-system .su-install-btn').count(), 0);
   await details.locator('#details-tab-management').click();
   assert.equal(await details.locator('[data-check-row="benchmark"]').isVisible(), true);

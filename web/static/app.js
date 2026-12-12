@@ -2813,7 +2813,7 @@ function createAgentDetails(initial){
     let scoreModel=DeviceScores.forAgent(agent);
     let scoreSection=DeviceScores.details(document,scoreModel);
     summary.overview.prepend(scoreSection);
-    summary.management.append(systemSettings.node);
+    summary.systemSlot.append(systemSettings.node);
     systemSettings.update(agent);
     detailPanel.replaceChildren(summary.management);summary.update(agent,detailUpgradeTargets.get(agent.agent_id),serverBuild);
 

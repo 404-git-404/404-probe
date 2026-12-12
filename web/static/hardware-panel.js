@@ -29,6 +29,7 @@
   const RADAR_MAX_RATIO = 10;
   const RADAR_RINGS = [0.3, 1, 3, 10];
   const RADAR_BASE_RING = 1;
+  const POINTS_PER_RATIO = 1000;
   const GIB = 2 ** 30;
 
   const DEFAULT_RADAR_AXES = [
@@ -1215,22 +1216,14 @@
 
     function renderBenchmarkRadar(bench, onAxisHover) {
       const col = el(doc, 'div', 'hw-bench-radar-col');
-      const perfWrap = el(doc, 'div', 'hw-radar-perf');
-      perfWrap.append(
-        el(doc, 'div', 'hw-score-caption', '性能分'),
-        el(doc, 'div', 'hw-score-big', formatPoints(bench.performance))
-      );
-      const baseline = bench.baseline;
-      if (baseline && finite(baseline.points) && baseline.label) {
-        perfWrap.append(el(doc, 'div', 'hw-score-baseline', `基准 ${Math.round(baseline.points)} = ${baseline.label}`));
-      }
-      col.append(perfWrap);
+      const plot = el(doc, 'div', 'hw-radar-plot');
 
-      const W = 360;
-      const H = 276;
-      const cx = 180;
-      const cy = 140;
-      const R = 104;
+      // Geometry leaves room for the "name points" labels inside the viewBox, so none is ever clipped.
+      const W = 340;
+      const H = 248;
+      const cx = 170;
+      const cy = 124;
+      const R = 98;
       const axes = resolveRadarAxes(bench);
       const count = axes.length || 6;
       const angleAt = idx => -Math.PI / 2 + idx * ((Math.PI * 2) / count);
@@ -1271,13 +1264,6 @@
           y2: oy.toFixed(1),
         }));
       }
-      const baseLabel = svgEl('text', {
-        class: 'hw-radar-ring-label',
-        x: (cx + 4).toFixed(1),
-        y: (cy - R * radarRadiusFraction(RADAR_BASE_RING) - 3).toFixed(1),
-      });
-      baseLabel.textContent = '基准';
-      gridGroup.append(baseLabel);
       svg.append(gridGroup);
 
       const polyCoords = axes.map((axis, i) => pointAt(i, radarRadiusFraction(axis.ratio)));
@@ -1286,6 +1272,19 @@
         points: polyCoords.map(fmtPt).join(' '),
       });
       svg.append(poly);
+
+      // Ring values along the top spoke, drawn above the data polygon so they stay readable.
+      const ringLabels = svgEl('g', {class: 'hw-radar-ring-labels', 'aria-hidden': 'true'});
+      for (const level of RADAR_RINGS) {
+        const label = svgEl('text', {
+          class: 'hw-radar-ring-label',
+          x: (cx + 4).toFixed(1),
+          y: (cy - R * radarRadiusFraction(level) + 10).toFixed(1),
+        });
+        label.textContent = formatPoints(level * POINTS_PER_RATIO);
+        ringLabels.append(label);
+      }
+      svg.append(ringLabels);
 
       const tooltip = el(doc, 'div', 'hw-radar-tooltip');
       tooltip.setAttribute('role', 'tooltip');
@@ -1359,34 +1358,26 @@
           tabindex: '0',
         });
 
-        let lx = ox;
-        let ly = oy;
+        let lx = cx;
+        let ly;
         let anchor = 'middle';
-        let rectX = ox - 48;
-        let rectY = oy - 16;
         const rectW = 96;
         const rectH = 24;
+        let rectX;
+        let rectY;
         const cosA = Math.cos(angleAt(i));
         const sinA = Math.sin(angleAt(i));
         if (Math.abs(cosA) < 0.05) {
-          anchor = 'middle';
-          lx = cx;
-          ly = sinA < 0 ? cy - R - 13 : cy + R + 20;
+          ly = sinA < 0 ? cy - R - 9 : cy + R + 18;
           rectX = lx - rectW / 2;
-          rectY = ly - 15;
-        } else if (cosA > 0) {
-          anchor = 'start';
-          lx = ox + 8;
-          ly = oy + 4;
-          rectX = lx - 4;
-          rectY = ly - 15;
         } else {
-          anchor = 'end';
-          lx = ox - 8;
-          ly = oy + 4;
-          rectX = lx - rectW + 4;
-          rectY = ly - 15;
+          // Side labels sit above (upper corners) or below (lower corners) the corner, leaning outward.
+          anchor = cosA > 0 ? 'start' : 'end';
+          lx = cosA > 0 ? ox - 12 : ox + 12;
+          ly = sinA < 0 ? oy - 10 : oy + 18;
+          rectX = cosA > 0 ? lx - 4 : lx - rectW + 4;
         }
+        rectY = ly - 15;
 
         if (hasScore) {
           group.append(svgEl('circle', {
@@ -1447,17 +1438,26 @@
         axesGroup.append(group);
       }
       svg.append(axesGroup);
-      col.append(svg);
+      plot.append(svg);
+      col.append(plot);
+
+      const foot = el(doc, 'div', 'hw-radar-foot');
+      const perfWrap = el(doc, 'div', 'hw-radar-perf');
+      perfWrap.append(
+        el(doc, 'span', 'hw-score-caption', '性能分'),
+        el(doc, 'span', 'hw-score-big', formatPoints(bench.performance))
+      );
+      foot.append(perfWrap);
       const stab = bench.stability;
       if (stab && finite(stab.factor)) {
-        const stabRow = el(
-          doc,
-          'div',
-          'hw-radar-stability',
-          `CPU 稳定 ${formatFactor(stab.factor)} · 7 天平均 steal ${formatSteal(stab.steal_percent)}${formatDaysSuffix(stab.days)}`
+        const stabWrap = el(doc, 'div', 'hw-radar-stability');
+        stabWrap.append(
+          el(doc, 'div', '', `CPU 稳定 ${formatFactor(stab.factor)}`),
+          el(doc, 'div', '', `steal ${formatSteal(stab.steal_percent)}${formatDaysSuffix(stab.days)}`)
         );
-        col.append(stabRow);
+        foot.append(stabWrap);
       }
+      col.append(foot);
       col.append(tooltip);
       return col;
     }
@@ -1470,6 +1470,7 @@
       box.dataset.benchState = state;
 
       const head = el(doc, 'div', 'details-box-head hw-bench-head');
+      const headText = el(doc, 'div', 'hw-bench-heading');
       const titleGroup = el(doc, 'div', 'hw-bench-title-group');
       titleGroup.append(el(doc, 'h2', '', '性能实测'));
 
@@ -1479,7 +1480,17 @@
       if (state === 'ok' && bench.partial) {
         titleGroup.append(el(doc, 'span', 'hw-badge hw-badge-warn', '部分项未测'));
       }
-      head.append(titleGroup);
+      headText.append(titleGroup);
+      const latest = bench.latest;
+      if (state !== 'disabled' && latest && finite(latest.measured_at)) {
+        headText.append(el(
+          doc,
+          'div',
+          'details-note hw-bench-meta',
+          `${formatTime(latest.measured_at)} 测试 · 用时 ${formatDuration(latest.duration_ms)}`
+        ));
+      }
+      head.append(headText);
 
       let retestBtn = null;
       let feedbackNode = null;
@@ -1523,17 +1534,6 @@
         head.append(actions);
       }
       box.append(head);
-
-      const latest = bench.latest;
-      if (state !== 'disabled' && latest && finite(latest.measured_at)) {
-        const metaLine = el(
-          doc,
-          'div',
-          'details-note hw-bench-meta',
-          `${formatTime(latest.measured_at)} 测试 · 用时 ${formatDuration(latest.duration_ms)}`
-        );
-        box.append(metaLine);
-      }
 
       if (state === 'disabled') {
         const disabledWrap = el(doc, 'div', 'hw-bench-empty');
@@ -1586,13 +1586,6 @@
       });
 
       const right = el(doc, 'div', 'hw-bench-subscores');
-      const headerRow = el(doc, 'div', 'hw-subscore-row hw-subscore-head');
-      headerRow.append(
-        el(doc, 'span', 'hw-subscore-colhead', '子项'),
-        el(doc, 'span', 'hw-subscore-colhead hw-align-right', '实测值'),
-        el(doc, 'span', 'hw-subscore-colhead hw-align-right', '积分')
-      );
-      right.append(headerRow);
 
       const metrics = bench.metrics || {};
       const items = [
@@ -1643,36 +1636,40 @@
       ];
 
       for (const item of items) {
-        const row = el(doc, 'div', 'hw-subscore-row');
-        row.dataset.subitem = item.key;
-        row.append(el(doc, 'span', 'hw-subscore-label', item.label));
-
         const metric = metrics[item.key] || null;
         const status = metric?.status || '';
         const points = finite(metric?.points) ? metric.points : null;
         const raw = item.raw(metric);
 
+        let value = '未测';
+        let valueClass = 'hw-subscore-raw is-muted';
+        let score = '—';
+        let extra = '';
+        const row = el(doc, 'div', 'hw-subscore-row');
+        row.dataset.subitem = item.key;
         if (status === 'timeout') {
           row.classList.add('is-timeout');
-          row.append(
-            el(doc, 'span', 'hw-subscore-raw is-timeout', '超时'),
-            el(doc, 'span', 'hw-subscore-val', formatPoints(points))
-          );
+          value = '超时';
+          valueClass = 'hw-subscore-raw is-timeout';
+          score = formatPoints(points);
         } else if (status === 'unsupported' || status === 'no_data' || raw == null) {
           row.classList.add('is-skipped');
-          row.append(
-            el(doc, 'span', 'hw-subscore-raw is-muted', '未测'),
-            el(doc, 'span', 'hw-subscore-val is-muted', '—')
-          );
         } else {
-          const rawEl = el(doc, 'span', 'hw-subscore-raw');
-          rawEl.append(el(doc, 'span', '', raw.main));
-          if (raw.sub) rawEl.append(el(doc, 'span', 'hw-subscore-raw-sub', raw.sub));
-          row.append(
-            rawEl,
-            el(doc, 'span', points != null ? 'hw-subscore-val' : 'hw-subscore-val is-muted', points != null ? formatPoints(points) : '—')
-          );
+          value = raw.main;
+          valueClass = 'hw-subscore-raw';
+          extra = String(raw.sub || '').replace(/^ · /, '');
+          score = formatPoints(points);
         }
+        const top = el(doc, 'div', 'hw-subscore-top');
+        top.append(
+          el(doc, 'span', 'hw-subscore-label', item.label),
+          el(doc, 'span', score === '—' ? 'hw-subscore-val is-muted' : 'hw-subscore-val', score)
+        );
+        const valueNode = el(doc, 'span', valueClass, value);
+        const extraNode = el(doc, 'span', 'hw-subscore-raw-sub', extra);
+        valueNode.title = value;
+        if (extra) extraNode.title = extra;
+        row.append(top, valueNode, extraNode);
         rowByKey.set(item.key, row);
         right.append(row);
       }
@@ -1753,7 +1750,7 @@
         return;
       }
 
-      const nodes = [];
+      const nodes = [renderBenchmarkBox(agent, hw)];
       if (hw.collected_at) {
         nodes.push(el(doc, 'div', 'details-note hw-collected-meta', `硬件信息 · ${formatTime(hw.collected_at)} 上报`));
       }
@@ -1764,7 +1761,6 @@
       const bottomRow = el(doc, 'div', 'hw-two-col');
       bottomRow.append(renderNICsBox(hw), renderBoardBox(agent, hw));
       nodes.push(bottomRow);
-      nodes.push(renderBenchmarkBox(agent, hw));
 
       container.replaceChildren(...nodes);
       const btn = container.querySelector('.hw-retest-btn');

@@ -404,15 +404,17 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   ]);
   const subitemLabels = await benchBox.locator('.hw-subscore-row[data-subitem] .hw-subscore-label').allTextContents();
   assert.deepEqual(subitemLabels, ['多核', '单核', '内存带宽', '内存容量', '4K 随机读', '4K 随机写', '顺序读', '顺序写']);
-  assert.equal(await benchBox.locator('[data-subitem="cpu_single"] .hw-subscore-raw').textContent(), '5,762 份/秒');
-  assert.equal(await benchBox.locator('[data-subitem="cpu_multi"] .hw-subscore-raw').textContent(), '10,891 份/秒 · 2 线程 · 效率 95%');
-  assert.equal(await benchBox.locator('[data-subitem="mem_size"] .hw-subscore-raw').textContent(), '4 GiB');
-  assert.equal(await benchBox.locator('.hw-radar-stability').textContent(), 'CPU 稳定 ×1.00 · 7 天平均 steal 0.0%');
-  assert.equal(await benchBox.locator('[data-subitem="mem_speed"] .hw-subscore-raw').textContent(), '20.5 GB/s');
-  assert.equal(await benchBox.locator('[data-subitem="disk_rand_read"] .hw-subscore-raw').textContent(), '128.7 MB/s · 31,413 IOPS');
-  assert.equal(await benchBox.locator('[data-subitem="disk_rand_write"] .hw-subscore-raw').textContent(), '34.4 MB/s · 8,397 IOPS');
-  assert.equal(await benchBox.locator('[data-subitem="disk_seq_read"] .hw-subscore-raw').textContent(), '1490.2 MB/s');
-  assert.equal(await benchBox.locator('[data-subitem="disk_seq_write"] .hw-subscore-raw').textContent(), '438.3 MB/s');
+  const rawLine = async (scope, key) => (await scope.locator(`[data-subitem="${key}"] :is(.hw-subscore-raw, .hw-subscore-raw-sub)`)
+    .allTextContents()).filter(Boolean).join(' · ');
+  assert.equal(await rawLine(benchBox, 'cpu_single'), '5,762 份/秒');
+  assert.equal(await rawLine(benchBox, 'cpu_multi'), '10,891 份/秒 · 2 线程 · 效率 95%');
+  assert.equal(await rawLine(benchBox, 'mem_size'), '4 GiB');
+  assert.deepEqual(await benchBox.locator('.hw-radar-stability > div').allTextContents(), ['CPU 稳定 ×1.00', 'steal 0.0%']);
+  assert.equal(await rawLine(benchBox, 'mem_speed'), '20.5 GB/s');
+  assert.equal(await rawLine(benchBox, 'disk_rand_read'), '128.7 MB/s · 31,413 IOPS');
+  assert.equal(await rawLine(benchBox, 'disk_rand_write'), '34.4 MB/s · 8,397 IOPS');
+  assert.equal(await rawLine(benchBox, 'disk_seq_read'), '1490.2 MB/s');
+  assert.equal(await rawLine(benchBox, 'disk_seq_write'), '438.3 MB/s');
 
   // Light theme visibility check on radar polygon
   const lightStyle = await benchBox.locator('.hw-radar-poly').evaluate(el => {
@@ -491,10 +493,10 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   assert.equal(await benchBox.locator('.hw-radar-axis[data-radar-key="cpu_stable"]').count(), 0);
 
   // Subitem rows: timeout & unsupported & no_data & <10 MB/s (2 decimals)
-  assert.equal(await benchBox.locator('[data-subitem="disk_rand_read"] .hw-subscore-raw').textContent(), '4.56 MB/s · 1,113 IOPS');
-  assert.equal(await benchBox.locator('[data-subitem="disk_rand_write"] .hw-subscore-raw').textContent(), '超时');
+  assert.equal(await rawLine(benchBox, 'disk_rand_read'), '4.56 MB/s · 1,113 IOPS');
+  assert.equal(await rawLine(benchBox, 'disk_rand_write'), '超时');
   assert.equal(await benchBox.locator('[data-subitem="disk_rand_write"] .hw-subscore-val').textContent(), '10');
-  assert.equal(await benchBox.locator('[data-subitem="disk_seq_write"] .hw-subscore-raw').textContent(), '未测');
+  assert.equal(await rawLine(benchBox, 'disk_seq_write'), '未测');
   assert.equal(await benchBox.locator('[data-subitem="disk_seq_write"] .hw-subscore-val').textContent(), '—');
   await capture(page, 'null-axis', benchBox);
 
@@ -502,8 +504,8 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   await openHardwareTab(page, ID(2));
   await benchBox.scrollIntoViewIfNeeded();
   assert.equal(await benchBox.locator('.hw-radar-perf .hw-score-big').textContent(), '—');
-  assert.equal(await benchBox.locator('[data-subitem="cpu_multi"] .hw-subscore-raw').textContent(), '10,012 份/秒 · 2 线程 · 效率 103%');
-  assert.equal(await benchBox.locator('.hw-radar-stability').textContent(), 'CPU 稳定 ×0.97 · 7 天平均 steal 1.4%（3.5 天）');
+  assert.equal(await rawLine(benchBox, 'cpu_multi'), '10,012 份/秒 · 2 线程 · 效率 103%');
+  assert.deepEqual(await benchBox.locator('.hw-radar-stability > div').allTextContents(), ['CPU 稳定 ×0.97', 'steal 1.4%（3.5 天）']);
   await page.mouse.move(4, 4);
 
   // ---- 4. Device 3: state === 'scoring' ----

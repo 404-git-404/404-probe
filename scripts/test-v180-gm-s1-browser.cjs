@@ -632,7 +632,7 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   await details.waitFor();
   await details.locator('#details-tab-system').click();
   const sysText0 = await details.locator('#details-pane-system').textContent();
-  assert.match(sysText0, /4 个（其中安全更新 1 个）/);
+  assert.match(sysText0, /4 个（安全 1）/);
   assert.match(sysText0, /另有 2 个需要手动处理/);
   const heldTip = await details.locator('.su-held-back-text').getAttribute('title');
   assert.match(heldTip, /linux-image-amd64/);

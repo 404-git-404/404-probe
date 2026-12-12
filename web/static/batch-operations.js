@@ -1230,13 +1230,10 @@
             });
             actionTd.append(installLink);
           } else if (item.reboot_available === true) {
-            const rebootLink = el(doc, 'button', 'targets-action-btn su-row-reboot su-cooldown-btn', inCooldown ? formatRemainingMinSec(nextAt - now) : '重启');
+            // The install cooldown does not apply to rebooting.
+            const rebootLink = el(doc, 'button', 'targets-action-btn su-row-reboot', '重启');
             rebootLink.type = 'button';
-            rebootLink.disabled = inCooldown || !csrf();
-            if (inCooldown) {
-              rebootLink.dataset.cooldown = 'true';
-              rowCooldownButtons.set(item.agent_id, {btn: rebootLink, nextAllowedAt: nextAt, label: '重启'});
-            }
+            rebootLink.disabled = !csrf();
             rebootLink.addEventListener('click', () => {
               if (rebootLink.disabled) return;
               onOpenReboot(item, rebootLink);

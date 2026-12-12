@@ -107,7 +107,9 @@ test('S2 system tab ignores individual issues, refreshes and shows failures inli
   await change('worker.service 重启');
   await change('/etc/certs/node.crt');
   await change('时间同步');
-  await pane.getByText('无告警', {exact: true}).waitFor();
+  // The header badges are gone; the status tiles carry the same information.
+  await page.waitForFunction(() => ['certificate', 'service', 'time'].every(key =>
+    ['ok', 'off'].includes(document.querySelector(`#details-pane-system .sys-tile[data-tile="${key}"]`)?.dataset.tone)));
   await page.locator('.banner-row').getByText('服务异常', {exact: true}).waitFor({state: 'detached'});
   await change(first, true);
   await page.locator('.banner-row').getByText('服务异常', {exact: true}).waitFor();
