@@ -39,6 +39,7 @@
     }
     return '高性价比';
   }
+  const formatPoints = value => new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Math.round(value));
   const format = value => new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(Math.floor(value*10+1e-8)/10);
   const reason = code => reasons[code] || '数据不足';
   const element = (doc, tag, className, text) => {
@@ -125,7 +126,7 @@
       if(part.key==='resources' && typeof part.score==='number' && typeof part.headroom==='number'){
         let resNote = '';
         if(typeof part.performance==='number'){
-          resNote = '性能 '+format(part.performance)+' · 余量 '+format(part.headroom);
+          resNote = '性能 '+formatPoints(part.performance)+' · 余量 '+format(part.headroom);
         }else if(part.performance_state==='disabled'){
           resNote = '性能未测 · 余量 '+format(part.headroom);
         }else if(part.performance_state==='pending'){

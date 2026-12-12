@@ -677,7 +677,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         await hoverStamp(page, card0.locator('.score-stamp-card'));
         await tooltip.waitFor();
         assert.deepEqual(await tooltip.locator('.score-part-label').allTextContents(), ['网络', '在线率', '资源']);
-        assert.equal(await tooltip.locator('.score-resource-note').textContent(), '性能 82.6 · 余量 86.2');
+        assert.equal(await tooltip.locator('.score-resource-note').textContent(), '性能 83 · 余量 86.2');
         // Capture 图 2 (cards + score popup + overview + multi-disk + lost contact)
         await capture(page, `${theme}-02-dashboard-cards-score`);
 
@@ -717,7 +717,7 @@ test('v1.7.0 GM-S2 full frontend suite (hardware, cards/list, score popup, upgra
         const details = page.locator('#device-details[open]');
         await details.waitFor();
         // Overview score breakdown also has "资源" and "性能 82.6 · 余量 86.2"
-        assert.equal(await details.locator('.score-breakdown .score-resource-note').textContent(), '性能 82.6 · 余量 86.2');
+        assert.equal(await details.locator('.score-breakdown .score-resource-note').textContent(), '性能 83 · 余量 86.2');
 
         // Verify tab order: 硬件 is between 系统 and 管理
         const tabIds = await details.locator('[role="tab"]').evaluateAll(nodes => nodes.map(n => n.id));

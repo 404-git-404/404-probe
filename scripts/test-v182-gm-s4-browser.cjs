@@ -5,7 +5,8 @@
 //   filter bar with "×" clear, and staying on current page when filtering from Network/Outbounds
 // - Item 13: Outbound canvas Prev/Next buttons matching drawer order, wrap-around, disabled on <=1,
 //   per-machine layout preserved while zoom/pan resets across machines
-// - Radar chart refinements: integer sub-item scores + enlarged radar without label clipping
+// - Radar chart refinements: integer sub-item points + enlarged radar without label clipping
+//   (points / log-scale format since v1.8.2 CC-S6)
 'use strict';
 const {test, before, after} = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {start, ID} = require('./lib/v110-dashboard-fixture.cjs');
 const {launch} = require('./lib/v11-panel-fixture.cjs');
+const {MACHINES, buildBenchmark} = require('./lib/v182-benchmark-fixture.cjs');
 const BackupSettings = require('../web/static/backup-settings.js');
 
 const screensDir = process.env.V182_GM_S4_SCREENS || '';
@@ -120,41 +122,10 @@ function make9950XHardware() {
     },
     disk_media: [{device: 'vda', mount: '/', status: 'ssd', median_us: 180, seq_median_us: 120, samples: 64, measured_at: NOW - 10 * MIN}],
     disks: [],
-    benchmark: {
-      enabled: true,
-      state: 'ok',
-      container: false,
-      performance: 63.93,
-      partial: false,
-      next_manual_at: null,
-      radar: [
-        {key: 'cpu_single', label: '单核', score: 85.37, weight: 20},
-        {key: 'cpu_multi', label: '多核', score: 46.42, weight: 25},
-        {key: 'cpu_stable', label: 'CPU 稳定', score: 99.0, weight: 10},
-        {key: 'memory', label: '内存', score: 52.38, weight: 10},
-        {key: 'disk_random', label: '4K 读写', score: 56.51, weight: 25},
-        {key: 'disk_seq', label: '顺序读写', score: 59.82, weight: 10},
-      ],
-      metrics: {
-        cpu_single: {value: 5762, unit: 'workloads/s', score: 85.37, status: ''},
-        cpu_multi: {value: 10891, unit: 'workloads/s', score: 46.42, status: '', threads: 2, efficiency: 0.94507},
-        cpu_steal: {value: 0.2, unit: '%', score: 99.0, status: '', days: 7.0},
-        mem_speed: {value: 20.5, unit: 'GB/s', score: 52.38, status: '', threads: 2},
-        disk_rand_read: {value: 128.7, unit: 'MB/s', score: 64.45, status: '', iops: 31413},
-        disk_rand_write: {value: 34.4, unit: 'MB/s', score: 48.58, status: '', iops: 8397},
-        disk_seq_read: {value: 1490, unit: 'MB/s', score: 67.57, status: ''},
-        disk_seq_write: {value: 438, unit: 'MB/s', score: 52.08, status: ''},
-      },
-      latest: {
-        format: 4,
-        run_id: 'fmt4-9950x',
-        measured_at: NOW - 8 * MIN,
-        duration_ms: 14200,
-        skipped: [],
-        legacy: false,
-      },
+    benchmark: buildBenchmark(MACHINES['9950x-2c4g'], {
+      latest: {format: 5, run_id: 'fmt5-9950x', measured_at: NOW - 8 * MIN, duration_ms: 14200, skipped: [], legacy: false},
       history: [],
-    },
+    }),
   };
 }
 
@@ -250,6 +221,10 @@ test('v1.8.2 GM-S4 browser: backup restore UI, double-confirm, status polling, e
       if (url.pathname === '/api/v1/web/backup/restore' && req.method === 'POST') {
         restorePosts.push(body);
         json(submitMode.body, submitMode.status);
+        return true;
+      }
+      if (url.pathname === '/api/v1/web/backup/restore/outcome') {
+        json({state: 'succeeded'});
         return true;
       }
       if (url.pathname === '/api/v1/web/backup/restore/status') {
@@ -563,12 +538,12 @@ test('v1.8.2 GM-S4 browser: network/outbound filter grouping, filter bar clear, 
   await benchBox.scrollIntoViewIfNeeded();
 
   const subScores = await benchBox.locator('.hw-subscore-row[data-subitem] .hw-subscore-val').allTextContents();
-  assert.deepEqual(subScores, ['85', '46', '99', '52', '64', '49', '68', '52'], 'sub-item scores must be integers matching radar');
+  assert.deepEqual(subScores, Array(8).fill('1,000'), 'sub-item points are integers with thousands separators');
 
   const radarGeometry = await benchBox.evaluate(box => {
     const col = box.querySelector('.hw-bench-radar-col').getBoundingClientRect();
     const perf = box.querySelector('.hw-radar-perf').getBoundingClientRect();
-    const outer = box.querySelector('.hw-radar-grid.is-outer').getBoundingClientRect();
+    const outer = box.querySelector('.hw-radar-grid[data-level="10"]').getBoundingClientRect();
     const labels = [...box.querySelectorAll('.hw-radar-axis-text')].map(el => {
       const r = el.getBoundingClientRect();
       return {

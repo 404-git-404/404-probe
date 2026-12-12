@@ -55,7 +55,7 @@
     return String(reason).split(/\r?\n/).map(translateBackupReasonLine).filter(Boolean).join('；');
   }
 
-  let sawRestoringGlobal = false;
+  let restoreAccepted = false;
 
   function formatRestoreTime(ms) {
     if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '—';
@@ -98,6 +98,7 @@
       case 'schema_too_new': return '备份来自更新的版本，请先升级 Server';
       case 'download_failed': return message ? `下载失败：${message}` : '下载失败';
       case 'timeout': return '超时';
+      case 'helper_timeout': return '恢复没有开始，请在 Server 上检查恢复服务';
       case 'helper_failed': return '恢复失败，已回滚';
       case 'rollback_failed': return message ? `恢复和回滚都失败，原数据在：${message}` : '恢复和回滚都失败';
       default: return message ? `恢复失败：${message}` : '恢复失败';
@@ -105,7 +106,7 @@
   }
 
   function loginURL() {
-    return sawRestoringGlobal ? '/login?restored=1' : '/login';
+    return restoreAccepted ? '/login?restored=1' : '/login';
   }
 
   function attach({request, session, page, backupAvailable}) {
@@ -128,7 +129,7 @@
     let state, draftKey, available = backupAvailable(), busy = false, dirty = false, reading = false;
     let operation = 0, formRevision = 0;
     let restoreObjects = [], selectedRestoreObject = '';
-    let restoreListing = false, restoreSubmitting = false, restoreActive = false, sawRestoring = false;
+    let restoreListing = false, restoreSubmitting = false, restoreActive = false;
     let restorePollTimer = null, restorePollController = null, restorePollSeq = 0;
     const localTime = at => at ? formatTime.format(new Date(at)) : '—';
     const sizeText = size => size >= 1048576 ? `${formatSize.format(size / 1048576)} MiB`
@@ -283,7 +284,7 @@
         if (seq !== restorePollSeq) return;
         if (response.status === 401) {
           stopRestorePoll();
-          location.assign((sawRestoring || sawRestoringGlobal) ? '/login?restored=1' : '/login');
+          location.assign(loginURL());
           return;
         }
         if (response.status >= 500) {
@@ -321,8 +322,7 @@
         }
         if (st === 'restoring') {
           restoreActive = true;
-          sawRestoring = true;
-          sawRestoringGlobal = true;
+          restoreAccepted = true; // a reloaded page that sees the restore running counts as well
           setRestoreProgress({text: '恢复中，Server 即将重启…', stateName: 'restoring'});
           controls();
           scheduleRestorePoll(seq);
@@ -330,8 +330,7 @@
         }
         if (st === 'failed') {
           restoreActive = false;
-          sawRestoring = false;
-          sawRestoringGlobal = false;
+          restoreAccepted = false;
           stopRestorePoll();
           setRestoreProgress({
             text: translateRestoreFailedError(status.error_code, status.message),
@@ -350,8 +349,6 @@
         }
         // idle
         restoreActive = false;
-        sawRestoring = false;
-        sawRestoringGlobal = false;
         stopRestorePoll();
         if (!initial) setRestoreProgress({});
         controls();
@@ -404,8 +401,7 @@
         await request(`${restoreBase}/restore`, 'POST', {object: objectName, private_key: privateKey}, 30000);
         restoreSubmitting = false;
         restoreActive = true;
-        sawRestoring = false;
-        sawRestoringGlobal = false;
+        restoreAccepted = true;
         controls();
         void pollRestoreStatus({initial: false});
       } catch (error) {
