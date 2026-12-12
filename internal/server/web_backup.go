@@ -31,6 +31,7 @@ func (a *App) backupRoutes(mux *http.ServeMux) {
 	mux.Handle("POST "+backupSettingsPath+"/run", a.requireWebMutation(http.HandlerFunc(a.handleBackup)))
 	mux.Handle("GET /api/v1/web/backup/objects", a.requireWebSession(http.HandlerFunc(a.handleBackupObjects), true))
 	mux.Handle("POST /api/v1/web/backup/restore", a.requireWebMutation(http.HandlerFunc(a.handleRestore)))
+	mux.Handle("GET /api/v1/web/backup/restore/outcome", a.requireWebTarget(http.HandlerFunc(a.handleRestoreOutcome)))
 	status := a.requireWebSession(http.HandlerFunc(a.handleRestoreStatus), true)
 	mux.HandleFunc("GET /api/v1/web/backup/restore/status", func(w http.ResponseWriter, r *http.Request) {
 		if a.prepareRestoreSession() && a.validRestorePollingSession(r) {

@@ -87,7 +87,7 @@ test('R33 special states, hover/title and native outbound dialog: draft, per-gro
   assert.equal(await page.locator('.nq7-right').evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth)),true,'56px column must fit fractional failure percentages');
   const failure=page.locator('.nq7-right').first();
   assert.match(await failure.textContent(),/^失败 \d+(?:\.\d)?%$/);
-  assert.match(await failure.getAttribute('title'),/近 1 小时 \d+ \/ \d+ 次 TCP 连接失败/);
+  assert.match(await failure.getAttribute('title'),/近 1 小时失败 \d+\/\d+/);
   assert.equal(await failure.evaluate(n=>getComputedStyle(n).textOverflow),'ellipsis');
   await page.locator('.nq7-row').first().locator('.nq7-b-red').first().hover();
   await page.waitForSelector('.nq7-tip:not([hidden])');assert.match(await page.locator('.nq7-b-red').first().getAttribute('aria-label'),/门槛 500 ms/);
@@ -152,9 +152,8 @@ test('R09 overview/management preserve the fixed frame and state labels',browser
   await page.locator('.detail-toggle').click();await page.waitForSelector('#details-pane-overview .details-metrics');
   const before=await page.locator('#device-details').boundingBox();assert.equal(before.width,960);assert.equal(before.height,680);
   await page.locator('#details-tab-management').click();assert.equal((await page.locator('#device-details').boundingBox()).height,680);
-  assert.match(await page.locator('#details-pane-management').innerText(),/随上报自动更新/);
   assert.match(await page.locator('#details-pane-management').innerText(),/撤销 Agent/);
-  await page.locator('#details-tab-resources').click();await page.waitForSelector('.resource-wide');const stats=await page.locator('.resource-wide .details-note').first().innerText();assert.doesNotMatch(stats,/\/s\/s/);assert.doesNotMatch(stats,/按每分钟平均值/);assert.match(await page.locator('.details-history-status').getAttribute('title'),/按每分钟平均值/);
+  await page.locator('#details-tab-resources').click();await page.waitForSelector('.resource-wide');const stats=await page.locator('.resource-wide .details-note').first().innerText();assert.doesNotMatch(stats,/\/s\/s/);assert.doesNotMatch(stats,/按每分钟平均值/);
   await page.keyboard.press('Escape');assert.equal(await page.locator('#device-details').evaluate(n=>n.open),false);assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });
@@ -188,7 +187,7 @@ test('updater diagnostics occur once with one version-bound link, including alre
     return {code,text:row.textContent,links:[...row.querySelectorAll('a')].map(a=>a.href)};
    });
   });
-  for(const row of rows){assert.equal((row.text.match(/升级按钮已停用/g)||[]).length,1,row.text);assert.deepEqual(row.links,['https://github.com/404-git-404/404-probe/blob/v1.0.8/docs/updater-troubleshooting.md']);}
-  assert.match(rows[1].text,/无需升级/);assert.deepEqual(errors,[]);
+  for(const row of rows){assert.equal((row.text.match(/见升级服务排查文档/g)||[]).length,1,row.text);assert.deepEqual(row.links,['https://github.com/404-git-404/404-probe/blob/v1.0.8/docs/updater-troubleshooting.md']);}
+  assert.match(rows[1].text,/已是最新/);assert.deepEqual(errors,[]);
  }finally{await page.close();}
 });

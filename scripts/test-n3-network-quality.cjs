@@ -64,7 +64,7 @@ test('N3 production adapters: zero != no denominator; latest failure/stale/pause
  assert.equal(C.ratio({...stats,sent:0},'icmp').value,null);assert.equal(C.ratio({...stats,attempts:8,failures:2,failure_percent:25},'tcp').fraction,'2 / 8');
  const t=config().targets[0];assert.equal(C.current(history(t),t).text,'0.0 ms');assert.equal(C.current(history(t,{stale:true}),t).text,'旧数据');
  assert.equal(C.current(history(t,{latest_failure:{started_at:1800000,outcome:'timeout'}}),t).text,'最近失败');assert.equal(C.current(history(t),{...t,status:'paused'}).text,'已暂停');
- assert.match(C.blockText({...stats,start:60000,end:120000,in_progress:true,gap:true},'tcp'),/未最终封存.*缺测/);
+ assert.match(C.blockText({...stats,start:60000,end:120000,in_progress:true,gap:true},'tcp'),/缺测/);
 });
 test('N3 actual plot adapter sorts unique real seconds, equal length finite/null and gap null',()=>{
  const adapted=C.columns([{...stats,start:120000,end:180000,gap:false},{...stats,start:0,end:60000,gap:true},{...stats,start:120000,end:180000},{...stats,start:60000,end:120000,p95_ms:Infinity}], 'tcp','latency');

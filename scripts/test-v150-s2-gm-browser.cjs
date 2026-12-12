@@ -160,6 +160,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
         {key: 'targets', text: '网络目标'},
         {key: 'regions', text: 'YouTube 无广告地区名单'},
         {key: 'backup', text: '备份'},
+        {key: 'clock', text: '时钟'},
         {key: 'appearance', text: '外观'},
         {key: 'about', text: '关于'},
       ]);
@@ -167,7 +168,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       // Open Network Targets page -> empty state.
       await page.locator('[data-settings="targets"]').click();
       await page.locator('#nt-empty:not([hidden])').waitFor();
-      assert.equal(await page.locator('#nt-empty').textContent(), '还没有网络目标。新建一个，然后应用到设备。');
+      assert.equal(await page.locator('#nt-empty').textContent(), '还没有网络目标');
       assert.equal(await page.locator('#nt-count').textContent(), '0 / 64');
       assert.equal(await page.locator('#nt-create').isEnabled(), true);
       await capture(page, 'light-targets-empty');
@@ -292,7 +293,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await editDialog.waitFor({state: 'detached'});
       await page.locator('#nt-notice:not([hidden])').waitFor();
       const adjustNotice = await page.locator('#nt-notice').textContent();
-      assert.match(adjustNotice, /以下设备已自动关闭另一地址族的检测：/);
+      assert.match(adjustNotice, /这些设备已自动关闭另一地址族：/);
       assert.match(adjustNotice, /Synthetic-HK-01/);
       assert.match(adjustNotice, /Synthetic-JP-02/);
       assert.equal(await firstRow.locator('.targets-host').textContent(), '1.1.1.1');
@@ -359,7 +360,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await editDialog.getByRole('button', {name: '保存'}).click();
       await editDialog.waitFor({state: 'detached'});
       await page.locator('#nt-notice:not([hidden])').waitFor();
-      assert.match(await page.locator('#nt-notice').textContent(), /以下设备未修改（已撤销 \/ 正在删除 \/ 不支持）：Synthetic-JP-02/);
+      assert.match(await page.locator('#nt-notice').textContent(), /未修改：Synthetic-JP-02/);
       await page.unroute(`**/api/v1/web/network-targets/${secondId}`);
 
       await page.route(`**/api/v1/web/network-targets/${secondId}/apply`, async route => {

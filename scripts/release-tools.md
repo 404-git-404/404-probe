@@ -5,11 +5,11 @@
 在干净的开发分支上用 Python 3.11+、Git、Bash、支持 --test-force-exit 的 Node 及 go.mod 指定的 Go 运行。Windows 使用 Git Bash，race 还需要 PATH 中的 64 位 MinGW-w64 GCC。输出路径用仓库外的 ASCII 正斜杠绝对路径，无空格。
 
 ```powershell
-python -B scripts/release.py all --version v1.8.1 --from-version v1.8.0 --upgrade-floor v1.7.0 --out D:/Claude-Github/release-records/v1.8.1/tmp-rel/windows --notes D:/Claude-Github/release-records/v1.8.1/tmp-rel/RELEASE_NOTES_v1.8.1.md
+python -B scripts/release.py all --version v1.8.2 --from-version v1.8.1 --upgrade-floor v1.8.1 --out D:/Claude-Github/release-records/v1.8.2/tmp-rel/windows --notes D:/Claude-Github/release-records/v1.8.2/tmp-rel/RELEASE_NOTES_v1.8.2.md
 ```
 
-- 在 `--out/candidate` 建立独立克隆和提交。原分支保持干净。发布说明标题为 `# 404-probe v1.8.1`，包含“支持从 v1.8.0 或 v1.7.0 升级”和“手动替换二进制不保证”。候选预演可以省略 `--notes`，脚本会为版本和升级窗口生成简短说明。
-- `--from-version` 指定上一版，`--upgrade-floor` 指定最低升级版本，默认与上一版相同。升级起点从 R31 注册表读取，校对本地 tag 和 schema。v1.8.1 的升级起点为 v1.8.0 和 v1.7.0，起点 schema 分别为 52 和 51，目标 schema 为 53。
+- 在 `--out/candidate` 建立独立克隆和提交。原分支保持干净。发布说明标题为 `# 404-probe v1.8.2`，包含“支持从 v1.8.1 升级”和“手动替换二进制不保证”。候选预演可以省略 `--notes`，脚本会为版本和升级窗口生成简短说明。
+- `--from-version` 指定上一版，`--upgrade-floor` 指定最低升级版本，默认与上一版相同。升级起点从 R31 注册表读取，校对本地 tag 和 schema。v1.8.2 的升级起点只有 v1.8.1，起点 schema 为 53，目标 schema 为 55。
 - `build` 调用现有构建脚本。`verify` 校对七个文件、LF、SHA-256、ELF 的 Go 版本和 Git 构建信息。可用 `python -B scripts/release.py verify --out <原输出目录>` 单步重跑。构建重跑把上一批文件保存在相邻目录。
 - `go` 运行全仓 vet 和测试，`race` 用上个 tag 到候选提交的 Go 文件选包。A 段全仓竞态检查在同一个干净候选中启用 CGO，执行 `go test -race -count=1 -timeout=60m ./...`。`node` 沿脚本引用选取相关套件。`results.md` 列出最近一次 Node 的套件和用例结果。`release-node-known-failures.json` 按套件和用例名称记录历史失败。`KNOWN FAIL` 不阻塞，`XPASS` 提示已知用例变为通过，`FAIL` 阻塞发布。
 - 为 Linux 运行器创建具备 `sudo` 权限的非 root 用户，用该用户运行发布命令，并启用 IPv6 回环。动态安装器步骤还需要 `bubblewrap`、`strace`、Python 和无 404-probe 安装的 Linux 测试运行器。2 核机器上安装器步骤约需 1 小时，中途长时间没有输出是正常的。Windows 原生执行会将 Linux 动态夹具标为跳过。有本地 WSL 2 环境时可给同一命令加 `--wsl <发行版>`，也可在隔离的 Linux 运行器执行。
@@ -30,10 +30,10 @@ python -B scripts/release.py all --version v1.8.1 --from-version v1.8.0 --upgrad
 先离线演练。去掉 `--dry-run` 才会连接测试机。
 
 ```powershell
-python -B scripts/test-machine-release.py server fresh --assets D:/Claude-Github/release-records/v1.8.1/tmp-rel/windows/assets --dry-run
-python -B scripts/test-machine-release.py server upgrade --from-version v1.7.0 --assets D:/Claude-Github/release-records/v1.8.1/tmp-rel/windows/assets --dry-run
-python -B scripts/test-machine-release.py agent fresh --assets D:/Claude-Github/release-records/v1.8.1/tmp-rel/windows/assets --dry-run
-python -B scripts/test-machine-release.py agent upgrade --from-version v1.7.0 --assets D:/Claude-Github/release-records/v1.8.1/tmp-rel/windows/assets --dry-run
+python -B scripts/test-machine-release.py server fresh --assets D:/Claude-Github/release-records/v1.8.2/tmp-rel/windows/assets --dry-run
+python -B scripts/test-machine-release.py server upgrade --from-version v1.8.1 --assets D:/Claude-Github/release-records/v1.8.2/tmp-rel/windows/assets --dry-run
+python -B scripts/test-machine-release.py agent fresh --assets D:/Claude-Github/release-records/v1.8.2/tmp-rel/windows/assets --dry-run
+python -B scripts/test-machine-release.py agent upgrade --from-version v1.8.1 --assets D:/Claude-Github/release-records/v1.8.2/tmp-rel/windows/assets --dry-run
 ```
 
 Server 新装使用默认回环地址及安装器随机密码。助手用 `PROBE_404_INSTALL_LOCAL_AGENT=y` 接受候选安装器的本机 Agent 默认选项，v1.3.1 会忽略该变量。脚本把密码写入测试 Server 的 `/root/404-probe-test-web-password`（root、0600），终端不显示。新装遇到现有安装或密码文件会停止。Server 升级检查起点，保留原有凭据和安装器的受保护备份，不自动轮换已有的上一份备份。Agent 新装由测试 Server 生成一次性 token，上传到目标的 0600 临时文件，成功或失败均清理两端。

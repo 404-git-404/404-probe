@@ -64,16 +64,11 @@ test('S3 offline delete confirms the exact name and removes the Agent live in a 
 
   await remove.click();
   const dialog = page.getByRole('dialog', {name: '彻底删除'});
-  const input = dialog.locator('input');
-  const confirm = dialog.getByRole('button', {name: '彻底删除', exact: true});
-  assert.equal(await confirm.isDisabled(), true);
-  await input.fill(agent.name + ' ');
-  assert.equal(await confirm.isDisabled(), true);
-  await input.fill('S3 测试');
-  assert.equal(await confirm.isDisabled(), true);
-  await capture(page, '02-名称不一致无法确认');
-  await input.fill(agent.name);
+  const confirm = dialog.locator('#remove-agent-confirm');
   assert.equal(await confirm.isEnabled(), true);
+  await confirm.click();
+  assert.equal(requests.length, 0);
+  await capture(page, '02-再点一次确认');
   await confirm.click();
   await dialog.waitFor({state: 'hidden'});
   await other.waitForFunction(() => agents.size === 0, null, {timeout: 3500});
@@ -133,7 +128,7 @@ test('S4 Server-local Agent shows a permanent delete restriction even when offli
   const remove = management.locator('.delete-agent');
   const localNote = management.locator('.details-server-local-note');
   const revoke = management.getByRole('button', {name: '撤销…', exact: true});
-  const message = '这是 Server 本机的 Agent，不能删除';
+  const message = 'Server 本机，不能删除';
   for (const online of [false, true]) {
     agent.online = online;
     f.publish('dashboard', {agent_id: ID(0), kind: 'server-local-test-update', revoked: false});
@@ -172,10 +167,10 @@ test('S3 DNS detail shows server results and supports per-address ignore', {time
   await page.evaluate(() => dashboardData.reload());
   await openDetail(page, '系统');
   const dns = page.locator('#details-pane-system section').filter({has: page.getByRole('heading', {name: '本机 DNS', exact: true})});
-  await dns.getByText('Agent 版本不支持', {exact: true}).waitFor();
+  await dns.getByText('需升级 Agent', {exact: true}).waitFor();
   agent.system_checks.local_dns = {status: 'not_applicable'};
   f.publish('dashboard', {agent_id: ID(0), kind: 'dns-test-update', revoked: false});
-  await dns.getByText('resolv.conf 里没有本机 DNS 服务器', {exact: true}).waitFor();
+  await dns.getByText('未使用本机 DNS', {exact: true}).waitFor();
   const checked = Date.now();
   agent.system_checks.local_dns = {status: 'ok', query: 'probe.example.test', servers: [
     {address: '127.0.0.53', result: 'timeout', checked_at: checked, consecutive_failures: 2},
@@ -198,7 +193,7 @@ test('S3 DNS detail shows server results and supports per-address ignore', {time
   agent.system_checks.local_dns.servers[0] = {address: '127.0.0.53', result: 'no_record', checked_at: Date.now(), consecutive_failures: 0};
   agent.system_attention = {};
   f.publish('dashboard', {agent_id: ID(0), kind: 'dns-test-update', revoked: false});
-  await dns.getByText('正常（该名称无 A 记录）', {exact: true}).waitFor();
+  await dns.getByText('正常（无 A 记录）', {exact: true}).waitFor();
   assert.equal(await dns.getByText('DNS 异常', {exact: true}).count(), 0);
   await capture(page, '07-本机-DNS-无-A-记录状态正常');
   assert.deepEqual(requests, ['PUT', 'DELETE'].map(method => ({method, body: {kind: 'dns', item: '127.0.0.53'}})));

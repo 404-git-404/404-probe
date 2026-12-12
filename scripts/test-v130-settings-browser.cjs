@@ -112,7 +112,7 @@ test('settings password errors, all-session logout, lockout delay and narrow lay
     await page.clock.install();
     code = 'ok';
     await submit();
-    await page.waitForFunction(() => document.querySelector('#pw-banner').textContent.includes('所有浏览器都已退出') && document.querySelector('#pw-save').disabled);
+    await page.waitForFunction(() => document.querySelector('#pw-banner').textContent.includes('3 秒后跳到登录页') && document.querySelector('#pw-save').disabled);
     assert.equal(await page.locator('#pw-new').inputValue(), '');
     assert.equal(await page.locator('#pw-current-preview').textContent(), '');
     assert.equal(await page.locator('#ab-schema').textContent(), '38');

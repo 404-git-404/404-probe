@@ -61,7 +61,7 @@ test('M1 (Chromium): a clean dialog shows no question; each question appears alo
     assert.deepEqual(await visibleGuards(page), []);
     await page.fill('[data-nq-field="threshold"]', '555');
     await page.click('[data-nq-field="enabled"]');assert.deepEqual(await visibleGuards(page),[]);await page.click('[data-nq-field="save-bottom"]');
-    assert.deepEqual(await visibleGuards(page),['开启后会开始检测这些目标。请仅检测你有权检测的目标。']);
+    assert.deepEqual(await visibleGuards(page),['开始检测这些目标？']);
     await page.click('[data-nq-field="guard-cancel"]');
     assert.deepEqual(await visibleGuards(page), []);
     await page.keyboard.press('Escape');

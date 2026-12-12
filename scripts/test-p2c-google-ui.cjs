@@ -12,7 +12,7 @@ class Element {
 }
 test('OS1b production history security distinguishes platform unavailable and preserves setup label',()=>{
  const h=page('history.js');
- for(const [status,reason,label]of [['unavailable','platform_unsupported','此平台暂不支持（v1.1）'],['unavailable','setup_required','Setup required'],['failed','platform_unsupported','采集失败']]){
+ for(const [status,reason,label]of [['unavailable','platform_unsupported','不支持'],['unavailable','setup_required','Setup required'],['failed','platform_unsupported','采集失败']]){
   h.run('renderSecurity(input)',{security:{supported:true,status,reason}});const text=h.nodes.get('#security-state').textContent;assert.ok(text.includes(label),text);
   if(status==='unavailable'&&reason==='platform_unsupported')assert.ok(!text.includes('Setup required'));
   assert.equal(h.nodes.get('#security-sources').children.length,0);assert.equal(h.nodes.get('#security-window').textContent,'');
@@ -76,14 +76,14 @@ test('actual dashboard panel always has exactly one YouTube row without a retire
 test('actual history summary uses only retained services for current/partial/failed, retaining pending/stale/missing states',()=>{
   const history=page('history.js');
   for(const [view,want] of [
-    [google(),'本次页面地区已识别'],[google({result:{...result,search:{status:'blocked'},signin:{status:'challenge'}}}),'本次页面地区已识别'],
-    [google({result:{...result,youtube:{status:'unknown'}}}),'本次结果未知'],
-    [google({result:{...result,gemini:{status:'unknown',error:{category:'timeout'}}}}),'本次页面地区已识别'],
-    [google({result:{...result,gemini:{status:'blocked'}}}),'本次页面地区已识别'],
-    [google({result:{...result,youtube:{status:'unknown'},gemini:{status:'unknown'}}}),'本次结果未知'],
-    [google({result:{search:{status:'ok'},signin:{status:'reachable'}}}),'本次结果未知'],
-    [google({pending:true}),'检测正在进行，上次记录不是本次结论'],[google({stale:true}),'结果已过期，当前地区未知'],
-    [google({result:null}),'尚未检测'],[google({supported:false}),'当前 Agent 不支持检测']]) {
+    [google(),'已识别'],[google({result:{...result,search:{status:'blocked'},signin:{status:'challenge'}}}),'已识别'],
+    [google({result:{...result,youtube:{status:'unknown'}}}),'结果未知'],
+    [google({result:{...result,gemini:{status:'unknown',error:{category:'timeout'}}}}),'已识别'],
+    [google({result:{...result,gemini:{status:'blocked'}}}),'已识别'],
+    [google({result:{...result,youtube:{status:'unknown'},gemini:{status:'unknown'}}}),'结果未知'],
+    [google({result:{search:{status:'ok'},signin:{status:'reachable'}}}),'结果未知'],
+    [google({pending:true}),'检测中'],[google({stale:true}),'结果已过期'],
+    [google({result:null}),'未检测'],[google({supported:false}),'Agent 不支持']]) {
     history.run('renderGoogleStatus(input)',{google_status:view,online:true});
     assert.equal(history.nodes.get('#google-status-state').textContent,want);
     const values=history.nodes.get('#google-status-values');

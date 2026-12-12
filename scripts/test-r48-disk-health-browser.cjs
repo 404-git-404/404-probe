@@ -109,8 +109,8 @@ for (const theme of ['dark', 'light']) {
       };
       await details(0, /磁盘异常.*ext4 错误记录 3 次/, '03-detail', 4);
       await details(2, /正常 · 1 分钟前检查/);
-      await details(3, /未检测（需升级 Agent）/, '05-legacy');
-      await details(4, /部分支持（容器）.*读回未验证/, '06-container');
+      await details(3, /需升级 Agent/, '05-legacy');
+      await details(4, /部分支持（容器）/, '06-container');
       await details(5, /磁盘空间或 inode 已满.*SCSI 错误计数增加.*探测偏慢/, '07-gray');
 
       await page.locator('#dashboard-search').fill(orange.name);

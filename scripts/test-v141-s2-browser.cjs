@@ -215,7 +215,7 @@ test('unit: alertOverlapMS and blockView format median latency, packet loss, and
   assert.match(viewWithAlert.text, /延迟中位数 123 ms · 丢包 4\.2% · 告警 7 分钟$/);
 
   const gray = NQC.blockView({start, state: 'gray', judged: 0, slow: 0, failed: 0, unjudged: 0, metrics: {samples: 0, reason: 'no_data'}}, {blockMS});
-  assert.match(gray.text, /灰：没有可用数据/);
+  assert.match(gray.text, /样本 0 · 丢包 — · 无数据/);
 });
 
 test('1. mobile ☰ panel clicking Devices clears filters, closes panel, and keeps drawer open', async () => {
@@ -399,7 +399,7 @@ for (const theme of ['dark', 'light']) {
       await cardOf(page, 0).locator('.nq7-row[data-slot="telecom"] .nq7-b[data-i="2"]').hover();
       assert.match(await tip.textContent(), /^\d\d:\d\d–\d\d:\d\d · 延迟中位数 28\.4 ms · 丢包 0\.0%$/);
       await cardOf(page, 0).locator('.nq7-row[data-slot="telecom"] .nq7-b[data-i="1"]').hover();
-      assert.match(await tip.textContent(), /灰：没有可用数据/);
+      assert.match(await tip.textContent(), /样本 0 · 丢包 — · 无数据/);
       await page.mouse.move(0, 0);
 
       // Network status page heatmap also aligns alert underline and uses unified tooltip.
@@ -420,7 +420,7 @@ for (const theme of ['dark', 'light']) {
       assert.equal(heatAlertInfo.count, 1);
       assert(heatAlertInfo.widthDiff <= 0.6);
       assert.match(heatAlertInfo.title, /14:00–15:00 · 延迟中位数 123 ms · 丢包 4\.2% · 告警 7 分钟$/);
-      assert.match(heatAlertInfo.grayTitle, /灰：没有可用数据/);
+      assert.match(heatAlertInfo.grayTitle, /样本 0 · 丢包 — · 无数据/);
 
       // Return to devices and switch to List View.
       await page.locator('#dashboard-devices > summary').click();

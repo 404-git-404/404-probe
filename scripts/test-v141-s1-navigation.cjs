@@ -184,21 +184,21 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       assert.equal(await page.locator('.dashboard-views').isVisible(),false);
       const toggle=page.locator('#panel-view-toggle');
       assert.equal(await toggle.isVisible(),true);
-      assert.equal(await toggle.getAttribute('title'),'当前：卡片，点击切换到列表');
+      assert.equal(await toggle.getAttribute('title'),'切换到列表');
       assert.equal(await toggle.locator('.view-icon-cards').isVisible(),true);
       assert.equal(await toggle.locator('.view-icon-list').isVisible(),false);
 
       await toggle.click();
       await settle(page);
       assert.equal(await page.locator('#agent-list').isVisible(),true);
-      assert.equal(await toggle.getAttribute('title'),'当前：列表，点击切换到卡片');
+      assert.equal(await toggle.getAttribute('title'),'切换到卡片');
       assert.equal(await toggle.locator('.view-icon-cards').isVisible(),false);
       assert.equal(await toggle.locator('.view-icon-list').isVisible(),true);
 
       await toggle.click();
       await settle(page);
       assert.equal(await page.locator('#agents .agent-card').count(),28);
-      assert.equal(await toggle.getAttribute('title'),'当前：卡片，点击切换到列表');
+      assert.equal(await toggle.getAttribute('title'),'切换到列表');
 
       // Collapsed Add Agent icon button sits at bottom and opens dialog.
       const collapsedAdd=page.locator('#add-agent');

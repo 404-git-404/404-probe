@@ -88,7 +88,7 @@ test('R52 saves and clears on an unsupported Agent and protects an open selectio
       has: page.getByRole('checkbox', {name: 'YouTube 检测', exact: true})
     }).locator('.details-note').first();
     assert.equal(await select.inputValue(), 'MO');
-    assert.equal(await select.locator('option').first().textContent(), '自动（按检测结果）');
+    assert.equal(await select.locator('option').first().textContent(), '自动');
     assert.deepEqual(await select.locator('option').evaluateAll(o => o.map(n => n.value)),
       await egress.locator('option').evaluateAll(o => o.map(n => n.value)));
     assert.match(await description.textContent(), /澳门 MO（无广告地区）.*自动检测：不支持.*上次检测/);
@@ -298,14 +298,14 @@ for (const skewMinutes of [-10, 10]) {
       await page.waitForFunction(id => !detailJobs.has(id), ID(0));
       const message = page.locator('[data-upgrade-region] .details-note').first();
       await page.waitForFunction(() => document.querySelector('[data-upgrade-region] .details-note')?.textContent.includes('v1.0.9 → v1.0.10'));
-      const versions = 'v1.0.9 → v1.0.10（与面板相同）';
+      const versions = 'v1.0.9 → v1.0.10';
       const downloading = versions + ' · 正在下载新版本';
       assert.equal(await message.textContent(), downloading);
 
       await page.evaluate(() => { window.testElapsed = 1; });
       await page.evaluate(id => hydrateActiveDetail(id), ID(0));
       await settled(page);
-      assert.equal(await message.textContent(), downloading + '。网络较慢，最长等待 30 分钟');
+      assert.equal(await message.textContent(), downloading);
 
       upgrade.status = 'verifying';
       await page.evaluate(id => hydrateActiveDetail(id), ID(0));
