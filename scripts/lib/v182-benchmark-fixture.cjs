@@ -82,7 +82,7 @@ function buildBenchmark(o, extra = {}) {
       disk_seq_read: metric(sr, 'MB/s'),
       disk_seq_write: metric(sw, 'MB/s'),
     },
-    latest: {format: 5, run_id: 'fmt5-' + o.name, measured_at: Date.now() - 8 * 60000, duration_ms: 14200, skipped: [], legacy: false, trigger: 'schedule'},
+    latest: {format: 4, run_id: 'fmt4-' + o.name, measured_at: Date.now() - 8 * 60000, duration_ms: 14200, skipped: [], legacy: false, trigger: 'schedule'},
     history: [],
     ...extra,
   };

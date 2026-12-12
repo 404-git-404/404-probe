@@ -123,7 +123,7 @@ function make9950XHardware() {
     disk_media: [{device: 'vda', mount: '/', status: 'ssd', median_us: 180, seq_median_us: 120, samples: 64, measured_at: NOW - 10 * MIN}],
     disks: [],
     benchmark: buildBenchmark(MACHINES['9950x-2c4g'], {
-      latest: {format: 5, run_id: 'fmt5-9950x', measured_at: NOW - 8 * MIN, duration_ms: 14200, skipped: [], legacy: false},
+      latest: {format: 4, run_id: 'fmt4-9950x', measured_at: NOW - 8 * MIN, duration_ms: 14200, skipped: [], legacy: false},
       history: [],
     }),
   };
