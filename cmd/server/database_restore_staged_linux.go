@@ -35,23 +35,49 @@ func restoreStagedCommand(args []string) (err error) {
 		return err
 	}
 	defer stage.Close()
-	request, err := readStagedRestoreRequest(stage, uid)
+	unlock, err := backup.LockRestoreHandoffDir(stage)
+	if err != nil {
+		return err
+	}
+	request, writtenAt, err := readStagedRestoreRequest(stage, uid)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		err = errors.Join(err, unix.Unlinkat(int(stage.Fd()), backup.RestoreRequestFile, 0))
+	}
+	unlock()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	defer func() {
-		unlinkErr := unix.Unlinkat(int(stage.Fd()), backup.RestoreRequestFile, 0)
-		if !errors.Is(unlinkErr, os.ErrNotExist) {
-			err = errors.Join(err, unlinkErr)
-		}
-	}()
 	if err != nil {
 		return err
 	}
 
+	// An older helper must never publish into or unlink a replacement handoff.
+	updateCurrent := func(update func() error) error {
+		unlock, err := backup.LockRestoreHandoffDir(stage)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		current, _, err := readStagedRestoreRequest(stage, uid)
+		if err != nil || current.ID != request.ID {
+			return os.ErrNotExist
+		}
+		return update()
+	}
+	defer func() {
+		unlinkErr := updateCurrent(func() error {
+			return unix.Unlinkat(int(stage.Fd()), backup.RestoreRequestFile, 0)
+		})
+		if !errors.Is(unlinkErr, os.ErrNotExist) {
+			err = errors.Join(err, unlinkErr)
+		}
+	}()
+
 	publish := func(code, previous string) error {
-		result := backup.RestoreResult(request.RestoreRequest, code, previous, time.Now())
-		return backup.WriteRestoreJSON(backup.RestoreStateDir, backup.RestoreResultFile, result, uid, gid)
+		return updateCurrent(func() error {
+			result := backup.RestoreResult(request.RestoreRequest, code, previous, time.Now())
+			return backup.WriteRestoreJSON(backup.RestoreStateDir, backup.RestoreResultFile, result, uid, gid)
+		})
 	}
 	defer func() {
 		if err == nil {
@@ -72,7 +98,7 @@ func restoreStagedCommand(args []string) (err error) {
 	defer os.RemoveAll(parent)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, time.Hour)
+	ctx, cancel := context.WithDeadline(ctx, writtenAt.Add(backup.RestoreHelperTimeout))
 	defer cancel()
 	if err := sealStagedRestore(ctx, stage, request.ID, parent, uid); err != nil {
 		return err
@@ -80,6 +106,9 @@ func restoreStagedCommand(args []string) (err error) {
 	verification, err := storage.VerifyReadOnly(ctx, filepath.Join(parent, backup.DatabaseName))
 	if err != nil {
 		return errors.New("staged restore database failed schema or integrity verification")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return restoreInstalledBackup(ctx, parent, "systemd", verification.SchemaVersion, restoreInstallHooks{result: publish}, os.Stdout)
 }
@@ -111,19 +140,19 @@ func openStagedRestoreFile(dir *os.File, name string, uid int, limit int64) (*os
 	return os.NewFile(uintptr(fd), name), stat, nil
 }
 
-func readStagedRestoreRequest(stage *os.File, uid int) (backup.RestoreHandoff, error) {
+func readStagedRestoreRequest(stage *os.File, uid int) (backup.RestoreHandoff, time.Time, error) {
 	var request backup.RestoreHandoff
 	const limit = 4096
-	file, _, err := openStagedRestoreFile(stage, backup.RestoreRequestFile, uid, limit)
+	file, stat, err := openStagedRestoreFile(stage, backup.RestoreRequestFile, uid, limit)
 	if err != nil {
-		return request, err
+		return request, time.Time{}, err
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil || len(data) > limit || json.Unmarshal(data, &request) != nil || request.Version != 1 || !request.Valid() {
-		return request, errors.New("invalid staged restore request")
+		return request, time.Time{}, errors.New("invalid staged restore request")
 	}
-	return request, nil
+	return request, time.Unix(stat.Mtim.Unix()), nil
 }
 
 func sealStagedRestore(ctx context.Context, stage *os.File, id, dest string, uid int) error {

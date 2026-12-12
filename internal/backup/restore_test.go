@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -280,5 +281,90 @@ func skipPanelRestoreOnWindows(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("panel restore uses Unix file modes and runs only on Linux")
+	}
+}
+
+func TestRestoreHelperTimeoutAndPublicOutcome(t *testing.T) {
+	skipPanelRestoreOnWindows(t)
+	for _, withResult := range []bool{false, true} {
+		t.Run(fmt.Sprint("helper-result-", withResult), func(t *testing.T) {
+			dir := t.TempDir()
+			handoffAt := time.Now().Truncate(time.Second)
+			now := handoffAt.Add(RestoreHelperTimeout - time.Millisecond)
+			request := RestoreRequest{
+				ID: hex.EncodeToString(randBytes()), Object: archiveName(handoffAt, 54),
+				StartedAt: handoffAt.Add(-20 * time.Minute).UnixMilli(), TotalBytes: 120,
+			}
+			stage := filepath.Join(dir, RestoreStaging)
+			stagedBackup := filepath.Join(stage, request.ID)
+			marker := filepath.Join(stage, RestoreRequestFile)
+			if err := os.MkdirAll(stagedBackup, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteRestoreJSON(stage, RestoreRequestFile, RestoreHandoff{1, request}, -1, -1); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(marker, handoffAt, handoffAt); err != nil {
+				t.Fatal(err)
+			}
+			if withResult {
+				result := RestoreResult(request, "", "", now)
+				if err := WriteRestoreJSON(dir, RestoreResultFile, result, -1, -1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := &Manager{clock: func() time.Time { return now }}
+			m.enableRestore(dir, nil, nil, nil)
+			if status, restarting := m.RestoreStatus(false); status.State != "restoring" || !restarting || m.RestoreOutcome() != "none" {
+				t.Fatalf("before timeout: %+v, restarting=%t", status, restarting)
+			}
+			now = handoffAt.Add(RestoreHelperTimeout)
+			want := "failed"
+			if withResult {
+				if status, restarting := m.RestoreStatus(false); status.State != "restoring" || !restarting {
+					t.Fatalf("in-progress helper with result was timed out: %+v", status)
+				}
+				if err := os.Remove(marker); err != nil {
+					t.Fatal(err)
+				}
+				want = "succeeded"
+			}
+			status, restarting := m.RestoreStatus(true)
+			if status.State != want || restarting || !withResult && !sameErrorCode(status.ErrorCode, "helper_timeout") {
+				t.Fatalf("terminal status: %+v, restarting=%t", status, restarting)
+			}
+			for _, path := range []string{marker, stagedBackup} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("staging was not removed: %v", err)
+				}
+			}
+			m.mu.Lock()
+			busy := m.restoreBusy()
+			m.mu.Unlock()
+			if busy {
+				t.Fatal("restore still holds backup operations")
+			}
+			if got := m.RestoreOutcome(); got != want {
+				t.Fatalf("outcome = %q, want %q", got, want)
+			}
+			endedAt := time.UnixMilli(status.UpdatedAt)
+			now = now.Add(restoreRetention)
+			if status, _ := m.RestoreStatus(true); status.State != "idle" {
+				t.Fatalf("detailed status retained: %+v", status)
+			}
+			restarted := &Manager{clock: func() time.Time { return now }}
+			restarted.enableRestore(dir, nil, nil, nil)
+			if got := restarted.RestoreOutcome(); got != want {
+				t.Fatalf("outcome after detailed status expiry and restart = %q", got)
+			}
+			now = endedAt.Add(restoreOutcomeRetention - time.Millisecond)
+			if got := restarted.RestoreOutcome(); got != want {
+				t.Fatalf("outcome inside 30-minute window = %q", got)
+			}
+			now = endedAt.Add(restoreOutcomeRetention)
+			if got := restarted.RestoreOutcome(); got != "none" {
+				t.Fatalf("expired outcome = %q", got)
+			}
+		})
 	}
 }

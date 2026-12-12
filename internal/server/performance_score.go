@@ -9,9 +9,39 @@ import (
 	"404-probe/internal/storage"
 )
 
+const (
+	benchmarkBaselineLabel         = "9950X 2 核 4G"
+	benchmarkBaselinePoints        = 1000
+	benchmarkBaselineCPUSingle     = 5762.1
+	benchmarkBaselineCPUMulti      = 10890.6
+	benchmarkBaselineMemoryGBPS    = 20.51
+	benchmarkBaselineMemoryBytes   = 4 << 30
+	benchmarkBaselineRandReadMBPS  = 128.7
+	benchmarkBaselineRandWriteMBPS = 34.4
+	benchmarkBaselineSeqReadMBPS   = 1490.2
+	benchmarkBaselineSeqWriteMBPS  = 438.3
+	benchmarkTimeoutRatio          = 0.01
+)
+
+type benchmarkBaseline struct {
+	Label  string `json:"label"`
+	Points int    `json:"points"`
+}
+
+type benchmarkStability struct {
+	StealPercent float64 `json:"steal_percent"`
+	Days         float64 `json:"days"`
+	Factor       float64 `json:"factor"`
+}
+
+type BenchmarkMetricPoints struct {
+	Ratio  *float64 `json:"ratio"`
+	Points *int64   `json:"points"`
+}
+
 type benchmarkMetric struct {
+	*BenchmarkMetricPoints
 	Value      *float64 `json:"value"`
-	Score      *float64 `json:"score"`
 	Unit       string   `json:"unit"`
 	Status     string   `json:"status"`
 	Threads    *int     `json:"threads,omitempty"`
@@ -23,12 +53,13 @@ type benchmarkMetric struct {
 type benchmarkRadarAxis struct {
 	Key    string   `json:"key"`
 	Label  string   `json:"label"`
-	Score  *float64 `json:"score"`
+	Ratio  *float64 `json:"ratio"`
+	Points *int64   `json:"points"`
 	Weight float64  `json:"weight"`
 }
 
 type ResourceScore struct {
-	Performance      *float64 `json:"performance"`
+	Performance      *int64   `json:"performance"`
 	Headroom         *float64 `json:"headroom"`
 	PerformanceState string   `json:"performance_state"`
 	Partial          bool     `json:"partial"`
@@ -36,12 +67,29 @@ type ResourceScore struct {
 
 func floatValue(v float64) *float64 { return &v }
 
-func linearBenchmarkScore(value, reference float64) float64 {
-	return min(100, 100*(value/reference))
+func benchmarkPoints(ratio *float64) *int64 {
+	if ratio == nil {
+		return nil
+	}
+	points := math.Round(benchmarkBaselinePoints * *ratio)
+	// The protocol accepts arbitrary positive finite measurements.
+	if points >= float64(math.MaxInt64) {
+		limit := int64(math.MaxInt64)
+		return &limit
+	}
+	result := int64(points)
+	return &result
 }
 
-func logarithmicBenchmarkScore(value, reference float64) float64 {
-	return max(0, min(100, 100*(1+math.Log10(value/reference)/3)))
+func resourcePerformance(points int64) float64 {
+	switch {
+	case points <= benchmarkBaselinePoints/10:
+		return 0
+	case points >= benchmarkBaselinePoints*10:
+		return 100
+	default:
+		return 50 + 50*math.Log10(float64(points)/benchmarkBaselinePoints)
+	}
 }
 
 func benchmarkMedian(history []protocol.BenchmarkResult, value func(protocol.BenchmarkResult) *float64) *float64 {
@@ -87,26 +135,17 @@ func benchmarkMetricStatus(history []protocol.BenchmarkResult, key string) strin
 	return "no_data"
 }
 
-func benchmarkMeasured(metrics map[string]benchmarkMetric) bool {
-	for _, metric := range metrics {
-		if metric.Score != nil {
-			return true
-		}
-	}
-	return false
-}
-
-func benchmarkDiskScore(read, write *float64) *float64 {
+func benchmarkDiskRatio(read, write *float64) *float64 {
 	if read == nil {
 		return write
 	}
 	if write == nil {
 		return read
 	}
-	return floatValue((*read + *write) / 2)
+	return floatValue(*read/2 + *write/2)
 }
 
-func scoreBenchmarks(inputs storage.AgentBenchmarks, now time.Time) (map[string]benchmarkMetric, []benchmarkRadarAxis, *float64, bool) {
+func scoreBenchmarks(inputs storage.AgentBenchmarks, memoryBytes uint64, now time.Time) (map[string]benchmarkMetric, []benchmarkRadarAxis, *benchmarkStability, *int64, bool) {
 	current := make([]protocol.BenchmarkResult, 0, len(inputs.History))
 	if inputs.Enabled {
 		cutoff := now.Add(-storage.BenchmarkScoreWindow).UnixMilli()
@@ -121,28 +160,30 @@ func scoreBenchmarks(inputs storage.AgentBenchmarks, now time.Time) (map[string]
 		reference float64
 		value     func(protocol.BenchmarkResult) *float64
 	}{
-		{"cpu_single", "workloads/s", protocol.BenchmarkReferenceCPUSingle, func(r protocol.BenchmarkResult) *float64 { return r.CPUSingle }},
-		{"cpu_multi", "workloads/s", protocol.BenchmarkReferenceCPUMulti, func(r protocol.BenchmarkResult) *float64 { return r.CPUMulti }},
-		{"mem_speed", "GB/s", protocol.BenchmarkReferenceMemoryGBPS, func(r protocol.BenchmarkResult) *float64 { return r.MemGBPS }},
-		{"disk_rand_read", "MB/s", protocol.BenchmarkReferenceRandReadMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandReadMBPS }},
-		{"disk_rand_write", "MB/s", protocol.BenchmarkReferenceRandWriteMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandWriteMBPS }},
-		{"disk_seq_read", "MB/s", protocol.BenchmarkReferenceSeqReadMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskSeqReadMBPS }},
-		{"disk_seq_write", "MB/s", protocol.BenchmarkReferenceSeqWriteMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskSeqWriteMBPS }},
+		{"cpu_single", "workloads/s", benchmarkBaselineCPUSingle, func(r protocol.BenchmarkResult) *float64 { return r.CPUSingle }},
+		{"cpu_multi", "workloads/s", benchmarkBaselineCPUMulti, func(r protocol.BenchmarkResult) *float64 { return r.CPUMulti }},
+		{"mem_speed", "GB/s", benchmarkBaselineMemoryGBPS, func(r protocol.BenchmarkResult) *float64 { return r.MemGBPS }},
+		{"disk_rand_read", "MB/s", benchmarkBaselineRandReadMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandReadMBPS }},
+		{"disk_rand_write", "MB/s", benchmarkBaselineRandWriteMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandWriteMBPS }},
+		{"disk_seq_read", "MB/s", benchmarkBaselineSeqReadMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskSeqReadMBPS }},
+		{"disk_seq_write", "MB/s", benchmarkBaselineSeqWriteMBPS, func(r protocol.BenchmarkResult) *float64 { return r.DiskSeqWriteMBPS }},
 	}
-	metrics := make(map[string]benchmarkMetric, len(specs)+1)
+	metrics := make(map[string]benchmarkMetric, len(specs)+2)
+	measured := false
 	for _, spec := range specs {
-		metric := benchmarkMetric{Unit: spec.unit, Value: benchmarkMedian(current, spec.value)}
+		metric := benchmarkMetric{BenchmarkMetricPoints: &BenchmarkMetricPoints{}, Unit: spec.unit, Value: benchmarkMedian(current, spec.value)}
 		switch {
 		case metric.Value == nil:
 			metric.Status = benchmarkMetricStatus(current, spec.key)
 			if metric.Status == "timeout" {
-				metric.Score = floatValue(0)
+				metric.Ratio = floatValue(benchmarkTimeoutRatio)
 			}
-		case spec.key == "cpu_single":
-			metric.Score = floatValue(linearBenchmarkScore(*metric.Value, spec.reference))
 		default:
-			metric.Score = floatValue(logarithmicBenchmarkScore(*metric.Value, spec.reference))
+			// Preserve a positive ratio even for subnormal input.
+			metric.Ratio = floatValue(max(math.SmallestNonzeroFloat64, *metric.Value/spec.reference))
 		}
+		metric.Points = benchmarkPoints(metric.Ratio)
+		measured = measured || metric.Ratio != nil
 		metrics[spec.key] = metric
 	}
 
@@ -165,6 +206,16 @@ func scoreBenchmarks(inputs storage.AgentBenchmarks, now time.Time) (map[string]
 	write.IOPS = benchmarkMedian(current, func(r protocol.BenchmarkResult) *float64 { return r.DiskRandWriteIOPS })
 	metrics["disk_rand_read"], metrics["disk_rand_write"] = read, write
 
+	size := benchmarkMetric{BenchmarkMetricPoints: &BenchmarkMetricPoints{}, Unit: "bytes", Status: "no_data"}
+	if memoryBytes > 0 {
+		size.Value, size.Status = floatValue(float64(memoryBytes)), ""
+		if measured {
+			size.Ratio = floatValue(float64(memoryBytes) / benchmarkBaselineMemoryBytes)
+			size.Points = benchmarkPoints(size.Ratio)
+		}
+	}
+	metrics["mem_size"] = size
+
 	steal := benchmarkMetric{Unit: "%", Status: "unsupported", Days: floatValue(0)}
 	container := false
 	if inputs.Container != nil {
@@ -177,42 +228,44 @@ func scoreBenchmarks(inputs storage.AgentBenchmarks, now time.Time) (map[string]
 			}
 		}
 	}
+	factor := 1.0
+	var stability *benchmarkStability
 	if inputs.Steal.Average != nil && !container {
 		steal.Status, steal.Value, steal.Days = "", inputs.Steal.Average, &inputs.Steal.Days
-		// Steal alone must not turn a run that measured nothing into a performance score.
-		if benchmarkMeasured(metrics) {
-			steal.Score = floatValue(max(0, min(100, 100*(1-*steal.Value/20))))
-		}
+		factor = max(0.5, min(1, 1-*steal.Value/40))
+		stability = &benchmarkStability{*steal.Value, *steal.Days, factor}
 	}
 	metrics["cpu_steal"] = steal
 
 	radar := []benchmarkRadarAxis{
-		{"cpu_single", "单核", single.Score, 20},
-		{"cpu_multi", "多核", multi.Score, 25},
-		{"cpu_stable", "CPU 稳定", steal.Score, 10},
-		{"memory", "内存", memory.Score, 10},
-		{"disk_random", "4K 读写", benchmarkDiskScore(read.Score, write.Score), 25},
-		{"disk_seq", "顺序读写", benchmarkDiskScore(metrics["disk_seq_read"].Score, metrics["disk_seq_write"].Score), 10},
+		{Key: "cpu_multi", Label: "多核", Ratio: multi.Ratio, Weight: 40},
+		{Key: "mem_size", Label: "内存容量", Ratio: size.Ratio, Weight: 20},
+		{Key: "memory", Label: "内存带宽", Ratio: memory.Ratio, Weight: 15},
+		{Key: "cpu_single", Label: "单核", Ratio: single.Ratio, Weight: 10},
+		{Key: "disk_random", Label: "4K 读写", Ratio: benchmarkDiskRatio(read.Ratio, write.Ratio), Weight: 10},
+		{Key: "disk_seq", Label: "顺序读写", Ratio: benchmarkDiskRatio(metrics["disk_seq_read"].Ratio, metrics["disk_seq_write"].Ratio), Weight: 5},
 	}
-	var weighted, weight float64
+	var weightedLog, weight float64
 	for i := range radar {
 		axis := &radar[i]
-		if axis.Score == nil {
+		if axis.Ratio == nil {
 			axis.Weight = 0
 		} else {
-			weighted += axis.Weight * *axis.Score
+			axis.Points = benchmarkPoints(axis.Ratio)
+			weightedLog += axis.Weight * math.Log(*axis.Ratio)
 			weight += axis.Weight
 		}
 	}
-	if weight == 0 {
-		return metrics, radar, nil, false
-	}
-	for i := range radar {
-		radar[i].Weight = 100 * radar[i].Weight / weight
-	}
+	var performance *int64
 	partial := false
-	for _, metric := range metrics {
-		partial = partial || metric.Score == nil
+	if weight > 0 {
+		for i := range radar {
+			radar[i].Weight = 100 * radar[i].Weight / weight
+		}
+		performance = benchmarkPoints(floatValue(math.Exp(weightedLog/weight) * factor))
+		for key, metric := range metrics {
+			partial = partial || key == "cpu_steal" && stability == nil || key != "cpu_steal" && metric.Ratio == nil
+		}
 	}
-	return metrics, radar, floatValue(weighted / weight), partial
+	return metrics, radar, stability, performance, partial
 }

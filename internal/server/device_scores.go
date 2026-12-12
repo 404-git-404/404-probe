@@ -304,7 +304,7 @@ func (d *deviceScore) setValueRanking(value deviceValueScore) {
 	d.HighValue = value.score != nil && *value.score >= 80 && d.Overall.Score != nil && *d.Overall.Score >= 65
 }
 
-func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, asOf ...time.Time) deviceScore {
+func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, memoryBytes uint64, now time.Time) deviceScore {
 	paused := agent.DisabledAt != nil
 	out := deviceScore{Network: scoreMachineNetwork(inputs.Lines, paused)}
 	parts := []scorePart{
@@ -317,13 +317,9 @@ func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, asOf ..
 	if inputs.BenchmarkDisabled {
 		resource.PerformanceState = "disabled"
 	} else if len(inputs.Benchmarks) > 0 && !paused {
-		now := time.Now()
-		if len(asOf) != 0 {
-			now = asOf[0]
-		}
-		_, _, resource.Performance, resource.Partial = scoreBenchmarks(storage.AgentBenchmarks{
+		_, _, _, resource.Performance, resource.Partial = scoreBenchmarks(storage.AgentBenchmarks{
 			Enabled: true, History: inputs.Benchmarks, Container: inputs.BenchmarkContainer, Steal: inputs.Steal,
-		}, now)
+		}, memoryBytes, now)
 		if resource.Performance != nil {
 			resource.PerformanceState = "ok"
 		}
@@ -344,7 +340,7 @@ func scoreOverall(agent storage.Agent, inputs storage.DeviceScoreInputs, asOf ..
 			resource.Headroom = &headroom
 			score := headroom
 			if resource.Performance != nil {
-				score = 0.3*(*resource.Performance) + 0.7*headroom
+				score = 0.3*resourcePerformance(*resource.Performance) + 0.7*headroom
 			}
 			parts[2].Score, parts[2].Reason = &score, ""
 		}
@@ -389,7 +385,11 @@ func (a *App) calculateDeviceScores(ctx context.Context, now time.Time) (*device
 			inputs.BenchmarkDisabled, inputs.Benchmarks = !benchmark.Enabled, benchmark.History
 			inputs.BenchmarkContainer = benchmark.Container
 		}
-		snapshot.Items[agent.ID] = scoreOverall(agent, inputs, now)
+		var memoryBytes uint64
+		if record.Snapshot.State != nil {
+			memoryBytes = record.Snapshot.State.RAMTotal
+		}
+		snapshot.Items[agent.ID] = scoreOverall(agent, inputs, memoryBytes, now)
 	}
 	for id, value := range scoreDeviceValues(data, snapshot.Items) {
 		device := snapshot.Items[id]

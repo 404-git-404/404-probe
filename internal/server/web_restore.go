@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync"
+	"time"
 
 	"404-probe/internal/backup"
 	"filippo.io/age"
@@ -85,6 +88,59 @@ func (a *App) handleRestoreStatus(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
+}
+
+const restoreOutcomeIPLimit = 4096
+
+type restoreOutcomeLimiter struct {
+	mu      sync.Mutex
+	recent  map[netip.Addr][2]time.Time
+	pruneAt time.Time
+}
+
+func (l *restoreOutcomeLimiter) allow(peer string, now time.Time) bool {
+	addr, err := netip.ParseAddrPort(peer)
+	if err != nil {
+		return false
+	}
+	// Use the transport peer. No trusted forwarding-header policy is configured.
+	ip := addr.Addr().Unmap().WithZone("")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.recent == nil {
+		l.recent = make(map[netip.Addr][2]time.Time)
+	}
+	cutoff := now.Add(-time.Second)
+	if !now.Before(l.pruneAt) {
+		for key, times := range l.recent {
+			if !times[1].After(cutoff) {
+				delete(l.recent, key)
+			}
+		}
+		l.pruneAt = now.Add(time.Second)
+	}
+	times, known := l.recent[ip]
+	if times[0].After(cutoff) || !known && len(l.recent) >= restoreOutcomeIPLimit {
+		return false
+	}
+	l.recent[ip] = [2]time.Time{times[1], now}
+	return true
+}
+
+func (a *App) handleRestoreOutcome(w http.ResponseWriter, r *http.Request) {
+	setWebNoStore(w)
+	if !a.restoreOutcomeLimit.allow(r.RemoteAddr, a.now()) {
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	state := "none"
+	if a.offsiteBackup != nil {
+		state = a.offsiteBackup.RestoreOutcome()
+	}
+	writeJSON(w, http.StatusOK, struct {
+		State string `json:"state"`
+	}{state})
 }
 
 func writeRestoreError(w http.ResponseWriter, err error) {

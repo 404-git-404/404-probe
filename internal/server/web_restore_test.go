@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"404-probe/internal/backup"
 	"filippo.io/age"
@@ -101,4 +102,38 @@ func TestRestoreRequestErrorCodes(t *testing.T) {
 			t.Fatalf("response=%d %s", w.Code, w.Body)
 		}
 	}
+}
+
+func TestRestoreOutcomePublicResponseAndRateLimit(t *testing.T) {
+	app, store, _ := newWebAuthenticationTestApp(t)
+	defer store.Close()
+	now := time.Unix(1_800_000_000, 0)
+	app.now = func() time.Time { return now }
+	call := func(peer, forwarded string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/web/backup/restore/outcome", nil)
+		r.Host = app.webAuth.publicOrigin.Host
+		r.RemoteAddr = peer
+		r.Header.Set("X-Forwarded-For", forwarded)
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, r)
+		if w.Code != want || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("outcome response: HTTP %d, headers %v, %q", w.Code, w.Header(), w.Body.String())
+		}
+		if want == http.StatusTooManyRequests {
+			if w.Header().Get("Retry-After") != "1" || w.Body.Len() != 0 {
+				t.Fatal("rate-limited request returned an outcome")
+			}
+		} else if got := strings.TrimSpace(w.Body.String()); got != `{"state":"none"}` {
+			t.Fatalf("outcome exposed additional fields: %s", got)
+		}
+	}
+	call("192.0.2.8:1111", "", http.StatusOK)
+	call("[::ffff:192.0.2.8]:2222", "", http.StatusOK)
+	call("192.0.2.8:3333", "198.51.100.9", http.StatusTooManyRequests)
+	call("[2001:db8::8]:3333", "", http.StatusOK)
+	now = now.Add(time.Second - time.Millisecond)
+	call("192.0.2.8:4444", "", http.StatusTooManyRequests)
+	now = now.Add(time.Millisecond)
+	call("192.0.2.8:5555", "", http.StatusOK)
 }
