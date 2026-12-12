@@ -1,7 +1,7 @@
 // v1.8.2 GM-S3 acceptance suite:
 // - Device Details -> Hardware -> Benchmark 6-axis SVG radar chart + right-side 8-row metrics table
-// - Covers all 6 axes scored (9950X fixture), null corner falling at center with "—",
-//   hover tooltips (cpu_multi, disk_random, cpu_stable with days<7, cpu_single, memory, disk_seq),
+//   (updated for the v1.8.2 CC-S6 points / log-scale rework; deeper radar checks live in test-v182-cc-s6-browser.cjs)
+// - Covers all 6 axes scored (9950X fixture), a stability row, hover tooltips,
 //   timeout / unsupported / no_data subitems, scoring / enabled:false / unsupported / failed states,
 //   legacy history badge, number formatting rules, and light + dark theme visibility.
 'use strict';
@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {start, ID} = require('./lib/v110-dashboard-fixture.cjs');
 const {launch} = require('./lib/v11-panel-fixture.cjs');
+const {MACHINES, buildBenchmark} = require('./lib/v182-benchmark-fixture.cjs');
 const HardwarePanel = require('../web/static/hardware-panel.js');
 
 const screensDir = process.env.V182_GM_S3_SCREENS || '';
@@ -61,7 +62,7 @@ test('v1.8.2 GM-S3 unit: benchmark number formatting and radar tooltip lines', (
   const metrics = {
     cpu_single: {value: 5762, unit: 'workloads/s', score: 85.4, status: ''},
     cpu_multi: {value: 10891, unit: 'workloads/s', score: 46.4, status: '', threads: 2, efficiency: 0.945},
-    cpu_steal: {value: 1.4, unit: '%', score: 93.0, status: '', days: 3.5},
+    mem_size: {value: 4 * GiB, unit: 'bytes', ratio: 1, points: 1000, status: ''},
     mem_speed: {value: 20.5, unit: 'GB/s', score: 52.4, status: '', threads: 2},
     disk_rand_read: {value: 128.7, unit: 'MB/s', score: 64.5, status: '', iops: 31413},
     disk_rand_write: {value: null, unit: 'MB/s', score: 0, status: 'timeout'},
@@ -70,7 +71,7 @@ test('v1.8.2 GM-S3 unit: benchmark number formatting and radar tooltip lines', (
   };
   assert.deepEqual(HardwarePanel.radarTooltipLines('cpu_single', metrics), ['5,762 份/秒']);
   assert.deepEqual(HardwarePanel.radarTooltipLines('cpu_multi', metrics), ['10,891 份/秒 · 2 线程 · 效率 95%']);
-  assert.deepEqual(HardwarePanel.radarTooltipLines('cpu_stable', metrics), ['7 天平均 steal 1.4%（3.5 天）']);
+  assert.deepEqual(HardwarePanel.radarTooltipLines('mem_size', metrics), ['4 GiB']);
   assert.deepEqual(HardwarePanel.radarTooltipLines('memory', metrics), ['20.5 GB/s']);
   assert.deepEqual(HardwarePanel.radarTooltipLines('disk_random', metrics), ['读 128.7 MB/s · 31,413 IOPS', '写 超时']);
   assert.deepEqual(HardwarePanel.radarTooltipLines('disk_seq', metrics), ['读 1490.0 MB/s', '写 未测']);
@@ -118,32 +119,18 @@ function baseHardware({cpuModel = 'AMD Ryzen 9 9950X', cores = 2, container = fa
   };
 }
 
+function withPoints(old, spec, patch = {}) {
+  const b = buildBenchmark(spec);
+  return {...old, performance: b.performance, baseline: b.baseline, radar: b.radar, stability: b.stability, metrics: b.metrics, ...patch};
+}
+
 function make9950XBenchmark() {
-  return {
+  return withPoints({
     enabled: true,
     state: 'ok',
     container: false,
-    performance: 63.93,
     partial: false,
     next_manual_at: null,
-    radar: [
-      {key: 'cpu_single', label: '单核', score: 85.37, weight: 20},
-      {key: 'cpu_multi', label: '多核', score: 46.42, weight: 25},
-      {key: 'cpu_stable', label: 'CPU 稳定', score: 99.0, weight: 10},
-      {key: 'memory', label: '内存', score: 52.38, weight: 10},
-      {key: 'disk_random', label: '4K 读写', score: 56.51, weight: 25},
-      {key: 'disk_seq', label: '顺序读写', score: 59.82, weight: 10},
-    ],
-    metrics: {
-      cpu_single: {value: 5762, unit: 'workloads/s', score: 85.37, status: ''},
-      cpu_multi: {value: 10891, unit: 'workloads/s', score: 46.42, status: '', threads: 2, efficiency: 0.94507},
-      cpu_steal: {value: 0.2, unit: '%', score: 99.0, status: '', days: 7.0},
-      mem_speed: {value: 20.5, unit: 'GB/s', score: 52.38, status: '', threads: 2},
-      disk_rand_read: {value: 128.7, unit: 'MB/s', score: 64.45, status: '', iops: 31413},
-      disk_rand_write: {value: 34.4, unit: 'MB/s', score: 48.58, status: '', iops: 8397},
-      disk_seq_read: {value: 1490, unit: 'MB/s', score: 67.57, status: ''},
-      disk_seq_write: {value: 438, unit: 'MB/s', score: 52.08, status: ''},
-    },
     latest: {
       format: 4,
       run_id: 'fmt4-9950x',
@@ -201,35 +188,16 @@ function make9950XBenchmark() {
         legacy: true,
       },
     ],
-  };
+  }, MACHINES['9950x-2c4g']);
 }
 
 function makeNullAxisBenchmark() {
-  return {
+  return withPoints({
     enabled: true,
     state: 'ok',
     container: true,
-    performance: 58.2,
     partial: true,
     next_manual_at: null,
-    radar: [
-      {key: 'cpu_single', label: '单核', score: 85.4, weight: 22.2},
-      {key: 'cpu_multi', label: '多核', score: 46.4, weight: 27.8},
-      {key: 'cpu_stable', label: 'CPU 稳定', score: null, weight: 0},
-      {key: 'memory', label: '内存', score: 52.4, weight: 11.1},
-      {key: 'disk_random', label: '4K 读写', score: 24.5, weight: 27.8},
-      {key: 'disk_seq', label: '顺序读写', score: 67.6, weight: 11.1},
-    ],
-    metrics: {
-      cpu_single: {value: 5762, unit: 'workloads/s', score: 85.4, status: ''},
-      cpu_multi: {value: 10891, unit: 'workloads/s', score: 46.4, status: '', threads: 2, efficiency: 0.945},
-      cpu_steal: {value: null, unit: '%', score: null, status: 'unsupported', days: 0},
-      mem_speed: {value: 20.5, unit: 'GB/s', score: 52.4, status: '', threads: 2},
-      disk_rand_read: {value: 4.56, unit: 'MB/s', score: 49.0, status: '', iops: 1113},
-      disk_rand_write: {value: null, unit: 'MB/s', score: 0, status: 'timeout'},
-      disk_seq_read: {value: 1490, unit: 'MB/s', score: 67.6, status: ''},
-      disk_seq_write: {value: null, unit: 'MB/s', score: null, status: 'no_data'},
-    },
     latest: {
       format: 4,
       run_id: 'fmt4-null',
@@ -248,35 +216,16 @@ function makeNullAxisBenchmark() {
       legacy: false,
     },
     history: [],
-  };
+  }, {...MACHINES['9950x-2c4g'], steal: null, rr: 4.56, rri: 1113, sr: 1490, status: {disk_rand_write: 'timeout', disk_seq_write: 'no_data'}});
 }
 
 function makeShortStealAndOver100EffBenchmark() {
-  return {
+  return withPoints({
     enabled: true,
     state: 'ok',
     container: false,
-    performance: null,
     partial: false,
     next_manual_at: null,
-    radar: [
-      {key: 'cpu_single', label: '单核', score: 72.0, weight: 20},
-      {key: 'cpu_multi', label: '多核', score: 55.2, weight: 25},
-      {key: 'cpu_stable', label: 'CPU 稳定', score: 93.0, weight: 10},
-      {key: 'memory', label: '内存', score: 50.0, weight: 10},
-      {key: 'disk_random', label: '4K 读写', score: 55.0, weight: 25},
-      {key: 'disk_seq', label: '顺序读写', score: 60.0, weight: 10},
-    ],
-    metrics: {
-      cpu_single: {value: 4860, unit: 'workloads/s', score: 72.0, status: ''},
-      cpu_multi: {value: 10012, unit: 'workloads/s', score: 55.2, status: '', threads: 2, efficiency: 1.03},
-      cpu_steal: {value: 1.4, unit: '%', score: 93.0, status: '', days: 3.5},
-      mem_speed: {value: 18.2, unit: 'GB/s', score: 50.0, status: '', threads: 2},
-      disk_rand_read: {value: 80.5, unit: 'MB/s', score: 57.7, status: '', iops: 19653},
-      disk_rand_write: {value: 42.1, unit: 'MB/s', score: 52.3, status: '', iops: 10278},
-      disk_seq_read: {value: 920.4, unit: 'MB/s', score: 60.6, status: ''},
-      disk_seq_write: {value: 680.2, unit: 'MB/s', score: 59.4, status: ''},
-    },
     latest: {
       format: 4,
       run_id: 'fmt4-edge',
@@ -288,7 +237,7 @@ function makeShortStealAndOver100EffBenchmark() {
       legacy: false,
     },
     history: [],
-  };
+  }, {...MACHINES['9950x-2c4g'], single: 4860, multi: 10012, eff: 1.03, mem: 18.2, rr: 80.5, rri: 19653, rw: 42.1, rwi: 10278, sr: 920.4, sw: 680.2, steal: 1.4, days: 3.5}, {performance: null});
 }
 
 async function openHardwareTab(page, agentId) {
@@ -422,19 +371,19 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   await benchBox.scrollIntoViewIfNeeded();
 
   assert.equal(await benchBox.getAttribute('data-bench-state'), 'ok');
-  assert.equal(await benchBox.locator('.hw-radar-grid').count(), 5, '5 concentric hexagon rings');
+  assert.equal(await benchBox.locator('.hw-radar-grid').count(), 4, '4 concentric hexagon rings (0.3x, 1x, 3x, 10x)');
   assert.deepEqual(
     await benchBox.locator('.hw-radar-grid').evaluateAll(els => els.map(e => e.getAttribute('data-level'))),
-    ['20', '40', '60', '80', '100']
+    ['0.3', '1', '3', '10']
   );
   assert.equal(await benchBox.locator('.hw-radar-spoke').count(), 6, '6 spokes from center');
   assert.equal(await benchBox.locator('.hw-radar-poly').count(), 1, 'score polygon present');
 
   // 6 corners in exact radar order with integer scores
   const axisTexts = await benchBox.locator('.hw-radar-axis .hw-radar-axis-text').allTextContents();
-  assert.deepEqual(axisTexts, ['单核 85', '多核 46', 'CPU 稳定 99', '内存 52', '4K 读写 57', '顺序读写 60']);
+  assert.deepEqual(axisTexts, ['多核 1,000', '内存容量 1,000', '内存带宽 1,000', '单核 1,000', '4K 读写 1,000', '顺序读写 1,000']);
   assert.equal(await benchBox.locator('.hw-radar-perf .hw-score-caption').textContent(), '性能分');
-  assert.equal(await benchBox.locator('.hw-radar-perf .hw-score-big').textContent(), '64');
+  assert.equal(await benchBox.locator('.hw-radar-perf .hw-score-big').textContent(), '1,000');
 
   // Old left-column copy and reference footnotes / score tooltips must be gone
   const benchText = await benchBox.textContent();
@@ -442,7 +391,6 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   assert.doesNotMatch(benchText, /性能 × 30%/);
   assert.doesNotMatch(benchText, /分数 = 相当于顶级硬件/);
   assert.doesNotMatch(benchText, /参考硬件/);
-  assert.doesNotMatch(benchText, /内存容量/);
   assert.equal(await benchBox.locator('.hw-subscore-val[title]').count(), 0, 'no reference hover tooltips on scores');
 
   // Memory capacity still displayed in Memory box above
@@ -451,19 +399,20 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   // Right-side subitem table: exact 8 rows & formatted values
   const subitemKeys = await benchBox.locator('.hw-subscore-row[data-subitem]').evaluateAll(els => els.map(e => e.dataset.subitem));
   assert.deepEqual(subitemKeys, [
-    'cpu_single', 'cpu_multi', 'cpu_steal', 'mem_speed',
+    'cpu_multi', 'cpu_single', 'mem_speed', 'mem_size',
     'disk_rand_read', 'disk_rand_write', 'disk_seq_read', 'disk_seq_write',
   ]);
   const subitemLabels = await benchBox.locator('.hw-subscore-row[data-subitem] .hw-subscore-label').allTextContents();
-  assert.deepEqual(subitemLabels, ['单核', '多核', 'CPU 稳定', '内存带宽', '4K 随机读', '4K 随机写', '顺序读', '顺序写']);
+  assert.deepEqual(subitemLabels, ['多核', '单核', '内存带宽', '内存容量', '4K 随机读', '4K 随机写', '顺序读', '顺序写']);
   assert.equal(await benchBox.locator('[data-subitem="cpu_single"] .hw-subscore-raw').textContent(), '5,762 份/秒');
   assert.equal(await benchBox.locator('[data-subitem="cpu_multi"] .hw-subscore-raw').textContent(), '10,891 份/秒 · 2 线程 · 效率 95%');
-  assert.equal(await benchBox.locator('[data-subitem="cpu_steal"] .hw-subscore-raw').textContent(), '0.2%');
+  assert.equal(await benchBox.locator('[data-subitem="mem_size"] .hw-subscore-raw').textContent(), '4 GiB');
+  assert.equal(await benchBox.locator('.hw-radar-stability').textContent(), 'CPU 稳定 ×1.00 · 7 天平均 steal 0.0%');
   assert.equal(await benchBox.locator('[data-subitem="mem_speed"] .hw-subscore-raw').textContent(), '20.5 GB/s');
   assert.equal(await benchBox.locator('[data-subitem="disk_rand_read"] .hw-subscore-raw').textContent(), '128.7 MB/s · 31,413 IOPS');
   assert.equal(await benchBox.locator('[data-subitem="disk_rand_write"] .hw-subscore-raw').textContent(), '34.4 MB/s · 8,397 IOPS');
-  assert.equal(await benchBox.locator('[data-subitem="disk_seq_read"] .hw-subscore-raw').textContent(), '1490.0 MB/s');
-  assert.equal(await benchBox.locator('[data-subitem="disk_seq_write"] .hw-subscore-raw').textContent(), '438.0 MB/s');
+  assert.equal(await benchBox.locator('[data-subitem="disk_seq_read"] .hw-subscore-raw').textContent(), '1490.2 MB/s');
+  assert.equal(await benchBox.locator('[data-subitem="disk_seq_write"] .hw-subscore-raw').textContent(), '438.3 MB/s');
 
   // Light theme visibility check on radar polygon
   const lightStyle = await benchBox.locator('.hw-radar-poly').evaluate(el => {
@@ -501,16 +450,13 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   await tooltip.waitFor({state: 'visible'});
   assert.deepEqual(
     await tooltip.locator('.hw-radar-tip-line').allTextContents(),
-    ['读 1490.0 MB/s', '写 438.0 MB/s']
+    ['读 1490.2 MB/s', '写 438.3 MB/s']
   );
 
-  // Hover cpu_stable corner -> 7 days (no days suffix)
-  await benchBox.locator('.hw-radar-axis[data-radar-key="cpu_stable"] .hw-radar-axis-text').hover();
+  // Hover mem_size corner -> capacity in GiB
+  await benchBox.locator('.hw-radar-axis[data-radar-key="mem_size"] .hw-radar-axis-text').hover();
   await tooltip.waitFor({state: 'visible'});
-  assert.deepEqual(
-    await tooltip.locator('.hw-radar-tip-line').allTextContents(),
-    ['7 天平均 steal 0.2%']
-  );
+  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['4 GiB']);
 
   // Move mouse away -> tooltip hides
   await page.mouse.move(4, 4);
@@ -540,21 +486,14 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
   await openHardwareTab(page, ID(1));
   await benchBox.scrollIntoViewIfNeeded();
-  const nullAxis = benchBox.locator('.hw-radar-axis[data-radar-key="cpu_stable"]');
-  assert.equal(await nullAxis.locator('.hw-radar-axis-text').textContent(), 'CPU 稳定 —');
-  assert.equal(await nullAxis.getAttribute('data-score'), 'null');
-  assert.equal(await nullAxis.getAttribute('data-vertex-x'), '180.0', 'null vertex X falls at center');
-  assert.equal(await nullAxis.getAttribute('data-vertex-y'), '140.0', 'null vertex Y falls at center');
-  const polyPoints = (await benchBox.locator('.hw-radar-poly').getAttribute('points')).trim().split(/\s+/);
-  assert.equal(polyPoints[2], '180.0,140.0', 'polygon point for null corner sits at center (0)');
-  assert.equal(await nullAxis.locator('.hw-radar-dot').count(), 0, 'no vertex dot on null corner');
+  // Stability unreadable (null) -> the line under the radar is hidden; no corner is a stability corner any more
+  assert.equal(await benchBox.locator('.hw-radar-stability').count(), 0);
+  assert.equal(await benchBox.locator('.hw-radar-axis[data-radar-key="cpu_stable"]').count(), 0);
 
   // Subitem rows: timeout & unsupported & no_data & <10 MB/s (2 decimals)
   assert.equal(await benchBox.locator('[data-subitem="disk_rand_read"] .hw-subscore-raw').textContent(), '4.56 MB/s · 1,113 IOPS');
   assert.equal(await benchBox.locator('[data-subitem="disk_rand_write"] .hw-subscore-raw').textContent(), '超时');
-  assert.equal(await benchBox.locator('[data-subitem="disk_rand_write"] .hw-subscore-val').textContent(), '0');
-  assert.equal(await benchBox.locator('[data-subitem="cpu_steal"] .hw-subscore-raw').textContent(), '未测');
-  assert.equal(await benchBox.locator('[data-subitem="cpu_steal"] .hw-subscore-val').textContent(), '—');
+  assert.equal(await benchBox.locator('[data-subitem="disk_rand_write"] .hw-subscore-val').textContent(), '10');
   assert.equal(await benchBox.locator('[data-subitem="disk_seq_write"] .hw-subscore-raw').textContent(), '未测');
   assert.equal(await benchBox.locator('[data-subitem="disk_seq_write"] .hw-subscore-val').textContent(), '—');
   await capture(page, 'null-axis', benchBox);
@@ -564,10 +503,7 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   await benchBox.scrollIntoViewIfNeeded();
   assert.equal(await benchBox.locator('.hw-radar-perf .hw-score-big').textContent(), '—');
   assert.equal(await benchBox.locator('[data-subitem="cpu_multi"] .hw-subscore-raw').textContent(), '10,012 份/秒 · 2 线程 · 效率 103%');
-  assert.equal(await benchBox.locator('[data-subitem="cpu_steal"] .hw-subscore-raw').textContent(), '1.4%（3.5 天）');
-  await benchBox.locator('.hw-radar-axis[data-radar-key="cpu_stable"] .hw-radar-axis-text').hover();
-  await tooltip.waitFor({state: 'visible'});
-  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['7 天平均 steal 1.4%（3.5 天）']);
+  assert.equal(await benchBox.locator('.hw-radar-stability').textContent(), 'CPU 稳定 ×0.97 · 7 天平均 steal 1.4%（3.5 天）');
   await page.mouse.move(4, 4);
 
   // ---- 4. Device 3: state === 'scoring' ----
