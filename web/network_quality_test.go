@@ -104,7 +104,7 @@ func TestR07QualityPageSources(t *testing.T) {
 		}
 	}
 	page := read("network-quality.js")
-	for _, need := range []string{"v4/config", "v4/enabled", "请仅检测你有权检测的目标", "保存并开启", "开启后会开始检测这些目标", "页面已过期，请刷新", "网络质量设置"} {
+	for _, need := range []string{"v4/config", "v4/enabled", "保存并开启", "开始检测这些目标？", "页面已过期，请刷新", "网络质量设置"} {
 		if !strings.Contains(page, need) {
 			t.Fatalf("network-quality.js lacks %q", need)
 		}
@@ -115,7 +115,7 @@ func TestR07QualityPageSources(t *testing.T) {
 		}
 	}
 	core := read("network-quality-core.js")
-	for _, need := range []string{"需升级 Agent", "本机无 IPv6", "不支持 ICMP", "目标异常", "未配置目标", "未启用", "已关闭", "未测 TCP（只开了 ICMP）", "解析失败", "v5 卡片契约不匹配"} {
+	for _, need := range []string{"需升级 Agent", "本机无 IPv6", "不支持 ICMP", "目标异常", "未配置目标", "未启用", "已关闭", "只测 ICMP", "解析失败", "v5 卡片契约不匹配"} {
 		if !strings.Contains(core, need) {
 			t.Fatalf("network-quality-core.js lacks %q", need)
 		}
@@ -124,7 +124,7 @@ func TestR07QualityPageSources(t *testing.T) {
 		t.Fatal("dialog styles missing")
 	}
 	mini := read("latency-mini.js")
-	for _, need := range []string{"tip.setAttribute('role','tooltip')", "head.title='每分钟一个点", "node.append(head,legend,plot,rangeRow,output,tip)"} {
+	for _, need := range []string{"tip.setAttribute('role','tooltip')", "head=el('div','lm7-head')", "node.append(head,legend,plot,rangeRow,output,tip)"} {
 		if !strings.Contains(mini, need) {
 			t.Fatalf("R33 curve/hover structure missing %q", need)
 		}

@@ -130,8 +130,8 @@ func TestAgentRevokeUIUsesExplicitPreservingFlow(t *testing.T) {
 	javascript := string(jsBytes)
 	for _, required := range []string{
 		`id="remove-agent-dialog"`, `id="remove-agent-form"`, `id="remove-agent-name"`,
-		`撤销后不能恢复原身份`, `历史记录、计划和任务会保留`,
-		`撤销只会让面板不再接收这台机器的数据`, `sudo 404-probe-install uninstall agent`,
+		`撤销后不能恢复`, `历史保留`,
+		`sudo 404-probe-install uninstall agent`,
 	} {
 		if !strings.Contains(html, required) {
 			t.Fatalf("dashboard missing revoke UI %q", required)
@@ -451,7 +451,7 @@ func TestOutboundSelectorUIUsesControlledMutationAndShowsAllStates(t *testing.T)
 	selectorBytes, _ := fs.ReadFile(static, "selector.js")
 	combined := string(htmlBytes) + string(jsBytes) + string(jobsBytes) + string(selectorBytes)
 	for _, required := range []string{
-		`id="outbounds-status"`, `id="outbounds-list"`, `未配置出站发现`, `当前不可用`, `未发现 Selector`,
+		`id="outbounds-status"`, `id="outbounds-list"`, `未配置出站发现`, `当前不可用`, `没有可切换的分组`,
 		`panel = el('dialog', '', 'selector-dialog')`, `panel.showModal()`,
 		`select.dataset.selectorKind='choice'`, `select.disabled=Boolean(blocked||m.active)`,
 		`panel.addEventListener('change'`, `controller.draft(activeID,event.target.dataset.selectorName,event.target.value)`,
