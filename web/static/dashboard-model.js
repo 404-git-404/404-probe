@@ -362,5 +362,22 @@
   }
   return {list,sections,segmented,youtubeFreeCount,summary:aggregate(agents,server,now)};
  }
- const api={KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ // What the network-status and outbounds drawers list. Each drawer keeps its own
+ // choice: 'all' (by name), 'groups' (sections) or one custom group id. The
+ // device-page filters never apply here.
+ const SCOPE_ALL='all',SCOPE_GROUPS='groups';
+ function drawerScope(agents,catalog,choice){
+  const live=[...agents.values()].filter(a=>!a.revoked).sort(byName);
+  const groups=[...catalog.groups].sort((a,b)=>a.sort_order-b.sort_order||a.id.localeCompare(b.id));
+  const members=id=>live.filter(a=>a.group_id===id);
+  const view=(sections,segmented,single=false)=>({sections,segmented,single,totalCount:live.length});
+  const group=groups.find(g=>g.id===choice);
+  if(group) return view([{id:group.id,name:group.name,items:members(group.id)}],true,true);
+  if(choice!==SCOPE_GROUPS) return view([{id:'__all',name:'全部设备',items:live}],false);
+  const known=new Set(groups.map(g=>g.id));
+  const sections=groups.map(g=>({id:g.id,name:g.name,items:members(g.id)}));
+  sections.push({id:UNGROUPED,name:'未分组',items:live.filter(a=>!known.has(a.group_id))});
+  return view(sections.filter(s=>s.items.length),true);
+ }
+ const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);

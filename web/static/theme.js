@@ -32,14 +32,20 @@
     }catch{return;}
     const form=root.document.querySelector('.login-card form');
     if(!form||root.document.querySelector('.login-notice')||typeof root.fetch!=='function')return;
-    let state='none';
-    try{
-      const response=await root.fetch('/api/v1/web/backup/restore/outcome',{cache:'no-store',credentials:'same-origin'});
-      if(!response.ok)return;
-      state=(await response.json())?.state;
-    }catch{return;}
-    const info=Object.hasOwn(restoredNotices,state)?restoredNotices[state]:null;
-    if(!info||!form.isConnected||root.document.querySelector('.login-notice'))return;
+    // The Server may still be writing the outcome when the page arrives: ask once a second, for 30 seconds.
+    const deadline=Date.now()+30000;
+    let info=null;
+    while(!info){
+      try{
+        const response=await root.fetch('/api/v1/web/backup/restore/outcome',{cache:'no-store',credentials:'same-origin'});
+        const state=response.ok?(await response.json())?.state:'none';
+        if(Object.hasOwn(restoredNotices,state))info=restoredNotices[state];
+      }catch{}
+      if(info)break;
+      if(Date.now()>=deadline||!form.isConnected)return;
+      await new Promise(resolve=>root.setTimeout(resolve,1000));
+    }
+    if(!form.isConnected||root.document.querySelector('.login-notice'))return;
     const notice=root.document.createElement('div');
     notice.className=info.failed?'login-notice is-error':'login-notice';
     notice.setAttribute('role','status');

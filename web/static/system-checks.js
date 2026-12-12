@@ -1018,7 +1018,8 @@
         heldRow.append(heldText);
         packages.append(heldRow);
       }
-      if (su?.reboot_available === true && checks?.reboot_packages?.length) {
+      // Listed whenever a reboot is needed, whether or not the panel can do it.
+      if (rebootNeeded && checks?.reboot_packages?.length) {
         fact(packages, '重启原因', checks.reboot_packages.join('、') + (checks.reboot_packages_truncated ? ' 等' : '')).classList.add('su-reboot-reason');
       }
     }

@@ -506,7 +506,7 @@
   return svg;
  }
 
- function create({host,nav,read,fetcher=(...a)=>root.fetch(...a),csrf=()=>'',unauthorized=()=>{},select=()=>{},onSwitched=()=>{},onClearFilter=()=>{},serverNow=()=>Date.now(),storage=null,refreshMs=DEFAULT_REFRESH_MS,switchBudgetMs=DEFAULT_SWITCH_BUDGET_MS,switchPollMs=DEFAULT_SWITCH_POLL_MS,trafficPollMs=DEFAULT_TRAFFIC_POLL_MS,delayPollMs=DEFAULT_DELAY_POLL_MS}){
+ function create({host,nav,read,fetcher=(...a)=>root.fetch(...a),csrf=()=>'',unauthorized=()=>{},select=()=>{},onSwitched=()=>{},serverNow=()=>Date.now(),storage=null,refreshMs=DEFAULT_REFRESH_MS,switchBudgetMs=DEFAULT_SWITCH_BUDGET_MS,switchPollMs=DEFAULT_SWITCH_POLL_MS,trafficPollMs=DEFAULT_TRAFFIC_POLL_MS,delayPollMs=DEFAULT_DELAY_POLL_MS}){
   const doc=host.ownerDocument;
   const getStorage=()=>{if(storage!==null)return storage;try{return root.localStorage;}catch{return null;}};
   const now=()=>{const s=typeof serverNow==='function'?serverNow():null;return Number.isFinite(s)&&s>0?s:Date.now();};
@@ -522,7 +522,7 @@
   let wireDrag=null,subDrag=null,nodeDrag=null,panDrag=null,suppressNextHeaderClick=false;
   let svgBoundsW=800,svgBoundsH=500,tourState=null,tourCheckedForShow=false;
   // Traffic flow state (canvas only)
-  let trafficState=null,trafficEdges=new Map(),trafficTimer=null,trafficController=null,hoveredEdgeKey=null;
+  let trafficAnswered=false,trafficState=null,trafficEdges=new Map(),trafficTimer=null,trafficController=null,hoveredEdgeKey=null;
   // Connectivity delay test state (canvas only, kept until next test or refresh/machine switch)
   const delayResults=new Map();
   let delayUnsupported=false,delayPollTimer=null,delayPollController=null,delayRun=null;
@@ -667,22 +667,15 @@
 
   function renderNav(){
    const sections=buildNavSections();
-   orderedIds=sections.flatMap(s=>s.items.map(item=>item.agent_id));
+   // A machine listed under several groups is stepped through once, where it first appears.
+   orderedIds=[...new Set(sections.flatMap(s=>s.items.map(item=>item.agent_id)))];
    if(!nav)return;
-   const filterLabel=filterView?.filterLabel||'';
    const segmented=Boolean(filterView?.segmented);
-   const key=JSON.stringify([activeId,filterLabel,segmented,filterView?.totalCount||0,
+   const key=JSON.stringify([activeId,segmented,Boolean(filterView?.single),
     sections.map(s=>[s.id,s.name,s.items.map(a=>[a.agent_id,a.name,a.badge?.text||'',a.badge?.tone||''])])]);
    if(key===navKey)return;
    navKey=key;
    const frag=doc.createDocumentFragment();
-   if(filterLabel){
-    const bar=el('div','panel-filter-bar');bar.dataset.filterBar='';
-    const lbl=el('span','panel-filter-label',`筛选：${filterLabel}`);lbl.title=`筛选：${filterLabel}`;
-    const clr=el('button','panel-filter-clear','×');clr.type='button';clr.dataset.clearFilter='';
-    clr.setAttribute('aria-label','清除筛选');clr.title='清除筛选';
-    bar.append(lbl,clr);frag.append(bar);
-   }
    const makeRow=item=>{
     const btn=el('button','panel-item ob-machine-nav');btn.type='button';btn.dataset.obAgent=item.agent_id;
     if(activeId===item.agent_id)btn.setAttribute('aria-current','page');
@@ -690,15 +683,13 @@
     if(item.badge){const tag=el('small','ob-nav-tag',item.badge.text);tag.dataset.tone=item.badge.tone;btn.append(tag);}
     return btn;
    };
-   if(orderedIds.length===0&&filterView&&filterView.totalCount>0){
-    frag.append(el('div','panel-drawer-empty','没有符合筛选的设备'));
-   }else if(segmented){
+   if(segmented){
     for(const sec of sections){
-     if(!sec.items.length)continue;
      const hdr=el('div','panel-group-header');hdr.dataset.groupId=sec.id;
      hdr.append(el('span','',sec.name),el('small','',String(sec.items.length)));
      frag.append(hdr);
      for(const item of sec.items)frag.append(makeRow(item));
+     if(!sec.items.length)frag.append(el('div','panel-drawer-empty','这个分组还没有设备'));
     }
    }else{
     for(const item of sections[0]?.items||[])frag.append(makeRow(item));
@@ -716,7 +707,7 @@
   }
 
   function stepMachine(delta){
-   if(orderedIds.length<=1)return;
+   if(!orderedIds.some(id=>id!==activeId))return;
    const idx=orderedIds.indexOf(activeId);
    const targetIdx=idx>=0?(idx+delta+orderedIds.length)%orderedIds.length:(delta<0?orderedIds.length-1:0);
    const targetId=orderedIds[targetIdx];
@@ -739,11 +730,14 @@
   function syncDelayControls(){
    const ok=Boolean(data&&data.graph_state==='ok'&&layout?.hasGroups);
    const visibleExits=ok&&layout.exitCol>=0?(layout.columns[layout.exitCol]||[]):[];
-   testAllBtn.disabled=!ok||delayUnsupported||visibleExits.length===0;
-   testAllBtn.title=delayUnsupported?'需升级 Agent':'测试当前显示的全部最终出站';
+   // Testing waits for the first traffic answer: it says whether this Agent can do it at all.
+   const unsupported=delayUnsupported||trafficState==='unsupported';
+   const blocked=!ok||!trafficAnswered||unsupported;
+   testAllBtn.disabled=blocked||visibleExits.length===0;
+   testAllBtn.title=unsupported?'需升级 Agent':'测试当前显示的全部最终出站';
    for(const btn of nodeTestBtns.values()){
-    btn.disabled=!ok||delayUnsupported;
-    btn.title=delayUnsupported?'需升级 Agent':'测试连通性';
+    btn.disabled=blocked;
+    btn.title=unsupported?'需升级 Agent':'测试连通性';
    }
   }
 
@@ -764,7 +758,7 @@
    staleBanner.hidden=!isStale;
    setText(staleBanner,isStale?`数据已过期，${ts?formatAgo(ts,now()):'未知时间前'}更新`:'');
    trafficNoteEl.hidden=trafficState!=='unsupported';
-   const canStep=orderedIds.length>1;
+   const canStep=orderedIds.some(id=>id!==activeId);
    prevBtn.disabled=!canStep;nextBtn.disabled=!canStep;
    tourBtn.disabled=!ok;candidatesBtn.disabled=!ok;resetBtn.disabled=!ok;
    zoomOutBtn.disabled=!ok||zoom<=MIN_ZOOM+1e-6;zoomInBtn.disabled=!ok||zoom>=MAX_ZOOM-1e-6;zoomLabelBtn.disabled=!ok;
@@ -1507,6 +1501,10 @@
    }catch(err){
     if(err?.name==='AbortError')return;
    }finally{
+    if(controller===trafficController&&!controller.signal.aborted&&mode==='canvas'&&targetId===activeId){
+     // A failed read counts as an answer too, so an error cannot keep the buttons off for good.
+     trafficAnswered=true;syncDelayControls();
+    }
     if(controller===trafficController&&mode==='canvas'&&targetId===activeId&&!doc.hidden){
      clearTimeout(trafficTimer);
      trafficTimer=setTimeout(()=>void pollTrafficOnce(),trafficPollMs);
@@ -1742,12 +1740,12 @@
   function renderOverview(){
    if(mode!=='overview')return;
    const sections=buildNavSections();
-   const filterLabel=filterView?.filterLabel||'';
+   const single=Boolean(filterView?.single);
    const segmented=Boolean(filterView?.segmented);
    const totalRegistered=filterView?.totalCount??agentsList.length;
    const visibleCount=sections.reduce((n,s)=>n+s.items.length,0);
-   setText(overviewCount,filterLabel?`${visibleCount} / ${totalRegistered} 台`:`全部 ${totalRegistered} 台`);
-   const key=JSON.stringify([filterLabel,segmented,totalRegistered,
+   setText(overviewCount,single?`${visibleCount} / ${totalRegistered} 台`:`全部 ${totalRegistered} 台`);
+   const key=JSON.stringify([single,segmented,totalRegistered,
     sections.map(s=>[s.id,s.name,s.items.map(a=>[a.agent_id,a.name,a.online,Boolean(a.disabled_at),a.version,a.outbounds?.configured,a.outbounds?.available,a.outbounds?.status,a.outbounds?.stale])])]);
    if(key===overviewKey)return;
    overviewKey=key;
@@ -1786,7 +1784,7 @@
    };
 
    if(visibleCount===0){
-    frag.append(el('p','ob-ov-empty',totalRegistered>0?'没有符合筛选的设备':'还没有设备'));
+    frag.append(el('p','ob-ov-empty',single&&totalRegistered>0?'这个分组还没有设备':'还没有设备'));
    }else if(segmented){
     const groupsWrap=el('div','dashboard-groups');
     for(const sec of sections){
@@ -1830,7 +1828,7 @@
 
   // ---- Events ----
   const sig={signal:events.signal};
-  nav?.addEventListener('click',e=>{if(e.target.closest('[data-clear-filter]')){onClearFilter();return;}const b=e.target.closest('[data-ob-agent]');if(b)select(b.dataset.obAgent);},sig);
+  nav?.addEventListener('click',e=>{const b=e.target.closest('[data-ob-agent]');if(b)select(b.dataset.obAgent);},sig);
   overviewBody.addEventListener('click',e=>{const card=e.target.closest('[data-ob-card-agent]');if(card)select(card.dataset.obCardAgent);},sig);
   prevBtn.addEventListener('click',()=>stepMachine(-1),sig);
   nextBtn.addEventListener('click',()=>stepMachine(1),sig);
@@ -2059,7 +2057,7 @@
    cancelAllDrags();closeTour(false);switching?.controller.abort();switching=null;clearSwitchingPath();clearGhost();
    fetchController?.abort();fetchController=null;setToast('','');stopTimer();
    stopTrafficPolling();stopDelayRun();
-   trafficState=null;trafficEdges=new Map();delayResults.clear();delayUnsupported=false;hideEdgeTip();
+   trafficAnswered=false;trafficState=null;trafficEdges=new Map();delayResults.clear();delayUnsupported=false;hideEdgeTip();
    data=null;layout=null;savedPositions=new Map();positions=new Map();openDrawers=new Set();
    selectedGroup=null;showAllCandidates=false;panX=0;panY=0;zoom=1;loading=false;loadError='';tourCheckedForShow=false;
    clearCaches();

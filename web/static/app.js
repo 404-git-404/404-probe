@@ -2977,12 +2977,29 @@ function resetDetailPoll(){
  detailPollDelay=DETAIL_POLL_INTERVAL;
  if(!suspended)detailCheckTimer=setTimeout(pollActiveDetail,detailPollDelay);
 }
+// A machine waiting in a batch install shows nothing in its own detail yet: the batch knows.
+// It is asked once when the system tab opens, then every few seconds while this machine is in it.
+const BATCH_WATCH_INTERVAL=4000;
+let batchWatch={id:'',waiting:false,at:0};
+async function watchBatchInstall(id){
+ const later=batchWatch.id===id,now=Date.now();
+ if(later&&(!batchWatch.waiting||now-batchWatch.at<BATCH_WATCH_INTERVAL))return false;
+ const watch=batchWatch={id,waiting:false,at:now};
+ try{
+  const batch=await readJSON('/api/v1/web/system-updates/batch');
+  watch.waiting=batch?.state==='running'&&(batch.items||[]).some(item=>item.agent_id===id&&['queued','running'].includes(item.status));
+ }catch{watch.waiting=later;}
+ return later;
+}
 async function pollActiveDetail(){
  if(suspended)return;
  const generation=detailPollGeneration;
  const active=deviceDetails.snapshot(),agent=active.open&&!document.hidden&&agents.get(active.id);
  const pending=agent&&(['requested','delivered'].includes(agent.country_code_lookup_operation?.status)||agent.google_status?.pending||agent.system_update?.running||['requested','rebooting'].includes(agent.system_update?.reboot?.state)||(active.tab==='management'&&agent.disabled_at));
- const results=pending?await hydrateActiveDetail(active.id):null;
+ let batched=false;
+ if(agent&&active.tab==='system')batched=await watchBatchInstall(active.id);
+ else batchWatch.id='';
+ const results=pending||batched?await hydrateActiveDetail(active.id):null;
  if(generation!==detailPollGeneration)return;
  detailPollDelay=results?.some(result=>result.status==='rejected')
   ?Math.min(detailPollDelay*2,DETAIL_POLL_MAX):DETAIL_POLL_INTERVAL;

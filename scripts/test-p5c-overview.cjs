@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const M=require('../web/static/dashboard-model.js'),Overview=require('../web/static/overview.js');
 const now=100000,server={version:'v1.0.10'},map=rows=>new Map(rows.map((a,i)=>[a.agent_id||String(i),a]));
-const agent=(patch={})=>({agent_id:'a',name:'A',online:true,version:'v1.0.9',revoked:false,disabled_at:null,state:{},resources:{known:true,stale:false,cpu_percent:1,ram_percent:2,disk_percent:3,collected_at:now,max_age_ms:30000},network:{known:true,active:false,monitored:true,expires_at:now+5000},dashboard_traffic:{known:true,stale:false,quota_state:'current'},plan:{quota_bytes:100,usage_bytes:0},renewal:{type:'missing'},search_fields:['A','10.20.*.*'],tag_ids:[],group_id:null,...patch});
+const agent=(patch={})=>({agent_id:'a',name:'A',online:true,version:'v1.0.9',revoked:false,disabled_at:null,state:{collected_at:Date.now()},resources:{known:true,stale:false,cpu_percent:1,ram_percent:2,disk_percent:3,collected_at:now,max_age_ms:30000},network:{known:true,active:false,monitored:true,expires_at:now+5000},dashboard_traffic:{known:true,stale:false,quota_state:'current'},plan:{quota_bytes:100,usage_bytes:0},renewal:{type:'missing'},search_fields:['A','10.20.*.*'],tag_ids:[],group_id:null,...patch});
 const aggregate=rows=>M.aggregate(map(rows.map((a,i)=>({...a,agent_id:String(i)}))),server,now);
 test('P5c all active devices count independently of valid samples; paused and revoked never count online',()=>{
  const s=aggregate([agent(),agent({resources:null}),agent({online:false}),agent({disabled_at:1}),agent({revoked:true})]);assert.deepEqual([s.registered,s.online,s.offline,s.paused],[4,2,1,1]);assert.equal(aggregate([]).registered,0);

@@ -105,12 +105,8 @@ for (const theme of ['dark', 'light']) {
         await page.getByRole('tab', {name: '安全', exact: true}).click();
         await page.getByRole('tab', {name: '系统', exact: true}).click();
       };
-      // The reason is listed only when the panel can reboot the machine.
-      assert.equal(await rebootReason.count(), 0);
-      f.state.items[0].system_update = {capability: 'available', allowed: true, upgradable: 0, running: false, reboot_required: true, reboot_available: true};
-      await page.evaluate(() => dashboardData.reload());
-      await rerenderSystem();
-      await rebootReason.waitFor();
+      // Listed although the panel cannot reboot this machine.
+      assert.equal(await reboot.locator('.su-reboot-btn').count(), 0);
       assert.equal(await rebootReason.textContent(), '重启原因linux-image-6.12.x-amd64、libc6');
       if (theme === 'light') await captureReboot(reboot, '04-reboot-with-packages');
       checks.reboot_packages = Array.from({length: 20}, (_, i) => 'package-' + i);
