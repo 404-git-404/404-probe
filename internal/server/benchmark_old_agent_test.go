@@ -65,7 +65,7 @@ func TestFormat3AgentResultIsAcceptedAndShownAsScoring(t *testing.T) {
 		t.Fatalf("format 3 benchmark view: %+v", benchmark)
 	}
 	for _, axis := range benchmark.Radar {
-		if axis.Score != nil || axis.Weight != 0 {
+		if axis.Ratio != nil || axis.Weight != 0 {
 			t.Fatalf("legacy result scored: %+v", axis)
 		}
 	}
@@ -85,8 +85,8 @@ func TestStealAloneDoesNotScoreAFailedRun(t *testing.T) {
 	failed := protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, MeasuredAt: now.UnixMilli(), Skipped: []string{"timeout"}}
 	input := storage.AgentBenchmarks{Enabled: true, History: []protocol.BenchmarkResult{failed},
 		Steal: storage.BenchmarkSteal{Average: floatValue(0), Days: 3}}
-	metrics, radar, score, _ := scoreBenchmarks(input, now)
-	if score != nil || radar[2].Score != nil || radar[2].Weight != 0 || metrics["cpu_steal"].Value == nil || metrics["cpu_steal"].Score != nil {
+	metrics, radar, stability, score, _ := scoreBenchmarks(input, benchmarkBaselineMemoryBytes, now)
+	if score != nil || radar[1].Ratio != nil || radar[1].Weight != 0 || stability == nil || metrics["cpu_steal"].Value == nil || metrics["cpu_steal"].BenchmarkMetricPoints != nil {
 		t.Fatalf("steal-only score: metrics=%+v radar=%+v score=%v", metrics["cpu_steal"], radar, score)
 	}
 	if view := newWebHardware(nil, input, nil, now).Benchmark; view.State != "failed" || view.Performance != nil {

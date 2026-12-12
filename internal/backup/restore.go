@@ -19,13 +19,16 @@ import (
 )
 
 const (
-	RestoreStateDir    = "/var/lib/404-probe"
-	RestoreStaging     = "restore-staging"
-	RestoreRequestFile = "request.json"
-	RestoreResultFile  = "restore-result.json"
-	UpgradePending     = "/var/lib/404-probe-upgrade/pending"
-	RestoreRecovery    = "/var/lib/404-probe-backup-recovery"
-	restoreRetention   = 10 * time.Minute
+	RestoreStateDir         = "/var/lib/404-probe"
+	RestoreStaging          = "restore-staging"
+	RestoreRequestFile      = "request.json"
+	RestoreResultFile       = "restore-result.json"
+	UpgradePending          = "/var/lib/404-probe-upgrade/pending"
+	RestoreRecovery         = "/var/lib/404-probe-backup-recovery"
+	restoreRetention        = 10 * time.Minute
+	RestoreHelperTimeout    = 30 * time.Minute
+	restoreOutcomeRetention = 30 * time.Minute
+	restoreOutcomeFile      = "restore-outcome.json"
 )
 
 var (
@@ -86,9 +89,15 @@ func (s *RestoreStatus) fail(code, previous string) {
 		"download_failed": "the backup download failed",
 		"timeout":         "the download and verification exceeded the time limit",
 		"helper_failed":   "the restore helper could not apply the backup",
+		"helper_timeout":  "the restore helper did not report a result in time",
 		"rollback_failed": "the restore and rollback failed; original Server files are in " + previous,
 	}[code]
 	s.State, s.ErrorCode, s.Message = "failed", &code, &message
+}
+
+type restoreOutcome struct {
+	State   string `json:"state"`
+	EndedAt int64  `json:"ended_at"`
 }
 
 type restoreControl struct {
@@ -98,6 +107,7 @@ type restoreControl struct {
 	space      func(string, int64) error
 	limit      time.Duration
 	status     RestoreStatus
+	outcome    restoreOutcome
 	preparing  bool
 	handoff    bool
 	restarting bool
@@ -117,6 +127,7 @@ func (m *Manager) EnableInstalledRestore() {
 func (m *Manager) enableRestore(dir string, supported func(context.Context) bool, pending func() bool, space func(string, int64) error) {
 	m.restore.dir, m.restore.supported, m.restore.pending, m.restore.space = dir, supported, pending, space
 	m.restore.limit = time.Hour
+	_ = readRestoreJSON(filepath.Join(dir, restoreOutcomeFile), &m.restore.outcome, 256)
 	m.refreshRestore()
 	m.restore.restarting = m.restore.handoff
 	if !m.restore.handoff {
@@ -246,6 +257,7 @@ func (m *Manager) stageRestore(parent context.Context, config R2Config, request 
 		defer m.mu.Unlock()
 		m.restore.status.fail(code, "")
 		m.restore.status.UpdatedAt = m.clock().UnixMilli()
+		m.rememberRestoreOutcome()
 	}()
 
 	file, err := os.CreateTemp(stage, ".download-")
@@ -312,7 +324,9 @@ func (m *Manager) stageRestore(parent context.Context, config R2Config, request 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	code = "helper_failed"
-	if err := WriteRestoreJSON(stage, RestoreRequestFile, RestoreHandoff{1, request}, -1, -1); err != nil {
+	if err := withRestoreStageLock(stage, func() error {
+		return WriteRestoreJSON(stage, RestoreRequestFile, RestoreHandoff{1, request}, -1, -1)
+	}); err != nil {
 		return
 	}
 	m.restore.handoff = true
@@ -351,7 +365,7 @@ func (m *Manager) refreshRestore() {
 	}
 	stage := filepath.Join(r.dir, RestoreStaging)
 	requestPath := filepath.Join(stage, RestoreRequestFile)
-	if _, err := os.Lstat(requestPath); !errors.Is(err, os.ErrNotExist) {
+	if info, err := os.Lstat(requestPath); !errors.Is(err, os.ErrNotExist) {
 		r.handoff = true
 		if r.status.State != "restoring" {
 			var request RestoreHandoff
@@ -360,6 +374,10 @@ func (m *Manager) refreshRestore() {
 					UpdatedAt: m.clock().UnixMilli(), Downloaded: request.TotalBytes}
 			}
 		}
+		if info != nil && info.Mode().IsRegular() && r.status.State == "restoring" &&
+			!m.clock().Before(info.ModTime().Add(RestoreHelperTimeout)) {
+			m.expireRestoreHandoff(stage, requestPath, info)
+		}
 		return
 	}
 	hadHandoff := r.handoff
@@ -367,11 +385,9 @@ func (m *Manager) refreshRestore() {
 	if !hadHandoff && r.status.State != "" {
 		return
 	}
-	var result RestoreStatus
-	if readRestoreJSON(filepath.Join(r.dir, RestoreResultFile), &result, 4096) == nil &&
-		result.Valid() && result.UpdatedAt >= result.StartedAt &&
-		(r.status.ID == "" || result.ID == r.status.ID) && (result.State == "succeeded" || result.State == "failed") {
+	if result, ok := readRestoreResult(r.dir, r.status.ID); ok {
 		r.status = result
+		m.rememberRestoreOutcome()
 		r.rolledBack = result.ErrorCode != nil && *result.ErrorCode == "helper_failed"
 		_ = os.RemoveAll(filepath.Join(stage, result.ID))
 		if !r.rolledBack {
@@ -380,8 +396,80 @@ func (m *Manager) refreshRestore() {
 	} else if hadHandoff && r.status.ID != "" {
 		r.status.fail("helper_failed", "")
 		r.status.UpdatedAt = m.clock().UnixMilli()
+		m.rememberRestoreOutcome()
 		_ = os.RemoveAll(filepath.Join(stage, r.status.ID))
 	}
+}
+
+func readRestoreResult(dir, id string) (RestoreStatus, bool) {
+	var result RestoreStatus
+	err := readRestoreJSON(filepath.Join(dir, RestoreResultFile), &result, 4096)
+	return result, err == nil && result.Valid() && result.UpdatedAt >= result.StartedAt &&
+		(id == "" || result.ID == id) && (result.State == "succeeded" || result.State == "failed")
+}
+
+func (m *Manager) expireRestoreHandoff(stage, requestPath string, marker fs.FileInfo) {
+	r := &m.restore
+	err := withRestoreStageLock(stage, func() error {
+		current, err := os.Lstat(requestPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(marker, current) {
+			return nil
+		}
+		if _, ok := readRestoreResult(r.dir, r.status.ID); ok {
+			return nil
+		}
+		if err := os.Remove(requestPath); err != nil {
+			return err
+		}
+		r.handoff, r.restarting, r.rolledBack = false, false, false
+		r.status.fail("helper_timeout", "")
+		r.status.UpdatedAt = m.clock().UnixMilli()
+		m.rememberRestoreOutcome()
+		return errors.Join(os.RemoveAll(filepath.Join(stage, r.status.ID)),
+			removeRestoreSession(filepath.Join(stage, "sessions-"+r.status.ID+".json")))
+	})
+	if err != nil && m.logger != nil {
+		m.logger.Warn("could not clean up expired restore staging", "error", err)
+	}
+}
+
+func removeRestoreSession(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (m *Manager) rememberRestoreOutcome() {
+	r := &m.restore
+	if r.status.UpdatedAt < r.outcome.EndedAt || r.status.UpdatedAt == r.outcome.EndedAt && r.outcome.State == r.status.State {
+		return
+	}
+	r.outcome = restoreOutcome{r.status.State, r.status.UpdatedAt}
+	if err := WriteRestoreJSON(r.dir, restoreOutcomeFile, r.outcome, -1, -1); err != nil && m.logger != nil {
+		m.logger.Warn("could not record restore outcome", "error", err)
+	}
+}
+
+// RestoreOutcome reports the most recent completed restore independently of
+// whether the signed-in browser has already read the detailed status.
+func (m *Manager) RestoreOutcome() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refreshRestore()
+	outcome := m.restore.outcome
+	age := m.clock().Sub(time.UnixMilli(outcome.EndedAt))
+	if age >= 0 && age < restoreOutcomeRetention && (outcome.State == "succeeded" || outcome.State == "failed") {
+		return outcome.State
+	}
+	return "none"
 }
 
 func (m *Manager) RestoreStatus(read bool) (RestoreStatus, bool) {

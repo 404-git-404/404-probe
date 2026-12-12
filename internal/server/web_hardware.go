@@ -42,7 +42,9 @@ type webBenchmark struct {
 	Latest       *webBenchmarkResult        `json:"latest"`
 	History      []webBenchmarkResult       `json:"history"`
 	Radar        []benchmarkRadarAxis       `json:"radar"`
-	Performance  *float64                   `json:"performance"`
+	Performance  *int64                     `json:"performance"`
+	Baseline     benchmarkBaseline          `json:"baseline"`
+	Stability    *benchmarkStability        `json:"stability"`
 	Partial      bool                       `json:"partial"`
 	NextManualAt *int64                     `json:"next_manual_at"`
 }
@@ -80,8 +82,9 @@ func hardwareString(value string) *string {
 
 func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchmarks, state *storage.State, now time.Time) *webHardware {
 	var disks []protocol.DiskUsage
+	var memoryBytes uint64
 	if state != nil {
-		disks = state.Disks
+		disks, memoryBytes = state.Disks, state.RAMTotal
 	}
 	if info == nil && len(disks) == 0 && len(benchmarks.History) == 0 {
 		return nil
@@ -124,7 +127,8 @@ func newWebHardware(info *storage.AgentHardware, benchmarks storage.AgentBenchma
 		}
 		break
 	}
-	benchmark.Metrics, benchmark.Radar, benchmark.Performance, benchmark.Partial = scoreBenchmarks(benchmarks, now)
+	benchmark.Baseline = benchmarkBaseline{benchmarkBaselineLabel, benchmarkBaselinePoints}
+	benchmark.Metrics, benchmark.Radar, benchmark.Stability, benchmark.Performance, benchmark.Partial = scoreBenchmarks(benchmarks, memoryBytes, now)
 	switch {
 	case !benchmarks.Enabled:
 		benchmark.State = "unsupported"

@@ -116,7 +116,7 @@ func TestBenchmarkFailedSampleDoesNotMarkCompleteMedianPartial(t *testing.T) {
 	failed := protocol.BenchmarkResult{Format: protocol.BenchmarkFormat, MeasuredAt: now.UnixMilli(), Skipped: []string{"timeout"}}
 	history := []protocol.BenchmarkResult{failed, complete, older}
 	input := storage.AgentBenchmarks{Enabled: true, History: history, Steal: storage.BenchmarkSteal{Average: floatValue(0), Days: 1}}
-	view := newWebHardware(nil, input, nil, now)
+	view := newWebHardware(nil, input, &storage.State{RAMTotal: 4 << 30}, now)
 	if view.Benchmark.State != "ok" || view.Benchmark.Performance == nil || view.Benchmark.Partial {
 		t.Fatalf("benchmark=%+v", view.Benchmark)
 	}
@@ -150,20 +150,6 @@ func TestDiskMediaClassificationAndUsageAlert(t *testing.T) {
 	}
 }
 
-func TestBenchmarkScoreFormulas(t *testing.T) {
-	for _, tc := range []struct{ value, linear, logarithmic float64 }{
-		{200, 100, 100}, {100, 100, 100}, {10, 10, 200.0 / 3},
-		{1, 1, 100.0 / 3}, {.1, .1, 0}, {.01, .01, 0},
-	} {
-		if got := linearBenchmarkScore(tc.value, 100); math.Abs(got-tc.linear) > 1e-9 {
-			t.Errorf("linear score for %v = %v, want %v", tc.value, got, tc.linear)
-		}
-		if got := logarithmicBenchmarkScore(tc.value, 100); math.Abs(got-tc.logarithmic) > 1e-9 {
-			t.Errorf("logarithmic score for %v = %v, want %v", tc.value, got, tc.logarithmic)
-		}
-	}
-}
-
 func TestBenchmarkPerMetricMedianEfficiencyAndResourceScore(t *testing.T) {
 	now := time.Unix(2_000_000_000, 0)
 	result := func(age time.Duration, format, threads int, single, multi *float64) protocol.BenchmarkResult {
@@ -180,31 +166,30 @@ func TestBenchmarkPerMetricMedianEfficiencyAndResourceScore(t *testing.T) {
 		result(61*24*time.Hour, 4, 8, nil, floatValue(900)),
 	}
 	input := storage.AgentBenchmarks{Enabled: true, History: history}
-	metrics, radar, score, partial := scoreBenchmarks(input, now)
+	metrics, radar, _, score, partial := scoreBenchmarks(input, 0, now)
 	single, multi := metrics["cpu_single"], metrics["cpu_multi"]
 	if single.Value == nil || *single.Value != 150 || multi.Value == nil || *multi.Value != 425 ||
 		multi.Threads == nil || *multi.Threads != 2 || multi.Efficiency == nil || *multi.Efficiency != 425.0/300 {
 		t.Fatalf("single=%+v and multi=%+v", single, multi)
 	}
-	if score == nil || !partial || len(radar) != 6 || radar[0].Weight != 100*20.0/45 || radar[1].Weight != 100*25.0/45 ||
-		radar[2].Weight != 0 || radar[2].Score != nil || metrics["cpu_steal"].Status != "unsupported" {
+	if score == nil || !partial || len(radar) != 6 || radar[0].Weight != 80 || radar[3].Weight != 20 ||
+		radar[1].Weight != 0 || radar[1].Ratio != nil || metrics["cpu_steal"].Status != "unsupported" {
 		t.Fatalf("radar=%+v score=%v partial=%t", radar, score, partial)
 	}
-	want := (20*linearBenchmarkScore(150, protocol.BenchmarkReferenceCPUSingle) +
-		25*logarithmicBenchmarkScore(425, protocol.BenchmarkReferenceCPUMulti)) / 45
-	if math.Abs(*score-want) > 1e-9 {
+	want := int64(math.Round(1000 * math.Pow(150.0/5762.1, 0.2) * math.Pow(425.0/10890.6, 0.8)))
+	if *score != want {
 		t.Fatalf("score=%v, want %v", *score, want)
 	}
 
 	resources := &storage.DeviceResourceAverage{CPU: 50, RAM: 30, Disk: 25}
 	for _, disabled := range []bool{false, true} {
-		part := scoreOverall(storage.Agent{}, storage.DeviceScoreInputs{Resources: resources, BenchmarkDisabled: disabled}, now).Overall.Parts[2]
+		part := scoreOverall(storage.Agent{}, storage.DeviceScoreInputs{Resources: resources, BenchmarkDisabled: disabled}, 0, now).Overall.Parts[2]
 		if part.Headroom == nil || part.Score == nil || *part.Score != *part.Headroom || part.Performance != nil || (part.PerformanceState == "disabled") != disabled {
 			t.Fatalf("resource fallback %+v %+v", part, part.ResourceScore)
 		}
 	}
-	part := scoreOverall(storage.Agent{}, storage.DeviceScoreInputs{Resources: resources, Benchmarks: history}, now).Overall.Parts[2]
-	if part.PerformanceState != "ok" || math.Abs(*part.Score-(0.3*want+0.7*(*part.Headroom))) > 1e-9 {
+	part := scoreOverall(storage.Agent{}, storage.DeviceScoreInputs{Resources: resources, Benchmarks: history}, 0, now).Overall.Parts[2]
+	if part.PerformanceState != "ok" || math.Abs(*part.Score-(0.3*max(0, 50+50*math.Log10(float64(want)/1000))+0.7*(*part.Headroom))) > 1e-9 {
 		t.Fatalf("combined resource score %+v", part)
 	}
 }
@@ -212,24 +197,24 @@ func TestBenchmarkPerMetricMedianEfficiencyAndResourceScore(t *testing.T) {
 func TestBenchmarkRadarDiskHalvesAndMissingSteal(t *testing.T) {
 	now := time.Now()
 	result := protocol.BenchmarkResult{Format: 4, MeasuredAt: now.UnixMilli(),
-		CPUSingle:         floatValue(protocol.BenchmarkReferenceCPUSingle),
-		DiskRandWriteMBPS: floatValue(protocol.BenchmarkReferenceRandWriteMBPS), DiskRandWriteIOPS: floatValue(1200),
-		DiskSeqReadMBPS: floatValue(protocol.BenchmarkReferenceSeqReadMBPS / 10.0), Skipped: []string{"disk_rand_read_timeout"}}
+		CPUSingle:         floatValue(benchmarkBaselineCPUSingle),
+		DiskRandWriteMBPS: floatValue(benchmarkBaselineRandWriteMBPS), DiskRandWriteIOPS: floatValue(1200),
+		DiskSeqReadMBPS: floatValue(benchmarkBaselineSeqReadMBPS / 10.0), Skipped: []string{"disk_rand_read_timeout"}}
 	input := storage.AgentBenchmarks{Enabled: true, History: []protocol.BenchmarkResult{result},
 		Steal: storage.BenchmarkSteal{Average: floatValue(5), Days: 1.1}}
-	metrics, radar, score, _ := scoreBenchmarks(input, now)
+	metrics, radar, stability, score, _ := scoreBenchmarks(input, 0, now)
 	read, write, steal := metrics["disk_rand_read"], metrics["disk_rand_write"], metrics["cpu_steal"]
-	if read.Status != "timeout" || read.Value != nil || read.Score == nil || *read.Score != 0 ||
+	if read.Status != "timeout" || read.Value != nil || read.Ratio == nil || *read.Ratio != 0.01 || read.Points == nil || *read.Points != 10 ||
 		write.IOPS == nil || *write.IOPS != 1200 || write.Unit != "MB/s" || write.Status != "" {
 		t.Fatalf("random read=%+v write=%+v", read, write)
 	}
-	if steal.Value == nil || *steal.Value != 5 || steal.Score == nil || *steal.Score != 75 ||
-		steal.Days == nil || *steal.Days != 1.1 || radar[2].Score != steal.Score ||
-		*radar[4].Score != 50 || math.Abs(*radar[5].Score-200.0/3) > 1e-9 || score == nil {
+	if steal.Value == nil || *steal.Value != 5 || steal.BenchmarkMetricPoints != nil ||
+		steal.Days == nil || *steal.Days != 1.1 || stability == nil || stability.Factor != 0.875 ||
+		*radar[4].Ratio != 0.505 || math.Abs(*radar[5].Ratio-0.1) > 1e-9 || score == nil {
 		t.Fatalf("steal=%+v radar=%+v score=%v", steal, radar, score)
 	}
-	want := (20*100 + 10*75 + 25*50 + 10*(200.0/3)) / 65
-	if math.Abs(*score-want) > 1e-9 {
+	want := int64(math.Round(875 * math.Pow(0.505, 0.4) * math.Pow(0.1, 0.2)))
+	if *score != want {
 		t.Fatalf("score=%v, want %v", *score, want)
 	}
 
@@ -237,13 +222,13 @@ func TestBenchmarkRadarDiskHalvesAndMissingSteal(t *testing.T) {
 	result.DiskRandWriteMBPS, result.DiskRandWriteIOPS = nil, nil
 	result.Skipped = []string{"disk_rand_odirect_unsupported"}
 	input.History[0] = result
-	metrics, radar, _, _ = scoreBenchmarks(input, now)
+	metrics, radar, stability, _, _ = scoreBenchmarks(input, 0, now)
 	for _, key := range []string{"cpu_steal", "disk_rand_read", "disk_rand_write"} {
-		if m := metrics[key]; m.Status != "unsupported" || m.Score != nil || m.Value != nil {
+		if m := metrics[key]; m.Status != "unsupported" || m.BenchmarkMetricPoints != nil && m.Ratio != nil || m.Value != nil {
 			t.Fatalf("%s: %+v", key, m)
 		}
 	}
-	if radar[2].Weight != 0 || radar[4].Weight != 0 {
+	if stability != nil || radar[4].Weight != 0 {
 		t.Fatalf("unsupported angles kept weight: %+v", radar)
 	}
 }
@@ -254,7 +239,7 @@ func TestBenchmarkLegacyHistoryDoesNotScore(t *testing.T) {
 		history := []protocol.BenchmarkResult{{Format: format, MeasuredAt: now.UnixMilli(), CPUSingle: floatValue(1000)}}
 		view := newWebHardware(nil, storage.AgentBenchmarks{Enabled: true, History: history}, nil, now).Benchmark
 		if view.State != "scoring" || view.Performance != nil || view.Latest != nil || len(view.History) != 1 || !view.History[0].Legacy ||
-			len(view.Metrics) != 8 || len(view.Radar) != 6 {
+			len(view.Metrics) != 9 || len(view.Radar) != 6 {
 			t.Fatalf("format %d: %+v", format, view)
 		}
 	}
@@ -372,8 +357,8 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	scored := view.Hardware.Benchmark
-	wantKeys := []string{"cpu_single", "cpu_multi", "cpu_stable", "memory", "disk_random", "disk_seq"}
-	if scored.State != "ok" || len(scored.Radar) != len(wantKeys) || len(scored.Metrics) != 8 {
+	wantKeys := []string{"cpu_multi", "mem_size", "memory", "cpu_single", "disk_random", "disk_seq"}
+	if scored.State != "ok" || len(scored.Radar) != len(wantKeys) || len(scored.Metrics) != 9 {
 		t.Fatalf("missing radar or metric keys: %+v", scored)
 	}
 	for i, key := range wantKeys {
@@ -384,7 +369,7 @@ func TestWebHardwareReportManualRequestAndCompatibility(t *testing.T) {
 	if steal := scored.Metrics["cpu_steal"]; steal.Value == nil || *steal.Value != 5 {
 		t.Fatalf("steal metric: %+v", steal)
 	}
-	for _, key := range []string{"subscores", "mem_size", "reference", "top_percent", "disk_rand_read_us", "disk_rand_write_us"} {
+	for _, key := range []string{"subscores", "reference", "top_percent", "disk_rand_read_us", "disk_rand_write_us"} {
 		if strings.Contains(detail.Body.String(), "\""+key+"\"") {
 			t.Errorf("unexpected legacy benchmark key %q", key)
 		}

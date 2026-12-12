@@ -60,6 +60,7 @@ type App struct {
 	buildInfo                     buildinfo.Info
 	updateCheck                   *updatecheck.Checker
 	offsiteBackup                 *backup.Manager
+	restoreOutcomeLimit           restoreOutcomeLimiter
 	restoreSessionMu              sync.Mutex
 	restoreSessionShutdown        sync.Once
 	handler                       http.Handler

@@ -141,7 +141,7 @@ func TestDeviceOverallScoreRenormalizesAndHandlesNewAndPaused(t *testing.T) {
 		{"only uptime", storage.DeviceScoreInputs{Presence: uptime}, 80, [3]float64{0, 100, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := scoreOverall(agent, tc.inputs)
+			got := scoreOverall(agent, tc.inputs, 0, time.Now())
 			if got.Overall.Score == nil || *got.Overall.Score != tc.score || len(got.Overall.Parts) != len(tc.weights) {
 				t.Fatalf("overall = %+v, want score %v", got.Overall, tc.score)
 			}
@@ -152,11 +152,11 @@ func TestDeviceOverallScoreRenormalizesAndHandlesNewAndPaused(t *testing.T) {
 			}
 		})
 	}
-	if got := scoreOverall(agent, storage.DeviceScoreInputs{}); got.Overall.Score != nil || got.Overall.Reason != "no_history" {
+	if got := scoreOverall(agent, storage.DeviceScoreInputs{}, 0, time.Now()); got.Overall.Score != nil || got.Overall.Reason != "no_history" {
 		t.Fatalf("empty inputs = %+v", got)
 	}
 	agent.DisabledAt = &agent.CreatedAt
-	if got := scoreOverall(agent, storage.DeviceScoreInputs{Resources: resources}); got.Overall.Score != nil || got.Overall.Reason != "paused" || got.Network.Reason != "paused" {
+	if got := scoreOverall(agent, storage.DeviceScoreInputs{Resources: resources}, 0, time.Now()); got.Overall.Score != nil || got.Overall.Reason != "paused" || got.Network.Reason != "paused" {
 		t.Fatal(got)
 	}
 }
