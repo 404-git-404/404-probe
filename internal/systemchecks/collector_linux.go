@@ -137,7 +137,7 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 		}
 	}
 	_, systemdErr := os.Stat("/run/systemd/system")
-	result.ServiceStatus, result.Services, result.FailedUnits, result.ServiceRestarts = c.restarts.collect(ctx, now, settings.WatchedServices, systemdErr == nil, runShort)
+	result.ServiceStatus, result.Services, result.FailedUnits, result.ServiceRestarts = c.restarts.collect(ctx, now, settings.WatchedServices, systemdErr == nil, runCommand)
 	result.NTPStatus, result.NTPSynchronized = collectNTP(ctx)
 	result.RebootStatus, result.RebootRequired = rebootRequired()
 	if result.RebootRequired {

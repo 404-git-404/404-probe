@@ -31,6 +31,7 @@ type openMeteoCurrent struct {
 }
 
 type clockSearchResult struct {
+	id int64
 	storage.ClockLocation
 	Admin1 string `json:"admin1"`
 }
@@ -73,10 +74,11 @@ func (m openMeteo) forecast(ctx context.Context, cities []storage.ClockLocation,
 	return weather, err
 }
 
-func (m openMeteo) search(ctx context.Context, query string) ([]clockSearchResult, error) {
+func (m openMeteo) searchName(ctx context.Context, query string) ([]clockSearchResult, error) {
 	var wire struct {
 		Error   bool `json:"error"`
 		Results []struct {
+			ID        int64    `json:"id"`
 			Name      string   `json:"name"`
 			Admin1    string   `json:"admin1"`
 			Country   string   `json:"country"`
@@ -98,7 +100,7 @@ func (m openMeteo) search(ctx context.Context, query string) ([]clockSearchResul
 		}
 		city := storage.ClockLocation{Name: r.Name, Country: r.Country, Latitude: *r.Latitude, Longitude: *r.Longitude, Timezone: r.Timezone}
 		if validClockLocation(city) {
-			results = append(results, clockSearchResult{ClockLocation: city, Admin1: r.Admin1})
+			results = append(results, clockSearchResult{id: r.ID, ClockLocation: city, Admin1: r.Admin1})
 			if len(results) == 10 {
 				break
 			}

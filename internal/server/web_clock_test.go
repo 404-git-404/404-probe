@@ -176,10 +176,10 @@ func TestClockSearchRateLimitAndLogThrottle(t *testing.T) {
 	var upstreamCalls atomic.Int32
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.URL.Path != "/search" || q.Get("name") != "东京" || q.Get("language") != "zh" || q.Get("count") != "10" {
+		if r.URL.Path != "/search" || (q.Get("name") != "东京" && q.Get("name") != "Tokyo") || q.Get("language") != "zh" || q.Get("count") != "10" {
 			t.Errorf("invalid search request: %s", r.URL)
 		}
-		if upstreamCalls.Add(1) > 2 {
+		if upstreamCalls.Add(1) > 4 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -221,7 +221,46 @@ func TestClockSearchRateLimitAndLogThrottle(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	checkCanvasError(t, makeSearch()(path), 502, "search_failed")
-	if logsCount := strings.Count(logs.String(), "clock request failed"); logsCount != 2 || upstreamCalls.Load() != 6 {
+	if logsCount := strings.Count(logs.String(), "clock request failed"); logsCount != 2 || upstreamCalls.Load() != 12 {
 		t.Fatalf("logs %d upstream calls %d", logsCount, upstreamCalls.Load())
+	}
+}
+
+func TestClockCityAliases(t *testing.T) {
+	for query, want := range map[string]string{"东京": "Tokyo", "洛杉": "Los Angeles", "洛": "", "京都": "", "Tokyo": ""} {
+		if got := clockEnglishName(query); got != want {
+			t.Errorf("%q: got %q, want %q", query, got, want)
+		}
+	}
+	for _, tc := range []struct{ fail, want string }{
+		{"", "first,second,third"}, {"Los Angeles", "duplicate,second,third"}, {"洛杉", "first,second"},
+	} {
+		t.Run("fail="+tc.fail, func(t *testing.T) {
+			stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query().Get("name")
+				if q == tc.fail {
+					w.WriteHeader(503)
+					return
+				}
+				switch q {
+				case "Los Angeles":
+					fmt.Fprint(w, `{"results":[{"id":1,"name":"first","latitude":1,"longitude":1,"timezone":"UTC"},{"name":"second","latitude":2.001,"longitude":2,"timezone":"UTC"}]}`)
+				case "洛杉":
+					fmt.Fprint(w, `{"results":[{"id":1,"name":"duplicate","latitude":3,"longitude":3,"timezone":"UTC"},{"name":"second","latitude":2.002,"longitude":2,"timezone":"UTC"},{"name":"third","country":"US","latitude":2,"longitude":2,"timezone":"UTC"}]}`)
+				default:
+					t.Errorf("unexpected search %q", q)
+				}
+			}))
+			defer stub.Close()
+			m := openMeteo{client: stub.Client(), searchURL: stub.URL}
+			results, err := m.search(t.Context(), "洛杉")
+			var names []string
+			for _, result := range results {
+				names = append(names, result.Name)
+			}
+			if err != nil || strings.Join(names, ",") != tc.want {
+				t.Fatal(names, err)
+			}
+		})
 	}
 }

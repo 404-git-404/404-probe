@@ -51,6 +51,9 @@ func (tracker *serviceRestartTracker) collect(ctx context.Context, now time.Time
 	for _, name := range watched {
 		args = append(args, name+".service")
 	}
+	// Showing every unit can take more than the usual three seconds on busy hosts.
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	output, err := run(ctx, "/usr/bin/systemctl", args...)
 	if err != nil {
 		return protocol.CheckError, nil, nil, nil
