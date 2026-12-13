@@ -148,7 +148,7 @@ async function openPanel(t, {theme = 'dark', width = 1280, height = 900, handle 
         changes: [{kind: 'port', change: 'added', item: {protocol: 'tcp', port: 8443, processes: ['caddy']}}],
       };
       listItems.push({
-        agent_id: ID(i), name: item.name, online: true, paused: false, ...su, upgradable: 0,
+        agent_id: ID(i), name: item.name, online: true, paused: false, ...su, upgradable: 1,
         packages: [], packages_truncated: false, last: su.history[0],
       });
     }
@@ -349,7 +349,8 @@ test('v1.8.3 CC-S1 system: six tiles, merged update card, reboot without cooldow
   // Settings -> system updates: the list's reboot button also ignores the cooldown.
   await page.evaluate(() => { deviceDetails.close(); location.hash = '#system-updates'; });
   const rowReboot = page.locator('.su-row-reboot');
-  await rowReboot.waitFor();
+  await page.locator('.su-row-install[data-cooldown]').waitFor();
+  assert.equal(await rowReboot.count(), 1, 'pending packages do not hide an available reboot');
   assert.equal(await rowReboot.textContent(), '重启');
   assert.equal(await rowReboot.isDisabled(), false);
   assert.equal(await rowReboot.getAttribute('data-cooldown'), null);

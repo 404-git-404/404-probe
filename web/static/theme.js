@@ -26,7 +26,7 @@
     succeeded:{text:'已恢复，请用备份里的密码登录',failed:false},
     failed:{text:'恢复失败，原数据在 Server 的 /var/lib/404-probe-backup-recovery/',failed:true},
   };
-  async function showRestoredLoginNotice(){
+  function showRestoredLoginNotice(){
     try{
       if(new URLSearchParams(root.location.search).get('restored')!=='1')return;
     }catch{return;}
@@ -34,24 +34,48 @@
     if(!form||root.document.querySelector('.login-notice')||typeof root.fetch!=='function')return;
     // The Server may still be writing the outcome when the page arrives: ask once a second, for 30 seconds.
     const deadline=Date.now()+30000;
-    let info=null;
-    while(!info){
+    let timer,request;
+    function pause(){
+      root.clearTimeout(timer);
+      request?.abort();
+    }
+    function stop(){
+      pause();
+      root.document.removeEventListener('visibilitychange',poll);
+      root.removeEventListener('pagehide',stop);
+    }
+    async function poll(){
+      pause();
+      if(Date.now()>=deadline||!form.isConnected)return stop();
+      if(root.document.hidden)return;
+      request=new AbortController();
+      const {signal}=request;
+      timer=root.setTimeout(stop,deadline-Date.now());
+      let info=null;
       try{
-        const response=await root.fetch('/api/v1/web/backup/restore/outcome',{cache:'no-store',credentials:'same-origin'});
+        const response=await root.fetch('/api/v1/web/backup/restore/outcome',{cache:'no-store',credentials:'same-origin',signal});
         const state=response.ok?(await response.json())?.state:'none';
         if(Object.hasOwn(restoredNotices,state))info=restoredNotices[state];
       }catch{}
-      if(info)break;
-      if(Date.now()>=deadline||!form.isConnected)return;
-      await new Promise(resolve=>root.setTimeout(resolve,1000));
+      if(signal.aborted)return;
+      root.clearTimeout(timer);
+      if(Date.now()>=deadline||!form.isConnected)return stop();
+      if(!info){
+        timer=root.setTimeout(poll,1000);
+        return;
+      }
+      stop();
+      if(root.document.querySelector('.login-notice'))return;
+      const notice=root.document.createElement('div');
+      notice.className=info.failed?'login-notice is-error':'login-notice';
+      notice.setAttribute('role','status');
+      notice.textContent=info.text;
+      form.parentNode.insertBefore(notice,form);
     }
-    if(!form.isConnected||root.document.querySelector('.login-notice'))return;
-    const notice=root.document.createElement('div');
-    notice.className=info.failed?'login-notice is-error':'login-notice';
-    notice.setAttribute('role','status');
-    notice.textContent=info.text;
-    form.parentNode.insertBefore(notice,form);
+    root.document.addEventListener('visibilitychange',poll);
+    root.addEventListener('pagehide',stop);
+    void poll();
   }
-  if(root.document.readyState==='loading')root.document.addEventListener('DOMContentLoaded',()=>{void showRestoredLoginNotice();},{once:true});
-  else void showRestoredLoginNotice();
+  if(root.document.readyState==='loading')root.document.addEventListener('DOMContentLoaded',showRestoredLoginNotice,{once:true});
+  else showRestoredLoginNotice();
 })(window);

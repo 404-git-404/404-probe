@@ -923,9 +923,15 @@
       }, LIST_REFRESH_MS);
     }
 
+    const showingProgress = () => batchDialog.open && batchDialog.dataset.mode === 'progress';
     doc.addEventListener('visibilitychange', () => {
-      if (doc.hidden) stopAutoRefresh();
-      else if (active && !section.hidden && hasWork()) void load({quiet: true});
+      if (doc.hidden) {
+        stopAutoRefresh();
+        batchProgress.stop();
+      } else if (active && !section.hidden && hasWork()) {
+        if (showingProgress()) batchProgress.start(currentBatch);
+        void load({quiet: true});
+      }
     });
 
     function clearRowCooldownTimer() {
@@ -1264,7 +1270,8 @@
               });
             });
             actionTd.append(installLink);
-          } else if (item.reboot_available === true) {
+          }
+          if (item.reboot_available === true) {
             // The install cooldown does not apply to rebooting.
             const rebootLink = el(doc, 'button', 'targets-action-btn su-row-reboot', '重启');
             rebootLink.type = 'button';
@@ -1274,7 +1281,7 @@
               onOpenReboot(item, rebootLink);
             });
             actionTd.append(rebootLink);
-          } else {
+          } else if (!canInstall) {
             actionTd.append(el(doc, 'span', 'details-note', '—'));
           }
         } else {
@@ -1309,7 +1316,7 @@
       batchContent.replaceChildren(batchProgress.node);
       batchShell.heading('批量系统更新', '');
       if (!batchDialog.open) batchShell.open(installSelectedBtn);
-      batchProgress.start(batchData);
+      if (!doc.hidden) batchProgress.start(batchData);
     }
 
     batchStatusBtn.addEventListener('click', () => {
@@ -1403,7 +1410,8 @@
       try {
         const [listRes, batchRes] = await Promise.allSettled([
           read('/api/v1/web/system-updates', controller.signal),
-          read('/api/v1/web/system-updates/batch', controller.signal),
+          // The open progress dialog already updates currentBatch every two seconds.
+          showingProgress() ? null : read('/api/v1/web/system-updates/batch', controller.signal),
         ]);
         if (controller.signal.aborted || !active || section.hidden) return;
         if (listRes.status === 'fulfilled') {
@@ -1416,7 +1424,7 @@
             : '读取系统更新列表失败，请重试。';
           errorBanner.hidden = false;
         }
-        if (batchRes.status === 'fulfilled') {
+        if (batchRes.status === 'fulfilled' && batchRes.value !== null && !showingProgress()) {
           currentBatch = batchRes.value && batchRes.value.state ? batchRes.value : {state: 'idle'};
           paintBatchStatusButton();
         }

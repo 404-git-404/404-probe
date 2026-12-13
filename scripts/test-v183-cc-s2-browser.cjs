@@ -347,6 +347,29 @@ async function loginPage(t, answers) {
   return {page, errors, calls, tick, notice: page.locator('.login-notice')};
 }
 
+const setHidden = (page, hidden) => page.evaluate(value => {
+  Object.defineProperty(document, 'hidden', {configurable: true, get: () => value});
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
+
+test('login polling pauses while hidden and keeps the original deadline', async t => {
+  const {page, calls, notice} = await loginPage(t, () => 'none');
+  await setHidden(page, true);
+  await page.clock.runFor(4000);
+  await page.waitForTimeout(150);
+  assert.equal(calls.length, 1);
+  await setHidden(page, false);
+  await page.waitForTimeout(200);
+  assert.equal(calls.length, 2);
+  await setHidden(page, true);
+  await page.clock.runFor(30000);
+  await setHidden(page, false);
+  await page.clock.runFor(2000);
+  await page.waitForTimeout(150);
+  assert.equal(calls.length, 2);
+  assert.equal(await notice.count(), 0);
+});
+
 test('restored login page asks again until the outcome is written', {timeout: 120000}, async t => {
   const third = await loginPage(t, i => (i < 2 ? 'none' : 'succeeded'));
   assert.equal(await third.notice.count(), 0);
@@ -401,7 +424,7 @@ test('canvas test buttons wait for the first traffic answer and stay off for old
 });
 
 test('system updates refresh every five seconds while work is in progress, then stop', {timeout: 180000}, async t => {
-  let running = true, lists = 0, details = 0, batchRunning = false, queuedID = '';
+  let running = true, lists = 0, details = 0, batches = 0, batchRunning = false, queuedID = '';
   const update = () => ({capability: 'available', allowed: true, upgradable: running ? 1 : 0, security: 0, running, held_back: 0, held_back_names: [],
     next_allowed_at: null, reboot_required: false, reboot_available: false, reboot: null});
   const {page, errors} = await openPanel(t, {clock: true, handle({req, url, json}, fixture) {
@@ -411,6 +434,7 @@ test('system updates refresh every five seconds while work is in progress, then 
       return true;
     }
     if (url.pathname === '/api/v1/web/system-updates/batch') {
+      batches++;
       json(batchRunning ? {batch_id: 'b1', kind: 'system_update', state: 'running', items: [{agent_id: queuedID, name: 'queued', status: 'queued'}]} : {state: 'idle'});
       return true;
     }
@@ -438,10 +462,7 @@ test('system updates refresh every five seconds while work is in progress, then 
   assert.equal(lists, seen + 2);
 
   // Hidden tab: stop; visible again: read at once and carry on.
-  const visibility = hidden => page.evaluate(value => {
-    Object.defineProperty(document, 'hidden', {configurable: true, get: () => value});
-    document.dispatchEvent(new Event('visibilitychange'));
-  }, hidden);
+  const visibility = hidden => setHidden(page, hidden);
   await visibility(true);
   await new Promise(r => setTimeout(r, 200));
   seen = lists;
@@ -476,6 +497,18 @@ test('system updates refresh every five seconds while work is in progress, then 
   seen = lists;
   await pass(5200);
   assert.equal(lists, seen + 1, 'queued counts');
+  await page.locator('.su-batch-status-btn').click();
+  await pass(250);
+  await visibility(true);
+  const hiddenCount = batches;
+  await pass(7000);
+  assert.equal(batches, hiddenCount, 'batch progress also pauses while hidden');
+  await visibility(false);
+  await pass(250);
+  const resumed = batches;
+  await pass(5300);
+  assert.equal(batches - resumed, 2, 'only the progress dialog polls batch status while open');
+  await page.keyboard.press('Escape');
   batchRunning = false;
   await pass(5200);
   seen = lists;
@@ -490,7 +523,18 @@ test('system updates refresh every five seconds while work is in progress, then 
   await page.waitForFunction(id => agents.get(id)?.system_update?.running, ID(0));
   seen = details;
   await pass(10500);
-  assert.ok(details >= seen + 2, `details keep refreshing: ${details - seen}`);
+  assert.equal(details - seen, 2, 'one detail refresh every five seconds');
+  await page.locator('#details-tab-overview').click();
+  seen = details;
+  await pass(7000);
+  assert.equal(details, seen, 'no update polling on other tabs');
+  await page.locator('#details-tab-system').click();
+  await pass(500);
+  await visibility(true);
+  seen = details;
+  await pass(7000);
+  assert.equal(details, seen, 'no detail polling while hidden');
+  await visibility(false);
   running = false;
   await pass(6000);
   seen = details;
