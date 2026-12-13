@@ -435,6 +435,7 @@
 .net-rail-row3 { font-size: 10.5px; }
 .net-rail-sep { opacity: .45; flex: none; }
 .net-rail-ev { color: var(--net-warning); font-weight: 500; }
+.net-rail-status[data-tone=slow] { color: var(--net-warning); font-weight: 500; }
 .net-rail-alert-txt { color: var(--net-danger); font-weight: 550; }
 .net-rail-loss-red { color: var(--net-danger); font-weight: 550; }
 

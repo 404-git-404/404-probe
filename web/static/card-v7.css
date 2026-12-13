@@ -222,8 +222,8 @@ dialog.selector-dialog{position:fixed;inset:0;margin:auto;width:380px;max-width:
 .c7 .lm7-title{flex:none;font-weight:700}
 .c7 .lm7-head .lm7-seg:first-of-type{margin-left:0}
 .c7 .lm7-head .lm7-btn{margin-left:auto}
-.c7 .latency-mini .lm-legend{display:flex;gap:12px;margin:0;padding:0;border:0;font-size:11px;white-space:nowrap;min-width:0;overflow:hidden}
-.c7 .latency-mini .lm-legend button{display:inline-flex;align-items:center;gap:4px;min-width:0;padding:1px 4px;margin:-1px -4px;border:1px solid transparent;border-radius:5px;background:var(--color-clear);color:var(--c7-text);font-size:11px;cursor:pointer;transition:opacity 140ms ease,border-color 140ms ease,background-color 140ms ease}
+.c7 .latency-mini .lm-legend{display:flex;gap:12px;margin:-2px -5px;padding:2px 5px;border:0;font-size:11px;white-space:nowrap;min-width:0;overflow:hidden}
+.c7 .latency-mini .lm-legend button{display:inline-flex;align-items:center;gap:4px;min-width:0;padding:1px 4px;margin:-2px -5px;border:1px solid transparent;border-radius:5px;background:var(--color-clear);color:var(--c7-text);font-size:11px;cursor:pointer;transition:opacity 140ms ease,border-color 140ms ease,background-color 140ms ease}
 .c7 .latency-mini .lm-legend button[aria-pressed=false]{opacity:.45;text-decoration:line-through}
 .c7 .latency-mini .lm-legend button.is-focused{border-color:color-mix(in srgb,var(--lm-color) 70%,transparent);background:color-mix(in srgb,var(--lm-color) 12%,transparent)}
 .c7 .latency-mini .lm-legend button.is-dimmed{opacity:.35}

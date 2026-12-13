@@ -139,7 +139,7 @@
         setClass(b,'is-dimmed',focused!=null&&focused!==slot&&on);
       }
       updateHoverDecor(c);
-      if(c.cursor!==null&&c.lastTipX!=null)showTip(c,c.cursor,c.lastTipX);
+      if(activeTip===c&&!c.tip.hidden&&c.cursor!==null&&c.lastTipX!=null)showTip(c,c.cursor,c.lastTipX);
     }
 
     function updateHoverDecor(c){

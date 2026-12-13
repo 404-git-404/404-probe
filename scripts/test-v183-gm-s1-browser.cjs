@@ -508,6 +508,7 @@ test('A/B/C: machine detail layout, 3-row fixed rail, hover isolation without re
         hasAlertPip: Boolean(it.querySelector('.net-rail-alert-pip')),
         hasAlertTxt: Boolean(it.querySelector('.net-rail-alert-txt')),
         hasLossRed: Boolean(it.querySelector('.net-rail-loss-red')),
+        clipped: [...it.querySelectorAll('.net-rail-row2, .net-rail-row3')].some(row => row.scrollWidth > row.clientWidth + 1),
       };
     });
   });
@@ -515,6 +516,8 @@ test('A/B/C: machine detail layout, 3-row fixed rail, hover isolation without re
   for (const r of railCheck) {
     assert.ok(r.height >= 60 && r.height <= 66, `rail height ~62-64px, got ${r.height}`);
     assert.ok(r.addrTitle && r.addrTitle.includes(':443'));
+    assert.match(r.rows[1], /^最近 (\d+|—)/, 'the latest value of the old table stays in the rail');
+    assert.equal(r.clipped, false, `rail rows fit without clipping: ${r.rows.slice(1).join(' | ')}`);
   }
   // AWS Tokyo has long domain -> truncated with full address in title.
   assert.equal(railCheck[3].addrTitle, 'ec2.ap-northeast-1.amazonaws.com:443');
@@ -667,10 +670,13 @@ test('A/B/C: machine detail layout, 3-row fixed rail, hover isolation without re
   assert.notEqual(firstAlertDotColor, 'rgba(0, 0, 0, 0)');
 
   // Alert target dropdown filter.
+  await page.locator('[data-net-alert-filter]').focus();
   await page.locator('[data-net-alert-filter]').selectOption('telecom');
   const telecomCount = await page.locator('.net-alerts tbody tr').count();
   assert.ok(telecomCount > 0 && telecomCount < 77);
   assert.ok((await page.locator('.net-alerts tbody tr th').allTextContents()).every(txt => txt.includes('Bahamut')));
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-net-alert-filter]')), true,
+    'the filter keeps keyboard focus after the list repaints');
   await page.locator('[data-net-alert-filter]').selectOption('all');
 
   // Family filter (IPv6 shows only the 9 IPv6 alerts).
@@ -868,6 +874,23 @@ test('D: card back mini latency chart uses unified series colors, hover focus is
       height: Math.ceil(cardBox.height + 32),
     },
   });
+
+  // The legend highlight box stays inside the legend, which clips its overflow.
+  const legendBox = await card.evaluate(el => {
+    const box = el.querySelector('.lm-legend').getBoundingClientRect();
+    const first = el.querySelector('.lm-legend button').getBoundingClientRect();
+    return {left: first.left - box.left, top: first.top - box.top, bottom: box.bottom - first.bottom};
+  });
+  assert.ok(Object.values(legendBox).every(gap => gap >= -0.5), `legend button not clipped: ${JSON.stringify(legendBox)}`);
+
+  // A tooltip dismissed by scrolling stays dismissed when the chart redraws.
+  await card.locator('.lm-plot').focus();
+  await page.mouse.move(pt.x, pt.y);
+  await page.locator('.lm7-tip:not([hidden])').waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('scroll')));
+  assert.equal(await page.locator('.lm7-tip:not([hidden])').count(), 0);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('404-probe:themechange')));
+  assert.equal(await page.locator('.lm7-tip:not([hidden])').count(), 0);
 
   const domCsp = await page.evaluate(() => window.__cspViolations);
   assert.deepEqual(domCsp, [], 'zero CSP violations on card back');

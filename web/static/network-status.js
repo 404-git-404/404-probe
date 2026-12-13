@@ -245,7 +245,9 @@
     }
 
     function renderRailItem(item,machine){
-      const {object,seriesIndex,name,hidden,line}=item;
+      const {object,seriesIndex,name,hidden,line,history}=item;
+      const changed=history?.last_target_change_at,days=changed==null?null:Math.floor((lastResult.now-changed)/DAY);
+      const changedNote=days==null?'':'（'+(days<1?'今天':days+' 天前')+'换过目标）';
       const stats=line?.stats||{};
       const laneStatus=objectTone(object,line);
       const effectiveStatus=machine.status==='paused'&&laneStatus!=='disabled'?'paused':laneStatus;
@@ -265,6 +267,7 @@
       const evDelta=evening!=null&&stats.p50_ms>0?Math.round((evening/stats.p50_ms-1)*100):0;
 
       const row2Parts=[
+        '<span>最近 '+intNum(line?.latest_p50_ms)+'</span>',
         '<span>'+secondaryLabel+' '+intNum(secondaryVal)+'</span>',
         '<span>抖动 '+intNum(stats.jitter_ms)+'</span>',
         '<span class="net-rail-loss'+lossCls+'">丢包 '+lossStr+'</span>'
@@ -274,12 +277,15 @@
       if(effectiveStatus==='disabled'||((effectiveStatus==='no_data'||effectiveStatus==='paused')&&!stats.samples&&!isAlerting)){
         row3Parts.push('<span class="net-rail-status">'+labels[effectiveStatus]+'</span>');
       }else{
-        row3Parts.push('<span>错误 '+(stats.error_count??0)+'</span>');
+        const errorTitle=stats.error_attempts?' title="失败比例 '+percent(stats.error_percent)+'"':'';
+        row3Parts.push('<span'+errorTitle+'>错误 '+(stats.error_count??0)+'</span>');
         if(evDelta>0){
           row3Parts.push('<span class="net-rail-ev">晚高峰 '+Math.round(evening)+' (+'+evDelta+'%)</span>');
         }
         if(isAlerting){
           row3Parts.push('<span class="net-rail-alert-txt">告警 '+duration(line.alert.duration_ms||0)+'</span>');
+        }else if(effectiveStatus!=='normal'&&effectiveStatus!=='alert'){
+          row3Parts.push('<span class="net-rail-status" data-tone="'+effectiveStatus+'">'+labels[effectiveStatus]+'</span>');
         }
       }
 
@@ -288,7 +294,7 @@
         '<div class="net-rail-row1">'+
           '<span class="net-rail-left">'+
             '<i class="net-rail-dot" aria-hidden="true"></i>'+
-            '<span class="net-rail-name" title="'+escape(name)+'">'+escape(name)+'</span>'+
+            '<span class="net-rail-name" title="'+escape(name+changedNote)+'">'+escape(name)+'</span>'+
             (isAlerting?'<i class="net-rail-alert-pip" title="告警中" aria-hidden="true"></i>':'')+
             (addr?'<span class="net-rail-addr" title="'+escape(addr)+'">'+escape(addr)+'</span>':'')+
           '</span>'+
@@ -449,7 +455,11 @@
     function paintAlerts(){
       if(!lastResult||!state.agent)return;
       const el=host.querySelector('.net-alerts');
-      if(el)el.innerHTML=alertSectionInner(lastResult,objectLines(lastResult));
+      if(!el)return;
+      const active=el.ownerDocument.activeElement;
+      const again=!el.contains(active)?null:active.matches('[data-net-alert-filter]')?'[data-net-alert-filter]':'[data-net-alerts-more]';
+      el.innerHTML=alertSectionInner(lastResult,objectLines(lastResult));
+      if(again)el.querySelector(again)?.focus({preventScroll:true});
     }
 
     function renderMachine(result){
