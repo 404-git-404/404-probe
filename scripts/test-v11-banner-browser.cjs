@@ -6,7 +6,7 @@ async function ui(run,options={}){const f=await open(browser,{height:1200,prefer
 const order=p=>p.locator('.banner-row').evaluateAll(nodes=>nodes.map(n=>n.dataset.agentId));
 test('startup disk failure stays red offline in the list and card until recovery',()=>ui(async({page:p,f})=>{
  const label='磁盘故障 · Agent 无法启动',agent=f.state.items[0],id=agent.agent_id;
- const healthy={...agent,resources:{...agent.resources,cpu_percent:5,ram_percent:5,disk_percent:5},network:{known:true,active:false}};
+ const healthy={...agent,state:{...agent.state,stale:false},resources:{...agent.resources,cpu_percent:5,ram_percent:5,disk_percent:5},network:{known:true,active:false}};
  Object.assign(agent,healthy);
  await p.evaluate(()=>dashboardData.reload());
  const overview=p.locator('#overview-health-stat'),before=await overview.textContent();
@@ -142,7 +142,8 @@ test('navigation shows grouped and flat rows, keeps the rail aligned and uses on
  assert(await p.locator('#dashboard-network svg').isVisible());
  assert.equal(await p.locator('#dashboard-network span').isVisible(),false);
  await p.keyboard.press('Control+k');await p.locator('#dashboard-search').fill('synthetic');
- assert.equal(await p.locator('#network-placeholder').isVisible(),true);
+ // v1.8.3: the search is a device filter, so typing there returns to the devices page.
+ await settle(p);assert.equal(await p.locator('#network-placeholder').isVisible(),false);
  await p.locator('#add-agent').click();assert.equal(await p.locator('[data-step="1"] .step-circle').textContent(),'1');
  await p.locator('#add-agent-choice-name').fill('Synthetic');await p.locator('#add-agent-next').click();
  await p.waitForSelector('#oneclick-result:not(.hidden)');

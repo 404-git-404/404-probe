@@ -1,8 +1,8 @@
 // v1.8.2 GM-S4 acceptance suite:
 // - Item 7: Settings -> Backup -> Restore section (list, double-confirm, private key hygiene,
 //   error codes, 2s status polling, restoring->401 redirect to /login?restored=1 with notice)
-// - Item 12: Network Status & Outbounds drawers/overview share Device filter & grouping state,
-//   filter bar with "×" clear, and staying on current page when filtering from Network/Outbounds
+// - Item 12 (changed by v1.8.3): Network Status & Outbounds drawers/overview each have their own grouping;
+//   device filters only act on the devices page
 // - Item 13: Outbound canvas Prev/Next buttons matching drawer order, wrap-around, disabled on <=1,
 //   per-machine layout preserved while zoom/pan resets across machines
 // - Radar chart refinements: integer sub-item points + enlarged radar without label clipping
@@ -430,7 +430,7 @@ test('v1.8.2 GM-S4 browser: backup restore UI, double-confirm, status polling, e
   assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
 });
 
-test('v1.8.2 GM-S4 browser: network/outbound filter grouping, filter bar clear, stay on page, canvas prev/next, and radar refinements', {timeout: 180000}, async t => {
+test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, and radar refinements', {timeout: 180000}, async t => {
   const detailsMap = new Map();
   let fleetServer;
   const server = await start({
@@ -564,7 +564,7 @@ test('v1.8.2 GM-S4 browser: network/outbound filter grouping, filter bar clear, 
   await page.keyboard.press('Escape');
   await details.waitFor({state: 'hidden'});
 
-  // ---- Part 2: Network Status & Outbounds filtering and grouping (Item 12) ----
+  // ---- Part 2: Network Status & Outbounds grouping (Item 12; per-drawer since v1.8.3) ----
   // Expand Outbounds drawer first (opens #outbounds overview since v1.8.2 Item 14), then switch to #network
   await page.locator('#dashboard-outbounds').click();
   await page.locator('#dashboard-outbounds-machines .ob-machine-nav').first().waitFor({state: 'visible'});
@@ -572,98 +572,55 @@ test('v1.8.2 GM-S4 browser: network/outbound filter grouping, filter bar clear, 
   await page.locator('#network-placeholder .net-fleet').waitFor({state: 'visible'});
 
   const flatExpected = ['Alpha-B', 'Beta-A', 'Delta-B', 'Echo-U', 'Gamma-U', 'Zebra-A'];
-  assert.deepEqual(
-    await page.locator('#dashboard-network-machines .net-machine-nav > span').allTextContents(),
-    flatExpected,
-    'Network drawer flat alphabetical order under 全部设备'
-  );
-  assert.deepEqual(
-    await page.locator('#dashboard-outbounds-machines .ob-machine-nav .ob-nav-name').allTextContents(),
-    flatExpected,
-    'Outbounds drawer flat alphabetical order under 全部设备'
-  );
-  assert.equal(await page.locator('#dashboard-network-machines .panel-group-header').count(), 0);
-  assert.equal(await page.locator('#dashboard-outbounds-machines .panel-group-header').count(), 0);
-  assert.equal(await page.locator('#dashboard-network-machines [data-filter-bar]').count(), 0);
-  assert.equal(await page.locator('#dashboard-outbounds-machines [data-filter-bar]').count(), 0);
-
-  // Click 「全部分组」 while on #network -> MUST stay on #network!
-  await page.locator('#dashboard-all-groups').click();
-  await page.waitForFunction(() => !renderFrame);
-  assert.equal(new URL(page.url()).hash, '#network', 'clicking filter on network page must stay on #network');
-  assert.equal(await page.locator('#network-placeholder').isVisible(), true);
-
   const groupedExpected = ['Beta-A', 'Zebra-A', 'Alpha-B', 'Delta-B', 'Echo-U', 'Gamma-U'];
-  assert.deepEqual(
-    await page.locator('#dashboard-network-machines .panel-group-header > span').allTextContents(),
-    ['常用', '备用', '未分组']
-  );
-  assert.deepEqual(
-    await page.locator('#dashboard-network-machines .net-machine-nav > span').allTextContents(),
-    groupedExpected
-  );
-  assert.deepEqual(
-    await page.locator('#dashboard-outbounds-machines .panel-group-header > span').allTextContents(),
-    ['常用', '备用', '未分组']
-  );
-  assert.deepEqual(
-    await page.locator('#dashboard-outbounds-machines .ob-machine-nav .ob-nav-name').allTextContents(),
-    groupedExpected
-  );
-  // Network fleet overview also grouped with .dashboard-group-header
+  const networkNames = () => page.locator('#dashboard-network-machines .net-machine-nav > span').allTextContents();
+  const outboundNames = () => page.locator('#dashboard-outbounds-machines .ob-machine-nav .ob-nav-name').allTextContents();
+  const headers = drawer => page.locator(`#dashboard-${drawer}-machines .panel-group-header > span`).allTextContents();
+  const choose = async (drawer, value) => {
+    await page.locator(`#dashboard-${drawer}-scope`).selectOption(value);
+    await page.waitForFunction(() => !renderFrame);
+  };
+
+  assert.deepEqual(await networkNames(), flatExpected, 'Network drawer flat alphabetical order under 全部设备');
+  assert.deepEqual(await outboundNames(), flatExpected, 'Outbounds drawer flat alphabetical order under 全部设备');
+  assert.deepEqual(await headers('network'), []);
+  assert.deepEqual(await headers('outbounds'), []);
+
+  // 「按分组」 in each drawer stays on the page and groups the drawer and the overview
+  await choose('network', 'groups');
+  await choose('outbounds', 'groups');
+  assert.equal(new URL(page.url()).hash, '#network', 'choosing a grouping stays on the page');
+  assert.deepEqual(await headers('network'), ['常用', '备用', '未分组']);
+  assert.deepEqual(await networkNames(), groupedExpected);
+  assert.deepEqual(await headers('outbounds'), ['常用', '备用', '未分组']);
+  assert.deepEqual(await outboundNames(), groupedExpected);
   assert.equal(await page.locator('#network-placeholder .net-fleet-group .dashboard-group-header').count(), 3);
-  assert.match(await page.locator('#dashboard-network-machines [data-filter-bar]').textContent(), /筛选：全部分组/);
   await capture(page, 'network-drawer-grouped');
 
-  // Select single group 「常用」 while on #network -> stays on #network
-  await page.locator('#dashboard-groups .dashboard-option').filter({hasText: '常用'}).click();
-  await page.waitForFunction(() => !renderFrame);
-  assert.equal(new URL(page.url()).hash, '#network', 'selecting single group on network page stays on #network');
-  assert.deepEqual(
-    await page.locator('#dashboard-network-machines .panel-group-header > span').allTextContents(),
-    ['常用']
-  );
-  assert.deepEqual(
-    await page.locator('#dashboard-network-machines .net-machine-nav > span').allTextContents(),
-    ['Beta-A', 'Zebra-A']
-  );
-  assert.deepEqual(
-    await page.locator('#dashboard-outbounds-machines .panel-group-header > span').allTextContents(),
-    ['常用']
-  );
-  assert.deepEqual(
-    await page.locator('#dashboard-outbounds-machines .ob-machine-nav .ob-nav-name').allTextContents(),
-    ['Beta-A', 'Zebra-A']
-  );
-  assert.match(await page.locator('#dashboard-outbounds-machines [data-filter-bar]').textContent(), /筛选：常用/);
+  // A single group lists only its machines
+  await choose('network', ID(100));
+  await choose('outbounds', ID(100));
+  assert.deepEqual(await headers('network'), ['常用']);
+  assert.deepEqual(await networkNames(), ['Beta-A', 'Zebra-A']);
+  assert.deepEqual(await headers('outbounds'), ['常用']);
+  assert.deepEqual(await outboundNames(), ['Beta-A', 'Zebra-A']);
   assert.equal(await page.locator('#network-placeholder .net-fleet-group').count(), 1);
-
-  // Capture outbounds drawer with filter bar scrolled into view
+  assert.equal(await page.locator('[data-filter-bar], [data-clear-filter]').count(), 0);
   await page.locator('#dashboard-outbounds-drawer').scrollIntoViewIfNeeded();
-  await capture(page, 'outbounds-drawer-filtered', page.locator('#dashboard-panel'));
+  await capture(page, 'outbounds-drawer-single-group', page.locator('#dashboard-panel'));
+  await choose('network', 'all');
+  await choose('outbounds', 'all');
 
-  // Clear filter via × button in Network drawer -> clears filter and stays on #network
-  await page.locator('#dashboard-network-machines [data-clear-filter]').click();
-  await page.waitForFunction(() => !renderFrame);
-  assert.equal(new URL(page.url()).hash, '#network', 'clearing filter via × stays on #network');
-  assert.equal(await page.locator('#dashboard-network-machines [data-filter-bar]').count(), 0);
-  assert.equal(await page.locator('#dashboard-outbounds-machines [data-filter-bar]').count(), 0);
-  assert.deepEqual(
-    await page.locator('#dashboard-network-machines .net-machine-nav > span').allTextContents(),
-    flatExpected
-  );
-
-  // Click status filter while on #network -> stays on #network
+  // A device status filter goes to the devices page and leaves these drawers alone
   const statusDetails = page.locator('#dashboard-statuses');
   if (!(await statusDetails.evaluate(d => d.open))) await statusDetails.locator('summary').click();
-  await statusDetails.locator('label.dashboard-option').filter({hasText: '离线'}).click();
+  const offline = statusDetails.locator('label.dashboard-option').filter({hasText: '离线'});
+  await offline.click();
   await page.waitForFunction(() => !renderFrame);
-  assert.equal(new URL(page.url()).hash, '#network', 'clicking status filter on network page stays on #network');
-  assert.deepEqual(
-    await page.locator('#dashboard-network-machines .net-machine-nav > span').allTextContents(),
-    ['Delta-B']
-  );
-  await page.locator('#dashboard-network-machines [data-clear-filter]').click();
+  assert.ok(!/^#(network|outbounds)/.test(new URL(page.url()).hash), 'device filter returns to the devices page');
+  assert.deepEqual(await networkNames(), flatExpected);
+  assert.deepEqual(await outboundNames(), flatExpected);
+  await offline.click();
   await page.waitForFunction(() => !renderFrame);
 
   // ---- Part 3: Outbound Canvas Prev/Next buttons (Item 13) ----
@@ -717,17 +674,13 @@ test('v1.8.2 GM-S4 browser: network/outbound filter grouping, filter bar clear, 
   await prevBtn.click();
   await page.waitForFunction(id => location.hash === `#outbounds/${id}`, drawerOrderFlat[drawerOrderFlat.length - 1]);
 
-  // Switch to 「全部分组」 while on canvas -> stays on canvas page & Prev/Next follow grouped order!
+  // Switch to 「按分组」 while on canvas -> stays on canvas page & Prev/Next follow grouped order!
   const currentCanvasHash = new URL(page.url()).hash;
-  await page.locator('#dashboard-all-groups').click();
-  await page.waitForFunction(() => !renderFrame);
-  assert.equal(new URL(page.url()).hash, currentCanvasHash, 'filtering on canvas page stays on canvas');
+  await choose('outbounds', 'groups');
+  assert.equal(new URL(page.url()).hash, currentCanvasHash, 'regrouping on the canvas page stays on canvas');
 
   const drawerOrderGrouped = await page.locator('#dashboard-outbounds-machines [data-ob-agent]').evaluateAll(els => els.map(e => e.dataset.obAgent));
-  assert.deepEqual(
-    await page.locator('#dashboard-outbounds-machines .ob-machine-nav .ob-nav-name').allTextContents(),
-    groupedExpected
-  );
+  assert.deepEqual(await outboundNames(), groupedExpected);
   // Jump to first in grouped list (Beta-A) then click 下一台 -> Zebra-A, click 上一台 -> Beta-A, click 上一台 -> Gamma-U (wrap)
   await page.locator('#dashboard-outbounds-machines [data-ob-agent]').first().click();
   await page.waitForFunction(id => location.hash === `#outbounds/${id}`, drawerOrderGrouped[0]);
@@ -738,14 +691,13 @@ test('v1.8.2 GM-S4 browser: network/outbound filter grouping, filter bar clear, 
   await prevBtn.click();
   await page.waitForFunction(id => location.hash === `#outbounds/${id}`, drawerOrderGrouped[drawerOrderGrouped.length - 1]);
 
-  // Clear filter from Outbounds drawer × -> stays on canvas
-  const hashBeforeClear = new URL(page.url()).hash;
-  await page.locator('#dashboard-outbounds-machines [data-clear-filter]').click();
-  assert.equal(new URL(page.url()).hash, hashBeforeClear, 'clearing filter in outbounds drawer stays on canvas');
-
-  // Filter down to a single machine -> Prev and Next buttons become disabled!
-  await page.locator('#dashboard-search').fill('Beta-A');
+  // A group holding only the open machine -> Prev and Next buttons become disabled!
+  server.state.items.find(a => a.name === 'Delta-B').group_id = null;
+  await page.evaluate(() => dashboardData.reload());
+  await choose('outbounds', ID(101));
   await page.waitForFunction(() => document.querySelectorAll('#dashboard-outbounds-machines [data-ob-agent]').length === 1);
+  await page.locator('#dashboard-outbounds-machines [data-ob-agent]').click();
+  await page.waitForFunction(id => location.hash === `#outbounds/${id}`, ID(2));
   assert.equal(await prevBtn.isDisabled(), true, 'prev button disabled when only 1 machine');
   assert.equal(await nextBtn.isDisabled(), true, 'next button disabled when only 1 machine');
 
