@@ -262,13 +262,25 @@ func (tl *qualityTimeline) intervalAt(t int64, fallbackMS int) float64 {
 // required relative to t itself, so for the current state t is the last evaluated minute and the last batch of
 // failures cannot prove itself fresh for ever.
 func (tl *qualityTimeline) redAt(t int64, fallbackIntervalMS int) bool {
-	return tl.lossRedAt(t, fallbackIntervalMS) || tl.latencyFailureRedAt(t, fallbackIntervalMS)
+	red, _ := tl.alertAt(t, fallbackIntervalMS)
+	return red
 }
 
-func (tl *qualityTimeline) lossRedAt(t int64, fallbackIntervalMS int) bool {
+// A positive peak identifies the loss cause. All readers use the same decision.
+func (tl *qualityTimeline) alertAt(t int64, fallbackIntervalMS int) (red bool, lossPeak float64) {
+	peak := tl.lossPeakAt(t, fallbackIntervalMS)
+	return peak > 0 || tl.latencyFailureRedAt(t, fallbackIntervalMS), peak
+}
+
+type qualityLossWindow struct {
+	valid, waiting              bool
+	attempts, lost, lossMinutes int
+}
+
+func (tl *qualityTimeline) lossWindowAt(t int64, fallbackIntervalMS int) qualityLossWindow {
 	interval := max(1, int64(math.Ceil(tl.intervalAt(t, fallbackIntervalMS))))
 	window := max(5, interval+1)
-	var attempts, lost int
+	var attempts, lost, lossMinutes int
 	var first, last int64
 	for m := t; m > t-window; m-- {
 		x := tl.at(m)
@@ -293,8 +305,58 @@ func (tl *qualityTimeline) lossRedAt(t int64, fallbackIntervalMS int) bool {
 		first = m
 		attempts += tcp.Attempts
 		lost += tcp.Loss
+		if tcp.Loss > 0 {
+			lossMinutes++
+		}
 	}
-	return attempts >= 2 && t-last < interval && last-first+1 >= 5 && lost*5 >= attempts
+	// A scheduled pause is not another observation, even if the moving
+	// window would still contain enough samples. Stop once evidence expires.
+	if attempts == 0 || t-last >= interval {
+		return qualityLossWindow{}
+	}
+	if last != t {
+		return qualityLossWindow{waiting: true}
+	}
+	return qualityLossWindow{valid: attempts >= 2 && last-first+1 >= 5,
+		attempts: attempts, lost: lost, lossMinutes: lossMinutes}
+}
+
+// Search backwards for a confirmation since the latest recovery or break.
+// Use a fixed horizon relative to t, independent of request range and sweep
+// batch size. Leave room for intervalAt at the oldest settlement.
+func (tl *qualityTimeline) lossPeakAt(t int64, fallbackIntervalMS int) float64 {
+	const horizon = qualityJudgePrefetchMinutes - judgeIntervalWindow
+	var high, low int
+	var peak float64
+	for m := t; m > t-horizon; m-- {
+		w := tl.lossWindowAt(m, fallbackIntervalMS)
+		if w.waiting {
+			continue
+		}
+		if !w.valid {
+			break
+		}
+		if w.lost*5 < w.attempts {
+			high = 0
+			low++
+			if low == 2 {
+				break
+			}
+			continue
+		}
+		low = 0
+		peak = max(peak, 100*float64(w.lost)/float64(w.attempts))
+		// In reverse order the first high is the potential confirmation
+		// point. Earlier highs need only meet the rate threshold.
+		if high == 0 && w.lossMinutes < 2 {
+			continue
+		}
+		high++
+		if high == 5 {
+			return peak
+		}
+	}
+	return 0
 }
 
 func (tl *qualityTimeline) latencyFailureRedAt(t int64, fallbackIntervalMS int) bool {

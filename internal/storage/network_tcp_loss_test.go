@@ -96,7 +96,7 @@ func TestQualityLossAlertThresholdAndContinuity(t *testing.T) {
 		minutes, lost, gap int
 		want               bool
 	}{
-		{5, 19, -1, false}, {5, 20, -1, true}, {4, 20, -1, false}, {5, 20, 2, false},
+		{9, 19, -1, false}, {9, 20, -1, true}, {8, 20, -1, false}, {9, 20, 2, false},
 	} {
 		tl := tlOf(c.minutes)
 		for m := 0; m < c.minutes; m++ {

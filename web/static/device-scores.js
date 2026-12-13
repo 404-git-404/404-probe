@@ -427,8 +427,19 @@
     if(!attached.has(node)) attachTip(node);
     attached.set(node,{model,type:'network',open:null});
     const score = model?.network;
-    node.textContent = shown(score)?score.grade+' · '+format(score.score)+' 分':'数据不足';
-    node.setAttribute('aria-label','网络评分 '+node.textContent);
+    const doc = node.ownerDocument;
+    if(shown(score)){
+      const tier = element(doc,'span','score-inline-tier',score.grade);
+      tier.dataset.tier = score.grade;
+      const val = element(doc,'span','score-inline-val',format(score.score));
+      node.replaceChildren(tier, val);
+      node.dataset.tier = score.grade;
+      node.setAttribute('aria-label','网络评分 '+score.grade+' · '+format(score.score)+' 分');
+    }else{
+      node.textContent = '数据不足';
+      delete node.dataset.tier;
+      node.setAttribute('aria-label','网络评分 数据不足');
+    }
     if(active===node) show(node);
   }
 

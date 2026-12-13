@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 readonly REPOSITORY="404-git-404/404-probe"
-readonly DEFAULT_VERSION="v1.8.2"
+readonly DEFAULT_VERSION="v1.8.3"
 readonly INSTALL_HELPER="/usr/local/sbin/404-probe-install"
 readonly SERVER_BINARY="/usr/local/bin/404-probe-server"
 readonly AGENT_BINARY="/usr/local/bin/404-probe-agent"
@@ -771,6 +771,7 @@ openrc_uninstall() {
   rm -f -- "$(openrc_unit "${role}")" "$(openrc_wrapper "${role}")" "${binary}" "${CONFIG_DIRECTORY}/${role}.env" "/run/404-probe-${role}-openrc/supervisor.pid" "/var/log/404-probe/${role}.log" "/var/log/404-probe/${role}.log.1" "/var/log/404-probe/${role}.log.lock"
   if [[ "${role}" == server ]]; then
     rm -f -- "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" "${CONFIG_DIRECTORY}/control.token" "${CONFIG_DIRECTORY}/web-password.hash"
+    rm -f -- "${STATE_DIRECTORY}/restore-result.json" "${STATE_DIRECTORY}/restore-outcome.json"
     remove_update_check_cache
     if [[ "${2:-}" == "--confirm-delete-data" ]]; then remove_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
   else
@@ -1929,7 +1930,7 @@ uninstall() {
       "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" \
       /usr/local/bin/.404-probe-server.candidate /usr/local/bin/.404-probe-server.previous \
       /usr/local/sbin/404-probe-install.candidate
-    rm -f -- "${STATE_DIRECTORY}/restore-result.json"
+    rm -f -- "${STATE_DIRECTORY}/restore-result.json" "${STATE_DIRECTORY}/restore-outcome.json"
     remove_owned_tree "${STATE_DIRECTORY}/restore-staging"
     remove_update_check_cache
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"
@@ -3748,7 +3749,7 @@ uninstall_role() {
       "${SERVER_DATABASE}" "${SERVER_DATABASE}-wal" "${SERVER_DATABASE}-shm" \
       "${SERVER_UPGRADE_CANDIDATE}" /usr/local/bin/.404-probe-server.previous \
       "${SERVER_UPGRADE_HELPER_CANDIDATE}"
-    rm -f -- "${STATE_DIRECTORY}/restore-result.json"
+    rm -f -- "${STATE_DIRECTORY}/restore-result.json" "${STATE_DIRECTORY}/restore-outcome.json"
     remove_owned_tree "${STATE_DIRECTORY}/restore-staging"
     remove_update_check_cache
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"

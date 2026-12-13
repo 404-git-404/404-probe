@@ -215,7 +215,7 @@ func (a *App) handleSkinCSS(w http.ResponseWriter, r *http.Request) {
 	}
 	asset := makeStaticAsset("skin.css", skinStylesheet(skin))
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Del("Pragma")
 	w.Header().Set("ETag", asset.etag)
 	http.ServeContent(staticErrorCacheWriter{w}, r, asset.name, time.Time{}, bytes.NewReader(asset.data))

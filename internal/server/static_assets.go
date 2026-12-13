@@ -171,9 +171,9 @@ func (a *staticAssets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok && !strings.HasPrefix(path, "/assets/") {
 		asset, ok = a.legacy[path]
 		cache = "private, no-cache"
-		if path == "/style.css" {
-			cache = "public, no-cache"
-		}
+	}
+	if strings.HasSuffix(asset.name, ".css") {
+		cache = "private, no-cache"
 	}
 	if !ok {
 		setWebNoStore(w)

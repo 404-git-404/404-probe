@@ -4,22 +4,21 @@
   const HOUR=3600000, DAY=24*HOUR, BEIJING=8*HOUR;
   const windows={'1h':HOUR,'24h':DAY,'7d':7*DAY,'30d':30*DAY};
   const labels={normal:'正常',slow:'偏慢或失败多',alert:'告警',no_data:'没数据',disabled:'未启用',offline:'离线',paused:'暂停'};
-  const reasonLabels={dns_error:'DNS',dns_timeout:'DNS 超时',not_found:'域名不存在',no_address:'无解析地址',unsafe_address:'非公网地址',icmp_error:'ICMP 错误',timeout:'超时',refused:'拒绝',network_error:'网络错误',
-    connect_timeout:'连接超时',connect_refused:'连接被拒绝',icmp_timeout:'回包超时',no_route:'无路由',
-    unsupported:'不支持',internal_error:'内部错误',target_abnormal:'目标异常',local_error:'本机错误'};
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const number=value=>Number.isFinite(value)?(Math.abs(value)>=100?value.toFixed(0):Number(value.toFixed(1)).toString()):'—';
+  const intNum=value=>Number.isFinite(value)?String(Math.round(value)):'—';
   const ms=value=>value==null?'—':number(value)+' ms';
+  const msInt=value=>value==null?'—':Math.round(value)+' ms';
   const percent=value=>value==null?'—':number(value)+'%';
   const dateTime=at=>new Date(at+BEIJING).toISOString().slice(5,16).replace('T',' ');
+  const clockTime=at=>new Date(at+BEIJING).toISOString().slice(11,16);
   const inputTime=at=>new Date(at+BEIJING).toISOString().slice(0,16);
   const parseInput=value=>Date.parse(value+'Z')-BEIJING;
   const symbol=status=>'<i class="net-dot" data-tone="'+status+'" aria-hidden="true"></i>';
   const badge=machine=>machine.server_local?'<small class="net-badge">Server</small>':'';
   const pill=(status,text)=>'<span class="net-pill" data-tone="'+status+'">'+escape(text||labels[status])+'</span>';
   const cell=(value,cls='net-number')=>'<td class="'+cls+'">'+value+'</td>';
-  const title=(text,aside='')=>'<header class="net-heading"><h2>'+text+'</h2><span class="net-muted">'+aside+'</span></header>';
-  const swatch=color=>'<i class="net-swatch" style="--net-line:'+color+'" aria-hidden="true"></i>';
+  const title=(text,aside='')=>'<header class="net-heading"><h2>'+text+'</h2>'+(aside?'<span class="net-muted">'+aside+'</span>':'')+'</header>';
   const columns=headers=>'<thead><tr>'+headers.map(head=>'<th scope="col">'+escape(head)+'</th>').join('')+'</tr></thead>';
   const table=(headers,rows,extra='')=>'<div class="net-table-scroll"><table class="net-table '+extra+'">'+columns(headers)+'<tbody>'+rows+'</tbody></table></div>';
   const endpoint=(id,suffix)=>'/api/v1/web/agents/'+encodeURIComponent(id)+'/network-quality/'+suffix;
@@ -28,8 +27,10 @@
   const lossText=stats=>stats?.old_tcp&&stats.packet_loss_percent==null?'旧口径':percent(stats?.packet_loss_percent);
   const qualityTone={gray:'no_data',green:'normal',yellow:'slow',red:'alert'};
   const targetLabel=(object,i)=>object.region||object.isp?root.NetworkQualityCore.cardLabel({slots:[object]},object.slot):object.host||'对象 '+(i+1);
-  const tone=(status)=>Object.hasOwn(labels,status)?status:'no_data';
+  const tone=status=>Object.hasOwn(labels,status)?status:'no_data';
   const machineTone=m=>m.status==='online'?(m.current_alerts?'alert':'normal'):tone(m.status);
+  const seriesNum=i=>(i%8)+1;
+
   function duration(value){
     const minutes=Math.max(0,Math.floor(value/60000));
     const days=Math.floor(minutes/1440),hours=Math.floor(minutes%1440/60);
@@ -41,17 +42,16 @@
     return '<div class="net-segment" role="group" aria-label="'+label+'">'+options.map(([k,v])=>
       '<button type="button" data-net-control="'+key+'" data-net-value="'+k+'" aria-pressed="'+(k===selected)+'">'+v+'</button>').join('')+'</div>';
   }
-  function targetText(object,protocol){
-    if(!object.host)return '—';
-    if(protocol==='icmp'||!object.port)return escape(object.host);
-    return escape((object.host.includes(':')?'['+object.host+']':object.host)+':'+object.port);
+  function targetAddrRaw(object,protocol){
+    if(!object.host)return '';
+    if(protocol==='icmp'||!object.port)return String(object.host);
+    return (object.host.includes(':')?'['+object.host+']':object.host)+':'+object.port;
   }
-  function info(label,value){
-    return '<div><span>'+label+'</span><strong>'+value+'</strong></div>';
-  }
+
   function create({host,nav,read,select}){
     const state={agent:null,window:'24h',family:'ipv4',protocol:'tcp',metric:'p50_ms',chart:'latency',smooth:false,
-      customOpen:false,custom:null,zoom:null,hidden:new Set(),heatSlot:null,heatMetric:'p50_ms'};
+      customOpen:false,custom:null,zoom:null,hidden:new Set(),heatSlot:null,heatMetric:'p50_ms',
+      alertTarget:'all',alertLimit:20};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
     let pageRead,heatRead,disposeCharts,lastResult,heatResult,heatError='',loadError='',customError='';
@@ -66,6 +66,7 @@
       return range?{start:range[0],end:range[1]}:{window:state.window};
     }
     const query=params=>new URLSearchParams(params).toString();
+
     function renderNav(){
       if(!nav)return;
       const fallback=new Map(summaries.map(m=>[m.agent_id,m]));
@@ -103,6 +104,7 @@
       }
       nav.innerHTML=parts.join('');
     }
+
     function updateAgents(map,view=null){
       agents=[...map.values()].filter(a=>!a.revoked).map(a=>({agent_id:a.agent_id,name:a.name||a.agent_id,server_local:!!a.server_local,status:root.DashboardModel.lifecycle(a)}));
       filterView=view||null;
@@ -113,14 +115,17 @@
         if(state.agent===''&&lastResult&&!loading&&!loadError)repaint();
       }
     }
+
     function show(id){
       if(id===state.agent)return;
       state.agent=id;
-      state.zoom=null;state.custom=null;state.customOpen=false;state.hidden.clear();state.heatSlot=null;lastResult=null;
+      state.zoom=null;state.custom=null;state.customOpen=false;state.hidden.clear();
+      state.heatSlot=null;state.alertTarget='all';state.alertLimit=20;lastResult=null;
       renderNav();
       if(id==null){pageRead?.abort();heatRead?.abort();disposeCharts?.();disposeCharts=null;return;}
       void load();
     }
+
     function controls(){
       const win=segment('window','时间范围',[['1h','1 小时'],['24h','24 小时'],['7d','7 天'],['30d','30 天'],['custom','自定义…']],state.customOpen?'custom':state.window);
       const family=segment('family','地址族',[['ipv4','IPv4'],['ipv6','IPv6']],state.family);
@@ -136,6 +141,7 @@
       }
       return '<div class="net-controls">'+win+family+proto+detail+'</div>'+custom;
     }
+
     function renderFleetTable(result,machines){
       const count=Math.max(0,...machines.map(m=>m.objects.length));
       const objects=Array.from({length:count},(_,i)=>{
@@ -154,7 +160,7 @@
           return '<td><div class="net-cell" data-tone="'+(status==='disabled'?status:qualityTone[line?.stats?.state]||status)+'"><div>'+
             (name?'':'<small class="net-object-name">'+escape(targetLabel(object,i))+'</small>')+
             (showStats?(emptyLabel?'<small>'+emptyLabel+'</small>':'')+
-              '<strong>'+ms(line.stats.p50_ms)+'</strong><small>抖动 '+number(line.stats.jitter_ms)+' · ' +loss+' '+lossText(line.stats)+'</small>':
+              '<strong>'+ms(line.stats.p50_ms)+'</strong><small>抖动 '+number(line.stats.jitter_ms)+' · '+loss+' '+lossText(line.stats)+'</small>':
               '<strong>'+emptyLabel+'</strong>')+'</div>'+(showStats?charts.spark(line.spark):'')+'</div></td>';
         }).join('');
         const alert=machine.lines.find(line=>line.alert);
@@ -168,6 +174,7 @@
       }).join('');
       return table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet');
     }
+
     function fleetGroupStatus(machines){
       const counts={online:0,offline:0,paused:0,unknown:0};
       for(const m of machines)counts[Object.hasOwn(counts,m.status)?m.status:'unknown']++;
@@ -175,6 +182,7 @@
       const statusText=allOnline?'全部在线':Object.entries(counts).filter(([,n])=>n).map(([key,n])=>({online:'在线',offline:'离线',paused:'暂停',unknown:'状态未知'}[key]+' '+n)).join(' · ');
       return {allOnline,statusText};
     }
+
     function renderFleet(result){
       const allMachines=result.machines||[];
       if(!filterView){
@@ -205,62 +213,165 @@
       }).join('');
       return title('网络状态',aside)+controls()+'<div class="dashboard-groups">'+body+'</div>';
     }
+
     function objectLines(result){
       const machine=result.machines[0],histories=result.histories;
-      return machine.objects.map((object,i)=>({object,name:targetLabel(object,i),color:charts.color?charts.color(i):charts.colors[i],hidden:state.hidden.has(object.slot),
-        line:machine.lines.find(line=>line.slot===object.slot),history:histories[i],points:histories[i]?.points||[],
+      return machine.objects.map((object,i)=>({
+        object,seriesIndex:i,name:targetLabel(object,i),
+        color:charts.color?charts.color(i):charts.colors[i],
+        hidden:state.hidden.has(object.slot),
+        line:machine.lines.find(line=>line.slot===object.slot),
+        history:histories[i],points:histories[i]?.points||[],
         changes:histories[i]?.target_changes||[],semanticsChange:histories[i]?.semantics_change_at,
-        alerts:result.alerts.filter(alert=>alert.slot===object.slot&&alert.family===state.family&&alert.protocol===state.protocol)}));
+        alerts:result.alerts.filter(alert=>alert.slot===object.slot&&alert.family===state.family&&alert.protocol===state.protocol)
+      }));
     }
-    function renderMachine(result){
-      const machine=result.machines[0], loss=lossName(state.protocol),key=lossKey(state.protocol),lines=objectLines(result);
+
+    function renderMachineHeader(machine){
       const lastData=machine.last_seen??Math.max(0,...machine.lines.map(line=>line.latest_bucket_at??0));
-      const seen=lastData?dateTime(lastData)+'（北京时间）':'—';
-      const skew=machine.quality_clock_skewed?' <small class="net-warn">Agent 时钟偏差超过 1 分钟</small>':'';
-      const strip='<div class="net-strip">'+info('出口地区',escape(machine.country_code||'—'))+
-        info('监测对象',lines.length+' 个 · '+(state.family==='ipv6'?'IPv6':'IPv4')+' · '+state.protocol.toUpperCase())+
-        info('当前告警',machine.current_alerts?'<span class="net-danger">'+machine.current_alerts+'</span>':'0')+
-        info('30 天告警',machine.alerts_30d+' 次')+info('延迟门槛',machine.slow_threshold_ms+' ms（黄）/ '+2*machine.slow_threshold_ms+' ms（红）')+
-        info('最近数据',seen+(machine.status==='paused'?'（已暂停）':'')+skew)+
-        info('网络评分','<button type="button" class="score-network-badge">数据不足</button>')+'</div>';
-      const rows=lines.map(({object,name,color,line,history})=>{
-        const stats=line?.stats||{},evening=line?.evening_p50_ms,delta=evening!=null&&stats.p50_ms>0?(evening/stats.p50_ms-1)*100:null;
-        const comparison=delta==null?'':' <small'+(delta>25?' class="net-warn"':'')+'>'+(delta>=0?'+':'')+Math.round(delta)+'%</small>';
-        const changed=history?.last_target_change_at,days=changed==null?null:Math.floor((result.now-changed)/DAY);
-        const laneStatus=objectTone(object,line);
-        const status=machine.status==='paused'&&laneStatus!=='disabled'?'paused':laneStatus;
-        const text=status==='alert'?'告警 · 已持续 '+duration(line.alert?.duration_ms||0):labels[status];
-        return '<tr><th scope="row">'+swatch(color)+escape(name)+(days==null?'':'<small class="net-changed">'+(days<1?'今天':days+' 天前')+'换过目标</small>')+
-          '</th>'+cell(targetText(object,state.protocol),'net-address')+cell(number(line?.latest_p50_ms))+cell(number(stats.p50_ms))+
-          cell(number(stats.p95_ms))+cell(number(stats.jitter_ms))+cell('<strong>'+number(evening)+'</strong>'+comparison)+
-          cell(lossText(stats))+(state.protocol==='tcp'?cell(stats.error_attempts?stats.error_count+'（'+percent(stats.error_percent)+'）':'—'):'')+cell(pill(status,text),'')+'</tr>';
-      }).join('');
-      const tableHTML=lines.length?table(['名称','目标','最近','p50','p95','抖动','晚高峰 p50',loss,...(state.protocol==='tcp'?['错误']:[]),'状态'],rows):'<p class="net-empty">还没有监测目标</p>';
-      const note='<p class="net-note">单位 ms，晚高峰 = 北京时间 20:00–23:00</p>';
-      return title(escape(machine.name)+badge(machine),'网络状态')+controls()+strip+tableHTML+note+
-        (lines.length?chartSection(lines,loss)+heatSection(lines):'')+alertSection(result,lines);
+      const updated=lastData?clockTime(lastData):'—';
+      const items=[
+        '<span>'+escape(machine.country_code||'—')+'</span>',
+        '<span class="net-head-score">网络评分 <button type="button" class="score-network-badge">数据不足</button></span>',
+        '<span>门槛 '+machine.slow_threshold_ms+' / '+(2*machine.slow_threshold_ms)+' ms</span>',
+        '<span>30 天告警 '+machine.alerts_30d+'</span>',
+        '<span>更新于 '+updated+(machine.status==='paused'?'（已暂停）':'')+'</span>'
+      ];
+      if(machine.quality_clock_skewed){
+        items.push('<span class="net-warn">Agent 时钟偏差超过 1 分钟</span>');
+      }
+      return '<header class="net-heading"><h2>'+escape(machine.name)+badge(machine)+'</h2>'+
+        '<div class="net-head-summary" aria-label="机器网络总览">'+items.join('<span class="net-head-sep" aria-hidden="true">·</span>')+'</div></header>';
     }
-    function chips(lines,heat){
+
+    function renderRailItem(item,machine){
+      const {object,seriesIndex,name,hidden,line,history}=item;
+      const changed=history?.last_target_change_at,days=changed==null?null:Math.floor((lastResult.now-changed)/DAY);
+      const changedNote=days==null?'':'（'+(days<1?'今天':days+' 天前')+'换过目标）';
+      const stats=line?.stats||{};
+      const laneStatus=objectTone(object,line);
+      const effectiveStatus=machine.status==='paused'&&laneStatus!=='disabled'?'paused':laneStatus;
+      const isAlerting=Boolean(line?.alert);
+      const addr=targetAddrRaw(object,state.protocol);
+
+      const primaryLabel=state.metric==='p95_ms'?'p95':state.metric==='mean_ms'?'平均':'p50';
+      const primaryVal=stats[state.metric];
+      const secondaryLabel=state.metric==='p95_ms'?'p50':'p95';
+      const secondaryVal=state.metric==='p95_ms'?stats.p50_ms:stats.p95_ms;
+
+      const lossVal=stats.packet_loss_percent;
+      const lossStr=lossText(stats);
+      const lossCls=lossVal!=null&&lossVal>=20?' net-rail-loss-red':'';
+
+      const evening=line?.evening_p50_ms;
+      const evDelta=evening!=null&&stats.p50_ms>0?Math.round((evening/stats.p50_ms-1)*100):0;
+
+      const row2Parts=[
+        '<span>最近 '+intNum(line?.latest_p50_ms)+'</span>',
+        '<span>'+secondaryLabel+' '+intNum(secondaryVal)+'</span>',
+        '<span>抖动 '+intNum(stats.jitter_ms)+'</span>',
+        '<span class="net-rail-loss'+lossCls+'">丢包 '+lossStr+'</span>'
+      ];
+
+      const row3Parts=[];
+      if(effectiveStatus==='disabled'||((effectiveStatus==='no_data'||effectiveStatus==='paused')&&!stats.samples&&!isAlerting)){
+        row3Parts.push('<span class="net-rail-status">'+labels[effectiveStatus]+'</span>');
+      }else{
+        const errorTitle=stats.error_attempts?' title="失败比例 '+percent(stats.error_percent)+'"':'';
+        row3Parts.push('<span'+errorTitle+'>错误 '+(stats.error_count??0)+'</span>');
+        if(evDelta>0){
+          row3Parts.push('<span class="net-rail-ev">晚高峰 '+Math.round(evening)+' (+'+evDelta+'%)</span>');
+        }
+        if(isAlerting){
+          row3Parts.push('<span class="net-rail-alert-txt">告警 '+duration(line.alert.duration_ms||0)+'</span>');
+        }else if(effectiveStatus!=='normal'&&effectiveStatus!=='alert'){
+          row3Parts.push('<span class="net-rail-status" data-tone="'+effectiveStatus+'">'+labels[effectiveStatus]+'</span>');
+        }
+      }
+
+      const cls='net-rail-item'+(hidden?' is-hidden':'');
+      return '<button type="button" class="'+cls+'" data-net-legend="'+escape(object.slot)+'" data-series="'+seriesNum(seriesIndex)+'" aria-pressed="'+(!hidden)+'">'+
+        '<div class="net-rail-row1">'+
+          '<span class="net-rail-left">'+
+            '<i class="net-rail-dot" aria-hidden="true"></i>'+
+            '<span class="net-rail-name" title="'+escape(name+changedNote)+'">'+escape(name)+'</span>'+
+            (isAlerting?'<i class="net-rail-alert-pip" title="告警中" aria-hidden="true"></i>':'')+
+            (addr?'<span class="net-rail-addr" title="'+escape(addr)+'">'+escape(addr)+'</span>':'')+
+          '</span>'+
+          '<span class="net-rail-stat"><small>'+primaryLabel+'</small>'+msInt(primaryVal)+'</span>'+
+        '</div>'+
+        '<div class="net-rail-row2">'+row2Parts.join('<span class="net-rail-sep" aria-hidden="true">·</span>')+'</div>'+
+        '<div class="net-rail-row3">'+row3Parts.join('<span class="net-rail-sep" aria-hidden="true">·</span>')+'</div>'+
+      '</button>';
+    }
+
+    function chartSection(result,lines,loss){
+      const machine=result.machines[0];
+      const resolution=lines.find(line=>line.history)?.history.resolution_ms;
+      const resLabel=charts.resolutionLabel(resolution);
+      const rangeMeta=state.zoom
+        ?dateTime(result.start)+' – '+dateTime(result.end)+' · 分辨率 '+resLabel
+        :'分辨率 '+resLabel+' · 拖动放大';
+      const railHTML=lines.map(item=>renderRailItem(item,machine)).join('');
+      return '<section class="net-panel net-charts" aria-label="延迟抖动与丢包率趋势图">'+
+        '<header class="net-panel-head net-charts-head">'+
+          segment('chart','上图指标',[['latency','延迟'],['jitter','抖动']],state.chart)+
+          '<div class="net-toolbar-right">'+
+            (state.zoom?'<button type="button" class="net-reset-btn" data-net-reset>重置</button>':'')+
+            '<span class="net-range-meta">'+escape(rangeMeta)+'</span>'+
+          '</div>'+
+        '</header>'+
+        '<div class="net-chart-body">'+
+          '<div class="net-charts-col">'+
+            '<div class="net-plot-wrap">'+
+              '<div class="net-chart net-chart-main" tabindex="0" role="group" aria-label="延迟或抖动图，方向键查看数据"></div>'+
+              '<div class="net-tooltip" hidden></div>'+
+            '</div>'+
+            '<div class="net-loss-section">'+
+              '<div class="net-subchart-head"><h3>'+loss+'</h3></div>'+
+              '<div class="net-chart net-chart-loss" tabindex="0" role="group" aria-label="'+loss+'图，方向键查看数据"></div>'+
+            '</div>'+
+          '</div>'+
+          '<div class="net-rail-wrap">'+
+            '<aside class="net-legend-rail" aria-label="监测目标图例">'+railHTML+'</aside>'+
+          '</div>'+
+        '</div>'+
+        '<div class="net-chart-legend" aria-label="图例说明">'+
+          '<span class="net-lg-item"><i class="net-lg-dash" aria-hidden="true"></i><span>延迟门槛 '+machine.slow_threshold_ms+' ms</span></span>'+
+          '<span class="net-lg-item"><i class="net-lg-alert" aria-hidden="true"></i><span>告警时段</span></span>'+
+          '<span class="net-lg-item"><i class="net-lg-ev" aria-hidden="true"></i><span>晚高峰 20:00–23:00</span></span>'+
+          '<span class="net-lg-item"><i class="net-lg-chg" aria-hidden="true"></i><span>换目标 / 口径变更</span></span>'+
+          '<span class="net-lg-item"><i class="net-lg-gap" aria-hidden="true"></i><span>无数据</span></span>'+
+        '</div>'+
+      '</section>';
+    }
+
+    function heatChips(lines){
       return '<div class="net-chips">'+lines.map(line=>{
-        const pressed=heat?state.heatSlot===line.object.slot:!line.hidden;
-        return '<button type="button" class="net-chip" aria-pressed="'+pressed+'" data-net-'+(heat?'heat':'legend')+'="'+escape(line.object.slot)+'">'+
-          swatch(line.color)+escape(line.name)+'</button>';
+        const pressed=state.heatSlot===line.object.slot;
+        return '<button type="button" class="net-chip" data-series="'+seriesNum(line.seriesIndex)+'" aria-pressed="'+pressed+'" data-net-heat="'+escape(line.object.slot)+'">'+
+          '<i class="net-chip-dot" aria-hidden="true"></i><span>'+escape(line.name)+'</span></button>';
       }).join('')+'</div>';
     }
-    function chartSection(lines,loss){
-      const resolution=lines.find(line=>line.history)?.history.resolution_ms;
-      return '<section class="net-panel net-charts"><header class="net-panel-head">'+segment('chart','上图指标',[['latency','延迟'],['jitter','抖动']],state.chart)+chips(lines,false)+
-        '<span class="net-spacer"></span><small class="net-muted">拖动放大</small>'+
-        (state.zoom?'<button type="button" data-net-reset>重置</button>':'')+'</header>'+
-        '<div class="net-chart" tabindex="0" role="group" aria-label="延迟或抖动图，方向键查看数据"></div>'+
-        '<header class="net-panel-head"><h3>'+loss+'</h3></header><div class="net-chart" tabindex="0" role="group" aria-label="'+loss+'图，方向键查看数据"></div>'+
-        '</section>';
-    }
+
     function heatSection(lines){
-      return '<section class="net-panel" aria-label="晚高峰热力图"><header class="net-panel-head"><h3>晚高峰 · 时段 × 日期</h3>'+
-        chips(lines,true)+segment('heatMetric','热力图指标',[['p50_ms','延迟 p50'],[lossKey(state.protocol),lossName(state.protocol)]],state.heatMetric)+
-        '<span class="net-spacer"></span><small class="net-muted">最近 '+heatDays()+' 天 · 北京时间</small></header><div class="net-heat-content">'+heatBody()+'</div></section>';
+      return '<section class="net-panel net-heat-panel" aria-label="晚高峰热力图">'+
+        '<header class="net-panel-head"><h3>晚高峰 · 时段 × 日期</h3>'+
+          heatChips(lines)+
+          segment('heatMetric','热力图指标',[['p50_ms','延迟 p50'],[lossKey(state.protocol),lossName(state.protocol)]],state.heatMetric)+
+          '<div class="net-toolbar-right"><span>最近 '+heatDays()+' 天 · 北京时间</span></div>'+
+        '</header>'+
+        '<div class="net-heat-content">'+heatBody()+'</div>'+
+        '<div class="net-heat-legend" aria-label="热力图图例">'+
+          '<span class="net-lg-item"><i class="net-hm-swatch" data-tone="normal" aria-hidden="true"></i><span>正常</span></span>'+
+          '<span class="net-lg-item"><i class="net-hm-swatch" data-tone="slow" aria-hidden="true"></i><span>偏慢或有丢包、错误</span></span>'+
+          '<span class="net-lg-item"><i class="net-hm-swatch" data-tone="alert" aria-hidden="true"></i><span>异常</span></span>'+
+          '<span class="net-lg-item"><i class="net-hm-swatch" data-tone="no_data" aria-hidden="true"></i><span>无数据</span></span>'+
+          '<span class="net-lg-item"><i class="net-hm-swatch" data-tone="has_alert" aria-hidden="true"></i><span>有告警</span></span>'+
+        '</div>'+
+      '</section>';
     }
+
     function heatBody(){
       if(heatError)return '<p class="net-empty" role="status">热力图读取失败 <button type="button" data-net-heat-retry>重试</button></p>';
       if(!heatResult)return '<p class="net-empty" role="status">正在读取热力图…</p>';
@@ -268,51 +379,146 @@
       const slotAlerts=(lastResult?.alerts||[]).filter(a=>a.slot===state.heatSlot&&a.family===state.family&&a.protocol===state.protocol);
       const alertNow=lastResult?.now??now();
       const evening=hour=>hour>=20&&hour<23?' net-heat-evening':'';
-      const hours=Array.from({length:24},(_,i)=>'<span class="net-heat-hour'+evening(i)+'">'+(i%3===0||i===20||i===22?i:'')+'</span>').join('');
+      const hours=Array.from({length:24},(_,i)=>'<span class="net-heat-hour'+evening(i)+'">'+(i%3===0||(i>=20&&i<23)?i:'')+'</span>').join('');
       const days=heatResult.days.map((day,i)=>'<span class="net-heat-day">'+escape(day.date.slice(5))+'</span>'+
         day.hours.map((hour,j)=>{
-          const value=hour[key],tone=qualityTone[hour.state]||'no_data';
+          const value=hour[key];
+          let cellTone=qualityTone[hour.state]||'no_data';
+          if(key===lossKey()){
+            const hasLossData=hour.samples>0&&hour.packet_loss_percent!=null;
+            cellTone=hasLossData?(hour.packet_loss_percent>=20?'alert':hour.packet_loss_percent>0?'slow':'normal'):'no_data';
+          }
           const metric=value==null?(key===lossKey()&&hour.old_tcp?'旧口径':'—'):fmt(value);
           const overlapMS=hour.start!=null?root.NetworkQualityCore.alertOverlapMS(hour.start,hour.start+HOUR,slotAlerts,alertNow):0;
           const hasData=hour.samples>0||hour.p50_ms!=null||hour.packet_loss_percent!=null;
           const range=day.date+' '+String(j).padStart(2,'0')+':00–'+String((j+1)%24).padStart(2,'0')+':00';
           const hint=hasData?root.NetworkQualityCore.blockMetricsSummary(range,hour,overlapMS):day.date+' '+String(j).padStart(2,'0')+':00 · '+metric+' · '+root.NetworkQualityCore.cellDetails(hour);
-          return '<span class="net-heat-cell'+evening(j)+(i===heatResult.days.length-1?' net-heat-last':'')+'" title="'+escape(hint)+'"'+
-            ' data-tone="'+tone+'">'+(overlapMS>0?'<span class="nq7-alert-run net-heat-alert"></span>':'')+'</span>';
+          const evEdge=j===20?' is-ev-start':j===22?' is-ev-end':'';
+          return '<span class="net-heat-cell'+evening(j)+evEdge+(i===heatResult.days.length-1?' net-heat-last':'')+'" title="'+escape(hint)+'"'+
+            ' data-tone="'+cellTone+'">'+(overlapMS>0?'<span class="nq7-alert-run net-heat-alert"></span>':'')+'</span>';
         }).join('')).join('');
-      return '<div class="net-heat-scroll"><div class="net-heat"><span></span>'+hours+days+'</div></div>';
+      return '<div class="net-heat"><span></span>'+hours+days+'</div>';
     }
-    function alertSection(result,lines){
-      const bySlot=new Map(lines.map(line=>[line.object.slot,line])),alerts=result.alerts;
-      const rows=alerts.map(alert=>{
-        const line=bySlot.get(alert.slot),name=line?.name||({telecom:'电信',unicom:'联通',mobile:'移动'}[alert.slot]||'已删除的对象');
-        const worst=[alert.worst_p95_ms==null?'':'p95 '+ms(alert.worst_p95_ms),alert.worst_failure_percent==null?'':'失败 '+percent(alert.worst_failure_percent),
-          alert.worst_packet_loss_percent==null?'':'丢包 '+percent(alert.worst_packet_loss_percent)].filter(Boolean).join(' · ');
-        return '<tr><th scope="row">'+(line?swatch(line.color):'')+escape(name)+' <small class="net-muted">'+alert.family.toUpperCase().replace('IPV','IPv')+' · '+alert.protocol.toUpperCase()+'</small></th>'+
-          cell(dateTime(alert.start))+cell(alert.end==null?pill('alert','进行中'):dateTime(alert.end))+cell(duration(alert.duration_ms))+cell(alert.reason==='loss'?'丢包':'延迟 / 失败')+cell(worst||'—','net-muted')+'</tr>';
+
+    function filteredAlerts(result){
+      return (result.alerts||[]).filter(a=>
+        a.family===state.family&&(state.alertTarget==='all'||a.slot===state.alertTarget)
+      );
+    }
+
+    function alertSectionInner(result,lines){
+      const bySlot=new Map(lines.map(line=>[line.object.slot,line]));
+      const list=filteredAlerts(result);
+      const shown=list.slice(0,state.alertLimit);
+      const remaining=list.length-shown.length;
+      const famLabel=state.family==='ipv6'?'IPv6':'IPv4';
+
+      const targetOptions=['<option value="all"'+(state.alertTarget==='all'?' selected':'')+'>全部目标</option>']
+        .concat(lines.map(l=>'<option value="'+escape(l.object.slot)+'"'+(state.alertTarget===l.object.slot?' selected':'')+'>'+escape(l.name)+'</option>'));
+
+      const rows=shown.map(alert=>{
+        const line=bySlot.get(alert.slot);
+        const name=line?.name||({telecom:'电信',unicom:'联通',mobile:'移动'}[alert.slot]||'已删除的对象');
+        const dot=line?'<i class="net-t-dot" data-series="'+seriesNum(line.seriesIndex)+'" aria-hidden="true"></i>':'<i class="net-t-dot" aria-hidden="true"></i>';
+        const worst=[
+          alert.worst_p95_ms==null?'':'p95 '+ms(alert.worst_p95_ms),
+          alert.worst_failure_percent==null?'':'失败 '+percent(alert.worst_failure_percent),
+          alert.worst_packet_loss_percent==null?'':'丢包 '+percent(alert.worst_packet_loss_percent)
+        ].filter(Boolean).join(' · ');
+        return '<tr><th scope="row">'+dot+escape(name)+'<span class="net-al-proto">'+alert.family.toUpperCase().replace('IPV','IPv')+' · '+alert.protocol.toUpperCase()+'</span></th>'+
+          cell(dateTime(alert.start))+
+          cell(alert.end==null?pill('alert','进行中'):dateTime(alert.end))+
+          cell(duration(alert.duration_ms))+
+          cell(alert.reason==='loss'?'丢包':'延迟 / 失败')+
+          cell(worst||'—','net-muted')+'</tr>';
       }).join('');
-      return '<section class="net-panel net-alerts"><header class="net-panel-head"><h3>告警记录 · 最近 30 天</h3><span class="net-spacer"></span><small class="net-muted">'+
-        alerts.length+' 次 · 北京时间</small></header>'+(rows?table(['线路','开始','结束','持续','原因','最差时'],rows):'<p class="net-empty">最近 30 天没有告警。</p>')+'</section>';
+
+      const tableHTML=rows
+        ?table(['线路','开始','结束','持续','原因','峰值'],rows)
+        :'<p class="net-empty">最近 30 天没有匹配的告警记录。</p>';
+
+      const moreBar=remaining>0
+        ?'<div class="net-alert-more-bar"><button type="button" class="net-alert-more-btn" data-net-alerts-more>再显示 50 条（还有 '+remaining+' 条）</button></div>'
+        :'';
+
+      return '<header class="net-panel-head"><h3>告警记录 · 最近 30 天</h3>'+
+        '<div class="net-toolbar-right">'+
+          '<select class="net-alert-filter" data-net-alert-filter aria-label="按目标筛选告警">'+targetOptions.join('')+'</select>'+
+          '<span class="net-muted">'+list.length+' 次 · '+famLabel+' · 北京时间</span>'+
+        '</div></header>'+tableHTML+moreBar;
     }
-    function tooltip(lines,at,marks){
-      const key=lossKey(state.protocol),loss=lossName(state.protocol);
-      return '<strong>'+dateTime(at)+'（北京时间）</strong>'+(marks.length?'<small class="net-warn">'+marks.map(escape).join('、')+'</small>':'')+
-        lines.map(line=>{
-          const p=line.points.find(p=>p.start<=at&&p.end>at);
-          const heading='<b>'+swatch(line.color)+escape(line.name)+'</b>';
-          if(!p?.samples)return '<div>'+heading+' <small>无数据</small></div>';
-          const reasons=Object.entries(p.categories||{}).filter(([k,n])=>n>0&&!['success','ok'].includes(k))
-            .map(([k,n])=>escape(reasonLabels[k]||k)+' '+n).join(' · ');
-          return '<div>'+heading+'<small>'+escape(root.NetworkQualityCore.cellDetails(p))+'</small><small>p95 '+ms(p.p95_ms)+' · 抖动 '+ms(p.jitter_ms)+'</small>'+
-            (reasons?'<small>'+reasons+'</small>':'')+'</div>';
-        }).join('');
+
+    function alertSection(result,lines){
+      return '<section class="net-panel net-alerts" aria-label="告警记录">'+alertSectionInner(result,lines)+'</section>';
     }
+
+    function paintAlerts(){
+      if(!lastResult||!state.agent)return;
+      const el=host.querySelector('.net-alerts');
+      if(!el)return;
+      const active=el.ownerDocument.activeElement;
+      const again=!el.contains(active)?null:active.matches('[data-net-alert-filter]')?'[data-net-alert-filter]':'[data-net-alerts-more]';
+      el.innerHTML=alertSectionInner(lastResult,objectLines(lastResult));
+      if(again)el.querySelector(again)?.focus({preventScroll:true});
+    }
+
+    function renderMachine(result){
+      const machine=result.machines[0], loss=lossName(state.protocol), lines=objectLines(result);
+      return renderMachineHeader(machine)+controls()+
+        (lines.length?chartSection(result,lines,loss)+heatSection(lines):'<p class="net-empty">还没有监测目标</p>')+
+        alertSection(result,lines);
+    }
+
+    function tooltip(lines,at,marks,focusedSlot){
+      const key=state.chart==='jitter'?'jitter_ms':state.metric;
+      const threshold=lastResult?.machines[0]?.slow_threshold_ms||0;
+      const tagsHTML=marks.map(m=>'<span class="net-tip-tag" data-kind="'+m.kind+'">'+escape(m.label)+'</span>').join('');
+      const rowsHTML=lines.map(line=>{
+        const slot=line.object.slot;
+        const p=line.points.find(pt=>pt.start<=at&&pt.end>at);
+        const isFoc=focusedSlot===slot;
+        const isDim=focusedSlot!=null&&focusedSlot!==slot;
+        const inAlert=(line.alerts||[]).some(a=>at>=a.start&&at<=(a.end??Infinity));
+        const entryCls='net-tip-entry'+(isFoc?' is-focused':isDim?' is-dimmed':'');
+        const sAttr=' data-series="'+seriesNum(line.seriesIndex)+'"';
+
+        if(!p||!p.samples){
+          return '<div class="'+entryCls+'"'+sAttr+'>'+
+            '<div class="net-tip-row">'+
+              '<span class="net-tip-dot"></span>'+
+              '<span class="net-tip-name">'+escape(line.name)+'</span>'+
+              '<span class="net-tip-num is-muted">无数据</span>'+
+              '<span class="net-tip-loss">—</span>'+
+            '</div></div>';
+        }
+        const val=p[key];
+        const isSlow=state.chart==='latency'&&threshold>0&&val!=null&&val>threshold;
+        const lossVal=p.packet_loss_percent;
+        const lossStr=lossText(p);
+        const lossRed=lossVal!=null&&lossVal>=20;
+        const lossFrac=p.old_tcp&&lossVal==null?'旧口径':(p.loss_attempts>0?p.loss_count+'/'+p.loss_attempts:'—');
+        const subLine=isFoc
+          ?'<div class="net-tip-sub">p95 '+ms(p.p95_ms)+' · 抖动 '+ms(p.jitter_ms)+' · 样本 '+p.samples+' · 丢包 '+lossFrac+'</div>'
+          :'';
+        return '<div class="'+entryCls+'"'+sAttr+'>'+
+          '<div class="net-tip-row">'+
+            '<span class="net-tip-dot"></span>'+
+            '<span class="net-tip-name">'+escape(line.name)+(inAlert?'<i class="net-tip-alert-dot" aria-hidden="true"></i>':'')+'</span>'+
+            '<span class="net-tip-num'+(isSlow?' is-slow':'')+'">'+(val==null?'—':msInt(val))+'</span>'+
+            '<span class="net-tip-loss'+(lossRed?' has-loss':'')+'">'+lossStr+'</span>'+
+          '</div>'+subLine+'</div>';
+      }).join('');
+      return '<div class="net-tip-head"><span class="net-tip-time">'+dateTime(at)+'</span><span class="net-tip-tags">'+tagsHTML+'</span></div>'+
+        '<div class="net-tip-rows">'+rowsHTML+'</div>';
+    }
+
     function updateScore(){
-      const badge=host.querySelector('.score-network-badge');
-      if(badge && lastResult?.machines[0] && root.DeviceScores){
-        root.DeviceScores.networkBadge(badge,root.DeviceScores.forAgent(lastResult.machines[0]));
+      const badgeEl=host.querySelector('.score-network-badge');
+      if(badgeEl&&lastResult?.machines[0]&&root.DeviceScores){
+        root.DeviceScores.networkBadge(badgeEl,root.DeviceScores.forAgent(lastResult.machines[0]));
       }
     }
+
     function repaint(){
       disposeCharts?.();disposeCharts=null;
       if(state.agent==null)return;
@@ -325,10 +531,19 @@
       host.innerHTML=state.agent?renderMachine(lastResult):renderFleet(lastResult);
       if(state.agent)updateScore();
       const boxes=[...host.querySelectorAll('.net-chart')];
-      if(boxes.length)disposeCharts=charts.attach(boxes,{start:lastResult.start,end:lastResult.end,lines:objectLines(lastResult),
-        metric:state.chart==='jitter'?'jitter_ms':state.metric,lossKey:lossKey(state.protocol),smooth:state.smooth,
-        threshold:lastResult.machines[0].slow_threshold_ms,onZoom:range=>{state.zoom=range;void load();},tooltip});
+      if(boxes.length){
+        disposeCharts=charts.attach(boxes,{
+          start:lastResult.start,end:lastResult.end,lines:objectLines(lastResult),
+          metric:state.chart==='jitter'?'jitter_ms':state.metric,lossKey:lossKey(state.protocol),smooth:state.smooth,
+          threshold:lastResult.machines[0].slow_threshold_ms,
+          onZoom:range=>{state.zoom=range;void load();},
+          tooltip,
+          rail:host.querySelector('.net-legend-rail'),
+          tooltipEl:host.querySelector('.net-tooltip')
+        });
+      }
     }
+
     async function load(){
       pageRead?.abort();heatRead?.abort();
       const request=pageRead=new AbortController(),signal=request.signal,id=state.agent,params={...baseParams(),...timeParams()};
@@ -344,6 +559,7 @@
           for(const slot of state.hidden)if(!objects.some(o=>o.slot===slot))state.hidden.delete(slot);
           if(state.hidden.size>=objects.length)state.hidden.clear();
           if(!objects.some(o=>o.slot===state.heatSlot))state.heatSlot=objects[0]?.slot||null;
+          if(state.alertTarget!=='all'&&!objects.some(o=>o.slot===state.alertTarget))state.alertTarget='all';
           void loadHeat();
           const range=timeParams();
           const lines=objects.map(o=>read(endpoint(id,'range')+'?'+query({...baseParams(),...range,slot:o.slot}),signal));
@@ -359,10 +575,12 @@
         loading=false;loadError=error.message||'请求失败';repaint();
       }
     }
+
     function paintHeat(){
       const heat=host.querySelector('.net-heat-content');
       if(heat)heat.innerHTML=heatBody();
     }
+
     async function loadHeat(){
       heatRead?.abort();
       if(!state.heatSlot)return;
@@ -377,6 +595,7 @@
         heatError=error.message||'请求失败';paintHeat();
       }
     }
+
     function handleClick(e){
       const destination=e.target.closest('[data-net-agent]');
       if(destination){select(destination.dataset.netAgent);return;}
@@ -388,6 +607,7 @@
           if(value==='custom'){state.customOpen=true;repaint();host.querySelector('.net-custom input')?.focus();return;}
           state.customOpen=false;state.custom=null;state.zoom=null;
         }
+        if(key==='family'){state.alertLimit=20;}
         state[key]=value;
         if(key==='protocol'&&state.heatMetric!=='p50_ms')state.heatMetric=lossKey(state.protocol);
         if(['metric','chart','heatMetric'].includes(key)){repaint();return;}
@@ -407,10 +627,16 @@
         for(const button of host.querySelectorAll('[data-net-heat]'))button.setAttribute('aria-pressed',String(button===heat));
         void loadHeat();return;
       }
+      if(e.target.closest('[data-net-alerts-more]')){
+        state.alertLimit+=50;
+        paintAlerts();
+        return;
+      }
       if(e.target.closest('[data-net-heat-retry]')){void loadHeat();return;}
       if(e.target.closest('[data-net-reset]')){state.zoom=null;void load();return;}
       if(e.target.closest('[data-net-retry]'))void load();
     }
+
     host.addEventListener('click',handleClick,{signal:events.signal});
     host.ownerDocument.addEventListener('device-scores-changed',updateScore,{signal:events.signal});
     const paletteChanged=()=>{if(state.agent!=null&&lastResult&&!loading&&!loadError)repaint();};
@@ -418,7 +644,17 @@
     root.addEventListener?.('404-probe:skinchange',paletteChanged,{signal:events.signal});
     nav?.addEventListener('click',handleClick,{signal:events.signal});
     host.addEventListener('change',e=>{
-      if(e.target.matches('[data-net-smooth]')){state.smooth=e.target.checked;repaint();host.querySelector('[data-net-smooth]')?.focus();}
+      if(e.target.matches('[data-net-smooth]')){
+        state.smooth=e.target.checked;
+        repaint();
+        host.querySelector('[data-net-smooth]')?.focus();
+        return;
+      }
+      if(e.target.matches('[data-net-alert-filter]')){
+        state.alertTarget=e.target.value||'all';
+        state.alertLimit=20;
+        paintAlerts();
+      }
     },{signal:events.signal});
     host.addEventListener('submit',e=>{
       if(!e.target.matches('.net-custom'))return;

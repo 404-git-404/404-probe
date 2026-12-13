@@ -23,14 +23,14 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 
 ## 发布
 
-1. 后端与前端批次均已互审并合入 `main` 后，从 `main` 开出 `dev/v1.8.2` 准备候选。严格档在 A 段运行一次完整发布检查并推送开发分支。B 段独立评审已随各批次完成，A 段通过后进入 C 段发布和真机验证。
+1. 各批次互审后，从 `main` 开出 `dev/v1.8.3` 准备候选（v1.8.3 的后端、安装器和文档批次在 A 段第一步评审后合入开发分支）。严格档在 A 段运行一次完整发布检查并推送开发分支。前端的 B 段独立评审已完成，A 段通过后进入 C 段发布和真机验证。
 2. 执行一条准备和验收命令，路径替换成实际仓库外的 ASCII 正斜杠路径。发布说明先准备好 UTF-8 LF 文件。
    ```powershell
-   python -B scripts/release.py all --version v1.8.2 --from-version v1.8.1 --upgrade-floor v1.8.1 --out D:/Claude-Github/release-records/v1.8.2/tmp-rel/windows --notes D:/Claude-Github/release-records/v1.8.2/tmp-rel/RELEASE_NOTES_v1.8.2.md
+   python -B scripts/release.py all --version v1.8.3 --from-version v1.8.2 --upgrade-floor v1.8.1 --out D:/Claude-Github/release-records/v1.8.3/tmp-rel/windows --notes D:/Claude-Github/release-records/v1.8.3/tmp-rel/RELEASE_NOTES_v1.8.3.md
    ```
    命令在独立克隆产生候选提交、七件产物和 `results.md`。按发布任务书在 Windows 和 WSL2 Debian 验证同一提交，两个平台都跑全仓 Go 和全仓 `-race`。动态安装器夹具在 Debian 运行，要求零跳过。报告失败时按其提示单步重跑。
-3. v1.8.2 只支持从 v1.8.1 升级，最低数据库 schema 为 53，当前 schema 为 55。C 段真机执行 v1.8.1 → v1.8.2 升级，先升 Server，再由面板升级测试 Agent，并完成本版真机验证（面板恢复备份、出站画布流量和连通性测试、性能积分重测及修复项复验）与迁移文档演练。数据库审计脚本先显式关闭 SQLite 连接。升级窗口由安装器保证，发布说明写明支持起点和手动替换二进制的限制。R31 登记表在下版补入正式 tag 提交、schema 和表增删（v1.8.2 新增 `clock_settings`）。
-4. 将验收通过的候选合入 `main` 并推到 `release/v1.8.2`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，标 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
+3. v1.8.3 支持从 v1.8.1 或 v1.8.2 升级，最低数据库 schema 为 53，当前 schema 为 55（本版不改 schema）。C 段真机分别执行 v1.8.2 → v1.8.3 和 v1.8.1 → v1.8.3 升级，先升 Server，再由面板升级测试 Agent，并完成本版真机验证（详情三个页面的新布局、左侧分组下拉、重启不受冷却限制、恢复后登录页提示、卸载无残留、城市中文搜索、换皮肤立即生效、服务采集及其余修复项）与迁移文档演练。数据库审计脚本先显式关闭 SQLite 连接。升级窗口由安装器保证，发布说明写明支持起点和手动替换二进制的限制。R31 登记表在下版补入正式 tag 提交、schema 和表增删（v1.8.3 无表增删）。
+4. 将验收通过的候选合入 `main` 并推到 `release/v1.8.3`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，把 v1.8.3 标为 latest（v1.8.2 保持不标）并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
 
 Web 升级按精确 tag 解析目标版本。目标 release 必须是已发布的正式版本，草稿和预发布均不可用。测试 Server 必须运行该 release 对应的提交。
 

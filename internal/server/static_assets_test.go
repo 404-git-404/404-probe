@@ -184,7 +184,7 @@ func TestStaticAssetsInitializationFailsClosed(t *testing.T) {
 
 func TestStaticAssetsHTTPStandardConditions(t *testing.T) {
 	a := mustStaticAssets(t, staticTestSource(t))
-	for _, path := range []string{a.fingerprints["app.js"], "/app.js", "/style.css", "/vendor/card-icons/debian.svg", "/vendor/flag-icons/4x3/us.svg"} {
+	for _, path := range []string{a.fingerprints["app.js"], a.fingerprints["card-layout.css"], "/app.js", "/style.css", "/vendor/card-icons/debian.svg", "/vendor/flag-icons/4x3/us.svg"} {
 		t.Run(path, func(t *testing.T) {
 			get := staticResponse(a, "GET", path, nil)
 			if get.Code != 200 || get.Header().Get("ETag") == "" || get.Header().Get("Content-Type") == "" || get.Header().Get("Last-Modified") != "" {
@@ -194,8 +194,8 @@ func TestStaticAssetsHTTPStandardConditions(t *testing.T) {
 			if strings.HasPrefix(path, "/assets/") {
 				cache = "private, max-age=31536000, immutable"
 			}
-			if path == "/style.css" {
-				cache = "public, no-cache"
+			if strings.HasSuffix(path, ".css") {
+				cache = "private, no-cache"
 			}
 			if get.Header().Get("Cache-Control") != cache || get.Header().Get("Pragma") != "" {
 				t.Fatal("wrong success cache policy")
@@ -299,7 +299,7 @@ func TestStaticAssetsAuthenticationAndNoStoreBoundaries(t *testing.T) {
 		t.Fatal("login form cached or missing CSRF")
 	}
 	style := webRequest(app, "GET", "/style.css", nil, nil)
-	if style.Code != 200 || style.Header().Get("Cache-Control") != "public, no-cache" {
+	if style.Code != 200 || style.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatal("login style lost original target-only access")
 	}
 	r := httptest.NewRequest("GET", "/style.css", nil)

@@ -226,7 +226,9 @@ for layout in clean unknown legacy directories symlinks; do
     server_residue_exists
   fi
   if [[ "$layout" == unknown ]]; then printf preserve >"$STATE_DIRECTORY/unknown"; fi
+  touch "$STATE_DIRECTORY/restore-result.json" "$STATE_DIRECTORY/restore-outcome.json"
   uninstall_server --confirm-delete-data
+  [[ ! -e "$STATE_DIRECTORY/restore-result.json" && ! -e "$STATE_DIRECTORY/restore-outcome.json" ]]
   [[ ! -e "$SERVER_BACKUP_RECOVERY_DIRECTORY" ]]
   verify_cache_removed "$layout"
   [[ ! -e "$SERVER_DATABASE" && ! -e "$SERVER_DATABASE-wal" && ! -e "$SERVER_DATABASE-shm" ]]

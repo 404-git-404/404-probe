@@ -289,7 +289,10 @@ func TestFail2banLimitsAndOutcomes(t *testing.T) {
 }
 
 func TestWatchedServicesAndFailedUnits(t *testing.T) {
-	run := func(_ context.Context, binary string, args ...string) (string, error) {
+	run := func(ctx context.Context, binary string, args ...string) (string, error) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) <= 3*time.Second || time.Until(deadline) > 8*time.Second {
+			t.Fatalf("unexpected service collection deadline %v", deadline)
+		}
 		if binary != "/usr/bin/systemctl" {
 			t.Fatalf("unexpected command %s", binary)
 		}
