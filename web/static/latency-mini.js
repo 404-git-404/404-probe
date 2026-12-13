@@ -6,17 +6,32 @@
 
   const C=root.NetworkQualityCore||(typeof require==='function'?require('./network-quality-core.js'):null);
   const RS=root.RangeSlider||(typeof require==='function'?require('./range-slider.js'):null);
-  const MINUTE=60000,HOUR=3600000,DAY=24*HOUR,TTL=120000,MIN_SPAN=10*MINUTE;
-  const colors=['chart-memory','chart-unicom','chart-mobile'];
+  const MINUTE=60000,HOUR=3600000,DAY=24*HOUR,BEIJING=8*HOUR,TTL=120000,MIN_SPAN=10*MINUTE;
+  const colors=['net-series-1','net-series-2','net-series-3','net-series-4','net-series-5','net-series-6','net-series-7','net-series-8'];
+  const fallbackLight=['#2375ca','#7e57c6','#0b866e','#c66a15','#c64580','#588c21','#2d7d9a','#ad5341'];
+  const fallbackDark=['#5ca8fc','#b392f8','#3ecfb0','#f2a452','#f07cb0','#9bd15b','#5cd4e8','#f28770'];
   const finite=C.finite,integer=v=>Number.isSafeInteger(v)&&v>=0;
   const identity=t=>JSON.stringify([t.id,t.slot,t.family,t.protocol,t.slot_revision,t.status]);
   const metric=t=>t.protocol==='tcp'?'pure_connect':'echo_rtt';
   const number=v=>{const text=v>=1000?String(Math.round(v)):v>=10?v.toFixed(0):v>=1?v.toFixed(1):v.toFixed(2);return v>0&&Number(text)===0?String(Number(v.toPrecision(2))):text;};
   const stamp=v=>new Date(v).toLocaleString();
+  const shortTime=v=>new Date(v+BEIJING).toISOString().slice(5,16).replace('T',' ');
   const clock=v=>new Date(v).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false});
   function rangeText(start,end){
     if(end-start>=DAY-MINUTE)return '近 24 小时';
     return new Date(start).toDateString()===new Date(end).toDateString()?`${clock(start)} – ${clock(end)}`:`${stamp(start)} – ${stamp(end)}`;
+  }
+  function setClass(node,cls,on){
+    if(!node)return;
+    if(node.classList){node.classList.toggle(cls,Boolean(on));return;}
+    const cur=(node.attributes?.class??node.className??'').split(/\s+/).filter(Boolean);
+    const has=cur.includes(cls);
+    let next=cur;
+    if(on&&!has)next=[...cur,cls];
+    else if(!on&&has)next=cur.filter(x=>x!==cls);
+    const joined=next.join(' ');
+    if(node.namespace)node.setAttribute('class',joined);
+    else node.className=joined;
   }
   function normalize(h,t){
     const fail=()=>{throw Error('RTT 历史契约不匹配，未采用');};
@@ -52,8 +67,6 @@
     return last&&last.value!==null&&!last.partial&&!last.minuteFallback?last.value:null;
   }
   const plain=v=>String(Number(v.toFixed(3)));
-  const ms=v=>v===null?'—':plain(v)+'ms';
-  const figures=p=>`5 分钟 P50 ${ms(p.minuteFallback?null:p.value)} · 本分钟 P50 ${ms(p.p50)} · P95 ${ms(p.p95)}`;
   // Worst colour wins where runs of different lanes overlap.
   function mergeRuns(runs){
     const edges=[...new Set(runs.flatMap(r=>[r.start,r.end]))].sort((a,b)=>a-b),out=[];
@@ -75,33 +88,134 @@
     const inactive=c=>c.agent.revoked||c.agent.removal||c.agent.disabled_at;
     const effective=c=>!closed&&!c.dead&&c.active&&c.visible&&!doc.hidden&&c.node.isConnected&&!inactive(c);
     const targets=c=>c.slots.map(slot=>c.config.targets.find(t=>t.slot===slot&&t.family===family(c.id)&&t.protocol===c.protocol)||{slot,status:'unavailable'});
-    const colorFor=(c,slot)=>colorToken(colors[c.slots.indexOf(slot)]);
+    const seriesIndex=(c,slot)=>{
+      const idx=c.config?.slots?c.config.slots.findIndex(s=>s.slot===slot):-1;
+      return idx>=0?idx:Math.max(0,c.slots.indexOf(slot));
+    };
+    const seriesNum=(c,slot)=>(seriesIndex(c,slot)%8)+1;
+    const colorFor=(c,slot)=>{
+      const i=seriesIndex(c,slot)%colors.length;
+      const resolved=colorToken(colors[i]);
+      if(resolved)return resolved;
+      const isDark=doc.documentElement?.dataset?.theme==='dark';
+      return (isDark?fallbackDark:fallbackLight)[i];
+    };
     const key=(c,t)=>JSON.stringify(['latency-mini',c.id,c.config.revision,identity(t)]);
     const selected=c=>targets(c).filter(t=>c.isps.has(t.slot));
     const view=c=>({start:c.range.start,end:c.range.end});
     const label=(c,slot)=>C.cardLabel(c.config,slot);
-    function invalidate(c,clearData=false){c.serial++;c.loading.clear();queue.release(c.owner);c.cursor=null;hideTip(c);if(clearData){c.cache.clear();}}
+    const activeFocusSlot=c=>{
+      const slot=c.legendFocusSlot??c.plotFocusSlot;
+      return slot&&c.isps.has(slot)?slot:null;
+    };
+    function invalidate(c,clearData=false){
+      c.serial++;c.loading.clear();queue.release(c.owner);
+      c.cursor=null;c.plotFocusSlot=null;c.legendFocusSlot=null;hideTip(c);
+      if(clearData){c.cache.clear();}
+    }
     let activeTip=null;
     function hideTip(c){
       c.tip.hidden=true;c.note.textContent='';
       if(activeTip===c){activeTip=null;c.node.append(c.tip);}
     }
     function hideActiveTip(){if(activeTip)hideTip(activeTip);}
-    // The hover card restates the minute under the pointer, per lane.
-    function tipText(c,epoch){
-      const parts=[stamp(Math.floor(epoch/MINUTE)*MINUTE)];
-      for(const t of selected(c)){
-        const entry=c.cache.get(t.id),p=entry?.data?.points.find(p=>epoch>=p.start&&epoch<Math.max(p.start+1,p.end));
-        const text=p?(p.value===null?p.reason||'无有效 RTT':figures(p)+(p.value>CEIL?' · 超出刻度':'')):entry?.error||(!t.id?'没有匹配目标':!entry?.data?.supported?(t.protocol==='tcp'?'无匹配的 RTT 历史':'无 staged_probe_v2 历史'):'此时间无桶');
-        parts.push(`${label(c,t.slot)}：${text}${t.status==='paused'?' · 检测暂停':''}`);
+
+    function applyFocus(c){
+      const focused=activeFocusSlot(c);
+      if(c.svg){
+        setClass(c.svg,'has-focus',focused!=null);
+        for(const [slot,nodes] of c.seriesNodes){
+          const match=focused===slot;
+          for(const node of nodes)setClass(node,'is-focused',match);
+        }
+        if(focused&&c.seriesGroup){
+          const focusNodes=c.seriesNodes.get(focused)||[];
+          for(const node of focusNodes)c.seriesGroup.append(node);
+        }
       }
-      return parts.join('\n');
+      for(const [slot,{b}] of c.legendNodes){
+        const on=c.isps.has(slot);
+        setClass(b,'is-focused',focused===slot);
+        setClass(b,'is-dimmed',focused!=null&&focused!==slot&&on);
+      }
+      updateHoverDecor(c);
+      if(c.cursor!==null&&c.lastTipX!=null)showTip(c,c.cursor,c.lastTipX);
     }
-    function showTip(c,epoch,x){
+
+    function updateHoverDecor(c){
+      const g=c.geo;
+      if(!g)return;
+      const focused=activeFocusSlot(c);
+      const show=c.cursor!==null&&c.cursor>=g.start&&c.cursor<=g.end;
+      if(c.cursorLine){
+        if(show){
+          const px=g.x(c.cursor).toFixed(2);
+          c.cursorLine.setAttribute('x1',px);
+          c.cursorLine.setAttribute('x2',px);
+          c.cursorLine.setAttribute('visibility','visible');
+        }else{
+          c.cursorLine.setAttribute('visibility','hidden');
+        }
+      }
+      for(const [slot,dot] of c.hoverDots){
+        if(!show){dot.setAttribute('visibility','hidden');continue;}
+        const t=selected(c).find(x=>x.slot===slot);
+        const entry=t?c.cache.get(t.id):null;
+        const p=entry?.data?.points.find(pt=>c.cursor>=pt.start&&c.cursor<Math.max(pt.start+1,pt.end));
+        if(!p||p.value===null){dot.setAttribute('visibility','hidden');continue;}
+        dot.setAttribute('cx',g.x(c.cursor).toFixed(2));
+        dot.setAttribute('cy',g.y(p.value).toFixed(2));
+        dot.setAttribute('r',focused===slot?'3.8':focused?'2':'3');
+        dot.setAttribute('opacity',focused&&focused!==slot?'0.2':'1');
+        dot.setAttribute('visibility','visible');
+      }
+    }
+
+    // Concise tooltip: timestamp + each visible target's latency, with focused row highlighted.
+    function showTip(c,epoch,clientX){
       if(activeTip!==c){hideActiveTip();activeTip=c;doc.body.append(c.tip);}
-      const text=tipText(c,epoch);c.note.textContent=text;c.tip.textContent=text;c.tip.hidden=false;
-      C.positionCardTip(doc,c.tip,c.plot.getBoundingClientRect(),x,250);
+      c.lastTipX=clientX;
+      const minuteEpoch=Math.floor(epoch/MINUTE)*MINUTE;
+      const focused=activeFocusSlot(c);
+      const timeStr=shortTime(minuteEpoch);
+      const plainParts=[timeStr];
+      const children=[el('div','lm-tip-t',timeStr)];
+
+      for(const t of selected(c)){
+        const entry=c.cache.get(t.id);
+        const p=entry?.data?.points.find(pt=>epoch>=pt.start&&epoch<Math.max(pt.start+1,pt.end));
+        const name=label(c,t.slot);
+        let valText='无数据';
+        if(p){
+          if(p.value!==null){
+            valText=`${number(p.value)} ms${p.value>CEIL?' · 超出刻度':''}`;
+          }else{
+            valText=p.reason||'无数据';
+          }
+        }else if(entry?.error){
+          valText=entry.error;
+        }else if(!t.id){
+          valText='无目标';
+        }
+        if(t.status==='paused')valText+=' · 暂停';
+        plainParts.push(`${name}：${valText}`);
+
+        const row=el('div','lm-tip-r');
+        row.dataset.series=String(seriesNum(c,t.slot));
+        setClass(row,'is-focused',focused===t.slot);
+        setClass(row,'is-dimmed',focused!=null&&focused!==t.slot);
+        const dot=el('i','lm-tip-dot');
+        dot.style.background=colorFor(c,t.slot);
+        row.append(dot,el('span','lm-tip-name',name),el('span','lm-tip-val',valText));
+        children.push(row);
+      }
+
+      c.note.textContent=plainParts.join('\n');
+      c.tip.replaceChildren(...children);
+      c.tip.hidden=false;
+      C.positionCardTip(doc,c.tip,c.plot.getBoundingClientRect(),clientX,220);
     }
+
     function render(c){
       const {start,end}=view(c),rect=c.plot.getBoundingClientRect(),w=rect.width;if(!w)return;
       const h=rect.height,ph=h-2,values=[],rows=[],left=32;
@@ -116,36 +230,58 @@
       }
       const pw=Math.max(1,w-left),x=v=>left+(v-start)/(end-start)*pw,y=v=>ph-ratio(v)*(ph-4)-1,topY=y(CEIL),mw=pw/((end-start)/MINUTE),ns='http://www.w3.org/2000/svg';
       const svg=doc.createElementNS(ns,'svg');svg.setAttribute('viewBox',`0 0 ${w} ${h}`);svg.setAttribute('aria-hidden','true');
-      const add=(tag,attrs,text)=>{const n=doc.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,String(v));if(text!=null)n.textContent=text;svg.append(n);return n;};
+      const add=(tag,attrs,text,parent=svg)=>{const n=doc.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,String(v));if(text!=null)n.textContent=text;parent.append(n);return n;};
       for(const v of GRID)add('path',{d:`M${left} ${y(v).toFixed(2)}H${w}`,fill:'none',stroke:colorToken('chart-grid'),'stroke-width':.6,'data-grid':v});
       add('path',{d:`M${left} 1V${ph}H${w}`,fill:'none',stroke:colorToken('chart-axis'),'stroke-width':.6});
       for(const v of GRID)add('text',{x:left-4,y:Math.max(8,y(v)+3),fill:colorToken('text-secondary'),'font-size':9,'font-family':'Arial,sans-serif','text-anchor':'end'},String(v)).dataset.axisTick=String(v);
+
+      const seriesGroup=add('g',{class:'lm-lines'});
+      const seriesNodes=new Map();
+      const hoverDots=new Map();
+      const dotStroke=colorToken('surface-module')||colorToken('card')||'#16191c';
+
       for(const {t,points}of rows){
-        const color=colorFor(c,t.slot),name=label(c,t.slot);let d='',prev=null,run=null;
+        const color=colorFor(c,t.slot),name=label(c,t.slot),sNum=String(seriesNum(c,t.slot));
+        const nodes=[];
+        let d='',prev=null,run=null;
         // Minutes above the ruler are one dashed run on the top edge; the solid line joins it from, and back to, the scale.
         const flush=()=>{if(!run)return;const x1=x(run.first.start),x2=x(run.last.start)+Math.max(mw,3);
-          const dash=add('path',{d:`M${x1.toFixed(2)},${topY}H${x2.toFixed(2)}`,fill:'none',stroke:color,'stroke-width':1.4,'stroke-dasharray':DASH,'data-boundary':'above-scale','data-start':run.first.start,'data-minutes':run.n});
-          const tip=doc.createElementNS(ns,'title');tip.textContent=run.n===1?`${name} ${stamp(run.first.start)} 超出刻度`:`${name} ${stamp(run.first.start)}–${stamp(run.last.end)} 超出刻度，最高 ${plain(run.max)} ms`;dash.append(tip);run=null;};
+          const dash=add('path',{class:'lm-series',d:`M${x1.toFixed(2)},${topY}H${x2.toFixed(2)}`,fill:'none',stroke:color,'stroke-width':1.4,'stroke-dasharray':DASH,'data-boundary':'above-scale','data-start':run.first.start,'data-minutes':run.n,'data-slot':t.slot,'data-series':sNum},null,seriesGroup);
+          const tip=doc.createElementNS(ns,'title');tip.textContent=run.n===1?`${name} ${stamp(run.first.start)} 超出刻度`:`${name} ${stamp(run.first.start)}–${stamp(run.last.end)} 超出刻度，最高 ${plain(run.max)} ms`;dash.append(tip);nodes.push(dash);run=null;};
         for(let i=0;i<points.length;i++){const p=points[i];
           if(p.value===null){flush();prev=null;continue;}
           const over=p.value>CEIL,consec=prev&&p.start-prev.start===MINUTE;
-          if(p.partial&&!over){flush();add('circle',{cx:x(p.start),cy:y(p.value),r:1.5,fill:'none',stroke:color,'stroke-width':1,'data-partial':'known_gap','data-start':p.start});prev=null;continue;}
+          if(p.partial&&!over){flush();nodes.push(add('circle',{class:'lm-series',cx:x(p.start),cy:y(p.value),r:1.5,fill:'none',stroke:color,'stroke-width':1,'data-partial':'known_gap','data-start':p.start,'data-slot':t.slot,'data-series':sNum},null,seriesGroup));prev=null;continue;}
           if(over){
             if(consec&&prev.over){run.last=p;run.n++;run.max=Math.max(run.max,p.value);d+=`M${x(p.start).toFixed(2)},${topY}`;}
             else{flush();run={first:p,last:p,n:1,max:p.value};d+=`${consec?'L':'M'}${x(p.start).toFixed(2)},${topY}`;}
           }else{
             flush();d+=`${consec?'L':'M'}${x(p.start).toFixed(2)},${y(p.value).toFixed(2)}`;
             const next=points[i+1];
-            if(!consec&&!(next&&next.value!==null&&!(next.partial&&next.value<=CEIL)&&next.start-p.start===MINUTE))add('circle',{cx:x(p.start),cy:y(p.value),r:1.6,fill:color});
+            if(!consec&&!(next&&next.value!==null&&!(next.partial&&next.value<=CEIL)&&next.start-p.start===MINUTE))nodes.push(add('circle',{class:'lm-series',cx:x(p.start),cy:y(p.value),r:1.6,fill:color,'data-slot':t.slot,'data-series':sNum},null,seriesGroup));
           }
           prev={start:p.start,over};
         }
-        flush();if(d.includes('L'))add('path',{d,fill:'none',stroke:color,'stroke-width':1.3});
+        flush();
+        if(d.includes('L')){
+          nodes.push(add('path',{class:'lm-series',d,fill:'none',stroke:color,'stroke-width':1.3,'data-slot':t.slot,'data-series':sNum},null,seriesGroup));
+        }
+        seriesNodes.set(t.slot,nodes);
       }
-      if(c.cursor!==null&&c.cursor>=start&&c.cursor<=end)add('path',{d:`M${x(c.cursor).toFixed(2)} 1V${ph}`,fill:'none',stroke:colorToken('text'),'stroke-width':.8,'data-cursor':'true'});
+
+      const cursorLine=add('line',{class:'lm-cursor',y1:1,y2:ph,stroke:colorToken('text'),'stroke-opacity':.45,'stroke-width':.8,'stroke-dasharray':'2 2','data-cursor':'true',visibility:'hidden'});
+      const dotsGroup=add('g',{class:'lm-dots'});
+      for(const {t} of rows){
+        const color=colorFor(c,t.slot),sNum=String(seriesNum(c,t.slot));
+        hoverDots.set(t.slot,add('circle',{class:'lm-hover-dot',r:3,fill:color,stroke:dotStroke,'stroke-width':1.5,'data-slot':t.slot,'data-series':sNum,visibility:'hidden'},null,dotsGroup));
+      }
+
       const lanes=[...c.isps].map(slot=>C.laneNotice(c.config,slot,family(c.id),c.protocol)),stopped=lanes.filter(n=>n&&!n.measured),allStopped=c.config&&lanes.length>0&&stopped.length===lanes.length,
         message=inactive(c)?'设备暂停/撤销':!c.config?'等待配置':!c.isps.size?'未选择卡槽':allStopped?stopped[0].text:!values.length?(c.loading.size?'读取历史…':rows.some(r=>r.entry?.error)?'历史读取失败':'暂无有效 RTT'):rows.some(r=>r.entry?.error)||c.agent.online===false?'旧历史':'';
       if(message)add('text',{x:left+pw/2,y:14,fill:colorToken('text-secondary'),'font-size':10,'font-family':'Arial,sans-serif','text-anchor':'middle'},message);
+
+      c.svg=svg;c.seriesGroup=seriesGroup;c.seriesNodes=seriesNodes;c.cursorLine=cursorLine;c.hoverDots=hoverDots;
+      c.geo={w,h,left,ph,pw,start,end,x,y};
       c.plot.replaceChildren(svg);
       c.plot.dataset.scale='fixed-sqrt';c.plot.dataset.start=String(start);c.plot.dataset.end=String(end);c.plot.dataset.pointCount=String(values.length);c.plot.dataset.axisLeft=String(left);
       c.plot.title='';
@@ -154,7 +290,13 @@
       c.node.dataset.protocol=c.protocol;
       for(const [protocol,b]of c.protocols)b.setAttribute('aria-pressed',String(protocol===c.protocol));
       for(const [f,b]of c.families)b.setAttribute('aria-pressed',String(f===family(c.id)));
-      for(const [slot,{b,nameNode}]of c.legendNodes){const full=label(c,slot);nameNode.textContent=full;b.title=full;b.setAttribute('aria-label',full+' RTT 曲线');b.setAttribute('aria-pressed',String(c.isps.has(slot)));}
+      for(const [slot,{b,dot,nameNode}]of c.legendNodes){
+        const full=label(c,slot),color=colorFor(c,slot);
+        b.dataset.series=String(seriesNum(c,slot));
+        b.style.setProperty('--lm-color',color);
+        dot.style.background=color;
+        nameNode.textContent=full;b.title=full;b.setAttribute('aria-label',full+' RTT 曲线');b.setAttribute('aria-pressed',String(c.isps.has(slot)));
+      }
       // Headline numbers follow "now", not the selected range.
       const latest=new Map();for(const t of selected(c)){const v=recent(c.cache.get(t.id)?.data);if(v!==null)latest.set(t.slot,v);}
       const lowest=latest.size>1?Math.min(...latest.values()):null;
@@ -168,7 +310,9 @@
         n.className='lm-num'+(v!==undefined&&v===lowest?' lm-lowest':'')+(v!==undefined&&v>CEIL?' lm-over':'');
         n.dataset.state=!on?'off':v===undefined?'none':v>CEIL?'over':v===lowest?'lowest':'value';
       }
+      applyFocus(c);
     }
+
     function request(c){
       if(!effective(c))return;
       if(!c.config?.supported){render(c);return;}
@@ -194,16 +338,44 @@
       for(const [value,text] of items){const b=btn(text,()=>onPick(value));b.dataset.focusKey=dataKey+value;map.set(value,b);group.append(b);}
       return {group,map};
     }
+
+    function findNearestSlot(c,epoch,py){
+      if(!c.geo||!Number.isFinite(py))return null;
+      let bestSlot=null,bestDist=18;
+      for(const t of selected(c)){
+        const pts=c.cache.get(t.id)?.data?.points;
+        if(!pts?.length)continue;
+        for(let d=-2;d<=2;d++){
+          const probe=epoch+d*MINUTE;
+          const p=pts.find(pt=>probe>=pt.start&&probe<Math.max(pt.start+1,pt.end));
+          if(!p||p.value===null)continue;
+          const dist=Math.abs(py-c.geo.y(p.value))+Math.abs(d)*2;
+          if(dist<bestDist){bestDist=dist;bestSlot=t.slot;}
+        }
+      }
+      return bestSlot;
+    }
+
+    function clearPlotHover(c){
+      c.cursor=null;c.lastTipX=null;
+      const hadFocus=c.plotFocusSlot!==null;
+      c.plotFocusSlot=null;
+      hideTip(c);
+      if(hadFocus)applyFocus(c);
+      else updateHoverDecor(c);
+    }
+
     function mount(agent){
       let c=cards.get(agent.agent_id);
       if(!c){
         const node=el('section','latency-mini'),head=el('div','lm7-head'),legend=el('div','lm-legend'),plot=el('div','lm-plot'),
           rangeRow=el('div','lm7-range'),output=el('output','lm-note'),tip=el('div','lm7-tip');
         c={id:agent.agent_id,agent,node,plot,note:output,tip,legend,owner:{},config:null,serial:0,dead:false,active:true,visible:false,nums:new Map(),cache:new Map(),loading:new Set(),
-          protocol:'tcp',slots:[],isps:new Set(),follow:true,latest:now(),latestServer:null,protocols:new Map(),families:new Map(),legendNodes:new Map(),cursor:null,resize:null};
+          protocol:'tcp',slots:[],isps:new Set(),follow:true,latest:now(),latestServer:null,protocols:new Map(),families:new Map(),legendNodes:new Map(),
+          cursor:null,lastTipX:null,legendFocusSlot:null,plotFocusSlot:null,svg:null,seriesGroup:null,seriesNodes:new Map(),cursorLine:null,hoverDots:new Map(),geo:null,resize:null};
         const t0=now();
         c.slider=RS.create({document:doc,min:t0-DAY,max:t0,start:t0-HOUR,end:t0,minSpan:MIN_SPAN,step:MINUTE,follow:true,labels:{start:'曲线开始时间',end:'曲线结束时间'},format:stamp,...(raf?{raf}:{}),
-          onChange:(range,info)=>{c.range={start:range.start,end:range.end};c.follow=info.follow;c.cursor=null;hideTip(c);render(c);}});
+          onChange:(range,info)=>{c.range={start:range.start,end:range.end};c.follow=info.follow;c.cursor=null;c.plotFocusSlot=null;hideTip(c);render(c);}});
         c.range={start:t0-HOUR,end:t0};
         node.dataset.latencyAgent=c.id;plot.tabIndex=0;plot.dataset.focusKey='lm-plot';output.id='lm-note-'+c.id;plot.setAttribute('aria-describedby',output.id);output.setAttribute('aria-live','polite');
         tip.hidden=true;tip.setAttribute('role','tooltip');
@@ -214,14 +386,30 @@
         head.append(title,proto.group,fam.group,settings);
         const span=el('span','lm7-span','24h');rangeRow.append(span,c.slider.element);
         node.append(head,legend,plot,rangeRow,output,tip);
-        plot.addEventListener('pointermove',e=>{const r=plot.getBoundingClientRect(),left=32,{start,end}=view(c),at=start+Math.max(0,Math.min(1,(e.clientX-r.left-left)/Math.max(1,r.width-left)))*(end-start);c.cursor=Math.floor(at/MINUTE)*MINUTE;render(c);showTip(c,c.cursor,e.clientX);});
-        plot.addEventListener('pointerleave',()=>{if(doc.activeElement!==plot){c.cursor=null;hideTip(c);render(c);}});
-        plot.addEventListener('blur',()=>{c.cursor=null;hideTip(c);render(c);});
+        plot.addEventListener('pointermove',e=>{
+          const r=plot.getBoundingClientRect(),left=32,{start,end}=view(c);
+          const px=e.clientX-r.left, py=Number.isFinite(e.clientY)?e.clientY-r.top:NaN;
+          const at=start+Math.max(0,Math.min(1,(px-left)/Math.max(1,r.width-left)))*(end-start);
+          c.cursor=Math.floor(at/MINUTE)*MINUTE;
+          if(!c.legendFocusSlot){
+            const next=findNearestSlot(c,c.cursor,py);
+            if(next!==c.plotFocusSlot){
+              c.plotFocusSlot=next;
+              applyFocus(c);
+            }
+          }
+          updateHoverDecor(c);
+          showTip(c,c.cursor,e.clientX);
+        });
+        plot.addEventListener('pointerleave',()=>{if(doc.activeElement!==plot)clearPlotHover(c);});
+        plot.addEventListener('blur',()=>clearPlotHover(c));
         plot.addEventListener('keydown',e=>{
           const {start,end}=view(c);
           if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const base=c.cursor??Math.floor(end/MINUTE)*MINUTE,step=(e.shiftKey?10:1)*MINUTE;
-            c.cursor=Math.max(start,Math.min(end-MINUTE,e.key==='Home'?start:e.key==='End'?end-MINUTE:base+(e.key==='ArrowLeft'?-step:step)));render(c);showTip(c,c.cursor,plot.getBoundingClientRect().left+32+(c.cursor-start)/(end-start)*Math.max(1,plot.getBoundingClientRect().width-32));}
-          else if(e.key==='Escape'){c.cursor=null;hideTip(c);render(c);}
+            c.cursor=Math.max(start,Math.min(end-MINUTE,e.key==='Home'?start:e.key==='End'?end-MINUTE:base+(e.key==='ArrowLeft'?-step:step)));
+            updateHoverDecor(c);
+            showTip(c,c.cursor,plot.getBoundingClientRect().left+32+(c.cursor-start)/(end-start)*Math.max(1,plot.getBoundingClientRect().width-32));}
+          else if(e.key==='Escape'){clearPlotHover(c);}
         });
         // Deliberately no wheel handler; native vertical page scrolling is retained.
         cards.set(c.id,c);observer?.observe(node);if(Resize){c.resize=new Resize(()=>render(c));c.resize.observe(plot);}
@@ -235,7 +423,10 @@
         const b=btn('',()=>{invalidate(c);if(c.isps.has(slot))c.isps.delete(slot);else c.isps.add(slot);render(c);request(c);});
         const dot=el('span','lm-dot'),num=el('span','lm-num'),loss=el('span','lm-loss'),nameNode=el('span','lm-name');
         const color=colorFor(c,slot);dot.setAttribute('aria-hidden','true');dot.style.background=color;loss.hidden=true;
-        b.dataset.focusKey='lm-'+slot;b.style.setProperty('--lm-color',color);b.append(dot,nameNode,num,loss);
+        b.dataset.focusKey='lm-'+slot;b.dataset.slot=slot;b.dataset.series=String(seriesNum(c,slot));
+        b.style.setProperty('--lm-color',color);b.append(dot,nameNode,num,loss);
+        b.addEventListener('pointerenter',()=>{if(!c.isps.has(slot))return;if(c.legendFocusSlot!==slot){c.legendFocusSlot=slot;applyFocus(c);}});
+        b.addEventListener('pointerleave',()=>{if(c.legendFocusSlot===slot){c.legendFocusSlot=null;applyFocus(c);}});
         c.nums.set(slot,num);c.legendNodes.set(slot,{b,dot,nameNode,loss});c.legend.append(b);
       }
     }

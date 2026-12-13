@@ -151,14 +151,14 @@ test('per-card object slots use real labels, ordered colours and matching RTT hi
  const legend=()=>c.node.all().filter(n=>n.className==='lm-name').map(n=>n.textContent);
  assert.deepEqual(legend(),['华东 Cloudflare','华南 Google']);
  assert.doesNotMatch(c.plot.textContent,/等待配置/);
- assert.deepEqual(solid(c).map(p=>p.attributes.stroke),['chart-memory','chart-unicom'].map(t=>resolveColor('--color-'+t)));
+ assert.deepEqual(solid(c).map(p=>p.attributes.stroke),['net-series-1','net-series-2'].map(t=>resolveColor('--color-'+t)));
  assert.equal(c.requests.length,2);
  for(const slot of [a,b])assert.ok(c.requests.some(url=>url.includes('target_id=t-tcp-'+slot)));
  c.node.all().find(n=>n.dataset.focusKey==='lm-'+b).dispatch('click');
  c.api.bindConfig('a',{...c.config,slots:[slots[1],slots[2]]});
  await c.flush();
  assert.deepEqual(legend(),['华南 Google']);
- assert.equal(solid(c)[0].attributes.stroke,resolveColor('--color-chart-memory'));
+ assert.equal(solid(c)[0].attributes.stroke,resolveColor('--color-net-series-1'));
  assert.deepEqual(c.api.snapshot().views[0].isps,[b]);
  assert.equal(c.requests.length,3);
  c.api.close();
@@ -198,8 +198,8 @@ test('a single minute above 1000ms is a short dashed mark with the real values o
  const left=Number(c.plot.dataset.axisLeft),start=Number(c.plot.dataset.start),end=Number(c.plot.dataset.end),epoch=FIRST+1435*M+1000;
  c.plot.dispatch('pointermove',{pointerType:'mouse',pointerId:1,clientX:left+(epoch-start)/(end-start)*(300-left)});
  const note=c.node.all().find(n=>n.tagName==='output').textContent;
- assert.match(note,/电信：5 分钟 P50 1830ms · 本分钟 P50 1575ms · P95 3010ms · 超出刻度/);
- assert.equal(fakeDoc.body.children.at(-1).textContent,note);
+ assert.match(note,/电信：1830 ms · 超出刻度/);
+ assert.match(fakeDoc.body.children.at(-1).textContent,/电信1830 ms · 超出刻度/);
 });
 test('top numbers: latest completed minute 5-minute P50, lowest bold, >1000 red, name only when missing',async()=>{
  const c=await card({series:{
@@ -236,7 +236,7 @@ test('ICMP uses the same fixed scale, ruler and top numbers; neither protocol dr
 
 test('R33 retains each lane curve colour and hover explanation without mark strips, tags, bottom caption or mark requests',async()=>{
  const c=await card({series:{telecom:p=>line(p,1420,1428,()=>100),unicom:p=>line(p,1420,1428,()=>150),mobile:p=>line(p,1420,1428,()=>200)}});
- assert.deepEqual(solid(c).map(n=>n.attributes.stroke),['#3D6FA8','#8A5BB0','#4F5B62']);
+ assert.deepEqual(solid(c).map(n=>n.attributes.stroke),['net-series-1','net-series-2','net-series-3'].map(t=>resolveColor('--color-'+t)));
  assert.equal(c.strip().length,0);assert.equal(c.tags().length,0);
  assert.equal(c.node.all().some(n=>n.className==='lm7-caption'),false);
  assert.equal(c.node.all().find(n=>n.className==='lm7-head').title,undefined);

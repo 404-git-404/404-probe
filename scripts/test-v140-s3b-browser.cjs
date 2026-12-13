@@ -216,26 +216,26 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
         assert.match(await fleetObjects.nth(2).textContent(),/没数据/);
         await capture(page,theme+'-fleet');
         await page.locator('.net-fleet tbody tr').nth(1).click();await charts(page);
-        const objectStatuses=page.locator('.net-table tbody .net-pill');
-        assert.equal(await objectStatuses.nth(0).textContent(),'未启用');
-        assert.equal(await objectStatuses.nth(2).textContent(),'没数据');
+        const railItems=page.locator('.net-legend-rail .net-rail-item');
+        assert.match(await railItems.nth(0).textContent(),/未启用/);
+        assert.match(await railItems.nth(2).textContent(),/没数据/);
         await control(page,'family','ipv6').click();await charts(page);
-        assert.equal(await objectStatuses.nth(0).textContent(),'正常');
+        assert.doesNotMatch(await railItems.nth(0).textContent(),/未启用/);
         await control(page,'family','ipv4').click();await charts(page);
         await control(page,'protocol','icmp').click();await charts(page);
-        assert.equal(await objectStatuses.nth(1).textContent(),'未启用');
+        assert.match(await railItems.nth(1).textContent(),/未启用/);
         await control(page,'protocol','tcp').click();await charts(page);
         await page.locator('#dashboard-network').click();await fleet(page);
         await page.locator('.net-fleet tbody tr').first().click();await charts(page);
-        assert.equal(await page.locator('.net-charts .net-chip').count(),5);
-        assert.match(await page.locator('.net-strip').textContent(),/Agent 时钟偏差超过 1 分钟/);
+        assert.equal(await page.locator('.net-legend-rail .net-rail-item').count(),5);
+        assert.match(await page.locator('.net-head-summary').textContent(),/Agent 时钟偏差超过 1 分钟/);
         await capture(page,theme+'-machine-24h');
         await control(page,'window','7d').click();await charts(page);
         assert.equal(await page.locator('.net-chart .net-change').count(),2);
         await capture(page,theme+'-machine-7d');
         await page.locator('.net-chart').first().hover({position:{x:125,y:50}});
         assert.equal(await page.locator('.net-cross[visibility=visible]').count(),2);
-        assert.match(await page.locator('.net-tooltip:visible').textContent(),/p95/);
+        assert.match(await page.locator('.net-tooltip:visible').textContent(),/ms/);
         await brush(page,1);
         await capture(page,theme+'-machine-zoom');
         await page.locator('[data-net-reset]').click();await charts(page);
@@ -251,7 +251,8 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
         assert.equal(await page.locator('.net-charts h3').textContent(),'丢包率');
         await capture(page,theme+'-machine-icmp');
         await control(page,'family','ipv6').click();await charts(page);
-        assert.match(await page.locator('.net-strip').textContent(),/IPv6 · ICMP/);
+        assert.equal(await control(page,'family','ipv6').getAttribute('aria-pressed'),'true');
+        assert.equal(await control(page,'protocol','icmp').getAttribute('aria-pressed'),'true');
         await capture(page,theme+'-machine-ipv6');
         await control(page,'window','30d').click();await charts(page);
         assert.equal(await page.locator('.net-heat-cell').count(),720);
@@ -259,13 +260,13 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
         await control(page,'heatMetric','packet_loss_percent').click();
         await capture(page,theme+'-heatmap','#network-placeholder section[aria-label="晚高峰热力图"]');
         await page.locator('#dashboard-network-machines button').nth(2).click();await charts(page);
+        await control(page,'family','ipv4').click();await charts(page);
         assert.equal(await page.locator('.net-alerts tbody tr').count(),4);
         await capture(page,theme+'-alerts','.net-alerts');
-        await control(page,'family','ipv4').click();await charts(page);
         await control(page,'protocol','tcp').click();await charts(page);
         await control(page,'window','24h').click();await charts(page);
         assert.equal(await page.locator('.net-chart .net-semantics').count(),2);
-        assert.equal(await page.locator('.net-chart .net-chart-alert').count(),2);
+        assert.equal(await page.locator('.net-chart .net-chart-alert').count(),1);
         assert.match(await page.locator('.net-alerts').textContent(),/丢包/);
         await capture(page,theme+'-machine-loss');
       }finally{await context.close();}
@@ -337,7 +338,7 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
       for(let i=0;i<3;i++){
         await time('30d fleet',()=>control(page,'window','30d').click(),fleetReady);
         await time('30d eight-object page',()=>page.locator('.net-fleet tbody tr').first().click(),()=>charts(page));
-        assert.equal(await page.locator('.net-charts .net-chip').count(),8);
+        assert.equal(await page.locator('.net-legend-rail .net-rail-item').count(),8);
         await page.locator('#dashboard-network').click();await fleetReady();
         await time('24h fleet',()=>control(page,'window','24h').click(),fleetReady);
       }

@@ -720,13 +720,13 @@ test('JS-drawn charts re-read CSS variables and redraw on 404-probe:skinchange',
     await page.locator('#dashboard-network').click();
     await page.locator('.net-fleet tbody tr').first().click();
     await page.locator('.net-chart .net-series').first().waitFor({state: 'attached'});
-    assert.equal(await page.locator('.net-chart .net-series').first().getAttribute('style'), 'stroke:#cc3366');
+    assert.equal(await page.locator('.net-chart .net-series').first().getAttribute('stroke'), '#cc3366');
 
     await page.evaluate(() => {
       document.getElementById('test-skin-override').textContent = ':root{--color-net-series-1:#1188ff;}';
       window.dispatchEvent(new CustomEvent('404-probe:skinchange', {detail: {id: 'test-skin-3'}}));
     });
-    assert.equal(await page.locator('.net-chart .net-series').first().getAttribute('style'), 'stroke:#1188ff');
+    assert.equal(await page.locator('.net-chart .net-series').first().getAttribute('stroke'), '#1188ff');
 
     assert.deepEqual(f.errors, []);
   } finally {
