@@ -481,15 +481,14 @@ test('v1.8.2 GM-S1 browser: [hidden], system updates, cooldown, doubleConfirm, o
     assert.equal(await row(0).locator('.su-col-last').textContent(), '—');
     assert.doesNotMatch(await row(7).locator('.su-col-last').textContent(), /不足 10 分钟|已跳过/);
 
-    // 3d. Cooldown buttons (both Install on row 6 and Reboot on row 7): disabled, m:ss, constant width, restore at 0
+    // 3d. Cooldown: Install (row 6) counts down and keeps its width; Reboot (row 7) ignores the cooldown
     const cdInstall = row(6).locator('.su-col-actions button');
     const cdReboot = row(7).locator('.su-col-actions button');
     assert.equal(await cdInstall.isDisabled(), true);
-    assert.equal(await cdReboot.isDisabled(), true);
+    assert.equal(await cdReboot.isDisabled(), false);
     const cdInstallText = (await cdInstall.textContent()).trim();
-    const cdRebootText = (await cdReboot.textContent()).trim();
     assert.match(cdInstallText, /^\d+:\d{2}$/, `Expected m:ss on install cooldown button, got "${cdInstallText}"`);
-    assert.match(cdRebootText, /^\d+:\d{2}$/, `Expected m:ss on reboot cooldown button, got "${cdRebootText}"`);
+    assert.equal((await cdReboot.textContent()).trim(), '重启');
     const cdInstallWidthDuring = (await cdInstall.boundingBox()).width;
     const cdRebootWidthDuring = (await cdReboot.boundingBox()).width;
 
@@ -518,11 +517,11 @@ test('v1.8.2 GM-S1 browser: [hidden], system updates, cooldown, doubleConfirm, o
 
     // Verify Details -> System for Device 0:
     // - Action row has '安装' button, NO '需要重启' pill (su.reboot_required=false even though real history entry had reboot_required=true)
-    assert.equal(await suBox.locator('.su-action-fact .su-install-btn').textContent(), '安装');
-    assert.equal(await suBox.locator('.su-action-fact .system-pill', {hasText: '需要重启'}).count(), 0);
+    assert.equal(await suBox.locator('.details-box-head .su-install-btn').textContent(), '安装');
+    assert.equal(await suBox.locator('.details-box-head .system-pill', {hasText: '需要重启'}).count(), 0);
     // - Last result skips rate_limited & system_update_cooldown and shows the previous real succeeded(5) entry WITHOUT '需要重启' pill
     const lastResultText = await suBox.locator('.su-last-result').textContent();
-    assert.match(lastResultText, /上次结果：成功（升级 5 个）/);
+    assert.match(lastResultText, /上次结果成功（5 个）/);
     assert.doesNotMatch(lastResultText, /需要重启|不足 10 分钟|已跳过/);
     // - History skips both rate_limited & system_update_cooldown entries -> only 1 real record
     assert.equal(await suBox.locator('.su-history-details summary').textContent(), '最近 1 次更新记录');
@@ -534,8 +533,8 @@ test('v1.8.2 GM-S1 browser: [hidden], system updates, cooldown, doubleConfirm, o
     await row(1).locator('.su-device-link').click();
     await details.waitFor();
     await suBox.waitFor();
-    assert.equal(await suBox.locator('.su-action-fact .system-pill', {hasText: '需要重启'}).count(), 1, '需要重启 pill must appear in action row');
-    assert.equal(await suBox.locator('.su-action-fact .su-reboot-btn').textContent(), '重启');
+    assert.equal(await suBox.locator('.details-box-head .system-pill', {hasText: '需要重启'}).count(), 1, '需要重启 pill must appear in the card header');
+    assert.equal(await suBox.locator('.details-box-head .su-reboot-btn').textContent(), '重启');
     assert.equal(await suBox.locator('.su-install-btn').count(), 0);
     assert.equal(await suBox.locator('.su-last-result .system-pill', {hasText: '需要重启'}).count(), 0);
     await page.keyboard.press('Escape');
@@ -565,15 +564,8 @@ test('v1.8.2 GM-S1 browser: [hidden], system updates, cooldown, doubleConfirm, o
     assert.equal(await suBox.locator('.su-history-details').count(), 0, 'Only rate_limited entry must hide history completely');
     const detailRebootBtn = suBox.locator('.su-reboot-btn');
     await detailRebootBtn.waitFor({state: 'visible'});
-    assert.equal(await detailRebootBtn.isDisabled(), true);
-    assert.match((await detailRebootBtn.textContent()).trim(), /^\d+:\d{2}$/);
-    const detailW1 = await detailRebootBtn.evaluate(el => el.getBoundingClientRect().width);
-    await page.waitForFunction(() => {
-      const b = document.querySelector('#details-pane-system .su-reboot-btn');
-      return b && !b.disabled && b.textContent === '重启';
-    }, null, {timeout: 6000});
-    const detailW2 = await detailRebootBtn.evaluate(el => el.getBoundingClientRect().width);
-    assert.ok(Math.abs(detailW1 - detailW2) <= 1, `Detail reboot cooldown width changed: ${detailW1} -> ${detailW2}`);
+    assert.equal(await detailRebootBtn.isDisabled(), false, 'reboot ignores the install cooldown');
+    assert.equal((await detailRebootBtn.textContent()).trim(), '重启');
     await page.keyboard.press('Escape');
     await details.waitFor({state: 'hidden'});
 

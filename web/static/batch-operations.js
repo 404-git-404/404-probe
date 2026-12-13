@@ -3,6 +3,7 @@
   'use strict';
 
   const POLL_INTERVAL_MS = 2000;
+  const LIST_REFRESH_MS = 5000;
   const MAX_LOG_BYTES = 64 * 1024;
 
   const UPGRADE_SKIP_REASONS = {
@@ -895,6 +896,43 @@
     let currentBatch = null;
     let loadController = null;
     let active = false;
+    let refreshTimer = null;
+
+    // The list refreshes itself while any install or reboot is queued or running.
+    function hasWork() {
+      return currentBatch?.state === 'running' || items.some(item =>
+        isRowRunning(item) || item.reboot?.state === 'requested' || item.reboot?.state === 'rebooting');
+    }
+
+    function stopAutoRefresh() {
+      if (refreshTimer != null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+    }
+
+    function scheduleAutoRefresh() {
+      if (!active || section.hidden || doc.hidden || !hasWork()) {
+        stopAutoRefresh();
+        return;
+      }
+      if (refreshTimer != null || loadController) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void load({quiet: true});
+      }, LIST_REFRESH_MS);
+    }
+
+    const showingProgress = () => batchDialog.open && batchDialog.dataset.mode === 'progress';
+    doc.addEventListener('visibilitychange', () => {
+      if (doc.hidden) {
+        stopAutoRefresh();
+        batchProgress.stop();
+      } else if (active && !section.hidden && hasWork()) {
+        if (showingProgress()) batchProgress.start(currentBatch);
+        void load({quiet: true});
+      }
+    });
 
     function clearRowCooldownTimer() {
       if (cooldownTickTimer != null) {
@@ -1058,6 +1096,7 @@
         batchStatusBtn.hidden = true;
       }
       updateSelectionBar();
+      scheduleAutoRefresh();
     }
 
     function updateSelectionBar() {
@@ -1220,7 +1259,9 @@
                   cooldownOverrides.set(id, until);
                   root.SystemChecks?.recordSystemUpdateCooldown?.(id, until);
                   rowCooldownButtons.set(id, {btn: installLink, nextAllowedAt: until, label: '安装'});
-                  if (active && !section.hidden) ensureRowCooldownTimer();
+                  // A refresh may have replaced the row while the dialog was open.
+                  if (!installLink.isConnected) renderTable();
+                  else if (active && !section.hidden) ensureRowCooldownTimer();
                 },
                 onStarted() {
                   if (active && !section.hidden) void load();
@@ -1229,20 +1270,18 @@
               });
             });
             actionTd.append(installLink);
-          } else if (item.reboot_available === true) {
-            const rebootLink = el(doc, 'button', 'targets-action-btn su-row-reboot su-cooldown-btn', inCooldown ? formatRemainingMinSec(nextAt - now) : '重启');
+          }
+          if (item.reboot_available === true) {
+            // The install cooldown does not apply to rebooting.
+            const rebootLink = el(doc, 'button', 'targets-action-btn su-row-reboot', '重启');
             rebootLink.type = 'button';
-            rebootLink.disabled = inCooldown || !csrf();
-            if (inCooldown) {
-              rebootLink.dataset.cooldown = 'true';
-              rowCooldownButtons.set(item.agent_id, {btn: rebootLink, nextAllowedAt: nextAt, label: '重启'});
-            }
+            rebootLink.disabled = !csrf();
             rebootLink.addEventListener('click', () => {
               if (rebootLink.disabled) return;
               onOpenReboot(item, rebootLink);
             });
             actionTd.append(rebootLink);
-          } else {
+          } else if (!canInstall) {
             actionTd.append(el(doc, 'span', 'details-note', '—'));
           }
         } else {
@@ -1277,7 +1316,7 @@
       batchContent.replaceChildren(batchProgress.node);
       batchShell.heading('批量系统更新', '');
       if (!batchDialog.open) batchShell.open(installSelectedBtn);
-      batchProgress.start(batchData);
+      if (!doc.hidden) batchProgress.start(batchData);
     }
 
     batchStatusBtn.addEventListener('click', () => {
@@ -1358,20 +1397,25 @@
       }
     });
 
-    async function load() {
+    async function load({quiet = false} = {}) {
       active = true;
+      stopAutoRefresh();
       loadController?.abort();
       const controller = new AbortController();
       loadController = controller;
-      errorBanner.hidden = true;
-      refreshBtn.disabled = true;
+      if (!quiet) {
+        errorBanner.hidden = true;
+        refreshBtn.disabled = true;
+      }
       try {
         const [listRes, batchRes] = await Promise.allSettled([
           read('/api/v1/web/system-updates', controller.signal),
-          read('/api/v1/web/system-updates/batch', controller.signal),
+          // The open progress dialog already updates currentBatch every two seconds.
+          showingProgress() ? null : read('/api/v1/web/system-updates/batch', controller.signal),
         ]);
         if (controller.signal.aborted || !active || section.hidden) return;
         if (listRes.status === 'fulfilled') {
+          errorBanner.hidden = true;
           items = Array.isArray(listRes.value) ? listRes.value : (Array.isArray(listRes.value?.items) ? listRes.value.items : []);
           renderTable();
         } else {
@@ -1380,7 +1424,7 @@
             : '读取系统更新列表失败，请重试。';
           errorBanner.hidden = false;
         }
-        if (batchRes.status === 'fulfilled') {
+        if (batchRes.status === 'fulfilled' && batchRes.value !== null && !showingProgress()) {
           currentBatch = batchRes.value && batchRes.value.state ? batchRes.value : {state: 'idle'};
           paintBatchStatusButton();
         }
@@ -1388,6 +1432,7 @@
         if (loadController === controller) {
           loadController = null;
           refreshBtn.disabled = false;
+          scheduleAutoRefresh();
         }
       }
     }
@@ -1396,6 +1441,7 @@
 
     function close() {
       active = false;
+      stopAutoRefresh();
       clearRowCooldownTimer();
       loadController?.abort();
       loadController = null;

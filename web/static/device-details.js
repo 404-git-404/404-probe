@@ -16,8 +16,8 @@
  }
  function create({document:doc=root.document,actions,egress,country,edit,renew,saveCountry,canWrite,organization=()=>{},organizationText=()=>'',youtubeRegions=()=>[],saveYouTubeRegion=()=>'',canSaveYouTubeRegion=()=>false,youtubeError=()=>'',serverNow=()=>null,setDetailCheck=()=>'',canEditAgentControl=()=>false,acknowledgeDiskFault=()=>{},diskAckError=()=>'',deleteAgent=()=>{},canDeleteAgent=()=>false,reattachAgent=()=>{},canReattachAgent=()=>false,deleteOnlineMessage=''}){
   const el=(t,c='',text)=>{const n=doc.createElement(t);n.className=c;if(text!=null)n.textContent=text;return n;};
-  const overview=el('div','details-overview'),management=el('div','details-management'),metrics=el('div','details-metrics'),grid=el('div','details-grid'),groups=el('div','details-grid');
-  overview.append(metrics,grid);management.append(groups);
+  const overview=el('div','details-overview'),management=el('div','details-management'),metrics=el('div','details-metrics'),grid=el('div','details-grid');
+  overview.append(metrics,grid);
   const values={};let current=null;
   const value=(key,parent)=>{const n=el('span');values[key]=n;parent.append(n);return n;};
   const button=(label,action,key)=>{const n=el('button','',label);n.type='button';if(key)n.dataset.focusKey=key;n.addEventListener('click',()=>action(n));return n;};
@@ -37,19 +37,18 @@
   const diskLine=el('span','details-disk-line');diskLine.append(diskStatus,diskAck);
   values.diskHealth.className='details-disk-health';values.diskHealth.append(diskLine,diskMeta,diskFeedback);
   const osName=el('span'),osFailure=el('span','disk-os-failed');values.os.append(osName,osFailure);
-  const agentGroup=section('Agent',groups),checks=section('检测与统计',groups);
-  const reattachBox=el('section','details-box details-reattach');
+  // Management is a settings list: Agent, checks, system checks, danger, then the folded "more".
+  const agentGroup=section('Agent',management),checks=section('检测',management);
+  const systemSlot=el('div','details-system-slot');management.append(systemSlot);
+  const danger=section('危险操作',management);danger.n.classList.add('details-danger');
   const reattachButton=button('重新接入',n=>reattachAgent(current,n),'detail-reattach-agent');
   reattachButton.className='reattach-agent-btn';
-  row({n:reattachBox},'重新接入（保留历史）','reattach',reattachButton);
-  management.append(reattachBox);
-  const danger=section('危险操作',management);danger.n.classList.add('details-danger');
   function row(box,title,key,control){const n=el('div','details-action-row'),left=el('div');left.append(el('strong','',title));value(key,left).className='details-note';n.append(left);if(control)n.append(control);box.n.append(n);return n;}
   function checkSwitch(row,title,check,field,group,options={}){
    const head=row.firstElementChild,label=el('label','pe-switch'),input=el('input'),feedback=el('span','details-note');
    input.type='checkbox';input.dataset.focusKey='detail-'+check+'-switch';
    feedback.setAttribute('aria-live','polite');
-   label.append(input,el('span','',title));head.firstElementChild.replaceWith(label);head.append(feedback);
+   label.append(input,el('span','',title));head.firstElementChild.replaceWith(label);head.append(feedback);row.classList.add('has-switch');
    let saving=false;
    function update(a){
     const checked=options.read?options.read(a):a[field]!==false;
@@ -68,22 +67,13 @@
   }
   row(agentGroup,'升级','upgrade',actions.upgrade).dataset.upgradeRegion='';
   const sampleRow=row(agentGroup,'系统信息','sample');sampleRow.hidden=true;
-  const organizationButton=button('分组和标签…',n=>organization(current,n),'detail-organization');row(agentGroup,'分组和标签','organization',organizationButton);
+  const organizationButton=button('编辑',n=>organization(current,n),'detail-organization');organizationButton.setAttribute?.('aria-label','编辑分组和标签');row(agentGroup,'分组和标签','organization',organizationButton);
+  const reattachRow=row(agentGroup,'重新接入（保留历史）','reattach',reattachButton);reattachRow.classList.add('details-reattach');
   const region=el('div','details-region'),select=el('select');select.setAttribute('aria-label','出口地区手动覆盖');select.dataset.focusKey='detail-country';
   const catalog=root.Management.countries();select.append(Object.assign(el('option','','使用自动识别'),{value:''}));for(const c of catalog)select.append(Object.assign(el('option','',c.zh+' '+c.code),{value:c.code}));
   select.addEventListener('change',()=>saveCountry(current,select.value));region.append(select,country);
-  const updateCountrySwitch=checkSwitch(row(agentGroup,'出口地区','countryManage',region),'出口地区','country','country_lookup_enabled','country');
-  const iprow=row(checks,'公网 IP 检测','egress',egress.controls),switchLabel=egress.controls.querySelector('.pe-switch');if(switchLabel){switchLabel.querySelector('span').textContent=' 公网 IP 检测';iprow.children[0].querySelector('strong').hidden=true;iprow.children[0].prepend(switchLabel);}
-  const benchmarkRow=row(checks,'性能测试','benchmark');benchmarkRow.classList.add('details-switch-only');benchmarkRow.dataset.checkRow='benchmark';
-  const updateBenchmarkSwitch=checkSwitch(benchmarkRow,'性能测试','benchmark','benchmark_enabled','management',{
-   read:a=>(a?.management?.benchmark_enabled??a?.hardware?.benchmark?.enabled)!==false,
-  });
-  const sysUpdateRow=row(checks,'允许面板安装系统更新和重启','systemUpdate');sysUpdateRow.classList.add('details-switch-only');sysUpdateRow.dataset.checkRow='system-update';
-  const updateSystemUpdateSwitch=checkSwitch(sysUpdateRow,'允许面板安装系统更新和重启','system-update','system_update_allowed','system_update',{
-   read:a=>Boolean(a?.system_update?.capability==='available'&&a?.system_update?.allowed===true),
-   disabled:a=>a?.system_update?.capability!=='available',
-  });
-  row(checks,'设备累计流量','since',actions.reset);checks.n.append(actions.resetFeedback);
+  const iprow=row(checks,'公网 IP 检测','egress',egress.controls),switchLabel=egress.controls.querySelector('.pe-switch');if(switchLabel){switchLabel.querySelector('span').textContent=' 公网 IP 检测';iprow.children[0].querySelector('strong').hidden=true;iprow.children[0].prepend(switchLabel);iprow.classList.add('has-switch');}
+  const updateCountrySwitch=checkSwitch(row(checks,'出口地区','countryManage',region),'出口地区','country','country_lookup_enabled','country');
   const youtubeControls=el('div','details-region');
   const youtubeSelect=el('select');youtubeSelect.setAttribute('aria-label','YouTube 手动地区');youtubeSelect.dataset.focusKey='detail-youtube-region';
   youtubeSelect.append(Object.assign(el('option','','自动'),{value:''}));
@@ -101,8 +91,20 @@
    if(!savingYouTube)youtubeSelect.value=current?.google_status?.manual_region||'';
   });
   youtubeControls.append(youtubeSelect,actions.google,youtubeFeedback);
-  const updateYouTubeSwitch=checkSwitch(row(checks,'YouTube 检测','google',youtubeControls),'YouTube 检测','youtube','youtube_check_enabled','google');
-  checks.n.append(actions.googleFeedback);
+  const youtubeRow=row(checks,'YouTube 检测','google',youtubeControls);
+  const updateYouTubeSwitch=checkSwitch(youtubeRow,'YouTube 检测','youtube','youtube_check_enabled','google');
+  actions.googleFeedback.classList?.add('details-row-feedback');youtubeRow.firstElementChild.append(actions.googleFeedback);
+  const benchmarkRow=row(checks,'性能测试','benchmark');benchmarkRow.classList.add('details-switch-only');benchmarkRow.dataset.checkRow='benchmark';
+  const updateBenchmarkSwitch=checkSwitch(benchmarkRow,'性能测试','benchmark','benchmark_enabled','management',{
+   read:a=>(a?.management?.benchmark_enabled??a?.hardware?.benchmark?.enabled)!==false,
+  });
+  const sysUpdateRow=row(checks,'允许面板安装系统更新和重启','systemUpdate');sysUpdateRow.classList.add('details-switch-only');sysUpdateRow.dataset.checkRow='system-update';
+  const updateSystemUpdateSwitch=checkSwitch(sysUpdateRow,'允许面板安装系统更新和重启','system-update','system_update_allowed','system_update',{
+   read:a=>Boolean(a?.system_update?.capability==='available'&&a?.system_update?.allowed===true),
+   disabled:a=>a?.system_update?.capability!=='available',
+  });
+  const sinceRow=row(checks,'设备累计流量','since',actions.reset);
+  actions.resetFeedback.classList?.add('details-row-feedback');sinceRow.firstElementChild.append(actions.resetFeedback);
   const deleteControl=el('span','details-delete-control');
   const deleteButton=button('彻底删除',n=>deleteAgent(current,n),'detail-delete-agent');
   deleteButton.className='delete-agent';
@@ -179,7 +181,7 @@
    set('coverage','');if(p.usage_status==='calibrated')values.usage.title='已按服务商校准';else{values.usage.title='';values.usage.removeAttribute?.('title');}
    const regionText=p.country_code_override?`${countryName(p.country_code_override)} ${p.country_code_override} · 手动设置`:(a.country_code?`${countryName(a.country_code)} ${a.country_code}`:'未知');
    region.hidden=a.country_lookup_enabled===false;
-   set('country',region.hidden?'检测已关闭':regionText);set('countryManage',region.hidden?'检测已关闭':regionText);
+   set('country',region.hidden?'检测已关闭':regionText);set('countryManage',region.hidden?'检测已关闭':regionText+(!p.country_code_override&&a.country_code?' · 自动识别':''));
    if(select!==doc.activeElement)select.value=p.country_code_override||'';select.disabled=region.hidden||!canWrite(a);
    updateCountrySwitch(a);
    set('hostname',s.hostname||'—');set('config',`${s.cpu_cores?s.cpu_cores+' 核':'核心数未知'} · ${s.ram_total?format(s.ram_total,true):'—'} 内存 · ${s.disk_total?format(s.disk_total,true):'—'} 磁盘 · ${s.swap_total==null?'—':format(s.swap_total,true)} Swap`);
@@ -230,9 +232,9 @@
     set('systemUpdate',suNote);values.systemUpdate.hidden=!suNote;
     updateSystemUpdateSwitch(a);
    }
-   const sinceText=a.traffic?.started_at?'从 '+time(a.traffic.started_at,true)+' 起':'';
+   const sinceText=a.traffic?.started_at?'从 '+time(a.traffic.started_at,true)+' 起':(a.traffic?'自接入起':'');
    set('since',sinceText);values.since.hidden=!sinceText;set('pause','');values.pause.hidden=true;set('revoke','面板不再接收数据，历史保留');values.revoke.title='';values.revoke.removeAttribute?.('title');
-   reattachBox.hidden=Boolean(a.revoked);
+   reattachRow.hidden=Boolean(a.revoked);
    set('reattach','重装系统或换机器后用');
    reattachButton.disabled=!canReattachAgent(a);
    const isServerLocal=Boolean(a.server_local);
@@ -260,7 +262,7 @@
    text(youtubeFeedback,savingYouTube?'正在保存…':youtubeError(a));
    [editButton,quota,renewal].forEach(n=>{n.disabled=!canWrite(a);});
   }
-  return {overview,management,update};
+  return {overview,management,systemSlot,update};
  }
  const api={create};if(typeof module!=='object'||!module.exports)root.DetailSummary=api;
 })(globalThis);
@@ -277,7 +279,7 @@
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
     acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,canEditDisk=null,
-    requestBenchmark=null,openSystemUpdate=null,openReboot=null,canWrite=()=>false}={}) {
+    requestBenchmark=null,openSystemUpdate=null,openReboot=null,onTabChange=()=>{},canWrite=()=>false}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
     let query={hours:1},data=null,error='',metric='traffic',plot=null,resize=null,tap=null,plots=[],selected=0,savedCustom=['',''];
@@ -370,6 +372,7 @@
     function activate(key,scrollTo=''){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}pendingScrollTo=scrollTo;tab=key;
       for(const [name,pane]of Object.entries(panes)){pane.hidden=name!==tab;tabs[name].setAttribute('aria-selected',String(name===tab));tabs[name].tabIndex=name===tab?0:-1;}
       if(!dialog.open)return;
+      onTabChange(tab);
       if(tab==='overview'){renderOverview();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='management'){renderManagement();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='security'){renderSecurity();hydrate(current);}else if(tab==='system'){renderSystem();hydrate(current);}else if(tab==='hardware'){renderHardware();hydrate(current);}
       else if(tab==='resources'){pending=false;renderResourceFacts();renderPlot();request();}
 

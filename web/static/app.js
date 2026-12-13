@@ -86,6 +86,7 @@ const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinato
   upgradeTargets: id => loadDetailUpgradeTargets(id),
   // Revealed IP addresses never outlive the dialog or a switch to another Agent.
   conceal: () => { resetDetailPoll(); securityBaselineFeedbackMap.clear(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
+  onTabChange: resetDetailPoll,
   resourceFacts: agent => resourceFactsFor(agent).filter(row=>row[0]==='DISK'),
   hydrate: id => hydrateActiveDetail(id), serverNow: () => dashboardData.serverNow(),
   acknowledgeSecurityBaseline: (id, digest) => acknowledgeSecurityBaseline(id, digest),
@@ -2813,7 +2814,7 @@ function createAgentDetails(initial){
     let scoreModel=DeviceScores.forAgent(agent);
     let scoreSection=DeviceScores.details(document,scoreModel);
     summary.overview.prepend(scoreSection);
-    summary.management.append(systemSettings.node);
+    summary.systemSlot.append(systemSettings.node);
     systemSettings.update(agent);
     detailPanel.replaceChildren(summary.management);summary.update(agent,detailUpgradeTargets.get(agent.agent_id),serverBuild);
 
@@ -2968,24 +2969,46 @@ const reconciliation={
 function refresh(){return dashboardData.refresh();}
 // Operation state is detail-only: dashboard summaries and telemetry cannot finish it.
 // Poll just the open device while a check is pending; never resubmit an operation.
-const DETAIL_POLL_INTERVAL=2000, DETAIL_POLL_MAX=30000;
+const DETAIL_POLL_INTERVAL=2000, SYSTEM_POLL_INTERVAL=5000, DETAIL_POLL_MAX=30000;
 let detailCheckTimer=setTimeout(pollActiveDetail,DETAIL_POLL_INTERVAL);
 let detailPollDelay=DETAIL_POLL_INTERVAL,detailPollGeneration=0;
-function resetDetailPoll(){
+let batchWaiting, batchRead;
+function resetDetailPoll(tab){
  detailPollGeneration++;
  clearTimeout(detailCheckTimer);
- detailPollDelay=DETAIL_POLL_INTERVAL;
- if(!suspended)detailCheckTimer=setTimeout(pollActiveDetail,detailPollDelay);
+ batchRead?.abort();
+ batchWaiting=undefined;
+ detailPollDelay=tab==='system'?SYSTEM_POLL_INTERVAL:DETAIL_POLL_INTERVAL;
+ if(!suspended&&!document.hidden)detailCheckTimer=setTimeout(pollActiveDetail,detailPollDelay);
+}
+document.addEventListener('visibilitychange',()=>resetDetailPoll(deviceDetails.snapshot().tab));
+// A machine waiting in a batch install shows nothing in its own detail yet: the batch knows.
+// Check on the first system poll, then while queued, including one final refresh on completion.
+async function watchBatchInstall(id){
+ if(batchWaiting===false)return false;
+ const previous=batchWaiting;
+ const controller=new AbortController();
+ batchRead=controller;
+ try{
+  const batch=await readJSON('/api/v1/web/system-updates/batch',controller.signal);
+  if(!controller.signal.aborted)batchWaiting=batch?.state==='running'&&(batch.items||[]).some(item=>item.agent_id===id&&['queued','running'].includes(item.status));
+ }catch{/* Retry transient failures on the next tick. */}
+ return previous||batchWaiting;
 }
 async function pollActiveDetail(){
  if(suspended)return;
  const generation=detailPollGeneration;
  const active=deviceDetails.snapshot(),agent=active.open&&!document.hidden&&agents.get(active.id);
- const pending=agent&&(['requested','delivered'].includes(agent.country_code_lookup_operation?.status)||agent.google_status?.pending||agent.system_update?.running||['requested','rebooting'].includes(agent.system_update?.reboot?.state)||(active.tab==='management'&&agent.disabled_at));
- const results=pending?await hydrateActiveDetail(active.id):null;
+ const system=agent&&active.tab==='system';
+ const update=agent?.system_update;
+ const pending=agent&&(['requested','delivered'].includes(agent.country_code_lookup_operation?.status)||agent.google_status?.pending||(active.tab==='management'&&agent.disabled_at));
+ const updating=system&&(update?.running||['requested','running'].includes(update?.history?.[0]?.state)||
+  ['requested','rebooting'].includes(update?.reboot?.state)||await watchBatchInstall(active.id));
+ if(generation!==detailPollGeneration)return;
+ const results=pending||updating?await hydrateActiveDetail(active.id):null;
  if(generation!==detailPollGeneration)return;
  detailPollDelay=results?.some(result=>result.status==='rejected')
-  ?Math.min(detailPollDelay*2,DETAIL_POLL_MAX):DETAIL_POLL_INTERVAL;
+  ?Math.min(detailPollDelay*2,DETAIL_POLL_MAX):system?SYSTEM_POLL_INTERVAL:DETAIL_POLL_INTERVAL;
  if(!suspended)detailCheckTimer=setTimeout(pollActiveDetail,detailPollDelay);
 }
 

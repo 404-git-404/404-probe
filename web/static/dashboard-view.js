@@ -28,30 +28,61 @@
     ]));
     let page = 'devices', controlsKey = '', tagLayoutKey = '', tagFrame = 0, lastSummary;
     let touchStart = null, manualExpanded = false;
+    // Each of the two drawers remembers its own scope; storage may be unavailable.
+    const scopes=Object.fromEntries(['network','outbounds'].map(name=>{
+      const node=get('dashboard-'+name+'-scope'), key='404-probe.drawerScope.'+name;
+      let value=M.SCOPE_ALL;
+      try{value=root.localStorage.getItem(key)||value;}catch{}
+      const scope={node,value,key,signature:''};
+      node.addEventListener('change',()=>{setScope(scope,node.value);onchange();});
+      return [name,scope];
+    }));
+    function setScope(scope,value){
+      scope.value=value;
+      try{root.localStorage.setItem(scope.key,value);}catch{}
+    }
+    // Rebuild the options only when the groups change, so live updates do not close an open list.
+    function paintScope(scope,catalog,ready){
+      const groups=[...catalog.groups].sort((a,b)=>a.sort_order-b.sort_order||a.id.localeCompare(b.id));
+      if(ready&&scope.value!==M.SCOPE_ALL&&scope.value!==M.SCOPE_GROUPS&&!groups.some(g=>g.id===scope.value))
+        setScope(scope,M.SCOPE_ALL);
+      const rows=[[M.SCOPE_ALL,'全部设备（按名称）'],[M.SCOPE_GROUPS,'按分组'],...groups.map(g=>[g.id,g.name])];
+      const signature=JSON.stringify(rows);
+      if(signature!==scope.signature){
+        scope.signature=signature;
+        scope.node.replaceChildren(...rows.map(([value,label])=>{
+          const option=element('option');
+          option.value=value;
+          option.textContent=label;
+          return option;
+        }));
+      }
+      // Before the catalog arrives a stored group has no option yet; it is kept.
+      if(scope.node.value!==scope.value) scope.node.value=scope.value;
+    }
     const networkButton=get('dashboard-network'), networkMachines=get('dashboard-network-machines');
     const network=root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
       select:id=>{setNetworkExpanded(true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
-      onClearFilter:()=>clear({stay:true}),
     });
     const networkPage=()=>page==='network'||page.startsWith('network/');
     function setNetworkExpanded(expanded){
       networkButton.setAttribute('aria-expanded',String(expanded));
       if(networkMachines)networkMachines.hidden=!expanded;
+      scopes.network.node.hidden=!expanded;
     }
     const outboundsButton=get('dashboard-outbounds'), outboundsMachines=get('dashboard-outbounds-machines'), outboundsHost=get('outbound-canvas-page');
     const outbounds=outboundsHost&&root.OutboundCanvas?.create({
       host:outboundsHost, nav:outboundsMachines, read, csrf, unauthorized, serverNow, onSwitched,
       select:id=>{setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
-      onClearFilter:()=>clear({stay:true}),
     });
     const outboundsOverviewPage=()=>page==='outbounds';
     const outboundsDetailPage=()=>page.startsWith('outbounds/')&&page.length>10;
     const outboundsPage=()=>outboundsOverviewPage()||outboundsDetailPage();
-    const filterAwarePage=()=>page==='devices'||networkPage()||outboundsPage();
     function setOutboundsExpanded(expanded){
       outboundsButton?.setAttribute('aria-expanded',String(expanded));
       if(outboundsMachines)outboundsMachines.hidden=!expanded;
+      scopes.outbounds.node.hidden=!expanded;
     }
     const mobileShell = root.DialogShell.attach(mobile,{decorate:false,guard:false,onclose:()=>app.prepend(panel)});
 
@@ -127,7 +158,7 @@
       change();
     }
     sort.addEventListener('change',()=>{p.sort=sort.value;change();});
-    search.addEventListener('input',()=>{p.search=search.value;if(!filterAwarePage())navigate('devices');change();});
+    search.addEventListener('input',()=>{p.search=search.value;navigate('devices');change();});
     const views = [...doc.querySelectorAll('[data-view]')];
     function paintView(){
       for(const button of views) pressed(button,button.dataset.view===p.viewMode);
@@ -149,23 +180,23 @@
     viewToggle?.addEventListener('click',()=>setView(p.viewMode==='cards'?'list':'cards'));
     paintView();
 
-    function clear({stay=false}={}){
+    function clear(){
       for(const key of ['groups','countries','statuses','youtubeRegions','quick','tags']) p[key]=[];
       p.search = search.value = '';
       order.reset();
-      if(!stay) navigate('devices');
+      navigate('devices');
       change();
     }
     function selectGroup(id){
       p.groups=p.groups.includes(id)?[]:[id];
-      if(!filterAwarePage()) navigate('devices');
+      navigate('devices');
       change();
     }
     allGroups.addEventListener('click',()=>selectGroup(M.ALL_GROUPS));
     function toggle(key,id,checked){
       p[key]=p[key].filter(item=>item!==id);
       if(checked) p[key].push(id);
-      if(!filterAwarePage()) navigate('devices');
+      navigate('devices');
       change();
     }
     tagAll.addEventListener('click',()=>{p.tags=[];change();});
@@ -174,7 +205,7 @@
     function apply(key){
       if(!lastSummary?.[key]) return;
       p.quick=p.quick.includes(key)?[]:[key];
-      if(!filterAwarePage()) navigate('devices');
+      navigate('devices');
       change();
     }
 
@@ -371,46 +402,12 @@
       for(const [id,entry] of nodes) if(!live.has(id)){entry.node.remove();nodes.delete(id);}
     }
 
-    const nameCollator = new Intl.Collator('zh-CN');
-    const byAgentName = (a,b) => nameCollator.compare(a.name||'',b.name||'') || a.agent_id.localeCompare(b.agent_id);
-    function filterSummary(catalog){
-      const parts=[];
-      if(p.groups.length){
-        const gid=p.groups[0];
-        if(gid===M.ALL_GROUPS) parts.push('全部分组');
-        else if(gid===M.UNGROUPED) parts.push('未分组');
-        else parts.push(catalog.groups.find(g=>g.id===gid)?.name||'分组');
-      }
-      if(p.countries.length) parts.push(p.countries.map(country).join('、'));
-      if(p.youtubeRegions.includes(M.AD_FREE)) parts.push('YouTube 无广告地区');
-      if(p.statuses.length) parts.push(p.statuses.map(s=>M.STATUS[s]||s).join('、'));
-      if(p.tags.length){
-        const tagMap=new Map(catalog.tags.map(t=>[t.id,t.name]));
-        parts.push(p.tags.map(id=>tagMap.get(id)||id).join('、'));
-      }
-      if(p.quick.length) parts.push(M.QUICK[p.quick[0]]||p.quick[0]);
-      if(p.search.trim()) parts.push(p.search.trim());
-      return parts.join(' · ');
-    }
-    function buildDrawerView(model,catalog){
-      return {
-        segmented: model.segmented,
-        filterLabel: filterSummary(catalog),
-        totalCount: model.summary.registered,
-        sections: model.sections.map(s=>({
-          id: s.id,
-          name: s.name,
-          items: [...s.items].sort(byAgentName),
-        })),
-      };
-    }
-
     function update(agents,catalog,server,ready){
       if(ready) preferences.validate(catalog);
       const model=M.select(agents,catalog,p,server);
-      const drawerView=buildDrawerView(model,catalog);
-      network?.updateAgents(agents,drawerView);
-      outbounds?.updateAgents(agents,drawerView);
+      for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
+      network?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.network.value));
+      outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
       lastSummary=model.summary;
       order.apply(model,catalog,p);
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){

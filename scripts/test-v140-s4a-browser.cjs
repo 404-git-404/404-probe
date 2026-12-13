@@ -97,16 +97,18 @@ for (const theme of ['dark', 'light']) {
       assert.equal(await system.getByText('5 天', {exact: true}).getAttribute('data-tone'), 'warning');
       assert.match(await system.textContent(), /1 个目录无权读取/);
       assert.match(await system.textContent(), /404-probe-install setup-root-collector/);
-      assert.match(await system.textContent(), /待更新软件包未开启/);
+      assert.match(await system.textContent(), /待更新未开启/);
       assert.match(await page.locator('.details-machine').textContent(), /Debian 13.6 · KVM/);
-      const reboot = system.locator('section').filter({has: page.getByRole('heading', {name: '需要重启', exact: true})});
-      const rebootReason = reboot.locator('.details-fact').filter({hasText: '原因'});
-      assert.equal(await rebootReason.textContent(), '原因linux-image-6.12.x-amd64、libc6');
-      if (theme === 'light') await captureReboot(reboot, '04-reboot-with-packages');
+      const reboot = system.locator('[data-sys-card="update"]');
+      const rebootReason = reboot.locator('.su-reboot-reason');
       const rerenderSystem = async () => {
         await page.getByRole('tab', {name: '安全', exact: true}).click();
         await page.getByRole('tab', {name: '系统', exact: true}).click();
       };
+      // Listed although the panel cannot reboot this machine.
+      assert.equal(await reboot.locator('.su-reboot-btn').count(), 0);
+      assert.equal(await rebootReason.textContent(), '重启原因linux-image-6.12.x-amd64、libc6');
+      if (theme === 'light') await captureReboot(reboot, '04-reboot-with-packages');
       checks.reboot_packages = Array.from({length: 20}, (_, i) => 'package-' + i);
       checks.reboot_packages_truncated = true;
       await rerenderSystem();

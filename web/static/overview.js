@@ -1,6 +1,7 @@
 (function(root){
   'use strict';
   const M=root.DashboardModel||(typeof require==='function'?require('./dashboard-model.js'):null);
+  const C=root.CardMetrics||(typeof require==='function'?require('./card-metrics.js'):null);
   const COLLAPSED_KEY='probe.panelOverview.collapsed';
   function readCollapsed(storage){try{return Boolean(storage&&storage.getItem(COLLAPSED_KEY)==='1');}catch{return false;}}
   function writeCollapsed(storage,val){try{if(storage)storage.setItem(COLLAPSED_KEY,val?'1':'0');}catch{}}
@@ -56,14 +57,17 @@
     function update(agents,ready,{summary=null,catalog={},server={}}={}){
       if(!ready) return;
       const s=summary||M.aggregate(agents,server);
-      const signature=JSON.stringify([s.registered,s.online,s.offline,s.paused,s.upgrade,s.health,s.insufficient,s.renewal,p.quick,catalog.expenses]);
+      // "All normal" needs at least one monitored machine, every one online with current data.
+      const watched=[...agents.values()].filter(a=>!a.revoked&&a.disabled_at==null);
+      const allNormal=!s.health&&watched.length>0&&watched.every(a=>M.lifecycle(a)==='online'&&!C.dataStale(a));
+      const signature=JSON.stringify([s.registered,s.online,s.offline,s.paused,s.upgrade,s.health,s.insufficient,s.renewal,p.quick,catalog.expenses,allNormal]);
       if(signature===painted) return;
       painted=signature;
       get('scope').textContent='全部 '+s.registered+' 台';
       get('online').textContent=s.online+' / '+s.registered;
       get('offline').textContent='离线 '+s.offline+' · 暂停 '+s.paused;
       get('upgrade').textContent='待升级 '+s.upgrade+' 台';
-      get('health-stat').textContent=s.health?s.health+' 台需要关注':s.registered?'✓ 全部正常':'尚无设备';
+      get('health-stat').textContent=s.health?s.health+' 台需要关注':!s.registered?'尚无设备':allNormal?'✓ 全部正常':'';
       get('renewal-stat').querySelector('strong').textContent=s.renewal;
       for(const id of ['health','renewal']) get(id+'-stat').classList.toggle('attention',s[id]>0);
       for(const id of filters){

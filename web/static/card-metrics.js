@@ -34,13 +34,18 @@
     return `${amount}${({monthly:'/月',quarterly:'/季',semiannual:'/半年',yearly:'/年',once:' 一次性'})[period] || ''}`;
   }
   const tone = (value, warning=70, critical=90) => percent(value) == null ? 'unknown' : value >= critical ? 'critical' : value >= warning ? 'warning' : 'healthy';
+  // When a card treats its metrics as old; the overview's "all normal" uses the same rule.
+  const dataStale = (agent, now = Date.now()) => {
+    const state = agent.state || {}, at = finite(state.collected_at);
+    return !agent.state || !agent.online || !!agent.disabled_at || !!agent.revoked || !!state.stale || at == null || at > now + 5000 || now - at > 30000;
+  };
   // Two bounded observations per live agent, no timer, request, persisted history or boot-identity claim.
   function createObserver() {
     const records = new Map();
     const sync = ids => {const live = new Set(ids);for(const id of records.keys())if(!live.has(id))records.delete(id);};
     function observe(agent, now = Date.now()) {
       const state = agent.state || {}, at = finite(state.collected_at), up = finite(state.uptime);
-      const stale = !agent.state || !agent.online || !!agent.disabled_at || !!agent.revoked || !!state.stale || at == null || at > now + 5000 || now - at > 30000;
+      const stale = dataStale(agent, now);
       if (stale) {records.delete(agent.agent_id);return {cpu:'unknown',io:'unknown',stale:true};}
       let record = records.get(agent.agent_id);
       if (!record) {record={cpu:null,io:null};records.set(agent.agent_id,record);}
@@ -100,5 +105,5 @@
     el.innerHTML=`<svg viewBox="0 0 100 100" aria-hidden="true"><polygon class="stamp-edge" points="${points}"/><circle class="stamp-inner" cx="50" cy="50" r="40"/><circle class="stamp-inset" cx="50" cy="50" r="35"/>${ornate ? '<path class="stamp-laurel" d="M30 72 Q12 47 32 26 M70 72 Q88 47 68 26 M25 62l-9-5m7-3l-8-7m9-2l-6-8m11-1l-4-9m50 35l9-5m-7-3l8-7m-9-2l6-8m-11-1l4-9"/>' : ''}</svg><strong>${tier}</strong>`;
     return el;
   }
-  return {finite,percent,pct,size,os,price,tone,createObserver,annotation,tile,stamp};
+  return {finite,percent,pct,size,os,price,tone,dataStale,createObserver,annotation,tile,stamp};
 });

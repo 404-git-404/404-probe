@@ -473,13 +473,25 @@
       return detailRequest;
     }
 
-    const box = element(doc, 'section', 'details-box system-wide sb-section');
+    const box = element(doc, 'section', 'details-box sb-section');
     box.id = 'system-security-baseline';
     box.dataset.section = 'security-baseline';
     box.dataset.status = status;
 
     const heading = element(doc, 'div', 'details-box-head');
     heading.append(element(doc, 'h2', '', '安全基线'));
+    // Change rows go into a two-column table; the cells keep the same text as the list item.
+    const changeRow = entry => {
+      const item = renderBaselineChange(doc, entry);
+      const row = element(doc, 'tr', item.className);
+      Object.assign(row.dataset, item.dataset);
+      const verb = element(doc, 'td', 'sb-change-cell-verb');
+      verb.append(item.firstChild);
+      const rest = element(doc, 'td');
+      rest.append(...item.childNodes);
+      row.append(verb, rest);
+      return row;
+    };
     if (status === 'changed') heading.append(pill(doc, '安全基线变化', 'danger'));
     else if (status === 'ok') heading.append(pill(doc, '正常', 'ok'));
     else if (status === 'stale') heading.append(pill(doc, '数据已过期', 'warning'));
@@ -520,10 +532,20 @@
       statusRow.append(countText, ackBtn, feedback);
       box.append(statusRow);
 
-      const listEl = element(doc, 'ul', 'sb-change-list');
+      const changeTable = element(doc, 'table', 'sys-table sb-change-table');
+      const headRow = element(doc, 'tr');
+      for (const label of ['变化', '内容']) {
+        const th = element(doc, 'th', '', label);
+        th.scope = 'col';
+        headRow.append(th);
+      }
+      const thead = element(doc, 'thead');
+      thead.append(headRow);
+      const listEl = element(doc, 'tbody', 'sb-change-list');
       const initialChanges = cachedDetail && Array.isArray(cachedDetail.changes) ? cachedDetail.changes : changes;
-      for (const item of initialChanges) listEl.append(renderBaselineChange(doc, item));
-      box.append(listEl);
+      for (const item of initialChanges) listEl.append(changeRow(item));
+      changeTable.append(thead, listEl);
+      box.append(changeTable);
 
       // When summary changes are truncated at 20, fetch the full change list for the detail view.
       if (changeCount > initialChanges.length && agent?.agent_id) {
@@ -533,7 +555,7 @@
           if (!listEl.isConnected) return;
           loadingNote.remove();
           if (Array.isArray(detail?.changes)) {
-            listEl.replaceChildren(...detail.changes.map(item => renderBaselineChange(doc, item)));
+            listEl.replaceChildren(...detail.changes.map(changeRow));
           }
         }, () => {
           if (loadingNote.isConnected) loadingNote.textContent = `还有 ${changeCount - initialChanges.length} 项变化，加载失败`;
@@ -656,6 +678,43 @@
     return box;
   }
 
+  // One status tile per topic, in the order of the v1.8.3 design. Each click jumps to its card.
+  const SYSTEM_TILES = [
+    ['certificate', '证书'], ['service', '服务'], ['time', '时间同步'],
+    ['dns', '本机 DNS'], ['update', '系统更新'], ['baseline', '安全基线'],
+  ];
+  // Time sync and local DNS share one card.
+  const TILE_CARD = {certificate: 'certificate', service: 'service', time: 'clock', dns: 'clock', update: 'update', baseline: 'baseline'};
+  const FLASH_MS = 1000;
+  const flashTimers = new WeakMap();
+
+  function jumpToCard(doc, page, key) {
+    const card = page.querySelector(`[data-sys-card="${TILE_CARD[key]}"]`);
+    if (!card) return;
+    const win = doc.defaultView || root;
+    const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    card.scrollIntoView?.({behavior: reduced ? 'auto' : 'smooth', block: 'start'});
+    win.clearTimeout?.(flashTimers.get(card));
+    card.classList.add('sys-flash');
+    flashTimers.set(card, win.setTimeout(() => card.classList.remove('sys-flash'), FLASH_MS));
+  }
+
+  function baselineSummary(agent) {
+    const sb = agent?.security_baseline || {status: 'unavailable', reason: 'not_collected'};
+    const status = sb.status || 'unavailable';
+    if (status === 'changed') {
+      const count = Number.isFinite(sb.change_count) ? sb.change_count : (sb.changes || []).length;
+      return {tone: 'danger', text: `${count} 项变化`};
+    }
+    if (sb.collection_status === 'error') return {tone: 'warning', text: '采集出错'};
+    if (status === 'ok') return {tone: 'ok', text: '无变化'};
+    if (status === 'stale') return {tone: 'warning', text: '数据已过期'};
+    if (status === 'pending') return {tone: 'off', text: '等待首次采集'};
+    const reason = String(sb.reason ?? '').trim();
+    if (status === 'error' || (reason && !isDisabledBaselineReason(reason))) return {tone: 'warning', text: '采集出错'};
+    return {tone: 'off', text: '未开启'};
+  }
+
   function systemPane(doc, agent, now, hydrate, options = {}) {
     clearSystemTimers();
     const frame = doc.createDocumentFragment();
@@ -663,24 +722,52 @@
     const unsupported = checks && !checks.supported;
     const pending = checks ? '' : '暂无数据';
     const supportNote = unsupported ? statusText.unsupported : pending;
+    const page = element(doc, 'div', 'sys-page');
     const header = element(doc, 'div', 'system-summary');
-    const grid = element(doc, 'div', 'details-grid system-grid');
+    const cards = element(doc, 'div', 'sys-cards');
+    const pair = element(doc, 'div', 'sys-pair');
+    page.append(header, cards);
+    cards.append(pair);
     const note = (parent, text) => parent.append(element(doc, 'p', 'details-note', text));
     const code = text => element(doc, 'code', '', text);
-    const section = (name, wide, badge) => {
-      const box = element(doc, 'section', 'details-box' + (wide ? ' system-wide' : ''));
-      const heading = element(doc, 'div', 'details-box-head');
-      heading.append(element(doc, 'h2', '', name));
-      if (badge) heading.append(badge);
-      box.append(heading);
-      grid.append(box);
+    const heading = (name, ...side) => {
+      const head = element(doc, 'div', 'details-box-head');
+      const wrap = element(doc, 'div', 'sys-head-side');
+      wrap.append(...side.filter(Boolean));
+      head.append(element(doc, 'h2', '', name), wrap);
+      return head;
+    };
+    const card = (parent, key, name, ...side) => {
+      const box = element(doc, 'section', 'details-box');
+      box.dataset.sysCard = key;
+      box.append(heading(name, ...side));
+      parent.append(box);
       return box;
     };
     const fact = (box, label, value, tone) => {
       const row = element(doc, 'div', 'details-fact');
-      row.append(element(doc, 'span', 'details-label', label), tone ? pill(doc, value, tone) : element(doc, 'span', '', value));
+      const content = typeof value === 'string'
+        ? (tone ? pill(doc, value, tone) : element(doc, 'span', '', value)) : value;
+      row.append(element(doc, 'span', 'details-label', label), content);
       box.append(row);
       return row;
+    };
+    const table = (box, className, columns) => {
+      const node = element(doc, 'table', 'sys-table ' + className);
+      const head = element(doc, 'tr');
+      for (const label of columns) {
+        const th = element(doc, 'th', '', label);
+        th.scope = 'col';
+        head.append(th);
+      }
+      const thead = element(doc, 'thead');
+      thead.append(head);
+      const body = element(doc, 'tbody');
+      node.append(thead, body);
+      const scroll = element(doc, 'div', 'system-table-scroll');
+      scroll.append(node);
+      box.append(scroll);
+      return body;
     };
     const attention = agent?.system_attention || {};
     const key = (kind, item) => JSON.stringify([kind, item]);
@@ -727,40 +814,114 @@
     const expired = alarmCerts.filter(c => c.expires_at <= now).length;
     const expiring = alarmCerts.filter(c => c.expires_at > now && c.expires_at - now <= 7 * day).length;
     const watchedUnit = name => name.endsWith('.service') ? name : name + '.service';
+    const watched = checks?.services || [];
     const failedUnits = checks?.failed_units || [];
-    const stopped = (checks?.services || []).filter(s => s.state !== 'active' && !ignored.has(key('service', watchedUnit(s.name)))).length;
+    const stopped = watched.filter(s => s.state !== 'active' && !ignored.has(key('service', watchedUnit(s.name)))).length;
     const failed = failedUnits.filter(unit => !ignored.has(key('service', unit))).length;
     const timeWarning = !!attention.time;
     const timeIgnored = ignored.has(key('time', 'time'));
     const restarts = checks?.service_restarts || [];
     const alarmRestarts = restarts.filter(s => !ignored.has(key('service_restart', s.unit)));
     const serviceDanger = stopped > 0 || failed > 0 || alarmRestarts.some(s => s.count >= 3);
-    const baselineError = !agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.collection_status === 'error';
-    const warnings = Number(expiring > 0) + Number(timeWarning) + Number(alarmRestarts.length > 0 && !serviceDanger) + Number(baselineError);
-    const baselineChanged = !agent?.revoked && !agent?.disabled_at && agent?.security_baseline?.status === 'changed';
-    const dangers = Number(expired > 0) + Number(serviceDanger) + Number(!!attention.dns) + Number(baselineChanged);
-    if (!supportNote) {
-      if (warnings) header.append(pill(doc, warnings + ' 项提醒', 'warning'));
-      if (dangers) header.append(pill(doc, dangers + ' 项异常', 'danger'));
-      if (!warnings && !dangers) header.append(pill(doc, '无告警', 'ok'));
-    }
-    frame.append(header, grid);
+    const dns = checks?.local_dns;
+    const offsetText = checks ? (Math.abs(checks.time_offset_ms) / 1000).toFixed(1) + ' 秒' : '';
+    const summaries = {};
+    const noData = {tone: 'off', text: unsupported ? statusText.unsupported : '无数据'};
 
+    // Certificates, services, time sync and DNS come from the live checks.
+    if (supportNote || !certs.length) summaries.certificate = noData;
+    else {
+      const shown = alarmCerts.length ? alarmCerts : certs;
+      const nearest = Math.ceil((Math.min(...shown.map(c => c.expires_at)) - now) / day);
+      summaries.certificate = expired
+        ? {tone: 'danger', text: `${certs.length} 个 · ${expired} 个已过期`}
+        : {tone: expiring ? 'warning' : 'ok', text: `${certs.length} 个 · ${nearest <= 0 ? '有已过期' : '最近 ' + nearest + ' 天'}`};
+    }
+    if (supportNote) summaries.service = noData;
+    else if (stopped) summaries.service = {tone: 'danger', text: `${stopped} 个未运行`};
+    else if (failed) summaries.service = {tone: 'danger', text: `${failed} 个失败单元`};
+    else if (alarmRestarts.length) summaries.service = serviceDanger ? {tone: 'danger', text: '反复重启'} : {tone: 'warning', text: '偶发重启'};
+    else if (checks.service_status !== 'ok') {
+      summaries.service = {tone: checks.service_status === 'error' ? 'warning' : 'off', text: reason(checks.service_status)};
+    } else {
+      const running = watched.filter(s => s.state === 'active').length;
+      summaries.service = {tone: 'ok', text: running ? `${running} 个正常` : '无失败单元'};
+    }
+    if (supportNote) summaries.time = noData;
+    else if (timeWarning) summaries.time = {tone: 'warning', text: checks.ntp_status === 'ok' && !checks.ntp_synchronized ? '未同步' : `相差 ${offsetText}`};
+    else if (checks.ntp_status !== 'ok') summaries.time = {tone: checks.ntp_status === 'error' ? 'warning' : 'off', text: reason(checks.ntp_status)};
+    else if (!checks.ntp_synchronized) summaries.time = {tone: timeIgnored ? 'off' : 'warning', text: timeIgnored ? '未同步（已忽略）' : '未同步'};
+    else summaries.time = {tone: 'ok', text: `相差 ${offsetText}`};
+
+    const dnsResults = {ok: '解析正常', timeout: '超时', connection_refused: '拒绝连接', server_error: '服务器错误', no_record: '解析正常（无 A 记录）'};
+    const dnsServers = dns?.status === 'error' || dns?.status === 'not_applicable' ? [] : (dns?.servers || []);
+    const dnsWorking = server => server.result === 'ok' || server.result === 'no_record';
+    const dnsBroken = dnsServers.filter(server => !dnsWorking(server) && !ignored.has(key('dns', server.address)));
+    if (!dns) summaries.dns = noData;
+    else if (dns.status === 'not_applicable') summaries.dns = {tone: 'off', text: '未使用'};
+    else if (dns.status === 'error') summaries.dns = {tone: 'warning', text: '无法读取配置'};
+    else if (attention.dns) summaries.dns = {tone: 'danger', text: 'DNS 异常'};
+    else if (dnsBroken.length) summaries.dns = {tone: 'warning', text: dnsResults[dnsBroken[0].result] || '未知'};
+    else if (dnsServers.some(dnsWorking)) summaries.dns = {tone: 'ok', text: '正常'};
+    else summaries.dns = noData;
+
+    const okPill = () => pill(doc, '正常', 'ok');
     const certBadge = expired ? pill(doc, expired + ' 张已过期', 'danger') :
-      expiring ? pill(doc, expiring + ' 张 7 天内到期', 'warning') : null;
-    const certificateBox = section('证书', true, certBadge);
+      expiring ? pill(doc, expiring + ' 张 7 天内到期', 'warning') :
+      !supportNote && certs.length ? okPill() : null;
+    const serviceBadge = stopped ? pill(doc, stopped + ' 个未运行', 'danger') :
+      failed ? pill(doc, failed + ' 个失败单元', 'danger') :
+      alarmRestarts.length ? pill(doc, serviceDanger ? '反复重启' : '偶发重启', serviceDanger ? 'danger' : 'warning') :
+      !supportNote && checks.service_status === 'ok' ? okPill() : null;
+
+    // Services: one table row per watched service, failed unit and restarting unit.
+    const services = card(cards, 'service', '服务', serviceBadge);
+    if (supportNote) note(services, supportNote);
+    else {
+      const rows = [];
+      const restartByUnit = new Map(restarts.map(entry => [entry.unit, entry]));
+      for (const service of watched) {
+        const unit = watchedUnit(service.name);
+        const restart = restartByUnit.get(unit) || null;
+        restartByUnit.delete(unit);
+        rows.push({name: service.name, running: service.state === 'active', unit, restart});
+      }
+      for (const unit of failedUnits) {
+        const restart = restartByUnit.get(unit) || null;
+        restartByUnit.delete(unit);
+        rows.push({name: unit, failedUnit: true, unit, restart});
+      }
+      for (const restart of restartByUnit.values()) rows.push({name: restart.unit, unit: restart.unit, restart});
+      if (rows.length) {
+        const body = table(services, 'sys-services', ['服务', '状态', '最近 10 分钟重启']);
+        for (const item of rows) {
+          const row = element(doc, 'tr');
+          row.dataset.unit = item.unit;
+          const state = element(doc, 'td');
+          const count = element(doc, 'td');
+          if (item.failedUnit) state.append(pill(doc, '失败的单元', 'danger'));
+          else if (item.running != null) state.append(pill(doc, item.running ? '运行中' : '未运行', item.running ? 'ok' : 'danger'));
+          else state.append(element(doc, 'span', 'sys-muted', '—'));
+          if (item.restart) {
+            const recurring = item.restart.count >= 3;
+            count.append(pill(doc, `${item.restart.count} 次 · ${recurring ? '反复重启' : '偶发重启'}`, recurring ? 'danger' : 'warning'));
+          } else count.append(element(doc, 'span', '', '0'));
+          row.append(element(doc, 'td', '', item.name), state, count);
+          if (item.failedUnit) action(row, state, 'service', item.unit);
+          else if (item.running === false) action(row, state, 'service', item.unit);
+          if (item.restart) action(row, count, 'service_restart', item.restart.unit);
+          body.append(row);
+        }
+      }
+      if (checks.service_status !== 'ok') note(services, reason(checks.service_status));
+      else if (!watched.length) note(services, '未设置关注的服务');
+      if (!failedUnits.length && checks.service_status === 'ok') note(services, '失败的单元：无');
+    }
+
+    const certificateBox = card(cards, 'certificate', '证书', certBadge);
     if (supportNote) note(certificateBox, supportNote);
     else if (certs.length) {
-      const table = element(doc, 'table', 'system-certificates');
-      const head = element(doc, 'tr');
-      for (const label of ['域名', '到期', '剩余', '文件']) {
-        const th = element(doc, 'th', '', label);
-        th.scope = 'col';
-        head.append(th);
-      }
-      const thead = element(doc, 'thead');
-      thead.append(head);
-      const body = element(doc, 'tbody');
+      const body = table(certificateBox, 'system-certificates', ['域名', '到期', '剩余', '文件']);
       for (const cert of certs) {
         const row = element(doc, 'tr');
         const delta = cert.expires_at - now;
@@ -774,10 +935,6 @@
         if (tone !== 'ok') action(row, file, 'certificate', cert.path);
         body.append(row);
       }
-      table.append(thead, body);
-      const scroll = element(doc, 'div', 'system-table-scroll');
-      scroll.append(table);
-      certificateBox.append(scroll);
     } else note(certificateBox, '未发现证书');
     if (!supportNote) {
       if (checks.unreadable_count) {
@@ -788,95 +945,72 @@
       }
     }
 
-    const serviceBadge = stopped ? pill(doc, stopped + ' 个未运行', 'danger') :
-      failed ? pill(doc, failed + ' 个失败单元', 'danger') :
-      alarmRestarts.length ? pill(doc, serviceDanger ? '反复重启' : '偶发重启', serviceDanger ? 'danger' : 'warning') : null;
-    const services = section('服务', false, serviceBadge);
-    if (supportNote) note(services, supportNote);
-    else {
-      for (const service of checks.services || []) {
-        const row = fact(services, service.name, service.state === 'active' ? '运行中' : '未运行', service.state === 'active' ? 'ok' : 'danger');
-        if (service.state !== 'active') action(row, row, 'service', watchedUnit(service.name));
-      }
-      if (checks.service_status !== 'ok') note(services, reason(checks.service_status));
-      else if (!checks.services?.length) note(services, '未设置关注的服务');
-      if (!failedUnits.length && checks.service_status === 'ok') fact(services, '失败的单元', '无');
-      for (const unit of failedUnits) {
-        const row = fact(services, '失败的单元', unit, 'danger');
-        action(row, row, 'service', unit);
-      }
-      for (const service of restarts) {
-        const recurring = service.count >= 3;
-        const row = fact(services, service.unit, (recurring ? '反复重启' : '偶发重启') + ' · 最近 10 分钟重启 ' + service.count + ' 次',
-          recurring ? 'danger' : 'warning');
-        action(row, row, 'service_restart', service.unit);
-      }
-    }
-
-    const clock = section('时间同步', false, timeWarning ? pill(doc, '提醒', 'warning') :
-      !timeIgnored && checks?.ntp_status === 'ok' ? pill(doc, '正常', 'ok') : null);
-    if (supportNote) note(clock, supportNote);
-    else {
-      fact(clock, 'NTP', checks.ntp_status !== 'ok' ? reason(checks.ntp_status) : checks.ntp_synchronized ? '已同步' : '未同步');
-      const offset = fact(clock, '与 Server 相差', (Math.abs(checks.time_offset_ms) / 1000).toFixed(1) + ' 秒');
-      action(clock, offset, 'time', 'time');
-    }
-
-    const dns = checks?.local_dns;
-    const dnsBox = section('本机 DNS', true, attention.dns ? pill(doc, 'DNS 异常', 'danger') : null);
-    if (!dns) note(dnsBox, agent?.online ? '需升级 Agent' : pending);
-    else if (dns.status === 'not_applicable') note(dnsBox, '未使用本机 DNS');
-    else if (dns.status === 'error') note(dnsBox, '无法读取本机 DNS 配置');
-    else {
-      const results = {ok: '正常', timeout: '超时', connection_refused: '拒绝连接', server_error: '服务器错误', no_record: '正常（无 A 记录）'};
-      for (const server of dns.servers || []) {
-        const id = key('dns', server.address), failing = active.has(id);
-        const working = server.result === 'ok' || server.result === 'no_record';
-        const row = fact(dnsBox, server.address, results[server.result] || '未知', failing ? 'danger' : working ? 'ok' : null);
-        const checkedAt = new Date(server.checked_at);
-        if (Number.isFinite(checkedAt.getTime())) {
-          const checked = element(doc, 'time', 'details-note', checkedAt.toLocaleString());
-          checked.dateTime = checkedAt.toISOString();
-          row.append(checked);
-        }
-        action(row, row, 'dns', server.address);
-      }
-    }
-
+    // System update and reboot share one card (v1.8.3).
     const su = agent?.system_update;
-    if (su === undefined) {
-      const packages = section('系统更新', false);
-      if (supportNote) note(packages, supportNote);
-      else {
-        const p = checks.packages;
-        fact(packages, '待更新软件包', p?.status === 'ok' ? p.upgradable + ' 个（其中安全更新 ' + p.security + ' 个）' : reason(p?.status));
-        const stable = agent.debian_stable_major, major = checks.debian_major;
-        if (major) fact(packages, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
+    const suShown = Boolean(su && (su.capability !== 'unsupported' || su.reboot));
+    const rawHistory = suShown && Array.isArray(su.history) ? su.history : [];
+    const latestRaw = rawHistory[0] || null;
+    const visibleHistory = rawHistory.filter(entry => !isCooldownSkippedEntry(entry));
+    const latest = visibleHistory[0] || null;
+    const isRunning = suShown && Boolean(su.running || latestRaw?.state === 'running' || latestRaw?.state === 'requested');
+    const isRebooting = suShown && (su.reboot?.state === 'requested' || su.reboot?.state === 'rebooting');
+    const packageInfo = checks?.packages;
+    const upgradable = typeof su?.upgradable === 'number'
+      ? su.upgradable
+      : (packageInfo?.status === 'ok' ? packageInfo.upgradable : null);
+    const security = typeof su?.security === 'number'
+      ? su.security
+      : (packageInfo?.status === 'ok' ? packageInfo.security : 0);
+    const rebootNeeded = Boolean(su?.reboot_required || (checks?.reboot_status === 'ok' && checks.reboot_required));
+    const rebootStatus = suShown ? formatRebootStatus(su.reboot, Boolean(agent?.online)) : null;
+    const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
+
+    if (rebootStatus?.tone === 'danger' && !agent?.online) summaries.update = {tone: 'danger', text: '重启后未恢复连接'};
+    else if (!agent?.online) summaries.update = noData;
+    else if (isRunning) summaries.update = {tone: 'warning', text: '更新中'};
+    else if (isRebooting) summaries.update = {tone: 'warning', text: '重启中'};
+    else if (rebootNeeded) summaries.update = {tone: 'warning', text: upgradable ? `${upgradable} 个 · 需要重启` : '需要重启'};
+    else if (su?.capability === 'needs_setup') summaries.update = {tone: 'off', text: '未开启'};
+    else if (upgradable == null) summaries.update = noData;
+    else if (latest?.state === 'failed' || rebootStatus?.tone === 'danger') {
+      summaries.update = {tone: 'warning', text: latest?.state === 'failed' ? '上次更新失败' : '上次重启失败'};
+    } else summaries.update = {tone: security > 0 ? 'warning' : 'ok', text: upgradable ? `${upgradable} 个待更新` : '已是最新'};
+
+    let installBtn = null, rebootBtn = null;
+    const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
+    if (suShown && !isRunning) {
+      if (su.reboot_available === true) {
+        rebootBtn = element(doc, 'button', 'su-reboot-btn', '重启');
+        rebootBtn.type = 'button';
+        rebootBtn.dataset.focusKey = 'system-update-reboot';
+        rebootBtn.addEventListener('click', () => {
+          if (rebootBtn.disabled) return;
+          options.onOpenReboot?.(agent, rebootBtn);
+        });
       }
-    } else if (su && (su.capability !== 'unsupported' || su.reboot)) {
-      const rawHistory = Array.isArray(su.history) ? su.history : [];
-      const latestRaw = rawHistory[0] || null;
-      const visibleHistory = rawHistory.filter(entry => !isCooldownSkippedEntry(entry));
-      const latest = visibleHistory[0] || null;
-      const isRunning = Boolean(su.running || latestRaw?.state === 'running' || latestRaw?.state === 'requested');
-      const isRebooting = su.reboot?.state === 'requested' || su.reboot?.state === 'rebooting';
-      const headerBadge = isRunning ? pill(doc, '更新中', 'server') : (isRebooting ? pill(doc, '重启中') : null);
-      const packages = section('系统更新', false, headerBadge);
+      if (su.capability === 'available' && su.allowed && (upgradable == null || upgradable > 0)) {
+        installBtn = element(doc, 'button', 'su-install-btn primary-action su-cooldown-btn', '安装');
+        installBtn.type = 'button';
+        installBtn.dataset.focusKey = 'system-update-install';
+        installBtn.addEventListener('click', () => {
+          if (installBtn.disabled) return;
+          options.onOpenSystemUpdate?.(agent, installBtn);
+        });
+      }
+    }
+    const updateBadge = isRunning ? pill(doc, '更新中', 'server') : isRebooting ? pill(doc, '重启中') :
+      rebootNeeded ? pill(doc, '需要重启', 'warning') : null;
+    const packages = card(pair, 'update', '系统更新', updateBadge, rebootBtn, installBtn);
+    if (suShown) {
       packages.dataset.section = 'system-update';
       packages.dataset.capability = su.capability || '';
+    }
 
-      const upgradable = typeof su.upgradable === 'number'
-        ? su.upgradable
-        : (checks?.packages?.status === 'ok' ? checks.packages.upgradable : null);
-      const security = typeof su.security === 'number'
-        ? su.security
-        : (checks?.packages?.status === 'ok' ? checks.packages.security : 0);
-      if (upgradable != null) {
-        fact(packages, '待更新软件包', `${upgradable} 个（其中安全更新 ${security} 个）`);
-      } else if (checks?.packages) {
-        fact(packages, '待更新软件包', `${reason(checks.packages.status)}`);
-      }
-      if (typeof su.held_back === 'number' && su.held_back > 0) {
+    if (!suShown && supportNote) note(packages, supportNote);
+    else {
+      if (upgradable != null) fact(packages, '待更新', `${upgradable} 个（安全 ${security}）`);
+      else if (packageInfo) fact(packages, '待更新', reason(packageInfo.status));
+      if (typeof su?.held_back === 'number' && su.held_back > 0) {
         const heldRow = element(doc, 'div', 'details-fact su-held-back-fact');
         heldRow.append(element(doc, 'span', 'details-label', ''));
         const heldText = element(doc, 'span', 'su-held-back-text', `另有 ${su.held_back} 个需要手动处理`);
@@ -884,49 +1018,23 @@
         heldRow.append(heldText);
         packages.append(heldRow);
       }
-
-      const actionRow = element(doc, 'div', 'details-fact su-action-fact');
-      actionRow.append(element(doc, 'span', 'details-label', '更新状态'));
-      const actionContent = element(doc, 'div', 'su-detail-row');
-      const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
-      const nextAllowedAt = Math.max(
-        typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0,
-        systemUpdateCooldowns.get(agent.agent_id) || 0
-      );
-      const bindCooldownButton = (btn, label) => {
-        const syncBtn = () => {
-          const remaining = nextAllowedAt > 0 ? nextAllowedAt - getNow() : 0;
-          if (remaining > 0) {
-            btn.disabled = true;
-            btn.dataset.cooldown = 'true';
-            btn.textContent = formatRemainingMinSec(remaining);
-            return true;
-          }
-          delete btn.dataset.cooldown;
-          btn.disabled = false;
-          btn.textContent = label;
-          return false;
-        };
-        if (syncBtn()) {
-          cooldownUpdateTimer = setInterval(() => {
-            if (!btn.isConnected || !syncBtn()) {
-              if (cooldownUpdateTimer != null) {
-                clearInterval(cooldownUpdateTimer);
-                cooldownUpdateTimer = null;
-              }
-            }
-          }, 1000);
-        }
-      };
-
-      if (su.reboot_required) {
-        actionContent.append(pill(doc, '需要重启', 'warning'));
+      // Listed whenever a reboot is needed, whether or not the panel can do it.
+      if (rebootNeeded && checks?.reboot_packages?.length) {
+        fact(packages, '重启原因', checks.reboot_packages.join('、') + (checks.reboot_packages_truncated ? ' 等' : '')).classList.add('su-reboot-reason');
       }
+    }
+    const uptime = agent?.state?.uptime;
+    if (!supportNote && Number.isFinite(uptime)) {
+      fact(packages, '已运行', Math.floor(uptime / 86400) + ' 天 ' + Math.floor(uptime % 86400 / 3600) + ' 时');
+    }
 
+    if (suShown) {
+      // Why nothing can be installed from here, or the progress of a running update.
+      const statusContent = element(doc, 'div', 'su-detail-row');
       if (isRunning) {
         const startedAt = (latestRaw?.started_at > 0 ? latestRaw.started_at : latestRaw?.requested_at) || now;
         const runSpan = element(doc, 'span', 'su-running-inline', `更新中 · 已用 ${formatElapsedMinSec(startedAt, getNow())}`);
-        actionContent.append(runSpan);
+        statusContent.append(runSpan);
         runningUpdateTimer = setInterval(() => {
           if (!runSpan.isConnected) {
             clearSystemTimers();
@@ -946,61 +1054,63 @@
         copyBtn.addEventListener('click', () => copyCommandWithFeedback(doc, copyBtn, setup));
         cmdRow.append(cmdCode, copyBtn);
         setupBox.append(cmdRow);
-        actionContent.append(setupBox);
+        statusContent.append(setupBox);
       } else if (!su.allowed) {
         const muted = element(doc, 'span', 'su-muted-inline', '未允许 · ');
         const openMgmt = element(doc, 'button', 'su-link-btn', '去管理打开');
         openMgmt.type = 'button';
         openMgmt.addEventListener('click', () => options.onOpenManagement?.());
-        actionContent.append(muted, openMgmt);
-      } else if (su.capability === 'available') {
-        const canInstall = upgradable == null || upgradable > 0;
-        if (canInstall) {
-          const installBtn = element(doc, 'button', 'su-install-btn primary-action su-cooldown-btn', '安装');
-          installBtn.type = 'button';
-          installBtn.dataset.focusKey = 'system-update-install';
-          bindCooldownButton(installBtn, '安装');
-          installBtn.addEventListener('click', () => {
-            if (installBtn.disabled) return;
-            options.onOpenSystemUpdate?.(agent, installBtn);
-          });
-          actionContent.append(installBtn);
-        } else if (su.reboot_available === true) {
-          const rebootBtn = element(doc, 'button', 'su-reboot-btn su-cooldown-btn', '重启');
-          rebootBtn.type = 'button';
-          rebootBtn.dataset.focusKey = 'system-update-reboot';
-          bindCooldownButton(rebootBtn, '重启');
-          rebootBtn.addEventListener('click', () => {
-            if (rebootBtn.disabled) return;
-            options.onOpenReboot?.(agent, rebootBtn);
-          });
-          actionContent.append(rebootBtn);
-        }
+        statusContent.append(muted, openMgmt);
       }
-      if (actionContent.childNodes.length > 0) {
-        actionRow.append(actionContent);
-        packages.append(actionRow);
+      if (statusContent.childNodes.length > 0) {
+        fact(packages, '更新状态', statusContent).classList.add('su-action-fact');
       }
 
-      const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
+      // The cooldown only applies to installing; "重启" follows reboot_available alone.
+      if (installBtn) {
+        const nextAllowedAt = Math.max(
+          typeof su.next_allowed_at === 'number' ? su.next_allowed_at : 0,
+          systemUpdateCooldowns.get(agent.agent_id) || 0
+        );
+        const syncBtn = () => {
+          const remaining = nextAllowedAt > 0 ? nextAllowedAt - getNow() : 0;
+          if (remaining > 0) {
+            installBtn.disabled = true;
+            installBtn.dataset.cooldown = 'true';
+            installBtn.textContent = formatRemainingMinSec(remaining);
+            return true;
+          }
+          delete installBtn.dataset.cooldown;
+          installBtn.disabled = false;
+          installBtn.textContent = '安装';
+          return false;
+        };
+        if (syncBtn()) {
+          cooldownUpdateTimer = setInterval(() => {
+            if (!installBtn.isConnected || !syncBtn()) {
+              if (cooldownUpdateTimer != null) {
+                clearInterval(cooldownUpdateTimer);
+                cooldownUpdateTimer = null;
+              }
+            }
+          }, 1000);
+        }
+      }
 
       if (latest && latest.state !== 'running' && latest.state !== 'requested') {
-        const resultRow = element(doc, 'div', 'su-last-result');
-        resultRow.dataset.state = latest.state || '';
-        const atStr = latest.finished_at || latest.started_at ? ` · ${formatBaselineTime(latest.finished_at || latest.started_at)}` : '';
-        if (latest.state === 'unknown') {
-          resultRow.append(element(doc, 'span', '', '结果未知'));
-        } else if (latest.state === 'succeeded') {
-          resultRow.append(element(doc, 'span', '', `上次结果：成功（升级 ${latest.upgraded_count ?? 0} 个）${atStr}`));
-        } else if (latest.state === 'skipped') {
-          resultRow.append(element(doc, 'span', '', `上次结果：已跳过（${errText(latest.error_code)}）${atStr}`));
-        } else if (latest.state === 'failed') {
-          resultRow.append(element(doc, 'span', '', `上次结果：失败（${errText(latest.error_code)}）${atStr}`));
+        const at = latest.finished_at || latest.started_at ? ` · ${formatBaselineTime(latest.finished_at || latest.started_at)}` : '';
+        const text = latest.state === 'unknown' ? '结果未知'
+          : latest.state === 'succeeded' ? `成功（${latest.upgraded_count ?? 0} 个）${at}`
+          : latest.state === 'skipped' ? `已跳过（${errText(latest.error_code)}）${at}`
+          : latest.state === 'failed' ? `失败（${errText(latest.error_code)}）${at}`
+          : '';
+        if (text) {
+          const resultRow = fact(packages, '上次结果', text);
+          resultRow.classList.add('su-last-result');
+          resultRow.dataset.state = latest.state;
         }
-        packages.append(resultRow);
       }
 
-      const rebootStatus = formatRebootStatus(su.reboot, Boolean(agent?.online));
       if (rebootStatus) {
         const rebootRow = element(doc, 'div', 'su-reboot-status', rebootStatus.text);
         rebootRow.dataset.tone = rebootStatus.tone;
@@ -1051,28 +1161,74 @@
         historyDetails.append(list);
         packages.append(historyDetails);
       }
-
-      const stable = agent.debian_stable_major, major = checks?.debian_major;
-      if (major) {
-        fact(packages, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
-      }
     }
 
-    const reboot = section('需要重启', false);
-    if (supportNote) note(reboot, supportNote);
+    const clockBadge = timeWarning ? pill(doc, '提醒', 'warning') :
+      !timeIgnored && checks?.ntp_status === 'ok' ? okPill() : null;
+    const clock = card(pair, 'clock', '时间同步', clockBadge);
+    if (supportNote) note(clock, supportNote);
     else {
-      fact(reboot, '状态', checks.reboot_status === 'ok' ? checks.reboot_required ? '需要重启' : '无需重启' : reason(checks.reboot_status));
-      if (checks.reboot_status === 'ok' && checks.reboot_required && checks.reboot_packages?.length) {
-        fact(reboot, '原因', checks.reboot_packages.join('、') + (checks.reboot_packages_truncated ? ' 等' : ''));
-      }
-      const uptime = agent.state?.uptime;
-      if (Number.isFinite(uptime)) fact(reboot, '已运行', Math.floor(uptime / 86400) + ' 天 ' + Math.floor(uptime % 86400 / 3600) + ' 时');
+      fact(clock, 'NTP', checks.ntp_status !== 'ok' ? reason(checks.ntp_status) : checks.ntp_synchronized ? '已同步' : '未同步');
+      const offset = fact(clock, '与 Server', '相差 ' + offsetText);
+      action(clock, offset, 'time', 'time');
     }
 
-    const machine = section('机器', true);
-    fact(machine, '虚拟化', supportNote || virtualization(checks.virtualization));
+    const dnsHead = heading('本机 DNS', attention.dns ? pill(doc, 'DNS 异常', 'danger') : summaries.dns.tone === 'ok' ? okPill() : null);
+    dnsHead.classList.add('sys-subhead');
+    const dnsBox = element(doc, 'div', 'sys-dns');
+    dnsBox.append(dnsHead);
+    clock.append(dnsBox);
+    if (!dns) note(dnsBox, agent?.online ? '需升级 Agent' : pending);
+    else if (dns.status === 'not_applicable') note(dnsBox, '未使用本机 DNS');
+    else if (dns.status === 'error') note(dnsBox, '无法读取本机 DNS 配置');
+    else {
+      for (const server of dns.servers || []) {
+        const id = key('dns', server.address), failing = active.has(id);
+        const value = element(doc, 'span', 'sys-dns-value');
+        const checkedAt = new Date(server.checked_at);
+        if (Number.isFinite(checkedAt.getTime())) {
+          const checked = element(doc, 'time', '', formatBaselineTime(checkedAt.getTime()));
+          checked.dateTime = checkedAt.toISOString();
+          checked.title = checkedAt.toLocaleString();
+          value.append(checked, ' ');
+        }
+        const result = dnsResults[server.result] || '未知';
+        value.append(failing ? pill(doc, result, 'danger') : element(doc, 'span', '', result));
+        const row = fact(dnsBox, server.address, value);
+        action(row, row, 'dns', server.address);
+      }
+    }
 
-    grid.append(renderSecurityBaselineSection(doc, agent, options));
+    const baseline = renderSecurityBaselineSection(doc, agent, options);
+    baseline.dataset.sysCard = 'baseline';
+    cards.append(baseline);
+    summaries.baseline = baselineSummary(agent);
+
+    // Machine facts come last.
+    const machine = card(cards, 'machine', '机器');
+    fact(machine, '虚拟化', supportNote || virtualization(checks.virtualization));
+    const stable = agent?.debian_stable_major, major = checks?.debian_major;
+    if (major) {
+      fact(machine, '新的大版本', stable ? (stable > major ? 'Debian ' + stable + ' 可用（当前 Debian ' + major + '）' : '无（当前 Debian ' + major + '）') : '版本信息尚未取得');
+    }
+
+    for (const [tileKey, label] of SYSTEM_TILES) {
+      const summary = summaries[tileKey];
+      const tile = element(doc, 'button', 'sys-tile');
+      tile.type = 'button';
+      tile.dataset.tile = tileKey;
+      tile.dataset.tone = summary.tone;
+      const top = element(doc, 'span', 'sys-tile-name');
+      const dot = element(doc, 'span', 'sys-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      top.append(dot, label);
+      const value = element(doc, 'span', 'sys-tile-value', summary.text);
+      value.title = summary.text;
+      tile.append(top, value);
+      tile.addEventListener('click', () => jumpToCard(doc, page, tileKey));
+      header.append(tile);
+    }
+    frame.append(page);
     return frame;
   }
 
@@ -1094,16 +1250,23 @@
     return section;
   }
 
+  // Common service names offered as one-click additions under the watched services.
+  const QUICK_SERVICES = ['ssh', 'sing-box', 'xray', 'smartdns', 'fail2ban', 'caddy', 'nginx', 'docker', 'cloudflared', 'chrony'];
+
   function settingsEditor(doc, save, canEdit) {
-    const node = element(doc, 'div', 'details-grid system-settings');
+    const node = element(doc, 'section', 'details-box system-settings');
+    const head = element(doc, 'div', 'details-box-head');
+    head.append(element(doc, 'h2', '', '系统检查'));
+    node.append(head);
     const editors = [];
     let agent, saving = false;
 
-    function editor(field, title, description, defaults, placeholder, label) {
-      const section = element(doc, 'section', 'details-box');
-      const heading = element(doc, 'div', 'details-box-head');
-      heading.append(element(doc, 'h2', '', title));
+    function editor(field, title, description, defaults, suggestions, placeholder, label) {
+      const row = element(doc, 'div', 'details-action-row system-setting-row');
+      row.dataset.setting = field;
       const content = element(doc, 'div', 'system-settings-content');
+      const name = element(doc, 'strong', '', title);
+      name.title = description;
       const chips = element(doc, 'div', 'system-chips');
       const form = element(doc, 'form', 'system-add');
       const input = element(doc, 'input');
@@ -1135,9 +1298,9 @@
         if (text) void change([...value(), text], true);
       });
       form.append(input, add);
-      content.append(element(doc, 'p', 'details-note', description), chips, form, error);
-      section.append(heading, content);
-      node.append(section);
+      content.append(name, chips, error);
+      row.append(content, form);
+      node.append(row);
       let signature;
       return enabled => {
         const items = value();
@@ -1154,14 +1317,26 @@
             chip.append(remove);
             chips.append(chip);
           }
+          // A suggestion disappears once that service (with or without ".service") is watched.
+          const watched = new Set(items.map(item => String(item).replace(/\.service$/, '')));
+          for (const service of suggestions) {
+            if (watched.has(service)) continue;
+            const chip = element(doc, 'button', 'system-chip system-chip-add', '+ ' + service);
+            chip.type = 'button';
+            chip.dataset.service = service;
+            chip.setAttribute('aria-label', '关注 ' + service);
+            chip.addEventListener('click', () => void change([...value(), service], false));
+            chips.append(chip);
+          }
+          chips.hidden = !chips.childNodes.length;
           signature = next;
         }
         input.disabled = add.disabled = !enabled;
         for (const button of chips.querySelectorAll('button')) button.disabled = !enabled;
       };
     }
-    editors.push(editor('certificate_directories', '系统检查 · 证书目录', '默认扫描以下目录；证书在别处时添加绝对路径', ['/etc', '/usr/local/etc'], '/root/certs', '添加证书目录'));
-    editors.push(editor('watched_services', '系统检查 · 关注的服务', '未运行时标红', [], '服务名，例如 caddy', '添加关注的服务'));
+    editors.push(editor('certificate_directories', '证书目录', '默认扫描 /etc、/usr/local/etc；证书在别处时添加绝对路径', ['/etc', '/usr/local/etc'], [], '/root/certs', '添加证书目录'));
+    editors.push(editor('watched_services', '关注的服务', '未运行时标红', [], QUICK_SERVICES, '其他服务名', '添加关注的服务'));
     function update(latest) {
       agent = latest;
       const enabled = !!agent?.system_check_settings && !saving && canEdit(agent);

@@ -677,8 +677,8 @@ test('v1.8.2 GM-S5 browser: outbound overview grid, filtering/grouping, lazy con
   // No flow paths in thumbnails
   assert.equal(await page.locator('.ob-ov-svg .ob-edge-flow').count(), 0);
 
-  // Filter by 「全部分组」 while on #outbounds -> stays on #outbounds and groups cards with headers!
-  await page.locator('#dashboard-all-groups').click();
+  // 「按分组」 in the outbounds drawer (v1.8.3) -> stays on #outbounds and groups cards with headers!
+  await page.locator('#dashboard-outbounds-scope').selectOption('groups');
   await page.waitForFunction(() => document.querySelectorAll('.ob-ov-group .dashboard-group-header').length === 3);
   assert.equal(new URL(page.url()).hash, '#outbounds');
   assert.deepEqual(
@@ -686,13 +686,13 @@ test('v1.8.2 GM-S5 browser: outbound overview grid, filtering/grouping, lazy con
     ['常用 · 5 台', '备用 · 2 台', '未分组 · 1 台']
   );
 
-  // Filter to single group 「备用」
-  await page.locator('#dashboard-groups .dashboard-option').filter({hasText: '备用'}).click();
+  // Single group 「备用」
+  await page.locator('#dashboard-outbounds-scope').selectOption(ID(101));
   await page.waitForFunction(() => document.querySelectorAll('.ob-ov-card').length === 2);
   assert.equal(new URL(page.url()).hash, '#outbounds');
 
-  // Clear filter -> wait & verify still 0 traffic calls -> click Alpha-1 card -> opens canvas!
-  await page.locator('#dashboard-outbounds-machines [data-clear-filter]').click();
+  // Back to all -> wait & verify still 0 traffic calls -> click Alpha-1 card -> opens canvas!
+  await page.locator('#dashboard-outbounds-scope').selectOption('all');
   await page.waitForFunction(() => document.querySelectorAll('.ob-ov-card').length === 8);
   assert.equal(trafficCalls, 0, 'overview must still have 0 traffic calls before opening canvas');
 
