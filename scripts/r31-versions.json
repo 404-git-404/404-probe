@@ -125,6 +125,14 @@
       "added_tables": [],
       "removed_tables": [],
       "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0", "v1.5.1", "v1.6.0", "v1.6.1", "v1.7.0", "v1.8.0", "v1.8.1"]
+    },
+    "v1.8.2": {
+      "commit": "d8a84115701f35ad379d9814e4acc28e1784fe2e",
+      "schema": 55,
+      "previous_version": "v1.8.1",
+      "added_tables": ["clock_settings"],
+      "removed_tables": [],
+      "generation_chain": ["v1.2.1", "v1.3.0", "v1.3.1", "v1.4.0", "v1.4.1", "v1.5.0", "v1.5.1", "v1.6.0", "v1.6.1", "v1.7.0", "v1.8.0", "v1.8.1", "v1.8.2"]
     }
   }
 }
