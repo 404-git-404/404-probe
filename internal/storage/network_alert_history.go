@@ -169,32 +169,39 @@ func (s *Store) sweepAgentNetworkAlerts(ctx context.Context, id string, now time
 func advanceNetworkAlerts(ctx context.Context, tx *sql.Tx, id string, line NetworkLine, target string, revision int64,
 	tl *qualityTimeline, buckets map[int64]qualityBucketData, interval int, first, last int64) error {
 	var alertID int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM quality_alert_history
+	var openReason string
+	err := tx.QueryRowContext(ctx, `SELECT id,reason FROM quality_alert_history
 		WHERE agent_id=? AND slot=? AND family=? AND protocol=? AND end_at IS NULL`,
-		id, line.Slot, line.Family, line.Protocol).Scan(&alertID)
+		id, line.Slot, line.Family, line.Protocol).Scan(&alertID, &openReason)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	for minute := first; minute < last; minute++ {
 		at := (minute + 1) * qualityMinuteMS
-		lossAlert := tl.lossRedAt(minute, interval)
-		if !lossAlert && !tl.latencyFailureRedAt(minute, interval) {
+		red, peak := tl.alertAt(minute, interval)
+		if !red {
 			if alertID != 0 {
 				if _, err := tx.ExecContext(ctx, `UPDATE quality_alert_history SET end_at=MAX(start_at,?) WHERE id=?`, at, alertID); err != nil {
 					return err
 				}
-				alertID = 0
+				alertID, openReason = 0, ""
 			}
 			continue
 		}
 		var p95, failure, loss *float64
 		reason := "latency_failure"
-		if lossAlert {
+		if peak > 0 {
+			loss = &peak
 			reason = "loss"
 		}
 		if b, ok := buckets[minute]; ok && tl.at(minute).Kind == minuteData {
 			stats := networkStats(b, "tcp")
-			p95, failure, loss = stats.P95, stats.FailurePercent, stats.PacketLossPercent
+			p95, failure = stats.P95, stats.FailurePercent
+			// Keep minute peaks for latency-only events. Once loss is
+			// confirmed, never mix minute values with window percentages.
+			if peak == 0 && openReason != "loss" {
+				loss = stats.PacketLossPercent
+			}
 		}
 		if alertID == 0 {
 			inserted, err := tx.ExecContext(ctx, `INSERT INTO quality_alert_history
@@ -207,15 +214,18 @@ func advanceNetworkAlerts(ctx context.Context, tx *sql.Tx, id string, line Netwo
 			if err != nil {
 				return err
 			}
-		} else if p95 != nil || failure != nil || loss != nil || lossAlert {
+		} else if p95 != nil || failure != nil || loss != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE quality_alert_history SET
 				worst_p95=CASE WHEN worst_p95 IS NULL OR worst_p95<? THEN ? ELSE worst_p95 END,
 				worst_failure=CASE WHEN worst_failure IS NULL OR worst_failure<? THEN ? ELSE worst_failure END,
-    worst_loss=CASE WHEN worst_loss IS NULL OR worst_loss<? THEN ? ELSE worst_loss END,
-    reason=CASE WHEN ? THEN 'loss' ELSE reason END WHERE id=?`,
-				p95, p95, failure, failure, loss, loss, lossAlert, alertID); err != nil {
+				worst_loss=CASE WHEN ? OR worst_loss IS NULL OR worst_loss<? THEN ? ELSE worst_loss END,
+				reason=CASE WHEN ? THEN 'loss' ELSE reason END WHERE id=?`,
+				p95, p95, failure, failure, peak > 0 && openReason != "loss", loss, loss, peak > 0, alertID); err != nil {
 				return err
 			}
+		}
+		if peak > 0 {
+			openReason = "loss"
 		}
 	}
 	return nil
