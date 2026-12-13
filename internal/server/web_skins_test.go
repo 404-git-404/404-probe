@@ -51,7 +51,7 @@ func TestSkinHTTPImportActivationAndCaching(t *testing.T) {
 		return w
 	}
 	base := css("", "probe.test")
-	if base.Code != 200 || base.Body.Len() != 0 || base.Header().Get("Cache-Control") != "no-cache" ||
+	if base.Code != 200 || base.Body.Len() != 0 || base.Header().Get("Cache-Control") != "private, no-cache" ||
 		base.Header().Get("ETag") == "" || !strings.HasPrefix(base.Header().Get("Content-Type"), "text/css") {
 		t.Fatal(base.Result().Status, base.Header(), base.Body.String())
 	}
@@ -139,7 +139,7 @@ func TestSkinHTTPImportActivationAndCaching(t *testing.T) {
 	if active.Code != 200 || tag == "" || tag == base.Header().Get("ETag") || active.Body.String() != want {
 		t.Fatal(active.Code, active.Header(), active.Body.String())
 	}
-	if w := css(tag, "probe.test"); w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != tag {
+	if w := css(tag, "probe.test"); w.Code != 304 || w.Header().Get("Cache-Control") != "private, no-cache" || w.Body.Len() != 0 || w.Header().Get("ETag") != tag {
 		t.Fatal(w.Code, w.Header(), w.Body.String())
 	}
 	checkS1WebJSON(t, a, "DELETE", skinsPath+"/default", "", 400, nil)
