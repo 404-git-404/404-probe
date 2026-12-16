@@ -523,7 +523,7 @@ test('v1.8.2 CC-S6 browser: restore success = 401 after 202, outcome notice on t
   assert.equal(restorePosts.length, 1);
   const notice = page.locator('.login-card .login-notice');
   await notice.waitFor({state: 'visible'});
-  assert.equal(await notice.textContent(), '已恢复，请用备份里的密码登录');
+  assert.equal(await notice.textContent(), '恢复完成，请用备份时的密码登录');
   assert.equal(await notice.evaluate(el => el.classList.contains('is-error')), false);
   assert.equal(await page.locator('.login-card .login-notice').count(), 1);
   assert.equal(outcomeCalls.length, 1, 'outcome asked exactly once');
@@ -554,7 +554,7 @@ test('v1.8.2 CC-S6 browser: restore success = 401 after 202, outcome notice on t
   await submitRestoreFromPage();
   await page.waitForURL(u => u.pathname === '/login' && u.searchParams.get('restored') === '1', {timeout: 30000});
   await notice.waitFor({state: 'visible'});
-  assert.equal(await notice.textContent(), '已恢复，请用备份里的密码登录');
+  assert.equal(await notice.textContent(), '恢复完成，请用备份时的密码登录');
 
   // 4. outcome none, unknown state, HTTP error and dropped connection -> no notice; the form stays usable.
   for (const mode of ['none', 'garbage', 'error', 'drop']) {

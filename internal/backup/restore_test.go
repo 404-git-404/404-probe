@@ -368,3 +368,121 @@ func TestRestoreHelperTimeoutAndPublicOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreWaitsForResultAfterHandoffMarkerDisappears(t *testing.T) {
+	skipPanelRestoreOnWindows(t)
+	for _, want := range []string{"succeeded", "helper_failed", "helper_timeout"} {
+		t.Run(want, func(t *testing.T) {
+			dir := t.TempDir()
+			stage := filepath.Join(dir, RestoreStaging)
+			handoffAt := time.Now().Truncate(time.Second)
+			now := handoffAt
+			request := RestoreRequest{
+				ID: hex.EncodeToString(randBytes()), Object: archiveName(now, 55),
+				StartedAt: now.Add(-time.Second).UnixMilli(), TotalBytes: 120,
+			}
+			stagedBackup := filepath.Join(stage, request.ID)
+			if err := os.MkdirAll(stagedBackup, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteRestoreJSON(stage, RestoreRequestFile, RestoreHandoff{1, request}, -1, -1); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(stage, RestoreRequestFile)
+			if err := os.Chtimes(marker, handoffAt, handoffAt); err != nil {
+				t.Fatal(err)
+			}
+
+			// The newly started Server has seen the marker, but the helper's
+			// matching result is not readable after the marker disappears.
+			m := &Manager{clock: func() time.Time { return now }}
+			m.enableRestore(dir, nil, nil, nil)
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+			now = handoffAt.Add(RestoreHelperTimeout - time.Millisecond)
+			if got := m.RestoreOutcome(); got != "none" {
+				t.Fatalf("outcome while waiting = %q", got)
+			}
+			if status, restarting := m.RestoreStatus(true); status.State != "restoring" || !restarting || !m.restoreBusy() {
+				t.Fatalf("pending handoff = %+v, restarting = %t", status, restarting)
+			}
+			if _, err := os.Stat(stagedBackup); err != nil {
+				t.Fatalf("staging was removed before the deadline: %v", err)
+			}
+
+			code := ""
+			if want == "helper_failed" {
+				code = want
+			}
+			if want != "helper_timeout" {
+				result := RestoreResult(request, code, "", now)
+				if err := WriteRestoreJSON(dir, RestoreResultFile, result, -1, -1); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				now = handoffAt.Add(RestoreHelperTimeout)
+				code = want
+			}
+			state := "succeeded"
+			if code != "" {
+				state = "failed"
+			}
+			if got := m.RestoreOutcome(); got != state {
+				t.Fatalf("terminal outcome = %q, want %q", got, state)
+			}
+			if status, restarting := m.RestoreStatus(true); status.State != state ||
+				status.ID != request.ID || restarting || !sameErrorCode(status.ErrorCode, code) || m.restoreBusy() {
+				t.Fatalf("terminal status = %+v, restarting = %t", status, restarting)
+			}
+			if _, err := os.Stat(stagedBackup); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("staging survived completion: %v", err)
+			}
+		})
+	}
+}
+
+func TestRestoreOutcomeHidesPreviousFailureDuringNewRestore(t *testing.T) {
+	skipPanelRestoreOnWindows(t)
+	dir := t.TempDir()
+	stage := filepath.Join(dir, RestoreStaging)
+	now := time.Now()
+	request := RestoreRequest{hex.EncodeToString(randBytes()), archiveName(now, 55), now.UnixMilli(), 120}
+	previous := restoreOutcome{"failed", now.Add(-time.Minute).UnixMilli()}
+	if err := WriteRestoreJSON(dir, restoreOutcomeFile, previous, -1, -1); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{clock: func() time.Time { return now }}
+	m.enableRestore(dir, nil, nil, nil)
+	if got := m.RestoreOutcome(); got != "failed" {
+		t.Fatalf("previous outcome = %q", got)
+	}
+	for _, state := range []string{"downloading", "verifying"} {
+		m.restore.status = RestoreStatus{State: state, RestoreRequest: request}
+		if got := m.RestoreOutcome(); got != "none" {
+			t.Fatalf("outcome while %s = %q", state, got)
+		}
+	}
+
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteRestoreJSON(stage, RestoreRequestFile, RestoreHandoff{1, request}, -1, -1); err != nil {
+		t.Fatal(err)
+	}
+	m = &Manager{clock: func() time.Time { return now }}
+	m.enableRestore(dir, nil, nil, nil)
+	if got := m.RestoreOutcome(); got != "none" {
+		t.Fatalf("outcome during restart = %q", got)
+	}
+
+	if err := WriteRestoreJSON(dir, RestoreResultFile, RestoreResult(request, "", "", now), -1, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(stage, RestoreRequestFile)); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.RestoreOutcome(); got != "succeeded" {
+		t.Fatalf("new outcome = %q", got)
+	}
+}
