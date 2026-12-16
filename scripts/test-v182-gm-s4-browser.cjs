@@ -543,7 +543,7 @@ test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, 
   const radarGeometry = await benchBox.evaluate(box => {
     const col = box.querySelector('.hw-bench-radar-col').getBoundingClientRect();
     const perf = box.querySelector('.hw-radar-perf').getBoundingClientRect();
-    const outer = box.querySelector('.hw-radar-grid[data-level="10"]').getBoundingClientRect();
+    const outer = box.querySelector('.hw-radar-grid[data-level="100"]').getBoundingClientRect();
     const labels = [...box.querySelectorAll('.hw-radar-axis-text')].map(el => {
       const r = el.getBoundingClientRect();
       return {

@@ -467,13 +467,12 @@
   color: var(--color-text-muted);
 }
 
-.hw-radar-ring-label {
-  font-size: 9.5px;
-  fill: var(--color-text-muted);
-  paint-order: stroke;
-  stroke: var(--color-surface-hover);
-  stroke-width: 2.5px;
-  pointer-events: none;
+.hw-radar-caption {
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: center;
+  color: var(--color-text-muted);
+  margin-top: -2px;
 }
 
 .hw-radar-svg {
@@ -491,8 +490,8 @@
   stroke-width: 1;
 }
 
-/* The 1,000 ring is a little heavier than the others. */
-.hw-radar-grid.is-base {
+/* The 100 outer ring is a little heavier than the inner 25 / 50 / 75 rings. */
+.hw-radar-grid.is-outer {
   stroke: var(--color-text-muted);
   stroke-opacity: 0.55;
   stroke-width: 1.6;
@@ -509,7 +508,7 @@
   stroke-opacity: 0.24;
 }
 
-:root[data-theme="dark"] .hw-radar-grid.is-base {
+:root[data-theme="dark"] .hw-radar-grid.is-outer {
   stroke: var(--color-text-muted);
   stroke-opacity: 0.42;
 }
@@ -586,7 +585,7 @@
   z-index: 5;
   pointer-events: none;
   min-width: 132px;
-  max-width: 260px;
+  max-width: 300px;
   padding: 7px 10px;
   border: 1px solid var(--color-line-strong);
   border-radius: 8px;

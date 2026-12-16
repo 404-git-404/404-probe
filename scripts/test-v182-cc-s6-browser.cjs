@@ -1,6 +1,6 @@
 // v1.8.2 CC-S6 acceptance suite (frontend only, synthetic fixtures built from the interface file):
 // - Item 3 scoring rework: points on the hardware benchmark (big score + baseline caption), log-scale radar
-//   (centre 0.1x, rings 0.3/1/3/10x, each ring labelled with its points), CPU stability line under the radar, 8-row table with
+//   (per-axis scales with rings at 25/50/75/100), CPU stability line under the radar, 8-row table with
 //   points, card/detail score popup showing "性能 {points} · 余量 {y}".
 // - Item 7 supplement: 202 followed by a 401 from the status endpoint always lands on /login?restored=1;
 //   the login page asks GET /api/v1/web/backup/restore/outcome once; new error code helper_timeout.
@@ -49,15 +49,18 @@ test('v1.8.2 CC-S6 unit: points formatting, log radar radius, tooltip lines, hel
   assert.equal(HardwarePanel.formatFactor(1), '×1.00');
   assert.equal(HardwarePanel.formatFactor(0.5), '×0.50');
 
+  const p = HardwarePanel.radarPosition;
   const r = HardwarePanel.radarRadiusFraction;
-  assert.equal(r(null), 0);
-  assert.equal(r(0.1), 0);
-  assert.equal(r(0.01), 0, 'below 0.1 sits at the centre');
-  assert.equal(r(10), 1);
-  assert.equal(r(25), 1, 'above 10 sits on the outer ring');
-  assert.ok(Math.abs(r(1) - 0.5) < 1e-12, 'baseline ring is half way');
-  assert.ok(Math.abs(r(0.3) - (Math.log10(0.3) + 1) / 2) < 1e-12);
-  assert.ok(Math.abs(r(3) - (Math.log10(3) + 1) / 2) < 1e-12);
+  assert.equal(p('cpu_single', null), null);
+  assert.equal(r('cpu_single', null), 0);
+  assert.equal(p('cpu_single', 0.1), 0);
+  assert.equal(p('cpu_single', 0.01), 0, 'below min sits at 0');
+  assert.equal(p('cpu_single', 1.3), 100);
+  assert.equal(p('cpu_single', 25), 100, 'above max sits at 100');
+  assert.equal(Math.round(p('cpu_single', 1.04)), 91);
+  assert.equal(Math.round(p('mem_size', 0.96)), 39);
+  assert.ok(Math.abs(p('mem_size', 1) - 40) < 1e-9, '4 GiB sits at 40');
+  assert.ok(Math.abs(r('mem_size', 1) - 0.4) < 1e-9);
 
   const metrics = {
     cpu_single: {value: 5762, status: ''},
@@ -235,30 +238,33 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
   assert.equal(await box.locator('.hw-radar-perf .hw-score-caption').textContent(), '性能分');
   assert.equal(await box.locator('.hw-radar-perf .hw-score-big').textContent(), '1,000');
   assert.doesNotMatch(await box.textContent(), /基准/);
-  assert.deepEqual(await axisTexts(box), ['多核 1,000', '内存容量 1,000', '内存带宽 1,000', '单核 1,000', '4K 读写 1,000', '顺序读写 1,000']);
+  assert.deepEqual(await axisTexts(box), ['多核 42', '内存容量 40', '内存带宽 53', '单核 90', '4K 读写 58', '顺序读写 57']);
 
-  // Rings: 4 polygons at 0.3 / 1 / 3 / 10x; the 1x (1,000) ring is emphasised, all are labelled.
+  // Rings: 4 polygons at 25 / 50 / 75 / 100; the outer 100 ring is emphasised, no ring numbers.
   assert.deepEqual(
     await box.locator('.hw-radar-grid').evaluateAll(els => els.map(e => e.getAttribute('data-level'))),
-    ['0.3', '1', '3', '10']
+    ['25', '50', '75', '100']
   );
   assert.deepEqual(
-    await box.locator('.hw-radar-grid').evaluateAll(els => els.map(e => e.classList.contains('is-base'))),
-    [false, true, false, false]
+    await box.locator('.hw-radar-grid').evaluateAll(els => els.map(e => e.classList.contains('is-outer'))),
+    [false, false, false, true]
   );
-  assert.deepEqual(await box.locator('.hw-radar-ring-label').allTextContents(), ['300', '1,000', '3,000', '10,000']);
+  assert.equal(await box.locator('.hw-radar-ring-label').count(), 0);
+  assert.equal(await box.locator('.hw-radar-caption').textContent(), '外圈 = 当前顶级水平');
   assert.equal(await box.locator('.hw-radar-spoke').count(), 6);
   const widths = await box.locator('.hw-radar-grid').evaluateAll(els => els.map(e => getComputedStyle(e).strokeOpacity + '|' + getComputedStyle(e).stroke));
-  assert.notEqual(widths[1], widths[0], '1x ring line differs from the other rings');
-  assert.equal(widths[0], widths[2]);
-  // R = 98, centre (170,124): ring radii 0.3 -> 23.4, 1 -> 49, 3 -> 72.4, 10 -> 98 (top vertex)
+  assert.notEqual(widths[3], widths[0], 'outer 100 ring line differs from the inner rings');
+  assert.equal(widths[0], widths[1]);
+  assert.equal(widths[1], widths[2]);
+  // R = 98, centre (170,124): ring radii 25 -> 24.5, 50 -> 49, 75 -> 73.5, 100 -> 98 (top vertex)
   const top = async level => (await ringPoints(box, level)).split(' ')[0];
-  assert.equal(await top('1'), '170.0,75.0');
-  assert.equal(await top('10'), '170.0,26.0');
-  assert.equal(await top('0.3'), `170.0,${(124 - 98 * (Math.log10(0.3) + 1) / 2).toFixed(1)}`);
-  assert.equal(await top('3'), `170.0,${(124 - 98 * (Math.log10(3) + 1) / 2).toFixed(1)}`);
-  // ratio 1 on every corner -> polygon coincides with the 1x ring
-  assert.equal((await box.locator('.hw-radar-poly').getAttribute('points')).trim(), (await ringPoints(box, '1')).trim());
+  assert.equal(await top('25'), `170.0,${(124 - 98 * 0.25).toFixed(1)}`);
+  assert.equal(await top('50'), '170.0,75.0');
+  assert.equal(await top('75'), `170.0,${(124 - 98 * 0.75).toFixed(1)}`);
+  assert.equal(await top('100'), '170.0,26.0');
+  assert.deepEqual(await polyPoints(box), [
+    '170.0,83.0', '203.9,104.4', '215.0,150.0', '170.0,212.0', '121.2,152.2', '121.9,96.3',
+  ]);
   // No old text left.
   const benchText = await box.textContent();
   assert.doesNotMatch(benchText, /取最近 3 次的中位数/);
@@ -294,27 +300,26 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
   const tooltip = box.locator('.hw-radar-tooltip');
   await box.locator('.hw-radar-axis[data-radar-key="mem_size"] .hw-radar-axis-text').hover();
   await tooltip.waitFor({state: 'visible'});
-  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['4 GiB']);
+  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['实测 4 GiB', '积分 1,000']);
   assert.equal(await tooltip.locator('.hw-radar-tip-label').textContent(), '内存容量');
-  assert.equal(await tooltip.locator('.hw-radar-tip-score').textContent(), '1,000');
+  assert.equal(await tooltip.locator('.hw-radar-tip-score').textContent(), '40 / 100');
   assert.ok(await box.locator('[data-subitem="mem_size"]').evaluate(e => e.classList.contains('is-radar-highlight')));
   await box.locator('.hw-radar-axis[data-radar-key="disk_random"] .hw-radar-axis-text').hover();
-  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['读 128.7 MB/s · 31,413 IOPS', '写 34.4 MB/s · 8,397 IOPS']);
+  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['实测 读 128.7 MB/s · 31,413 IOPS', '写 34.4 MB/s · 8,397 IOPS', '积分 1,000']);
   await page.mouse.move(4, 4);
   await tooltip.waitFor({state: 'hidden'});
 
-  // ---- B. Four-core 8G box: points above the baseline, polygon outside the 1x ring ----------------------------
+  // ---- B. Four-core 8G box: points above the baseline, per-axis positions ----------------------------
   ({hwPane} = await openHardwareTab(page, ID(0)));
   await box.scrollIntoViewIfNeeded();
   assert.equal(await box.locator('.hw-score-big').textContent(), '1,559');
-  assert.deepEqual(await axisTexts(box), ['多核 2,147', '内存容量 2,000', '内存带宽 1,000', '单核 1,000', '4K 读写 1,000', '顺序读写 1,000']);
+  assert.deepEqual(await axisTexts(box), ['多核 53', '内存容量 50', '内存带宽 53', '单核 90', '4K 读写 58', '顺序读写 57']);
   const p0 = await polyPoints(box);
-  const frac2 = Math.log10(23380 / 10890.6) / 2 + 0.5;
-  assert.equal(p0[0], `170.0,${(124 - 98 * frac2).toFixed(1)}`, 'multi 2.147x uses the log scale');
+  assert.equal(p0[0], '170.0,72.5', 'multi 2.147x uses the per-axis log scale');
   assert.equal(await rawLine(box, 'mem_size'), '8 GiB');
   assert.equal(await box.locator('[data-subitem="cpu_multi"] .hw-subscore-val').textContent(), '2,147');
   await box.locator('.hw-radar-axis[data-radar-key="mem_size"] .hw-radar-axis-text').hover();
-  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['8 GiB']);
+  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['实测 8 GiB', '积分 2,000']);
   await page.mouse.move(4, 4);
 
   // ---- C. The remaining machines: points on the big number ----------------------------------------------------
@@ -324,33 +329,28 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
     await box.scrollIntoViewIfNeeded();
     assert.equal(await box.locator('.hw-score-big').textContent(), big, `machine ${idx}`);
     if (idx === '2') {
-      assert.deepEqual(await axisTexts(box), ['多核 603', '内存容量 500', '内存带宽 1,185', '单核 1,126', '4K 读写 1,968', '顺序读写 5,265']);
+      assert.deepEqual(await axisTexts(box), ['多核 35', '内存容量 30', '内存带宽 56', '单核 94', '4K 读写 66', '顺序读写 81']);
       assert.deepEqual(await box.locator('.hw-subscore-row[data-subitem] .hw-subscore-val').allTextContents(),
         ['603', '1,126', '1,185', '500', '651', '3,285', '2,793', '7,737']);
       await capture(page, 'perf-9700x-dark', box);
     }
     if (idx === '6') {
-      // 8168: memory 0.074x and sequential 0.098x are below 0.1 -> centre; multi 0.134x still on the scale.
-      const p = await polyPoints(box);
-      assert.equal(p[2], '170.0,124.0', 'memory < 0.1x at centre');
-      assert.equal(p[5], '170.0,124.0', 'sequential < 0.1x at centre');
-      assert.notEqual(p[0], '170.0,124.0');
-      assert.deepEqual(await axisTexts(box), ['多核 134', '内存容量 500', '内存带宽 74', '单核 134', '4K 读写 143', '顺序读写 98']);
+      assert.deepEqual(await axisTexts(box), ['多核 14', '内存容量 30', '内存带宽 7', '单核 11', '4K 读写 33', '顺序读写 23']);
+      const points = await polyPoints(box);
+      assert.equal(points[0], '170.0,110.5');
+      assert.equal(points[2], '176.2,127.6');
+      assert.equal(points[5], '150.5,112.7');
       await capture(page, 'perf-8168-dark', box);
     }
   }
 
-  // ---- D. Edge ratios (0.1x, 1x, 10x, >10x, null, <0.1x) ------------------------------------------------------
+  // ---- D. Edge ratios (in-range, above max -> 100, null -> centre) --------------------------------------------
   ({hwPane} = await openHardwareTab(page, ID(7)));
   await box.scrollIntoViewIfNeeded();
-  assert.deepEqual(await axisTexts(box), ['多核 100', '内存容量 1,000', '内存带宽 10,000', '单核 12,000', '4K 读写 —', '顺序读写 50']);
-  const pe = await polyPoints(box);
-  assert.equal(pe[0], '170.0,124.0', 'ratio 0.1 -> centre');
-  assert.equal(pe[1], '212.4,99.5', 'ratio 1 -> 1x ring (angle -30deg)');
-  assert.equal(pe[2], '254.9,173.0', 'ratio 10 -> outer ring (angle 30deg)');
-  assert.equal(pe[3], '170.0,222.0', 'ratio 12 is clamped to the outer ring (bottom)');
-  assert.equal(pe[4], '170.0,124.0', 'null ratio -> centre');
-  assert.equal(pe[5], '170.0,124.0', 'ratio 0.05 -> centre');
+  assert.deepEqual(await axisTexts(box), ['多核 10', '内存容量 40', '内存带宽 93', '单核 100', '4K 读写 —', '顺序读写 13']);
+  assert.deepEqual(await polyPoints(box), [
+    '170.0,114.5', '203.9,104.4', '249.2,169.7', '170.0,222.0', '170.0,124.0', '158.7,117.5',
+  ]);
   assert.deepEqual(
     await box.locator('.hw-radar-axis').evaluateAll(els => els.map(e => e.getAttribute('data-ratio'))).then(a => a.map(v => (v === 'null' ? v : Number(v).toFixed(2)))),
     ['0.10', '1.00', '10.00', '12.00', 'null', '0.05']
@@ -364,7 +364,7 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
   assert.equal(await box.locator('[data-subitem="disk_rand_read"] .hw-subscore-val').textContent(), '—');
   await nullAxis.locator('.hw-radar-axis-text').hover();
   await tooltip.waitFor({state: 'visible'});
-  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['读 未测', '写 未测']);
+  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['实测 读 未测', '写 未测', '积分 —']);
   await page.mouse.move(4, 4);
 
   // ---- E. Stability line with fewer than 7 days of data -------------------------------------------------------

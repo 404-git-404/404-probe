@@ -24,11 +24,18 @@
     unsupported: '当前系统不支持',
   };
 
-  // Radar scale (v1.8.2 points scoring): logarithmic, centre = 0.1x baseline, outer ring = 10x.
-  const RADAR_MIN_RATIO = 0.1;
-  const RADAR_MAX_RATIO = 10;
-  const RADAR_RINGS = [0.3, 1, 3, 10];
-  const RADAR_BASE_RING = 1;
+  // Per-axis logarithmic radar ranges (multipliers relative to the 1,000-point baseline).
+  // Position p = clamp(0, 100, 100 * ln(ratio / min) / ln(max / min)), radius = p / 100.
+  const RADAR_RANGES = {
+    cpu_multi: {min: 0.05, max: 64},
+    mem_size: {min: 1 / 16, max: 64},
+    memory: {min: 1 / 20.51, max: 300 / 20.51},
+    cpu_single: {min: 0.1, max: 1.3},
+    disk_random: {min: 0.01, max: 30},
+    disk_seq: {min: 0.02, max: 20},
+  };
+  const RADAR_RINGS = [25, 50, 75, 100];
+  const RADAR_OUTER_RING = 100;
   const POINTS_PER_RATIO = 1000;
   const GIB = 2 ** 30;
 
@@ -164,10 +171,19 @@
     return `×${new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}).format(value)}`;
   }
 
-  function radarRadiusFraction(ratio) {
-    if (!finite(ratio) || ratio <= RADAR_MIN_RATIO) return 0;
-    if (ratio >= RADAR_MAX_RATIO) return 1;
-    return (Math.log10(ratio) - Math.log10(RADAR_MIN_RATIO)) / (Math.log10(RADAR_MAX_RATIO) - Math.log10(RADAR_MIN_RATIO));
+  function radarPosition(axisKey, ratio) {
+    if (!finite(ratio)) return null;
+    const range = Object.hasOwn(RADAR_RANGES, axisKey) ? RADAR_RANGES[axisKey] : null;
+    if (!range || !(range.min > 0) || !(range.max > range.min)) return null;
+    if (ratio <= range.min) return 0;
+    if (ratio >= range.max) return 100;
+    const p = (100 * Math.log(ratio / range.min)) / Math.log(range.max / range.min);
+    return Math.max(0, Math.min(100, p));
+  }
+
+  function radarRadiusFraction(axisKey, ratio) {
+    const pos = radarPosition(axisKey, ratio);
+    return pos == null ? 0 : pos / 100;
   }
 
   function formatMs(ms) {
@@ -232,6 +248,24 @@
       return `${Number.isInteger(gbps) ? gbps : gbps.toFixed(1)} Gb/s`;
     }
     return `${mbps} Mb/s`;
+  }
+
+  function isContainerHardware(hw) {
+    // The hardware endpoint exposes the collector's container flag as cpu_host.
+    return (hw?.container ?? hw?.cpu_host ?? hw?.benchmark?.container) === true;
+  }
+
+  function isPhysicalDiskMounted(disk) {
+    const volumes = Array.isArray(disk?.volumes) ? disk.volumes : [];
+    return volumes.some(v => pickVolumeMounts(v?.mounts).primary != null);
+  }
+
+  function findContainerRootDisk(hw, usageByMount) {
+    const disks = Array.isArray(hw?.disks) ? hw.disks : [];
+    const rootDisk = disks.find(d => d?.mount === '/');
+    const usage = usageByMount.get('/') ?? rootDisk;
+    if (!usage) return null;
+    return {mount: '/', fs: rootDisk?.fs || '—', total: usage.total, used: usage.used};
   }
 
   function formatVirtualization(raw) {
@@ -301,16 +335,12 @@
 
   function resolveRadarAxes(bench) {
     const given = Array.isArray(bench?.radar) ? bench.radar : [];
-    if (given.length > 0) {
-      return given.map(axis => ({
-        key: String(axis?.key || ''),
-        label: String(axis?.label || ''),
-        ratio: finite(axis?.ratio) && axis.ratio > 0 ? axis.ratio : null,
-        points: finite(axis?.points) ? axis.points : null,
-        weight: finite(axis?.weight) ? axis.weight : 0,
-      }));
-    }
-    return DEFAULT_RADAR_AXES.map(axis => ({key: axis.key, label: axis.label, ratio: null, points: null, weight: 0}));
+    return DEFAULT_RADAR_AXES.map(({key, label}) => {
+      const axis = given.find(item => item?.key === key);
+      const points = finite(axis?.points) ? axis.points : null;
+      const ratio = points != null ? points / POINTS_PER_RATIO : (finite(axis?.ratio) ? axis.ratio : null);
+      return {key, label, ratio, points, weight: finite(axis?.weight) ? axis.weight : 0};
+    });
   }
 
   function mediaLabel(media) {
@@ -751,12 +781,19 @@
       kvRow(grid, '型号', cpuName, {bold: Boolean(hw.cpu_model), muted: !hw.cpu_model});
       kvRow(grid, '架构', arch || '—', {muted: !arch});
 
-      const specParts = [];
-      if (details.cpu_sockets > 0) specParts.push(`${details.cpu_sockets} 插槽`);
-      if (details.physical_cores > 0) specParts.push(`${details.physical_cores} 核`);
-      if (details.cpu_threads > 0) specParts.push(`${details.cpu_threads} 线程`);
-      const fallbackCores = hw.cpu_cores || agent?.state?.cpu_cores;
-      const specText = specParts.length ? specParts.join(' · ') : (fallbackCores ? `${fallbackCores} 核` : '—');
+      const isContainer = isContainerHardware(hw);
+      let specText;
+      if (isContainer) {
+        const threads = details.cpu_threads > 0 ? details.cpu_threads : (hw.cpu_cores || agent?.state?.cpu_cores || 0);
+        specText = threads > 0 ? `${threads} 线程` : '—';
+      } else {
+        const specParts = [];
+        if (details.cpu_sockets > 0) specParts.push(`${details.cpu_sockets} 插槽`);
+        if (details.physical_cores > 0) specParts.push(`${details.physical_cores} 核`);
+        if (details.cpu_threads > 0) specParts.push(`${details.cpu_threads} 线程`);
+        const fallbackCores = hw.cpu_cores || agent?.state?.cpu_cores;
+        specText = specParts.length ? specParts.join(' · ') : (fallbackCores ? `${fallbackCores} 核` : '—');
+      }
       kvRow(grid, '规格', specText, {muted: specText === '—'});
 
       const freqText = formatFrequency(details.frequency_mhz);
@@ -820,9 +857,14 @@
     function renderDisksBox(agent, hw) {
       const M = root.DashboardModel;
       const details = hw.details || {};
-      const physicalDisks = Array.isArray(details.physical_disks) ? details.physical_disks : [];
+      const isContainer = isContainerHardware(hw);
+      const allPhysicalDisks = Array.isArray(details.physical_disks) ? details.physical_disks : [];
+      const physicalDisks = isContainer
+        ? allPhysicalDisks.filter(isPhysicalDiskMounted)
+        : allPhysicalDisks;
       const legacyDisks = Array.isArray(hw.disks) ? hw.disks : [];
       const usageByMount = buildUsageMap(agent, hw);
+      const containerRoot = isContainer && !physicalDisks.length ? findContainerRootDisk(hw, usageByMount) : null;
       const mediaByDevice = buildMediaMap(hw);
       const alertState = M?.diskAlertState ? M.diskAlertState(agent, nowMs()) : {active: [], last: null, count30d: 0};
 
@@ -834,12 +876,16 @@
       const {used: totalUsed, total: totalCap} = summarizeMountedUsage(physicalDisks, usageByMount);
       let summaryText = '暂无磁盘信息';
       if (physicalDisks.length) {
-        const unusedCount = physicalDisks.filter(d => d.unused).length;
+        const unusedCount = isContainer ? 0 : physicalDisks.filter(d => d.unused).length;
         const countPart = unusedCount > 0 ? `${physicalDisks.length} 块（${unusedCount} 块未用）` : `${physicalDisks.length} 块`;
         summaryText = totalCap > 0
           ? `${countPart} · 已挂载合计 ${formatBytes(totalUsed)} / ${formatBytes(totalCap)}`
           : countPart;
-      } else if (legacyDisks.length) {
+      } else if (containerRoot) {
+        summaryText = finite(containerRoot.total) && containerRoot.total > 0
+          ? `根分区 · ${formatBytes(containerRoot.used)} / ${formatBytes(containerRoot.total)}`
+          : '根分区';
+      } else if (!isContainer && legacyDisks.length) {
         summaryText = `${legacyDisks.length} 块 · 已挂载合计 ${formatBytes(totalUsed)} / ${formatBytes(totalCap)}`;
       }
       headLeft.append(el(doc, 'span', 'details-note hw-disks-summary', summaryText));
@@ -905,8 +951,11 @@
         box.append(banner);
       }
 
-      if (!physicalDisks.length && !legacyDisks.length) {
+      if (!physicalDisks.length && !containerRoot && (isContainer || !legacyDisks.length)) {
         box.append(el(doc, 'p', 'details-note', '暂未采集到磁盘数据'));
+        if (isContainer) {
+          box.append(el(doc, 'p', 'details-note hw-container-note', '容器内显示的是存储池容量'));
+        }
         return box;
       }
 
@@ -916,7 +965,9 @@
       const headRow = el(doc, 'tr');
       const cols = physicalDisks.length
         ? ['盘 / 挂载点', '容量', '已用', '文件系统', '型号 · 接口', '盘型']
-        : ['挂载点', '容量', '已用', '文件系统', '型号', '盘型'];
+        : containerRoot
+          ? ['挂载点', '文件系统', '容量', '已用']
+          : ['挂载点', '容量', '已用', '文件系统', '型号', '盘型'];
       for (const col of cols) {
         const th = el(doc, 'th', '', col);
         th.scope = 'col';
@@ -967,7 +1018,7 @@
 
           let usedTd;
           let fsTd;
-          if (disk.unused) {
+          if (!isContainer && disk.unused) {
             const foundFS = (Array.isArray(disk.volumes) ? disk.volumes : []).map(v => v?.fs).find(Boolean) || '';
             const unusedText = disk.empty || !foundFS ? '未挂载 · 空盘' : `未挂载（${foundFS}）`;
             usedTd = el(doc, 'td', 'hw-disk-unused', unusedText);
@@ -1037,6 +1088,16 @@
             tbody.append(ctr);
           }
         }
+      } else if (containerRoot) {
+        const tr = el(doc, 'tr', 'hw-disk-root-row');
+        const mountTd = el(doc, 'td', 'hw-disk-mount');
+        mountTd.append(el(doc, 'code', '', containerRoot.mount || '/'));
+        const fsTd = el(doc, 'td', containerRoot.fs === '—' ? 'hw-muted' : '', containerRoot.fs || '—');
+        const capTd = el(doc, 'td', 'hw-num', formatBytes(containerRoot.total));
+        const cell = renderUsageCell(doc, {used: containerRoot.used, total: containerRoot.total});
+        if (cell.over) tr.dataset.overThreshold = 'true';
+        tr.append(mountTd, fsTd, capTd, cell.td);
+        tbody.append(tr);
       } else {
         // Legacy v1.7.0 disk table fallback
         for (const disk of legacyDisks) {
@@ -1058,6 +1119,9 @@
       table.append(thead, tbody);
       wrap.append(table);
       box.append(wrap);
+      if (isContainer) {
+        box.append(el(doc, 'p', 'details-note hw-container-note', '容器内显示的是存储池容量'));
+      }
       return box;
     }
 
@@ -1115,12 +1179,7 @@
 
       const rawVirt = details.virtualization || hw.virtualization || agent?.system_checks?.virtualization || '';
       const virtText = formatVirtualization(rawVirt);
-      const isContainer = Boolean(
-        hw.benchmark?.container ||
-        hw.cpu_host === true ||
-        String(rawVirt).toLowerCase() === 'container' ||
-        /^(lxc|docker|podman|openvz|systemd-nspawn)$/i.test(String(rawVirt))
-      );
+      const isContainer = isContainerHardware(hw);
 
       const grid = el(doc, 'div', 'hw-kv-grid');
       if (isContainer) {
@@ -1225,7 +1284,7 @@
       const cy = 124;
       const R = 98;
       const axes = resolveRadarAxes(bench);
-      const count = axes.length || 6;
+      const count = axes.length;
       const angleAt = idx => -Math.PI / 2 + idx * ((Math.PI * 2) / count);
       const pointAt = (idx, ratio) => {
         const a = angleAt(idx);
@@ -1242,12 +1301,11 @@
 
       const gridGroup = svgEl('g', {class: 'hw-radar-grids', 'aria-hidden': 'true'});
       for (const level of RADAR_RINGS) {
-        const frac = radarRadiusFraction(level);
+        const frac = level / 100;
         const pts = [];
         for (let i = 0; i < count; i++) pts.push(fmtPt(pointAt(i, frac)));
         const classes = ['hw-radar-grid'];
-        if (level === RADAR_BASE_RING) classes.push('is-base');
-        if (level === RADAR_MAX_RATIO) classes.push('is-outer');
+        if (level === RADAR_OUTER_RING) classes.push('is-outer');
         gridGroup.append(svgEl('polygon', {
           class: classes.join(' '),
           'data-level': level,
@@ -1266,25 +1324,13 @@
       }
       svg.append(gridGroup);
 
-      const polyCoords = axes.map((axis, i) => pointAt(i, radarRadiusFraction(axis.ratio)));
+      const positions = axes.map(axis => radarPosition(axis.key, axis.ratio));
+      const polyCoords = axes.map((axis, i) => pointAt(i, positions[i] == null ? 0 : positions[i] / 100));
       const poly = svgEl('polygon', {
         class: 'hw-radar-poly',
         points: polyCoords.map(fmtPt).join(' '),
       });
       svg.append(poly);
-
-      // Ring values along the top spoke, drawn above the data polygon so they stay readable.
-      const ringLabels = svgEl('g', {class: 'hw-radar-ring-labels', 'aria-hidden': 'true'});
-      for (const level of RADAR_RINGS) {
-        const label = svgEl('text', {
-          class: 'hw-radar-ring-label',
-          x: (cx + 4).toFixed(1),
-          y: (cy - R * radarRadiusFraction(level) + 10).toFixed(1),
-        });
-        label.textContent = formatPoints(level * POINTS_PER_RATIO);
-        ringLabels.append(label);
-      }
-      svg.append(ringLabels);
 
       const tooltip = el(doc, 'div', 'hw-radar-tooltip');
       tooltip.setAttribute('role', 'tooltip');
@@ -1301,7 +1347,7 @@
         onAxisHover?.(null);
       }
 
-      function showTooltip(group, axis, anchorX, anchorY) {
+      function showTooltip(group, axis, position, anchorX, anchorY) {
         if (activeGroup && activeGroup !== group) {
           activeGroup.classList.remove('is-active');
         }
@@ -1309,15 +1355,17 @@
         group.classList.add('is-active');
 
         const head = el(doc, 'div', 'hw-radar-tip-head');
+        const posText = position != null ? `${Math.round(position)} / 100` : '—';
         head.append(
           el(doc, 'span', 'hw-radar-tip-label', axis.label),
-          el(doc, 'span', 'hw-radar-tip-score', formatPoints(axis.points))
+          el(doc, 'span', 'hw-radar-tip-score', posText)
         );
         const lines = radarTooltipLines(axis.key, bench.metrics);
         const body = el(doc, 'div', 'hw-radar-tip-body');
-        for (const line of lines) {
-          body.append(el(doc, 'div', 'hw-radar-tip-line', line));
-        }
+        lines.forEach((line, idx) => {
+          body.append(el(doc, 'div', 'hw-radar-tip-line', idx === 0 ? `实测 ${line}` : line));
+        });
+        body.append(el(doc, 'div', 'hw-radar-tip-line hw-radar-tip-points', `积分 ${formatPoints(axis.points)}`));
         tooltip.dataset.radarKey = axis.key;
         tooltip.replaceChildren(head, body);
         tooltip.hidden = false;
@@ -1344,15 +1392,18 @@
       const axesGroup = svgEl('g', {class: 'hw-radar-axes'});
       for (let i = 0; i < count; i++) {
         const axis = axes[i];
+        const position = positions[i];
         const [ox, oy] = pointAt(i, 1);
         const [vx, vy] = polyCoords[i];
-        const hasScore = finite(axis.ratio);
+        const hasScore = position != null;
+        const posInt = hasScore ? Math.round(position) : null;
         const group = svgEl('g', {
           class: hasScore ? 'hw-radar-axis' : 'hw-radar-axis is-null',
           'data-radar-key': axis.key,
           'data-axis-index': i,
+          'data-position': hasScore ? String(posInt) : 'null',
           'data-points': finite(axis.points) ? String(Math.round(axis.points)) : 'null',
-          'data-ratio': hasScore ? String(axis.ratio) : 'null',
+          'data-ratio': finite(axis.ratio) ? String(axis.ratio) : 'null',
           'data-vertex-x': vx.toFixed(1),
           'data-vertex-y': vy.toFixed(1),
           tabindex: '0',
@@ -1421,14 +1472,14 @@
         const scoreSpan = svgEl('tspan', {
           class: hasScore ? 'hw-radar-score' : 'hw-radar-score is-null',
         });
-        scoreSpan.textContent = ` ${hasScore ? formatPoints(axis.points) : '—'}`;
+        scoreSpan.textContent = ` ${hasScore ? String(posInt) : '—'}`;
         textEl.append(labelSpan, scoreSpan);
         group.append(textEl);
 
         const tipAnchorX = hasScore ? (ox + vx) / 2 : ox;
         const tipAnchorY = hasScore ? (oy + vy) / 2 : oy;
-        group.addEventListener('mouseenter', () => showTooltip(group, axis, tipAnchorX, tipAnchorY));
-        group.addEventListener('focus', () => showTooltip(group, axis, tipAnchorX, tipAnchorY));
+        group.addEventListener('mouseenter', () => showTooltip(group, axis, position, tipAnchorX, tipAnchorY));
+        group.addEventListener('focus', () => showTooltip(group, axis, position, tipAnchorX, tipAnchorY));
         group.addEventListener('mouseleave', () => {
           if (activeGroup === group) hideTooltip();
         });
@@ -1440,6 +1491,7 @@
       svg.append(axesGroup);
       plot.append(svg);
       col.append(plot);
+      col.append(el(doc, 'div', 'hw-radar-caption', '外圈 = 当前顶级水平'));
 
       const foot = el(doc, 'div', 'hw-radar-foot');
       const perfWrap = el(doc, 'div', 'hw-radar-perf');
@@ -1793,6 +1845,8 @@
     formatPoints,
     formatGiB,
     formatFactor,
+    RADAR_RANGES,
+    radarPosition,
     radarRadiusFraction,
     formatMs,
     formatMsFromUs,
@@ -1808,6 +1862,8 @@
     resolveRadarAxes,
     pickVolumeMounts,
     summarizeMountedUsage,
+    isContainerHardware,
+    findContainerRootDisk,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.HardwarePanel = api;

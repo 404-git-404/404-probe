@@ -30,6 +30,10 @@
   const tone=status=>Object.hasOwn(labels,status)?status:'no_data';
   const machineTone=m=>m.status==='online'?(m.current_alerts?'alert':'normal'):tone(m.status);
   const seriesNum=i=>(i%8)+1;
+  function alertReasonLabel(alert){
+    if(alert?.first_reason==='latency_failure'&&alert?.reason==='loss')return '延迟 / 失败 → 丢包';
+    return alert?.reason==='loss'?'丢包':'延迟 / 失败';
+  }
 
   function duration(value){
     const minutes=Math.max(0,Math.floor(value/60000));
@@ -429,7 +433,7 @@
           cell(dateTime(alert.start))+
           cell(alert.end==null?pill('alert','进行中'):dateTime(alert.end))+
           cell(duration(alert.duration_ms))+
-          cell(alert.reason==='loss'?'丢包':'延迟 / 失败')+
+          cell(alertReasonLabel(alert))+
           cell(worst||'—','net-muted')+'</tr>';
       }).join('');
 
@@ -669,5 +673,7 @@
     },{signal:events.signal});
     return {show,updateAgents,close(){show(null);events.abort();}};
   }
-  root.NetworkStatus={create};
+  const api={create,alertReasonLabel};
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  else root.NetworkStatus=api;
 })(globalThis);
