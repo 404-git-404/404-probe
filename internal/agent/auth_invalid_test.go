@@ -161,15 +161,22 @@ func TestF1EachServerEntryCancelsAllInflightAndBlocksNewRequests(t *testing.T) {
 	}
 }
 
-func TestF1StartupInvalidAuthWaitsQuietlyAndNewRunnerRecovers(t *testing.T) {
+func TestF1StartupInvalidAuthRetriesWithSameSession(t *testing.T) {
 	for _, body := range []string{`{"error":"invalid agent token DO_NOT_LOG"}`, `{"error":{"code":"unauthorized"}}`, `unrecognized`, strings.Repeat("x", 4097), "unreadable"} {
 		t.Run(body[:min(25, len(body))], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				logs := &f1Log{}
 				r := f1Runner(t, "old-token", logs)
 				var calls atomic.Int32
-				r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-					calls.Add(1)
+				r.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					n := calls.Add(1)
+					var report protocol.Report
+					if err := json.NewDecoder(req.Body).Decode(&report); err != nil || report.SessionID != r.sessionID || report.Sequence != uint64(n) {
+						t.Errorf("report %d lost session or sequence: %v", n, err)
+					}
+					if n > 1 {
+						return f1Response(200, `{"accepted":true}`), nil
+					}
 					resp := f1Response(401, body)
 					if body == "unreadable" {
 						resp.Body = f1UnreadableBody{}
@@ -181,7 +188,7 @@ func TestF1StartupInvalidAuthWaitsQuietlyAndNewRunnerRecovers(t *testing.T) {
 				go func() { done <- r.Run(parent) }()
 				synctest.Wait()
 				before := logs.text()
-				if calls.Load() != 1 || strings.Count(before, "Server authentication invalid;") != 1 || strings.Contains(before, "DO_NOT_LOG") {
+				if calls.Load() != 1 || strings.Count(before, "Server authentication failed; retrying in ") != 1 || strings.Contains(before, "DO_NOT_LOG") {
 					t.Fatalf("startup calls=%d logs=%s", calls.Load(), before)
 				}
 				select {
@@ -189,40 +196,15 @@ func TestF1StartupInvalidAuthWaitsQuietlyAndNewRunnerRecovers(t *testing.T) {
 					t.Fatal("auth-invalid returned and would restart service")
 				default:
 				}
-				time.Sleep(7 * 24 * time.Hour)
+				time.Sleep(53 * time.Second)
 				synctest.Wait()
 				if calls.Load() != 1 || logs.text() != before {
-					t.Fatal("locked Agent kept requesting or logging")
+					t.Fatal("requested or logged during backoff")
 				}
-				// Restart from the same existing state path with new configuration, while
-				// the old Run remains locked. No reset/re-registration/hot reload.
-				config := r.config
-				config.Token = "new-token"
-				restarted, err := NewWithExecutor(config, slog.New(slog.NewTextHandler(io.Discard, nil)), UnsupportedExecutor{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				restarted.collector = reportCollectorFunc(staticReportCollector)
-				restarted.quality.probe = r.quality.probe
-				var fresh atomic.Int32
-				restarted.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					if req.Header.Get("Authorization") != "Bearer new-token" {
-						t.Error("restart did not use new token")
-					}
-					fresh.Add(1)
-					return f1Response(200, `{"accepted":true}`), nil
-				})}
-				newParent, newCancel := context.WithCancel(context.Background())
-				newDone := make(chan error, 1)
-				go func() { newDone <- restarted.Run(newParent) }()
-				time.Sleep(21 * time.Second)
+				time.Sleep(25 * time.Second)
 				synctest.Wait()
-				if fresh.Load() < 3 || calls.Load() != 1 || restarted.epoch <= r.epoch || restarted.sessionID == r.sessionID {
-					t.Fatal("new Runner/session did not recover independently")
-				}
-				newCancel()
-				if err := <-newDone; err != nil {
-					t.Fatal(err)
+				if calls.Load() < 3 || strings.Count(logs.text(), "Server authentication recovered") != 1 {
+					t.Fatalf("recovery calls=%d logs=%s", calls.Load(), logs.text())
 				}
 				cancel()
 				if err := <-done; err != nil {
@@ -291,13 +273,20 @@ func TestF1NegotiatedControl401StopsReportAndOtherWorkers(t *testing.T) {
 			t.Fatalf("other requests not canceled: %d/%d", canceled.Load(), inflight.Load())
 		}
 		beforeRequests, beforeLog := requests.Load(), logs.text()
-		if strings.Count(beforeLog, "Server authentication invalid;") != 1 {
+		if strings.Count(beforeLog, "Server authentication failed; retrying in ") != 1 {
 			t.Fatalf("auth log=%s", beforeLog)
 		}
-		time.Sleep(72 * time.Hour)
+		time.Sleep(45 * time.Second)
 		synctest.Wait()
 		if requests.Load() != beforeRequests || logs.text() != beforeLog {
 			t.Fatal("negotiated workers kept requesting/logging after invalid auth")
+		}
+		beforeControl, beforeReports := control.Load(), report.Load()
+		invalid.Store(false)
+		time.Sleep(35 * time.Second)
+		synctest.Wait()
+		if control.Load() <= beforeControl || report.Load() <= beforeReports || strings.Count(logs.text(), "Server authentication recovered") != 1 {
+			t.Fatal("report and negotiated control workers did not recover together")
 		}
 		cancel()
 		if err := <-done; err != nil {
@@ -415,9 +404,9 @@ func TestF1InvalidAuthCancelsRunningJobAndQualityProbe(t *testing.T) {
 			t.Fatal("running job/quality sample did not honor shared cancellation")
 		}
 		before, beforeLogs := calls.Load(), logs.text()
-		time.Sleep(72 * time.Hour)
+		time.Sleep(45 * time.Second)
 		synctest.Wait()
-		if calls.Load() != before || jobStarted.Load() != 1 || probeStarted.Load() != 1 || logs.text() != beforeLogs || strings.Count(beforeLogs, "Server authentication invalid;") != 1 {
+		if calls.Load() != before || jobStarted.Load() != 1 || probeStarted.Load() != 1 || logs.text() != beforeLogs || strings.Count(beforeLogs, "Server authentication failed; retrying in ") != 1 {
 			t.Fatal("work or logs restarted after invalid auth")
 		}
 		cancel()
@@ -496,17 +485,20 @@ func TestF1Concurrent401ClosesEveryBodyAndKeepsOneCause(t *testing.T) {
 	})
 }
 
-func TestF1DisabledThenInvalidAuthDoesNotResumeWorkers(t *testing.T) {
+func TestF1DisabledThenInvalidAuthRecovers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := &f1Log{}
 		r := f1Runner(t, "token", logs)
 		r.config.DisabledInterval = time.Second
 		var calls atomic.Int32
 		r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-			if calls.Add(1) == 1 {
+			switch calls.Add(1) {
+			case 1, 3:
 				return f1Response(423, `{"error":{"code":"agent_disabled"}}`), nil
+			case 2:
+				return f1Response(401, `{"error":"invalid agent token"}`), nil
 			}
-			return f1Response(401, `{"error":"invalid agent token"}`), nil
+			return f1Response(200, `{"accepted":true}`), nil
 		})}
 		parent, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
@@ -514,13 +506,18 @@ func TestF1DisabledThenInvalidAuthDoesNotResumeWorkers(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
 		before := logs.text()
-		if calls.Load() != 2 || strings.Count(before, "Server authentication invalid;") != 1 {
+		if calls.Load() != 2 || strings.Count(before, "Server authentication failed; retrying in ") != 1 {
 			t.Fatalf("calls=%d logs=%s", calls.Load(), before)
 		}
-		time.Sleep(72 * time.Hour)
+		time.Sleep(45 * time.Second)
 		synctest.Wait()
 		if calls.Load() != 2 || logs.text() != before {
 			t.Fatal("disabled wait resumed after invalid auth")
+		}
+		time.Sleep(35 * time.Second)
+		synctest.Wait()
+		if calls.Load() < 5 || strings.Count(logs.text(), "Server authentication recovered") != 1 || !strings.Contains(logs.text(), "agent has been enabled") {
+			t.Fatalf("paused recovery calls=%d logs=%s", calls.Load(), logs.text())
 		}
 		select {
 		case <-done:
@@ -598,5 +595,73 @@ func TestF1SharedAuthenticationCauseWinsOverCanceledChild(t *testing.T) {
 	})}
 	if _, err := r.post(child, protocol.Report{}); !errors.Is(err, ErrAgentRevoked) || closed.Load() != 1 || !errors.Is(context.Cause(run), ErrAgentRevoked) {
 		t.Fatalf("shared cause/body: %v closed=%d", err, closed.Load())
+	}
+}
+
+func TestAuthRetryScheduleAndReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := &f1Log{}
+		r := f1Runner(t, "token", logs)
+		times := make(chan time.Time, 1)
+		var calls atomic.Int32
+		r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			times <- time.Now()
+			if n := calls.Add(1); n == 6 || n == 8 {
+				return f1Response(200, `{"accepted":true}`), nil
+			}
+			return f1Response(401, ""), nil
+		})}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		previous := <-times
+		for i, base := range []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 10 * time.Minute, r.config.Interval, time.Minute} {
+			select {
+			case now := <-times:
+				delay := now.Sub(previous)
+				if delay < base-base/10 || delay > base+base/10 {
+					t.Fatalf("step %d delay %v outside ±10%% of %v", i, delay, base)
+				}
+				previous = now
+			case <-time.After(base + base/10 + time.Second):
+				t.Fatalf("step %d overdue, logs=%s", i, logs.text())
+			}
+		}
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil || strings.Count(logs.text(), "level=INFO msg=\"Server authentication recovered\"") != 2 ||
+			strings.Count(logs.text(), "level=WARN msg=\"Server authentication failed; retrying in ") != 6 {
+			t.Fatalf("err=%v logs=%s", err, logs.text())
+		}
+	})
+}
+
+func TestAuthTerminalCredentialsNeverRetry(t *testing.T) {
+	for _, code := range []string{"agent_revoked", protocol.AgentDeletedCode, protocol.AgentReattachedCode} {
+		t.Run(code, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				logs := &f1Log{}
+				r := f1Runner(t, "token", logs)
+				r.config.LocalServerAgent = true
+				var calls atomic.Int32
+				r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					calls.Add(1)
+					return f1Response(401, `{"error":{"code":"`+code+`"}}`), nil
+				})}
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- r.Run(ctx) }()
+				time.Sleep(30 * time.Minute)
+				synctest.Wait()
+				if calls.Load() != 1 || strings.Contains(logs.text(), "retrying in") || (code == "agent_revoked") != (len(done) == 1) {
+					t.Errorf("calls=%d logs=%s", calls.Load(), logs.text())
+				}
+				cancel()
+				if err := <-done; err != nil || r.preserveDiskProbe != (code != "agent_revoked") {
+					t.Fatalf("stop path: err=%v preserve=%v", err, r.preserveDiskProbe)
+				}
+			})
+		})
 	}
 }

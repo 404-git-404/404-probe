@@ -418,7 +418,7 @@ test('v1.8.2 GM-S4 browser: backup restore UI, double-confirm, status polling, e
   await page.waitForURL(u => u.pathname === '/login' && u.searchParams.get('restored') === '1');
   const notice = page.locator('.login-card .login-notice');
   await notice.waitFor({state: 'visible'});
-  assert.equal(await notice.textContent(), '已恢复，请用备份里的密码登录');
+  assert.equal(await notice.textContent(), '恢复完成，请用备份时的密码登录');
   const aboveForm = await page.evaluate(() => {
     const n = document.querySelector('.login-card .login-notice');
     const f = document.querySelector('.login-card form');

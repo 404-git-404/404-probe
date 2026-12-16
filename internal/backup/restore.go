@@ -110,6 +110,7 @@ type restoreControl struct {
 	outcome    restoreOutcome
 	preparing  bool
 	handoff    bool
+	handoffAt  time.Time
 	restarting bool
 	rolledBack bool
 	readAt     time.Time
@@ -330,8 +331,9 @@ func (m *Manager) stageRestore(parent context.Context, config R2Config, request 
 		return
 	}
 	m.restore.handoff = true
+	m.restore.handoffAt = m.clock()
 	m.restore.status.State = "restoring"
-	m.restore.status.UpdatedAt = m.clock().UnixMilli()
+	m.restore.status.UpdatedAt = m.restore.handoffAt.UnixMilli()
 	code = ""
 }
 
@@ -357,7 +359,8 @@ func (p *restoreProgress) Write(data []byte) (int, error) {
 }
 
 // refreshRestore runs with the Manager lock held or before it is published.
-// The marker remains until the helper completes its readiness/rollback check.
+// The helper normally removes the marker after publishing a result. Keep a
+// known handoff pending until its result can be read or its deadline expires.
 func (m *Manager) refreshRestore() {
 	r := &m.restore
 	if r.dir == "" || r.preparing || r.status.State == "downloading" || r.status.State == "verifying" {
@@ -374,18 +377,22 @@ func (m *Manager) refreshRestore() {
 					UpdatedAt: m.clock().UnixMilli(), Downloaded: request.TotalBytes}
 			}
 		}
-		if info != nil && info.Mode().IsRegular() && r.status.State == "restoring" &&
-			!m.clock().Before(info.ModTime().Add(RestoreHelperTimeout)) {
-			m.expireRestoreHandoff(stage, requestPath, info)
+		if info != nil && info.Mode().IsRegular() && r.status.State == "restoring" {
+			r.handoffAt = info.ModTime()
+			if !m.clock().Before(r.handoffAt.Add(RestoreHelperTimeout)) {
+				m.expireRestoreHandoff(stage, requestPath, info)
+			}
 		}
 		return
 	}
-	hadHandoff := r.handoff
-	r.handoff = false
-	if !hadHandoff && r.status.State != "" {
+	if r.status.State != "restoring" {
+		r.handoff = false
+	}
+	if !r.handoff && r.status.State != "" {
 		return
 	}
 	if result, ok := readRestoreResult(r.dir, r.status.ID); ok {
+		r.handoff = false
 		r.status = result
 		m.rememberRestoreOutcome()
 		r.rolledBack = result.ErrorCode != nil && *result.ErrorCode == "helper_failed"
@@ -393,11 +400,8 @@ func (m *Manager) refreshRestore() {
 		if !r.rolledBack {
 			_ = os.Remove(filepath.Join(stage, "sessions-"+result.ID+".json"))
 		}
-	} else if hadHandoff && r.status.ID != "" {
-		r.status.fail("helper_failed", "")
-		r.status.UpdatedAt = m.clock().UnixMilli()
-		m.rememberRestoreOutcome()
-		_ = os.RemoveAll(filepath.Join(stage, r.status.ID))
+	} else if r.handoff && !m.clock().Before(r.handoffAt.Add(RestoreHelperTimeout)) {
+		m.expireRestoreHandoff(stage, requestPath, nil)
 	}
 }
 
@@ -412,20 +416,20 @@ func (m *Manager) expireRestoreHandoff(stage, requestPath string, marker fs.File
 	r := &m.restore
 	err := withRestoreStageLock(stage, func() error {
 		current, err := os.Lstat(requestPath)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if !os.SameFile(marker, current) {
+		// Recheck the observed marker (or its absence) under the helper's lock.
+		if marker == nil && current != nil || marker != nil && (current == nil || !os.SameFile(marker, current)) {
 			return nil
 		}
 		if _, ok := readRestoreResult(r.dir, r.status.ID); ok {
 			return nil
 		}
-		if err := os.Remove(requestPath); err != nil {
-			return err
+		if current != nil {
+			if err := os.Remove(requestPath); err != nil {
+				return err
+			}
 		}
 		r.handoff, r.restarting, r.rolledBack = false, false, false
 		r.status.fail("helper_timeout", "")
@@ -458,13 +462,17 @@ func (m *Manager) rememberRestoreOutcome() {
 	}
 }
 
-// RestoreOutcome reports the most recent completed restore independently of
+// RestoreOutcome reports the outcome of the latest restore independently of
 // whether the signed-in browser has already read the detailed status.
 func (m *Manager) RestoreOutcome() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.refreshRestore()
-	outcome := m.restore.outcome
+	r := &m.restore
+	if r.preparing || r.handoff || r.status.State == "downloading" || r.status.State == "verifying" {
+		return "none"
+	}
+	outcome := r.outcome
 	age := m.clock().Sub(time.UnixMilli(outcome.EndedAt))
 	if age >= 0 && age < restoreOutcomeRetention && (outcome.State == "succeeded" || outcome.State == "failed") {
 		return outcome.State

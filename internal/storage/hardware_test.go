@@ -32,7 +32,7 @@ func TestHardwareMigrationFromSchema50PreservesLatestReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(t.Context()); err != nil || version != currentSchemaVersion || minimumUpgradeSchemaVersion != 53 {
+	if version, err := s.SchemaVersion(t.Context()); err != nil || version != currentSchemaVersion || minimumUpgradeSchemaVersion != 55 {
 		t.Fatalf("schema = %d floor = %d, %v", version, minimumUpgradeSchemaVersion, err)
 	}
 	state, err := s.GetAgentSnapshot(t.Context(), id, now, time.Minute)
@@ -120,7 +120,7 @@ func TestBenchmarkStealSchema54AndSampleWeightedWindow(t *testing.T) {
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(ctx, path)
+	s, err = openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

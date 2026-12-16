@@ -62,6 +62,30 @@ func TestDiskMountFiltering(t *testing.T) {
 	}
 }
 
+func TestLoopDiskSummary(t *testing.T) {
+	host := testDiskSampler(func(_ context.Context, path string) (*disk.UsageStat, error) {
+		if path == "/" {
+			return &disk.UsageStat{Total: 156 << 30, Used: 15 << 30}, nil
+		}
+		return &disk.UsageStat{Total: 100 << 30, Used: 5 << 30}, nil
+	})
+	sample := host.sample(t.Context(), []diskMount{
+		{mount: "/", source: "/dev/sda2", fs: "ext4"},
+		{mount: "/pool", source: "/dev/loop0", fs: "btrfs"},
+	})
+	if sample.total != 156<<30 || sample.used != 15<<30 || len(sample.disks) != 1 || sample.disks[0].Source != "/dev/sda2" ||
+		len(sample.volumes) != 2 || sample.volumes[1].Mount != "/pool" || sample.volumes[1].TotalBytes != 100<<30 {
+		t.Fatalf("host summary %+v", sample)
+	}
+	container := testDiskSampler(func(context.Context, string) (*disk.UsageStat, error) {
+		return &disk.UsageStat{Total: 100 << 30, Used: 5 << 30}, nil
+	})
+	root := container.sample(t.Context(), []diskMount{{mount: "/", source: "/dev/loop1", fs: "btrfs"}})
+	if root.total != 100<<30 || root.used != 5<<30 || len(root.disks) != 1 || root.disks[0].Source != "/dev/loop1" || len(root.volumes) != 1 {
+		t.Fatalf("container fallback %+v", root)
+	}
+}
+
 func TestDiskTimeoutRetainsOnlyThatDisksLastSample(t *testing.T) {
 	mounts := []diskMount{{mount: "/", source: "/dev/a", fs: "ext4"}, {mount: "/data", source: "/dev/b", fs: "xfs"}}
 	blocked := make(chan struct{})

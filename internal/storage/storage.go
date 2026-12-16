@@ -22,17 +22,17 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 55
+const currentSchemaVersion = 56
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
-const minimumUpgradeSchemaVersion = 53
+const minimumUpgradeSchemaVersion = 55
 
 var (
 	ErrUnauthorized             = errors.New("unauthorized")
 	ErrAgentRevoked             = fmt.Errorf("agent revoked: %w", ErrUnauthorized)
 	ErrAgentDisabled            = fmt.Errorf("agent disabled: %w", ErrUnauthorized)
 	ErrUnsupportedSchemaVersion = errors.New("unsupported newer schema version")
-	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.8.1 (PROBE_404_VERSION=v1.8.1); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
+	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.8.2 (PROBE_404_VERSION=v1.8.2); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
 	ErrUpgradeNotFound          = errors.New("upgrade operation not found")
 	ErrUpgradeConflict          = errors.New("agent already has an active upgrade")
 	ErrUpgradeTransition        = errors.New("invalid upgrade status transition")
@@ -1102,6 +1102,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	if version < 55 && !migration34Skip {
 		if err := migrateClock55Tx(ctx, tx); err != nil {
 			return fmt.Errorf("migration 55: %w", err)
+		}
+	}
+	if version < 56 && !migration34Skip {
+		if err := migrateNetworkAlerts56Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 56: %w", err)
 		}
 	}
 	return tx.Commit()

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -151,7 +152,7 @@ func TestLossHistoryCardAndReopen(t *testing.T) {
 		if end == 9 {
 			want = 20
 		}
-		if a.Reason != "loss" || a.Start != c.at(9).UnixMilli() || a.WorstLoss == nil || *a.WorstLoss != want || a.WorstP95 == nil || *a.WorstP95 != 50 || a.WorstFailure != nil {
+		if a.FirstReason != "loss" || a.Reason != "loss" || a.Start != c.at(9).UnixMilli() || a.WorstLoss == nil || *a.WorstLoss != want || a.WorstP95 == nil || *a.WorstP95 != 50 || a.WorstFailure != nil {
 			t.Fatalf("end %d alert=%+v", end, a)
 		}
 		if !active && *a.End != c.at(16).UnixMilli() {
@@ -181,7 +182,7 @@ func TestLossAndLatencyShareHistory(t *testing.T) {
 			t.Fatalf("alerts=%v err=%v", alerts, err)
 		}
 		a := alerts[0]
-		if a.Start != c.at(5).UnixMilli() || a.End != nil || a.WorstP95 == nil || *a.WorstP95 != 800 {
+		if a.FirstReason != "latency_failure" || a.Start != c.at(5).UnixMilli() || a.End != nil || a.WorstP95 == nil || *a.WorstP95 != 800 {
 			t.Fatalf("split event %+v", a)
 		}
 		if end <= 6 {
@@ -191,6 +192,120 @@ func TestLossAndLatencyShareHistory(t *testing.T) {
 		} else if a.Reason != "loss" || a.WorstLoss == nil || *a.WorstLoss != 20 {
 			t.Fatalf("lost cause %+v", a)
 		}
+	}
+}
+
+func TestAdjacentNetworkAlerts(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		gap, revision int64
+		target        string
+		merge         bool
+	}{
+		{"next minute", 1, 1, "a", true},
+		{"five minutes", 5, 1, "a", true},
+		{"six minutes", 6, 1, "a", false},
+		{"new revision", 1, 2, "a", false},
+		{"new target", 1, 1, "b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCardKit(t)
+			line := NetworkLine{Slot: "telecom", Family: "ipv4", Protocol: "tcp"}
+			// Three complete failures open at 7, clear at 8. Loss is confirmed at 9.
+			tl := lossTimeline("000022200")
+			advance := func(first, last, revision int64, target string) []NetworkAlert {
+				t.Helper()
+				tx, err := c.s.db.BeginTx(c.ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				buckets := map[int64]qualityBucketData{6: c.tcp(0, 2, 0, 800), last - 1: c.tcp(2, 0, 0, 0)}
+				if err := advanceNetworkAlerts(c.ctx, tx, c.id, line, target, revision, tl, buckets, i30, first, last); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				alerts, err := c.s.NetworkAlerts(c.ctx, c.id, time.UnixMilli(last*qualityMinuteMS))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return alerts
+			}
+			closed := advance(0, 8, 1, "a")
+			if len(closed) != 1 || closed[0].End == nil || *closed[0].End != 8*qualityMinuteMS || closed[0].Reason != "latency_failure" {
+				t.Fatalf("first event %+v", closed)
+			}
+			tl.First = tc.gap - 1
+			alerts := advance(7+tc.gap, 8+tc.gap, tc.revision, tc.target)
+			if !tc.merge {
+				if len(alerts) != 2 || alerts[0].FirstReason != "loss" || alerts[0].End != nil || alerts[1].End == nil {
+					t.Fatalf("separate events %+v", alerts)
+				}
+				return
+			}
+			if len(alerts) != 1 || alerts[0].Start != 7*qualityMinuteMS || alerts[0].End != nil ||
+				alerts[0].WorstP95 == nil || *alerts[0].WorstP95 != 800 || alerts[0].WorstLoss == nil || *alerts[0].WorstLoss != 60 {
+				t.Fatalf("merged event %+v", alerts)
+			}
+			data, err := json.Marshal(alerts)
+			var wire []map[string]any
+			if err != nil || json.Unmarshal(data, &wire) != nil || wire[0]["first_reason"] != "latency_failure" || wire[0]["reason"] != "loss" {
+				t.Fatalf("alert response %s, %v", data, err)
+			}
+		})
+	}
+}
+
+func TestReopenMostRecentLossKeepsWindowPeak(t *testing.T) {
+	c := newCardKit(t)
+	if _, err := c.s.db.Exec(`INSERT INTO quality_alert_history
+		(agent_id,slot,family,protocol,target_id,revision,start_at,end_at,reason,first_reason,worst_loss)
+		VALUES(?1,'telecom','ipv4','tcp','a',1,?2,?3,'loss','loss',20),
+		      (?1,'telecom','ipv4','tcp','a',1,?4,?5,'latency_failure','latency_failure',0)`,
+		c.id, 4*qualityMinuteMS, 6*qualityMinuteMS, 2*qualityMinuteMS, 3*qualityMinuteMS); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := c.s.db.BeginTx(c.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// The minute is a complete failure, but there is no confirmed loss window yet.
+	tl := lossTimeline("0000222")
+	buckets := map[int64]qualityBucketData{6: *tl.Mins[6].Bucket}
+	line := NetworkLine{Slot: "telecom", Family: "ipv4", Protocol: "tcp"}
+	if err := advanceNetworkAlerts(c.ctx, tx, c.id, line, "a", 1, tl, buckets, i30, 6, 7); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := readNetworkAlerts(c.ctx, tx, c.id, 7*qualityMinuteMS, false)
+	if err != nil || len(alerts) != 2 || alerts[0].End != nil || alerts[1].End == nil ||
+		alerts[0].Reason != "loss" || alerts[0].FirstReason != "loss" || alerts[0].WorstLoss == nil || *alerts[0].WorstLoss != 20 {
+		t.Fatalf("reopened alerts %+v, %v", alerts, err)
+	}
+}
+
+func TestMigration56BackfillsAlertReasons(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "schema55.db")
+	s, id, _ := testStore(t, path)
+	rewindV184Fixture(t, s.db)
+	if _, err := s.db.Exec(`INSERT INTO quality_alert_history(agent_id,slot,family,protocol,target_id,revision,start_at,end_at,reason)
+		VALUES(?1,'telecom','ipv4','tcp','a',1,1,2,'latency_failure'),(?1,'telecom','ipv4','tcp','a',1,3,NULL,'loss')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	alerts, err := s.NetworkAlerts(t.Context(), id, time.UnixMilli(4))
+	if err != nil || len(alerts) != 2 || alerts[0].Reason != "loss" || alerts[0].FirstReason != "loss" ||
+		alerts[1].Reason != "latency_failure" || alerts[1].FirstReason != "latency_failure" {
+		t.Fatalf("upgraded alerts %+v, %v", alerts, err)
 	}
 }
 
