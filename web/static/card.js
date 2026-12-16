@@ -3,6 +3,7 @@
 (function(root) {
   'use strict';
   const CM=root.CardMetrics||(typeof require==='function'?require('./card-metrics.js'):null);
+  const diskModel=root.DashboardModel||(typeof require==='function'?require('./dashboard-model.js'):null);
   const finite=v=>typeof v==='number'&&Number.isFinite(v);
   const DAY=86400000,FACE_KEY=id=>'404-probe:card-face:v1:'+id,FACE_PREFIX='404-probe:card-face:v1:';
   const HINT='';
@@ -74,19 +75,12 @@
     return parts.join(' · ');
   }
   // observed: the sustained-load observation of card-metrics (cpu / io: 'critical' when it lasted); old: data is not current.
-  function formatDiskCountText(agent) {
-    const M=root.DashboardModel;
-    if(M?.diskCountLabel)return M.diskCountLabel(agent);
-    const count=Number.isInteger(agent?.disk_count)?agent.disk_count:0;
-    const unused=Number.isInteger(agent?.unused_disk_count)&&agent.unused_disk_count>0?agent.unused_disk_count:0;
-    if(unused>0&&count>0)return `${count} 块（${unused} 块未用）`;
-    return count>=2?`${count} 块`:'';
-  }
   function machineView(agent,observed={},old=false,diskFault=false,resourceWarning=false) {
     const M=root.DashboardModel,s=agent.state||{},has=Boolean(agent.state),known=v=>finite(v)?v.toFixed(2):'—';
     const hotCPU=!old&&observed.cpu==='critical',hotIO=!old&&observed.io==='critical';
-    const diskCount=Number.isInteger(agent.disk_count)&&agent.disk_count>=2?agent.disk_count:0;
-    const diskCountText=formatDiskCountText(agent);
+    const effectiveCount=diskModel.effectiveDiskCounts(agent).count;
+    const diskCount=effectiveCount>=2?effectiveCount:0;
+    const diskCountText=diskModel.diskCountLabel(agent);
     const diskAlert=M?.diskAlertState?M.diskAlertState(agent):{active:[],last:null,count30d:0,iconTone:diskFault?'crit':''};
     const diskAlertTone=diskAlert.iconTone||(diskFault?'crit':'');
     const capacityAlert=!old&&agent.resources?.disk_usage_alert?agent.resources.disk_usage_alert:null;

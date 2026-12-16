@@ -374,7 +374,7 @@ test('restored login page asks again until the outcome is written', {timeout: 12
   const third = await loginPage(t, i => (i < 2 ? 'none' : 'succeeded'));
   assert.equal(await third.notice.count(), 0);
   for (let i = 0; i < 4 && !await third.notice.count(); i++) await third.tick();
-  assert.equal(await third.notice.textContent(), '已恢复，请用备份里的密码登录');
+  assert.equal(await third.notice.textContent(), '恢复完成，请用备份时的密码登录');
   assert.equal(third.calls.length, 3);
   await third.tick(); await third.tick();
   assert.equal(third.calls.length, 3, 'stops after the answer');

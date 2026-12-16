@@ -23,7 +23,7 @@
   root.addEventListener('storage',event=>{if(event.key===key||event.key===null){preference=normalize(event.newValue);apply();}});
   apply();
   const restoredNotices={
-    succeeded:{text:'已恢复，请用备份里的密码登录',failed:false},
+    succeeded:{text:'恢复完成，请用备份时的密码登录',failed:false},
     failed:{text:'恢复失败，原数据在 Server 的 /var/lib/404-probe-backup-recovery/',failed:true},
   };
   function showRestoredLoginNotice(){

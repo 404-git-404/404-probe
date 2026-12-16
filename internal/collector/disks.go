@@ -174,7 +174,7 @@ func (s diskSampler) sample(ctx context.Context, mounts []diskMount) diskSample 
 		if mount.mount == "/" {
 			root = d
 		}
-		if supportedDiskFS(mount.fs) && d.Total >= minDiskTotal {
+		if !strings.HasPrefix(mount.source, "/dev/loop") && supportedDiskFS(mount.fs) && d.Total >= minDiskTotal {
 			key := mount.dedupKey()
 			if old, ok := selected[key]; !ok || shorterMount(d.Mount, old.Mount) {
 				selected[key] = d

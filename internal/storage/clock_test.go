@@ -7,7 +7,7 @@ import (
 )
 
 func TestMigration55AddsClockSettingsFromSchema53And54(t *testing.T) {
-	if currentSchemaVersion != 55 || minimumUpgradeSchemaVersion != 53 {
+	if currentSchemaVersion != 56 || minimumUpgradeSchemaVersion != 55 {
 		t.Fatalf("schema bounds = %d..%d", minimumUpgradeSchemaVersion, currentSchemaVersion)
 	}
 	for _, from := range []int{53, 54} {
@@ -16,13 +16,13 @@ func TestMigration55AddsClockSettingsFromSchema53And54(t *testing.T) {
 			s, id, _ := testStore(t, path)
 			if from == 53 {
 				rewindV182Fixture(t, s.db)
-			} else if _, err := s.db.Exec(`DROP TABLE clock_settings; DELETE FROM schema_migrations WHERE version=55`); err != nil {
-				t.Fatal(err)
+			} else {
+				rewindClock55Fixture(t, s.db)
 			}
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
-			s, err := Open(t.Context(), path)
+			s, err := openDatabase(t.Context(), path, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -371,17 +371,17 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   await benchBox.scrollIntoViewIfNeeded();
 
   assert.equal(await benchBox.getAttribute('data-bench-state'), 'ok');
-  assert.equal(await benchBox.locator('.hw-radar-grid').count(), 4, '4 concentric hexagon rings (0.3x, 1x, 3x, 10x)');
+  assert.equal(await benchBox.locator('.hw-radar-grid').count(), 4, '4 concentric hexagon rings (25, 50, 75, 100)');
   assert.deepEqual(
     await benchBox.locator('.hw-radar-grid').evaluateAll(els => els.map(e => e.getAttribute('data-level'))),
-    ['0.3', '1', '3', '10']
+    ['25', '50', '75', '100']
   );
   assert.equal(await benchBox.locator('.hw-radar-spoke').count(), 6, '6 spokes from center');
   assert.equal(await benchBox.locator('.hw-radar-poly').count(), 1, 'score polygon present');
 
-  // 6 corners in exact radar order with integer scores
+  // 6 corners in exact radar order with per-axis integer positions (0..100)
   const axisTexts = await benchBox.locator('.hw-radar-axis .hw-radar-axis-text').allTextContents();
-  assert.deepEqual(axisTexts, ['多核 1,000', '内存容量 1,000', '内存带宽 1,000', '单核 1,000', '4K 读写 1,000', '顺序读写 1,000']);
+  assert.deepEqual(axisTexts, ['多核 42', '内存容量 40', '内存带宽 53', '单核 90', '4K 读写 58', '顺序读写 57']);
   assert.equal(await benchBox.locator('.hw-radar-perf .hw-score-caption').textContent(), '性能分');
   assert.equal(await benchBox.locator('.hw-radar-perf .hw-score-big').textContent(), '1,000');
 
@@ -436,29 +436,29 @@ test('v1.8.2 GM-S3 browser: radar chart, tooltips, subitem statuses, states, lig
   await tooltip.waitFor({state: 'visible'});
   assert.deepEqual(
     await tooltip.locator('.hw-radar-tip-line').allTextContents(),
-    ['10,891 份/秒 · 2 线程 · 效率 95%']
+    ['实测 10,891 份/秒 · 2 线程 · 效率 95%', '积分 1,000']
   );
 
-  // Hover disk_random corner -> check 2-line tooltip (read & write with MB/s + IOPS)
+  // Hover disk_random corner -> check tooltip (read & write with MB/s + IOPS + points)
   await benchBox.locator('.hw-radar-axis[data-radar-key="disk_random"] .hw-radar-dot').hover();
   await tooltip.waitFor({state: 'visible'});
   assert.deepEqual(
     await tooltip.locator('.hw-radar-tip-line').allTextContents(),
-    ['读 128.7 MB/s · 31,413 IOPS', '写 34.4 MB/s · 8,397 IOPS']
+    ['实测 读 128.7 MB/s · 31,413 IOPS', '写 34.4 MB/s · 8,397 IOPS', '积分 1,000']
   );
 
-  // Hover disk_seq corner -> check 2-line tooltip
+  // Hover disk_seq corner -> check tooltip
   await benchBox.locator('.hw-radar-axis[data-radar-key="disk_seq"] .hw-radar-axis-text').hover();
   await tooltip.waitFor({state: 'visible'});
   assert.deepEqual(
     await tooltip.locator('.hw-radar-tip-line').allTextContents(),
-    ['读 1490.2 MB/s', '写 438.3 MB/s']
+    ['实测 读 1490.2 MB/s', '写 438.3 MB/s', '积分 1,000']
   );
 
-  // Hover mem_size corner -> capacity in GiB
+  // Hover mem_size corner -> capacity in GiB + points
   await benchBox.locator('.hw-radar-axis[data-radar-key="mem_size"] .hw-radar-axis-text').hover();
   await tooltip.waitFor({state: 'visible'});
-  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['4 GiB']);
+  assert.deepEqual(await tooltip.locator('.hw-radar-tip-line').allTextContents(), ['实测 4 GiB', '积分 1,000']);
 
   // Move mouse away -> tooltip hides
   await page.mouse.move(4, 4);

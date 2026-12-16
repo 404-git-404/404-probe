@@ -307,120 +307,144 @@ func newRunner(config Config, logger *slog.Logger, executor Executor) (*Runner, 
 }
 
 func (r *Runner) Run(parent context.Context) error {
-	ctx, cancelAuthentication := withAgentAuthentication(parent)
-	defer cancelAuthentication(nil)
-	err := r.run(ctx, parent)
+	// Local sampling and report sequence belong to the entire session. Only
+	// the authenticated workers get a new cancellation scope after a 401.
+	ctx, cancel := context.WithCancel(parent)
+	err := r.run(ctx)
+	cancel()
+	if terminalCredential(err) {
+		return r.stopRetiredAgent(parent, err)
+	}
 	if err == nil && r.diskHealth != nil && !r.preserveDiskProbe {
-		cancelAuthentication(nil)
 		r.diskHealth.Cleanup()
 	}
 	return err
 }
 
-func (r *Runner) run(ctx, parent context.Context) error {
+func (r *Runner) run(ctx context.Context) error {
 	r.startReportIO(ctx)
 	if r.diskHealth != nil {
 		go r.diskHealth.Run(ctx)
 	}
 	r.startReportSampling(ctx)
 	var sequence uint64
-	immediate := true
-	for {
-		workerContext, stopWorker := context.WithCancel(ctx)
-		var workers sync.WaitGroup
-		if r.quality == nil || r.platform != nil || r.qualityExclusion() == "" {
-			workers.Add(1)
-			go func() {
-				defer workers.Done()
-				r.runQualityWorker(workerContext)
-			}()
-		}
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			r.runJobWorker(workerContext)
-		}()
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			r.runSecurityWorker(workerContext)
-		}()
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			r.runCountryCodeLookupWorker(workerContext)
-		}()
-		if (r.platform != nil || !r.platformUnsupported()) && r.config.UpdaterSocket != "" {
-			workers.Add(1)
-			go func() {
-				defer workers.Done()
-				r.runUpgradeWorker(workerContext)
-			}()
-			workers.Add(1)
-			go func() {
-				defer workers.Done()
-				r.runRemovalWorker(workerContext)
-			}()
-		}
-		if r.clashIntegrationEnabled() {
-			workers.Add(1)
-			go func() {
-				defer workers.Done()
-				r.runOutboundDiscovery(workerContext)
-			}()
-			workers.Add(1)
-			go func() {
-				defer workers.Done()
-				r.runControlWorker(workerContext)
-			}()
-		} else if r.config.LegacyClashSecretConfigured {
-			r.logger.Warn("legacy Clash API secret configuration is unsupported; remove it")
-		}
-
-		err := r.runReportLoop(workerContext, &sequence, immediate)
-		stopWorker()
-		if cause := authenticationFailure(ctx); terminalCredential(cause) {
-			return r.stopRetiredAgent(parent, cause)
-		}
-		workers.Wait()
-		if cause := authenticationFailure(ctx); cause != nil {
+	for failures := 0; ctx.Err() == nil; {
+		auth, cancel := withAgentAuthentication(ctx)
+		err := r.runAuthenticated(auth, &sequence, &failures)
+		if cause := authenticationFailure(auth); cause != nil {
 			err = cause
 		}
-		if errors.Is(err, ErrAgentAuthInvalid) {
-			return r.waitForAuthConfigurationRestart(parent)
-		}
-		if terminalCredential(err) {
-			return r.stopRetiredAgent(parent, err)
-		}
-		if errors.Is(err, ErrAgentRevoked) {
+		cancel(nil)
+		switch {
+		case errors.Is(err, ErrAgentAuthInvalid):
+			delay := authRetryDelay(failures)
+			failures++
+			r.logger.Warn("Server authentication failed; retrying in " + delay.String())
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(delay):
+			}
+		case errors.Is(err, ErrAgentRevoked):
 			r.logger.Info("agent credential has been revoked; stopping")
 			return nil
-		}
-		if !errors.Is(err, ErrAgentDisabled) {
+		default:
 			return err
 		}
+	}
+	return nil
+}
 
-		r.logger.Info("agent has been disabled; pausing reports, jobs, and outbound discovery")
-		err = r.waitWhileDisabled(ctx, &sequence)
-		if cause := authenticationFailure(ctx); cause != nil {
-			err = cause
+func (r *Runner) runAuthenticated(ctx context.Context, sequence *uint64, failures *int) error {
+	immediate := true
+	for {
+		var err error
+		if *failures > 0 {
+			// Confirm authorization with a report before restarting jobs or probes.
+			err = r.waitForReport(ctx, sequence, false)
+			if err == nil && ctx.Err() != nil {
+				return nil
+			}
+			if err == nil || errors.Is(err, ErrAgentDisabled) {
+				*failures = 0
+				r.logger.Info("Server authentication recovered")
+			}
+		} else {
+			err = r.runWorkers(ctx, sequence, immediate)
 		}
-		if errors.Is(err, ErrAgentAuthInvalid) {
-			return r.waitForAuthConfigurationRestart(parent)
-		}
-		if terminalCredential(err) {
-			return r.stopRetiredAgent(parent, err)
-		}
-		if errors.Is(err, ErrAgentRevoked) {
-			r.logger.Info("agent credential has been revoked; stopping")
-			return nil
+		if errors.Is(err, ErrAgentDisabled) {
+			r.logger.Info("agent has been disabled; pausing reports, jobs, and outbound discovery")
+			err = r.waitForReport(ctx, sequence, true)
+			if err == nil && ctx.Err() == nil {
+				r.logger.Info("agent has been enabled; resuming reports, jobs, and outbound discovery")
+			}
 		}
 		if err != nil || ctx.Err() != nil {
 			return err
 		}
-		r.logger.Info("agent has been enabled; resuming reports, jobs, and outbound discovery")
 		immediate = false
 	}
+}
+
+func (r *Runner) runWorkers(ctx context.Context, sequence *uint64, immediate bool) error {
+	workerContext, stopWorker := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	if r.quality == nil || r.platform != nil || r.qualityExclusion() == "" {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			r.runQualityWorker(workerContext)
+		}()
+	}
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		r.runJobWorker(workerContext)
+	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		r.runSecurityWorker(workerContext)
+	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		r.runCountryCodeLookupWorker(workerContext)
+	}()
+	if (r.platform != nil || !r.platformUnsupported()) && r.config.UpdaterSocket != "" {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			r.runUpgradeWorker(workerContext)
+		}()
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			r.runRemovalWorker(workerContext)
+		}()
+	}
+	if r.clashIntegrationEnabled() {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			r.runOutboundDiscovery(workerContext)
+		}()
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			r.runControlWorker(workerContext)
+		}()
+	} else if r.config.LegacyClashSecretConfigured {
+		r.logger.Warn("legacy Clash API secret configuration is unsupported; remove it")
+	}
+
+	err := r.runReportLoop(workerContext, sequence, immediate)
+	stopWorker()
+	if cause := authenticationFailure(ctx); terminalCredential(cause) {
+		return cause
+	}
+	workers.Wait()
+	return err
 }
 
 func (r *Runner) runReports(ctx context.Context) error {
@@ -448,28 +472,30 @@ func (r *Runner) runReportLoop(ctx context.Context, sequence *uint64, immediate 
 	}
 }
 
-func (r *Runner) waitWhileDisabled(ctx context.Context, sequence *uint64) error {
-	ticker := time.NewTicker(r.config.DisabledInterval)
-	defer ticker.Stop()
+// Probe authentication immediately after backoff. While disabled,
+// keep polling at the paused cadence until the server accepts a report.
+func (r *Runner) waitForReport(ctx context.Context, sequence *uint64, disabled bool) error {
+	var delay time.Duration
+	if disabled {
+		delay = r.config.DisabledInterval
+	}
 	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			accepted, err := r.sendReport(ctx, sequence)
-			switch {
-			case errors.Is(err, ErrAgentDisabled):
-				continue
-			case err != nil:
-				if errors.Is(err, ErrAgentRevoked) {
-					return err
-				}
-				continue
-			case accepted:
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
 				return nil
-			default:
-				continue
+			case <-time.After(delay):
 			}
+		}
+		accepted, err := r.sendReport(ctx, sequence)
+		if disabled && errors.Is(err, ErrAgentDisabled) {
+			continue
+		}
+		if err != nil || accepted || ctx.Err() != nil {
+			return err
+		}
+		if !disabled {
+			delay = r.config.Interval
 		}
 	}
 }
