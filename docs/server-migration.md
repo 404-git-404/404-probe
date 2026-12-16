@@ -39,33 +39,51 @@
 
 ## 使用 Cloudflare Tunnel 时
 
-通过 Cloudflare Tunnel 暴露面板时，边缘证书由 Cloudflare 管理，不需要修改 DNS，也不需要在新旧机器上放置 TLS 证书。
+沿用原 Tunnel 和公网域名，不改公网 DNS。**先恢复并登录核对数据，再让新机器接收流量。** 下面以 systemd 和指向新机器本地 HTTP 监听地址的 Tunnel 为例。开始前按上文第 1 步准备备份，确认能直接 SSH 到两台机器。
 
-> **注意**：新旧两台机器上的 `cloudflared` **不能同时启用**，否则 Cloudflare 会将同一条 Tunnel 的流量分流到两台机器。
+1. 在新机器按上文第 3 步安装 Server，Web 公开地址填写原面板的完整 HTTPS 地址。核对 Server 的监听地址和端口与 Tunnel 的 Service URL 一致。**暂不安装或启动新连接器**，获取连接器安装命令后也先不要执行，有些安装命令会直接启动服务。若新机器已有该服务，先执行 `sudo systemctl disable --now cloudflared`。
 
-1. 在旧机器上同时停止 404-probe Server 和 `cloudflared`（可同时禁用自启，防止重启后与新机器抢流）：
+2. 在旧机器停止 Server，上传最后一份备份，记下完整 R2 对象名和字节数。旧 Server 保持停止。
 
    ```sh
    sudo systemctl stop 404-probe-server.service
-   sudo systemctl disable --now cloudflared
-   ```
-
-2. 在旧机器上立即上传最后一份备份，并记下输出中的完整 R2 对象名和字节数：
-
-   ```sh
    sudo 404-probe-install backup-now
    ```
 
-3. 在新机器上按上文第 3 步安装同版本（或支持该备份 schema）的 404-probe Server，监听地址和端口与旧机器一致（与 Tunnel 的 Service URL 相同）。此时原域名还不能访问新面板。请选择一种恢复方式。
-
-   - **命令行恢复**（推荐）。先按上文的命令从 R2 恢复备份，确认新 Server 正常启动，再执行第 4 步。
-   - **面板恢复**。确认旧机器的连接器已停用，先执行第 4 步，再用原面板域名登录新 Server，按上文的面板步骤恢复，完成后继续第 5 步。
-
-4. 在新机器上安装同一条 Tunnel 的连接器（在 Cloudflare 面板进入对应 Tunnel → 添加副本获取安装命令），并启用运行：
+3. 在操作电脑上开一个终端，替换尖括号里的占位符。选一个空闲的本地端口，远端填新 Server 实际监听的 HTTP 端口。保持 SSH 窗口打开。
 
    ```sh
-   sudo systemctl enable --now cloudflared
+   ssh -N -o ExitOnForwardFailure=yes -p <SSH端口> -L 127.0.0.1:<本地转发端口>:127.0.0.1:<新Server监听端口> <用户名>@<新机器地址>
    ```
 
-5. 通过原面板域名登录，确认所有 Agent 都重新连上、历史图表与配置完整、「Server」徽章已跟到新机器（新机器需要监控本机时按上文第 5 步运行 `sudo 404-probe-install setup-local-agent`）。
-6. 确认一切正常后，卸载旧机器上的 `cloudflared`（如保留旧机器作为回退观察，在彻底退役前务必保持旧机器的 `cloudflared` 处于停用且禁用状态），并清理两端临时凭据文件和新机器上的 `/var/lib/404-probe-backup-recovery/`（见上文第 6 步）。
+   面板校验协议、域名和端口。直接打开转发端口会使用错误的 Web 地址。只在操作电脑的 hosts 文件里临时加入 `127.0.0.1 <原面板域名>`，并用本地 HTTPS 反向代理把原地址转到 SSH 端口。下面用 Caddy 举例，操作电脑需能监听原 HTTPS 端口，并信任本机 Caddy 的[本地证书机构](https://caddyserver.com/docs/caddyfile/directives/tls#internal)。将以下内容保存为 `Caddyfile.migration`，原地址没有显式端口时省略 `:<原HTTPS端口>`。
+
+   ```caddyfile
+   {
+       auto_https disable_redirects
+   }
+   https://<原面板域名>:<原HTTPS端口> {
+       bind 127.0.0.1
+       tls internal
+       reverse_proxy 127.0.0.1:<本地转发端口>
+   }
+   ```
+
+   在另一个终端执行 `caddy run --config Caddyfile.migration --adapter caddyfile`。浏览器打开**原面板地址**，确认连接到本机代理且证书有效。若无法使用本地 HTTPS 代理，可按上文第 3 步在新机器命令行恢复并核对数据库，保持新连接器停用直到验证完成。
+
+4. 用新安装时的密码登录，进入「设置 → 备份」，保存原 R2 连接信息及对象前缀。在「恢复」点「列出备份」，核对最后一份备份的对象名和大小，粘贴对应的 age 私钥，确认恢复。等 Server 重启后用**备份里的密码**重新登录，核对设备、分组、网络目标和历史图表。确认数据完整后再切换。
+
+5. 准备好新旧机器的两个终端。在新机器安装同一条 Tunnel 的连接器（Cloudflare 面板 → 对应 Tunnel → 添加副本），启用后立即停用旧连接器。两边同时运行时，部分请求仍会转到已停止服务的旧机器。
+
+   ```sh
+   # 新机器，执行 Cloudflare 给出的安装命令后
+   sudo systemctl enable --now cloudflared
+   sudo systemctl is-active cloudflared
+   ```
+
+   ```sh
+   # 旧机器
+   sudo systemctl disable --now cloudflared
+   ```
+
+6. 删除操作电脑临时添加的 hosts 行，关闭临时代理和 SSH 转发。通过公网原域名重新登录，检查 Agent 上线情况。v1.8.4 之前的 Agent 如果在迁移期间遇到认证失败，需在恢复完成后到对应机器手动重启 Agent。按上文第 5、6 步处理本机 Agent、定时备份及清理。回退时先停新连接器和新 Server，再启动旧 Server 和旧连接器。
