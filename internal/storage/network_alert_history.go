@@ -8,6 +8,15 @@ import (
 	"time"
 )
 
+func migrateNetworkAlerts56Tx(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		ALTER TABLE quality_alert_history ADD COLUMN first_reason TEXT NOT NULL DEFAULT 'latency_failure';
+		UPDATE quality_alert_history SET first_reason=reason;
+		INSERT INTO schema_migrations(version,applied_at) VALUES(56,unixepoch()*1000);
+	`)
+	return err
+}
+
 type NetworkAlert struct {
 	NetworkLine
 	TargetID     string   `json:"target_id"`
@@ -18,6 +27,7 @@ type NetworkAlert struct {
 	WorstFailure *float64 `json:"worst_failure_percent"`
 	WorstLoss    *float64 `json:"worst_packet_loss_percent"`
 	Reason       string   `json:"reason"`
+	FirstReason  string   `json:"first_reason"`
 }
 
 func (s *Store) NetworkAlerts(ctx context.Context, id string, now time.Time) ([]NetworkAlert, error) {
@@ -37,7 +47,7 @@ func (s *Store) NetworkAlerts(ctx context.Context, id string, now time.Time) ([]
 }
 
 func readNetworkAlerts(ctx context.Context, tx *sql.Tx, id string, now int64, onlyOpen bool) ([]NetworkAlert, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT slot,family,protocol,target_id,start_at,end_at,worst_p95,worst_failure,worst_loss,reason
+	rows, err := tx.QueryContext(ctx, `SELECT slot,family,protocol,target_id,start_at,end_at,worst_p95,worst_failure,worst_loss,reason,first_reason
 		FROM quality_alert_history WHERE agent_id=? AND start_at<=?
 		AND (end_at IS NULL OR (?=0 AND end_at>=?)) ORDER BY start_at DESC,id DESC`,
 		id, now, onlyOpen, now-QualityHistoryRetention.Milliseconds())
@@ -48,7 +58,7 @@ func readNetworkAlerts(ctx context.Context, tx *sql.Tx, id string, now int64, on
 	alerts := []NetworkAlert{}
 	for rows.Next() {
 		var a NetworkAlert
-		if err := rows.Scan(&a.Slot, &a.Family, &a.Protocol, &a.TargetID, &a.Start, &a.End, &a.WorstP95, &a.WorstFailure, &a.WorstLoss, &a.Reason); err != nil {
+		if err := rows.Scan(&a.Slot, &a.Family, &a.Protocol, &a.TargetID, &a.Start, &a.End, &a.WorstP95, &a.WorstFailure, &a.WorstLoss, &a.Reason, &a.FirstReason); err != nil {
 			return nil, err
 		}
 		end := now
@@ -188,6 +198,19 @@ func advanceNetworkAlerts(ctx context.Context, tx *sql.Tx, id string, line Netwo
 			}
 			continue
 		}
+		if alertID == 0 {
+			// Restore the previous cause before deciding whether a minute loss
+			// sample may be used alongside the confirmed window peak.
+			err := tx.QueryRowContext(ctx, `UPDATE quality_alert_history SET end_at=NULL WHERE id=(
+				SELECT id FROM quality_alert_history
+				WHERE agent_id=? AND slot=? AND family=? AND protocol=? AND target_id=? AND revision=?
+				AND end_at>=? ORDER BY end_at DESC,id DESC LIMIT 1
+			) RETURNING id,reason`, id, line.Slot, line.Family, line.Protocol, target, revision,
+				at-5*qualityMinuteMS).Scan(&alertID, &openReason)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		var p95, failure, loss *float64
 		reason := "latency_failure"
 		if peak > 0 {
@@ -205,8 +228,8 @@ func advanceNetworkAlerts(ctx context.Context, tx *sql.Tx, id string, line Netwo
 		}
 		if alertID == 0 {
 			inserted, err := tx.ExecContext(ctx, `INSERT INTO quality_alert_history
-				(agent_id,slot,family,protocol,target_id,revision,start_at,worst_p95,worst_failure,worst_loss,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-				id, line.Slot, line.Family, line.Protocol, target, revision, at, p95, failure, loss, reason)
+				(agent_id,slot,family,protocol,target_id,revision,start_at,worst_p95,worst_failure,worst_loss,reason,first_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+				id, line.Slot, line.Family, line.Protocol, target, revision, at, p95, failure, loss, reason, reason)
 			if err != nil {
 				return err
 			}
