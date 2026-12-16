@@ -1,7 +1,7 @@
 # 迁移 404-probe Server
 
 1. 在新机器安装同版本或支持备份 schema 的 Server。Web 公开地址填**原面板完整 HTTPS 地址**，监听地址和端口与 Tunnel 的 Service URL 一致。
-2. 在旧面板打开「设置 → 备份」，点「立即备份」。等备份成功，记下最新对象名，准备对应的 age 私钥，再到旧机器停止 Server。
+2. 在旧面板打开「设置 → 备份」，保存 R2 连接信息和 age 公钥，启用备份并点「立即备份」。等备份成功，记下最新对象名，准备对应的 age 私钥，再到旧机器停止 Server。
 
    ```sh
    sudo systemctl stop 404-probe-server.service
