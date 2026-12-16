@@ -206,9 +206,10 @@ test('v1.8.3 CC-S1 hardware: benchmark first, level halves, eight equal cards, n
   assert.ok(await pane.locator('.hw-pane > *').first().evaluate(el => el.classList.contains('hw-bench-box')), 'benchmark is first');
   const text = await pane.locator('.hw-bench-box').textContent();
   assert.doesNotMatch(text, /基准/);
-  assert.deepEqual(await pane.locator('.hw-radar-ring-label').allTextContents(), ['300', '1,000', '3,000', '10,000']);
+  assert.equal(await pane.locator('.hw-radar-ring-label').count(), 0);
+  assert.equal(await pane.locator('.hw-radar-caption').textContent(), '外圈 = 当前顶级水平');
   const widths = await pane.locator('.hw-radar-grid').evaluateAll(els => els.map(e => parseFloat(getComputedStyle(e).strokeWidth)));
-  assert.ok(widths[1] > widths[0] && widths[0] === widths[2] && widths[2] === widths[3], `1,000 ring is heavier: ${widths}`);
+  assert.ok(widths[3] > widths[0] && widths[0] === widths[1] && widths[1] === widths[2], `outer 100 ring is heavier: ${widths}`);
   assert.equal(await pane.locator('.hw-score-caption').textContent(), '性能分');
   assert.match(await pane.locator('.hw-score-big').textContent(), /^\d{1,3}(,\d{3})*$/);
   assert.deepEqual(await pane.locator('.hw-radar-stability > div').allTextContents(), ['CPU 稳定 ×1.00', 'steal 0.0%']);

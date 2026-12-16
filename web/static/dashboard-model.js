@@ -117,9 +117,36 @@
  function diskTone(a,now=Date.now()){
   return diskAlertState(a,now).iconTone;
  }
- function diskCountLabel(a){
-  const count=Number.isInteger(a?.disk_count)?a.disk_count:0;
+ function isContainerAgent(a){
+  const hw=a?.hardware,details=hw?.details;
+  const rawVirt=details?.virtualization||hw?.virtualization||a?.system_checks?.virtualization||'';
+  return Boolean(
+   hw?.container===true||
+   hw?.benchmark?.container===true||
+   hw?.cpu_host===true||
+   a?.state?.host_health?.disk?.container===true||
+   String(rawVirt).toLowerCase()==='container'||
+   /^(lxc|docker|podman|openvz|systemd-nspawn)$/i.test(String(rawVirt))
+  );
+ }
+ function isPhysicalDiskMounted(disk){
+  if(!disk||disk.unused)return false;
+  const volumes=Array.isArray(disk.volumes)?disk.volumes:[];
+  return volumes.some(v=>Array.isArray(v?.mounts)&&v.mounts.some(m=>typeof m==='string'&&m.length>0));
+ }
+ function effectiveDiskCounts(a){
+  const container=isContainerAgent(a);
+  const phys=a?.hardware?.details?.physical_disks;
+  if(container&&Array.isArray(phys)){
+   return {count:phys.filter(isPhysicalDiskMounted).length,unused:0};
+  }
+  const count=Number.isInteger(a?.disk_count)&&a.disk_count>0?a.disk_count:0;
   const unused=Number.isInteger(a?.unused_disk_count)&&a.unused_disk_count>0?a.unused_disk_count:0;
+  if(container)return {count:Math.max(0,count-unused),unused:0};
+  return {count,unused};
+ }
+ function diskCountLabel(a){
+  const {count,unused}=effectiveDiskCounts(a);
   if(unused>0&&count>0)return `${count} 块（${unused} 块未用）`;
   if(count>=2)return `${count} 块`;
   return '';
@@ -379,5 +406,5 @@
   sections.push({id:UNGROUPED,name:'未分组',items:live.filter(a=>!known.has(a.group_id))});
   return view(sections.filter(s=>s.items.length),true);
  }
- const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,isContainerAgent,effectiveDiskCounts,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);

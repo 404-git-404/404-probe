@@ -55,12 +55,13 @@
    }
   }
   const diskCountText=M.diskCountLabel?M.diskCountLabel(a):(Number.isInteger(a.disk_count)&&a.disk_count>=2?`${a.disk_count} 块`:'');
+  const effectiveDiskCount=M.effectiveDiskCounts?M.effectiveDiskCounts(a).count:(Number.isInteger(a.disk_count)?a.disk_count:0);
   const CM=root.CardMetrics;
   const diskTooltip=M.diskTooltipModel?M.diskTooltipModel(a,{old,now,pctText:metrics[2].text,usedText:finite(a.state?.disk_used)&&CM?CM.size(a.state.disk_used,false,true):'',totalText:finite(a.state?.disk_total)&&CM?CM.size(a.state.disk_total,false,true):''}):null;
   metrics[2].diskTone=diskTone;
   metrics[2].capacityAlert=capacityAlert;
   metrics[2].startupDiskFailure=!!a.startup_disk_failure;
-  metrics[2].diskCount=Number.isInteger(a.disk_count)&&a.disk_count>=2?a.disk_count:0;
+  metrics[2].diskCount=effectiveDiskCount>=2?effectiveDiskCount:0;
   metrics[2].diskCountText=diskCountText;
   metrics[2].diskTooltip=diskTooltip;
   const p=a.plan,t=a.dashboard_traffic||{},trafficOld=t.stale||t.quota_state==='expired'||(p?.traffic_mode&&!t.known),used=p?.usage_bytes,quota=p?.quota_bytes;

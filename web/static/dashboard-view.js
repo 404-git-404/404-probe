@@ -188,7 +188,7 @@
       change();
     }
     function selectGroup(id){
-      p.groups=p.groups.includes(id)?[]:[id];
+      p.groups=page==='devices'&&p.groups.includes(id)?[]:[id];
       navigate('devices');
       change();
     }
@@ -204,7 +204,7 @@
     youtube.addEventListener('change',()=>toggle('youtubeRegions',M.AD_FREE,youtube.checked));
     function apply(key){
       if(!lastSummary?.[key]) return;
-      p.quick=p.quick.includes(key)?[]:[key];
+      p.quick=page==='devices'&&p.quick.includes(key)?[]:[key];
       navigate('devices');
       change();
     }
