@@ -84,7 +84,7 @@ for identity in v1.0.8 v1.0.9 v1.0.10 v1.1.0 v1.1.1 v1.1.2 v1.2.0 v1.2.1 v1.3.0 
   printf 'PASS Server upgrade %s rejected without file changes\n' "${identity}"
 done
 # The real identify function runs before and after locking. Stop only at download.
-for identity in v1.8.2 v1.8.3; do
+for identity in v1.8.2 v1.8.4; do
   cat >"${SERVER_BINARY}" <<EOF
 #!/bin/bash
 [[ "\$1" == version && "\$2" == --json ]] || exit 99
@@ -100,12 +100,12 @@ EOF
     # Simulate another installer completing immediately before this lock.
     flock() {
       command flock "$@" || return
-      if [[ "${identity}" == v1.8.2 ]]; then sed -i 's/v1.8.2/v1.8.3/' "${SERVER_BINARY}"; fi
+      if [[ "${identity}" == v1.8.2 ]]; then sed -i 's/v1.8.2/v1.8.4/' "${SERVER_BINARY}"; fi
     }
     download_server_upgrade_candidate() { printf '%s\n' "${current}" >"${temporary}/download-current"; exit 88; }
     upgrade_existing_server
   ) >"${temporary}/allowed" 2>&1 || status=$?
-  [[ "${status}" == 88 && "$(<"${temporary}/download-current")" == v1.8.3 ]]
+  [[ "${status}" == 88 && "$(<"${temporary}/download-current")" == v1.8.4 ]]
   [[ "$(wc -l <"${temporary}/identify.log")" == 2 ]]
   rm -rf -- "${SERVER_UPGRADE_DIRECTORY}" "${SERVER_UPGRADE_LOCK_DIRECTORY}"
   rm -f -- "${temporary}/download-current"
