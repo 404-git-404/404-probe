@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
+	"time"
 
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/protocol"
@@ -24,8 +26,8 @@ type agentAuthentication struct {
 	cancel context.CancelCauseFunc
 }
 
-// One context-owned state per Run, installed before any worker starts. It does
-// not change the shared HTTP client or affect Clash/probe-target requests.
+// One cancellation scope per authentication attempt. This leaves the shared
+// HTTP client and Clash/probe-target requests alone.
 func withAgentAuthentication(parent context.Context) (context.Context, context.CancelCauseFunc) {
 	ctx, cancel := context.WithCancelCause(parent)
 	state := &agentAuthentication{ctx: ctx, cancel: cancel}
@@ -34,7 +36,8 @@ func withAgentAuthentication(parent context.Context) (context.Context, context.C
 
 // Only Agent-to-Server authenticated call sites use this boundary. Existing
 // HTTP timeouts and response limits still apply; a 401 does not require a
-// readable/recognized error message. Only explicit agent_revoked is terminal.
+// readable/recognized error message. Only revoked, deleted and replaced
+// credentials are terminal.
 func doAgentServerRequest(client *http.Client, request *http.Request) (*http.Response, error) {
 	state, _ := request.Context().Value(agentAuthenticationKey{}).(*agentAuthentication)
 	if state != nil && state.ctx.Err() != nil {
@@ -87,8 +90,9 @@ func authenticationFailure(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runner) waitForAuthConfigurationRestart(parent context.Context) error {
-	r.logger.Error("Server authentication invalid; update server/token configuration and restart Agent")
-	<-parent.Done()
-	return nil
+func authRetryDelay(failures int) time.Duration {
+	steps := [...]int{60, 120, 300, 600} // seconds
+	base := steps[min(failures, len(steps)-1)]
+	spread := base / 10
+	return time.Duration(base-spread+rand.IntN(2*spread+1)) * time.Second
 }
