@@ -66,7 +66,13 @@ test('v1.8.4 GM-S1 unit: per-axis radar position conversion, clamping, and missi
   assert.ok(Math.abs(pos('mem_size', 64) - 100) < 1e-9);
 
   // All 6 ranges: exact min -> 0, exact max -> 100, below min -> 0, above max -> 100
-  for (const [key, {min, max}] of Object.entries(HardwarePanel.RADAR_RANGES)) {
+  const ranges = {
+    cpu_multi: {min: 0.05, max: 64}, mem_size: {min: 1 / 16, max: 64},
+    memory: {min: 1 / 20.51, max: 300 / 20.51}, cpu_single: {min: 0.1, max: 1.3},
+    disk_random: {min: 0.01, max: 30}, disk_seq: {min: 0.02, max: 20},
+  };
+  assert.deepEqual(HardwarePanel.RADAR_RANGES, ranges);
+  for (const [key, {min, max}] of Object.entries(ranges)) {
     assert.equal(pos(key, min), 0, `${key} min -> 0`);
     assert.equal(pos(key, min * 0.1), 0, `${key} below min clamps to 0`);
     assert.equal(pos(key, 0), 0, `${key} zero clamps to 0`);
@@ -83,6 +89,17 @@ test('v1.8.4 GM-S1 unit: per-axis radar position conversion, clamping, and missi
   assert.equal(pos('unknown_axis', 1), null);
   assert.equal(frac('cpu_single', null), 0);
   assert.equal(frac('disk_random', null), 0);
+  const none = HardwarePanel.resolveRadarAxes();
+  assert.deepEqual(none.map(a => a.ratio), [null, null, null, null, null, null]);
+  const partial = HardwarePanel.resolveRadarAxes({radar: [
+    {key: 'cpu_single', points: 1040, ratio: 1.0404},
+    {key: 'disk_random', points: 0, ratio: 0.0003},
+    {key: 'disk_seq', points: null, ratio: null},
+  ]});
+  assert.equal(partial.length, 6, 'omitted axes keep their spokes');
+  assert.equal(partial.find(a => a.key === 'cpu_single').ratio, 1.04);
+  assert.equal(pos('disk_random', partial.find(a => a.key === 'disk_random').ratio), 0);
+  assert.equal(partial.find(a => a.key === 'disk_seq').ratio, null);
 });
 
 test('v1.8.4 GM-S1 unit: container vs non-container disk count labels and card model', () => {
@@ -111,41 +128,45 @@ test('v1.8.4 GM-S1 unit: container vs non-container disk count labels and card m
   assert.equal(ctCard1.rings[2].diskCount, 0);
   assert.doesNotMatch(ctCard1.rows[2].value, /未用|块/);
 
-  // Container with 2 physical disks (1 mounted, 1 unmounted) -> 1 mounted -> no label, diskCount = 0
-  const ctDash2 = {
-    online: true, disk_count: 2, unused_disk_count: 1,
-    hardware: {container: true},
-    state: baseState,
-  };
-  assert.equal(DashboardModel.diskCountLabel(ctDash2), '');
-  assert.equal(Card.machineView(ctDash2).rings[2].diskCount, 0);
-
-  // Container with 3 physical disks (2 mounted, 1 unmounted) -> "2 块", no "未用"
-  const ctDash3 = {
-    online: true, disk_count: 3, unused_disk_count: 1,
-    hardware: {cpu_host: true},
-    state: baseState,
-  };
+  // Card and list use the same summary data, even after detail hydration.
+  const ctDash3 = {...ctDash1, disk_count: 3};
   assert.equal(DashboardModel.diskCountLabel(ctDash3), '2 块');
   assert.equal(Card.machineView(ctDash3).rings[2].diskCount, 2);
 
-  // Container with hydrated physical_disks array
-  const ctHydrated = {
-    online: true, disk_count: 3, unused_disk_count: 1,
-    state: baseState,
-    hardware: {
-      container: true,
-      details: {
-        physical_disks: [
-          {device: 'sda', unused: true, empty: true, volumes: [{device: 'sda', kind: 'disk'}]},
-          {device: 'vda', unused: false, volumes: [{device: 'vda1', kind: 'partition', mounts: ['/']}]},
-          {device: 'vdb', unused: false, volumes: [{device: 'vdb1', kind: 'partition', mounts: ['/data']}]},
-        ],
-      },
-    },
-  };
-  assert.deepEqual(DashboardModel.effectiveDiskCounts(ctHydrated), {count: 2, unused: 0});
-  assert.equal(DashboardModel.diskCountLabel(ctHydrated), '2 块');
+  for (const disk of [undefined, {container: false}, {container: 'true'}]) {
+    const legacy = {
+      ...vmTwoOneUnused,
+      hardware: {cpu_host: true, details: {virtualization: 'lxc', physical_disks: []}},
+      system_checks: {virtualization: 'container'},
+      state: {...baseState, host_health: {disk}},
+    };
+    assert.equal(DashboardModel.isContainerAgent(legacy), false);
+    assert.equal(DashboardModel.diskCountLabel(legacy), '2 块（1 块未用）');
+    assert.equal(Card.machineView(legacy).rings[2].diskCountText, '2 块（1 块未用）');
+  }
+});
+
+test('v1.8.4 CX review: detail container flags and root-only disk data', () => {
+  for (const virtualization of ['kvm', '', 'container', 'lxc', 'docker']) {
+    assert.equal(HardwarePanel.isContainerHardware({cpu_host: false, virtualization}), false);
+    assert.equal(HardwarePanel.isContainerHardware({virtualization}), false);
+  }
+  assert.equal(HardwarePanel.isContainerHardware({cpu_host: false, benchmark: {container: true}}), false);
+  assert.equal(HardwarePanel.isContainerHardware({cpu_host: true}), true);
+  assert.equal(HardwarePanel.isContainerHardware({container: true}), true);
+  assert.equal(HardwarePanel.isContainerHardware({benchmark: {container: true}}), true);
+  assert.equal(HardwarePanel.isContainerHardware(), false);
+
+  const dataDisk = {mount: '/data', fs: 'ext4', total: 600, used: 200};
+  const rootDisk = {mount: '/', fs: 'btrfs', total: 100, used: 20};
+  const root = HardwarePanel.findContainerRootDisk;
+  assert.equal(root({disks: [dataDisk]}, new Map([['/data', {total: 600, used: 200}]])), null);
+  assert.deepEqual(root({disks: [dataDisk]}, new Map([['/', {total: 110, used: 0}]])),
+    {mount: '/', fs: '—', total: 110, used: 0});
+  assert.deepEqual(root({disks: [dataDisk, rootDisk]}, new Map([['/', {total: 110, used: 0}]])),
+    {mount: '/', fs: 'btrfs', total: 110, used: 0});
+  assert.deepEqual(root({disks: [dataDisk, rootDisk]}, new Map()),
+    {mount: '/', fs: 'btrfs', total: 100, used: 20});
 });
 
 test('v1.8.4 GM-S1 unit: alertReasonLabel handles first_reason combinations and missing field', () => {
@@ -194,6 +215,9 @@ function buildMissingAxisBench() {
     status: {disk_rand_read: 'unsupported', disk_rand_write: 'unsupported'},
     steal: null,
   });
+  const zero = b.radar.find(a => a.key === 'disk_seq');
+  zero.ratio = 0;
+  zero.points = 0;
   return b;
 }
 
@@ -379,8 +403,8 @@ async function openHarness(t, {width = 1440, height = 940, theme = 'dark'} = {})
   ctRoot.unused_disk_count = 1;
   ctRoot.state.cpu_cores = 2;
   ctRoot.state.ram_total = 2 * GiB;
-  ctRoot.state.disk_total = 100 * GiB;
-  ctRoot.state.disk_used = 15.5 * GiB;
+  ctRoot.state.disk_total = 300 * GiB;
+  ctRoot.state.disk_used = 45.5 * GiB;
   ctRoot.state.disk_percent = 15.5;
   ctRoot.state.host_health = {disk: {status: 'unknown', checked_at: NOW, container: true}};
   ctRoot.state.volume_usage = [{mount: '/', used_bytes: 15.5 * GiB, total_bytes: 100 * GiB}];
@@ -399,7 +423,7 @@ async function openHarness(t, {width = 1440, height = 940, theme = 'dark'} = {})
         virtualization: 'container',
       },
       disk_media: [],
-      disks: [{mount: '/', fs: 'btrfs', total: 100 * GiB, used: 15.5 * GiB, model: null, device: '/dev/loop0', media: null}],
+      disks: [{mount: '/', fs: 'btrfs', total: 90 * GiB, used: 10 * GiB, model: null, device: '/dev/loop0', media: null}],
       benchmark: buildMissingAxisBench(),
     },
     management: {benchmark_enabled: true},
@@ -557,6 +581,9 @@ test('v1.8.4 GM-S1 browser: radar per-axis scales (wide & narrow), missing corne
   // 2. Missing axis machine (ID(1) has disk_random unsupported)
   const {hwPane: paneMissing} = await openHardwareTab(page, ID(1));
   const missingAxis = paneMissing.locator('.hw-radar-axis[data-radar-key="disk_random"]');
+  const zeroAxis = paneMissing.locator('.hw-radar-axis[data-radar-key="disk_seq"]');
+  assert.equal(await zeroAxis.locator('.hw-radar-dot').count(), 1, 'zero points draw a center dot');
+  assert.equal(await zeroAxis.locator('.hw-radar-axis-text').textContent(), '顺序读写 0');
   assert.equal(await missingAxis.locator('.hw-radar-dot').count(), 0, 'no dot for missing corner');
   assert.equal(await missingAxis.locator('.hw-radar-axis-text').textContent(), '4K 读写 —');
   await missingAxis.locator('.hw-radar-axis-text').hover();
@@ -754,6 +781,44 @@ test('v1.8.4 GM-S1 browser: sidebar single-select items select & jump from non-d
     assert.equal(await btn.getAttribute('aria-pressed'), 'false', `${selector} cancels when clicked again on devices page`);
     assert.equal(await page.locator('#agents .agent-card').count(), 4);
   }
+
+  // Settings and outbound pages use the same rule, and history only changes the page.
+  await page.locator('#dashboard-all-groups').click();
+  await settle();
+  const settings = page.locator('#dashboard-settings');
+  if (!await settings.evaluate(d => d.open)) await settings.locator('summary').click();
+  await page.locator('[data-settings="appearance"]').click();
+  await page.waitForURL('**/#appearance');
+  await page.locator('#dashboard-all-groups').click();
+  await settle();
+  assert.equal(hash(), '');
+  assert.equal(await page.locator('#dashboard-all-groups').getAttribute('aria-pressed'), 'true');
+  const historyLength = await page.evaluate(() => history.length);
+  await page.goBack();
+  await page.waitForURL('**/#appearance');
+  await page.locator('#appearance').waitFor({state: 'visible'});
+  await page.goForward();
+  await page.locator('#dashboard-toolbar').waitFor({state: 'visible'});
+  assert.equal(hash(), '');
+  assert.equal(await page.evaluate(() => history.length), historyLength);
+  assert.equal(await page.locator('#dashboard-all-groups').getAttribute('aria-pressed'), 'true');
+  await page.locator('#dashboard-all-groups').click();
+  await settle();
+
+  const health = page.locator('#overview-health');
+  await health.click();
+  await settle();
+  await page.locator('#dashboard-outbounds').click();
+  await page.waitForURL('**/#outbounds');
+  await page.locator('#dashboard-outbounds-machines .ob-machine-nav').first().click();
+  await page.waitForURL('**/#outbounds/*');
+  await health.click();
+  await settle();
+  assert.equal(hash(), '');
+  assert.equal(await health.getAttribute('aria-pressed'), 'true');
+  await health.click();
+  await settle();
+  assert.equal(await health.getAttribute('aria-pressed'), 'false');
 
   // 4. Checkbox filter (状态: 离线) still toggles normally
   if (!await page.locator('#dashboard-statuses').evaluate(d => d.open)) {

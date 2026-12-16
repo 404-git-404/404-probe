@@ -250,53 +250,22 @@
     return `${mbps} Mb/s`;
   }
 
-  function isContainerHardware(agent, hw = agent?.hardware) {
-    const details = hw?.details || {};
-    const rawVirt = details.virtualization || hw?.virtualization || agent?.system_checks?.virtualization || '';
-    return Boolean(
-      hw?.container === true ||
-      hw?.benchmark?.container === true ||
-      hw?.cpu_host === true ||
-      agent?.state?.host_health?.disk?.container === true ||
-      String(rawVirt).toLowerCase() === 'container' ||
-      /^(lxc|docker|podman|openvz|systemd-nspawn)$/i.test(String(rawVirt))
-    );
+  function isContainerHardware(hw) {
+    // The hardware endpoint exposes the collector's container flag as cpu_host.
+    return (hw?.container ?? hw?.cpu_host ?? hw?.benchmark?.container) === true;
   }
 
-  function isPhysicalDiskUnmounted(disk) {
-    if (!disk || disk.unused) return true;
-    const volumes = Array.isArray(disk.volumes) ? disk.volumes : [];
-    if (!volumes.length) return true;
-    return !volumes.some(v => Array.isArray(v?.mounts) && v.mounts.some(m => typeof m === 'string' && m.length > 0));
+  function isPhysicalDiskMounted(disk) {
+    const volumes = Array.isArray(disk?.volumes) ? disk.volumes : [];
+    return volumes.some(v => pickVolumeMounts(v?.mounts).primary != null);
   }
 
-  function findContainerRootDisk(agent, hw, usageByMount) {
-    const legacyDisks = Array.isArray(hw?.disks) ? hw.disks : [];
-    const rootLegacy = legacyDisks.find(d => d?.mount === '/') || legacyDisks[0] || null;
-    const rootUsage = usageByMount?.get('/') || null;
-    const state = agent?.state || {};
-    const total = finite(rootLegacy?.total) && rootLegacy.total > 0
-      ? rootLegacy.total
-      : finite(rootUsage?.total) && rootUsage.total > 0
-        ? rootUsage.total
-        : finite(state.disk_total) && state.disk_total > 0
-          ? state.disk_total
-          : null;
-    const used = finite(rootLegacy?.used)
-      ? rootLegacy.used
-      : finite(rootUsage?.used)
-        ? rootUsage.used
-        : finite(state.disk_used)
-          ? state.disk_used
-          : null;
-    const fs = rootLegacy?.fs || '';
-    if (total == null && used == null && !rootLegacy) return null;
-    return {
-      mount: rootLegacy?.mount || '/',
-      fs: fs || '—',
-      total,
-      used,
-    };
+  function findContainerRootDisk(hw, usageByMount) {
+    const disks = Array.isArray(hw?.disks) ? hw.disks : [];
+    const rootDisk = disks.find(d => d?.mount === '/');
+    const usage = usageByMount.get('/') ?? rootDisk;
+    if (!usage) return null;
+    return {mount: '/', fs: rootDisk?.fs || '—', total: usage.total, used: usage.used};
   }
 
   function formatVirtualization(raw) {
@@ -366,22 +335,12 @@
 
   function resolveRadarAxes(bench) {
     const given = Array.isArray(bench?.radar) ? bench.radar : [];
-    if (given.length > 0) {
-      return given.map(axis => {
-        const points = finite(axis?.points) ? axis.points : null;
-        const ratio = finite(axis?.ratio) && axis.ratio > 0
-          ? axis.ratio
-          : (points != null && points > 0 ? points / POINTS_PER_RATIO : null);
-        return {
-          key: String(axis?.key || ''),
-          label: String(axis?.label || ''),
-          ratio,
-          points,
-          weight: finite(axis?.weight) ? axis.weight : 0,
-        };
-      });
-    }
-    return DEFAULT_RADAR_AXES.map(axis => ({key: axis.key, label: axis.label, ratio: null, points: null, weight: 0}));
+    return DEFAULT_RADAR_AXES.map(({key, label}) => {
+      const axis = given.find(item => item?.key === key);
+      const points = finite(axis?.points) ? axis.points : null;
+      const ratio = points != null ? points / POINTS_PER_RATIO : (finite(axis?.ratio) ? axis.ratio : null);
+      return {key, label, ratio, points, weight: finite(axis?.weight) ? axis.weight : 0};
+    });
   }
 
   function mediaLabel(media) {
@@ -822,7 +781,7 @@
       kvRow(grid, '型号', cpuName, {bold: Boolean(hw.cpu_model), muted: !hw.cpu_model});
       kvRow(grid, '架构', arch || '—', {muted: !arch});
 
-      const isContainer = isContainerHardware(agent, hw);
+      const isContainer = isContainerHardware(hw);
       let specText;
       if (isContainer) {
         const threads = details.cpu_threads > 0 ? details.cpu_threads : (hw.cpu_cores || agent?.state?.cpu_cores || 0);
@@ -898,14 +857,14 @@
     function renderDisksBox(agent, hw) {
       const M = root.DashboardModel;
       const details = hw.details || {};
-      const isContainer = isContainerHardware(agent, hw);
+      const isContainer = isContainerHardware(hw);
       const allPhysicalDisks = Array.isArray(details.physical_disks) ? details.physical_disks : [];
       const physicalDisks = isContainer
-        ? allPhysicalDisks.filter(d => !isPhysicalDiskUnmounted(d))
+        ? allPhysicalDisks.filter(isPhysicalDiskMounted)
         : allPhysicalDisks;
       const legacyDisks = Array.isArray(hw.disks) ? hw.disks : [];
       const usageByMount = buildUsageMap(agent, hw);
-      const containerRoot = isContainer && !physicalDisks.length ? findContainerRootDisk(agent, hw, usageByMount) : null;
+      const containerRoot = isContainer && !physicalDisks.length ? findContainerRootDisk(hw, usageByMount) : null;
       const mediaByDevice = buildMediaMap(hw);
       const alertState = M?.diskAlertState ? M.diskAlertState(agent, nowMs()) : {active: [], last: null, count30d: 0};
 
@@ -1059,7 +1018,7 @@
 
           let usedTd;
           let fsTd;
-          if (disk.unused) {
+          if (!isContainer && disk.unused) {
             const foundFS = (Array.isArray(disk.volumes) ? disk.volumes : []).map(v => v?.fs).find(Boolean) || '';
             const unusedText = disk.empty || !foundFS ? '未挂载 · 空盘' : `未挂载（${foundFS}）`;
             usedTd = el(doc, 'td', 'hw-disk-unused', unusedText);
@@ -1220,7 +1179,7 @@
 
       const rawVirt = details.virtualization || hw.virtualization || agent?.system_checks?.virtualization || '';
       const virtText = formatVirtualization(rawVirt);
-      const isContainer = isContainerHardware(agent, hw);
+      const isContainer = isContainerHardware(hw);
 
       const grid = el(doc, 'div', 'hw-kv-grid');
       if (isContainer) {
@@ -1325,7 +1284,7 @@
       const cy = 124;
       const R = 98;
       const axes = resolveRadarAxes(bench);
-      const count = axes.length || 6;
+      const count = axes.length;
       const angleAt = idx => -Math.PI / 2 + idx * ((Math.PI * 2) / count);
       const pointAt = (idx, ratio) => {
         const a = angleAt(idx);
@@ -1815,10 +1774,7 @@
         agent.state?.ram_available_bytes,
         agent.state?.swap_total,
         agent.state?.swap_used,
-        agent.state?.disk_total,
-        agent.state?.disk_used,
         agent.state?.volume_usage,
-        agent.state?.host_health?.disk?.container,
         agent.disk_alert,
         agent.system_checks?.virtualization,
         agent.system_checks?.root_status,
@@ -1907,7 +1863,6 @@
     pickVolumeMounts,
     summarizeMountedUsage,
     isContainerHardware,
-    isPhysicalDiskUnmounted,
     findContainerRootDisk,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;

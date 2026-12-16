@@ -3,6 +3,7 @@
 (function(root) {
   'use strict';
   const CM=root.CardMetrics||(typeof require==='function'?require('./card-metrics.js'):null);
+  const diskModel=root.DashboardModel||(typeof require==='function'?require('./dashboard-model.js'):null);
   const finite=v=>typeof v==='number'&&Number.isFinite(v);
   const DAY=86400000,FACE_KEY=id=>'404-probe:card-face:v1:'+id,FACE_PREFIX='404-probe:card-face:v1:';
   const HINT='';
@@ -74,38 +75,12 @@
     return parts.join(' · ');
   }
   // observed: the sustained-load observation of card-metrics (cpu / io: 'critical' when it lasted); old: data is not current.
-  function isContainerFallback(agent) {
-    const hw=agent?.hardware,details=hw?.details;
-    const rawVirt=details?.virtualization||hw?.virtualization||agent?.system_checks?.virtualization||'';
-    return Boolean(hw?.container===true||hw?.benchmark?.container===true||hw?.cpu_host===true||agent?.state?.host_health?.disk?.container===true||String(rawVirt).toLowerCase()==='container'||/^(lxc|docker|podman|openvz|systemd-nspawn)$/i.test(String(rawVirt)));
-  }
-  function effectiveDiskCounts(agent) {
-    const M=root.DashboardModel;
-    if(M?.effectiveDiskCounts)return M.effectiveDiskCounts(agent);
-    const container=isContainerFallback(agent);
-    const phys=agent?.hardware?.details?.physical_disks;
-    if(container&&Array.isArray(phys)){
-      const mounted=phys.filter(d=>d&&!d.unused&&Array.isArray(d.volumes)&&d.volumes.some(v=>Array.isArray(v?.mounts)&&v.mounts.some(m=>typeof m==='string'&&m.length>0)));
-      return {count:mounted.length,unused:0};
-    }
-    const count=Number.isInteger(agent?.disk_count)&&agent.disk_count>0?agent.disk_count:0;
-    const unused=Number.isInteger(agent?.unused_disk_count)&&agent.unused_disk_count>0?agent.unused_disk_count:0;
-    if(container)return {count:Math.max(0,count-unused),unused:0};
-    return {count,unused};
-  }
-  function formatDiskCountText(agent) {
-    const M=root.DashboardModel;
-    if(M?.diskCountLabel)return M.diskCountLabel(agent);
-    const {count,unused}=effectiveDiskCounts(agent);
-    if(unused>0&&count>0)return `${count} 块（${unused} 块未用）`;
-    return count>=2?`${count} 块`:'';
-  }
   function machineView(agent,observed={},old=false,diskFault=false,resourceWarning=false) {
     const M=root.DashboardModel,s=agent.state||{},has=Boolean(agent.state),known=v=>finite(v)?v.toFixed(2):'—';
     const hotCPU=!old&&observed.cpu==='critical',hotIO=!old&&observed.io==='critical';
-    const effectiveCount=effectiveDiskCounts(agent).count;
+    const effectiveCount=diskModel.effectiveDiskCounts(agent).count;
     const diskCount=effectiveCount>=2?effectiveCount:0;
-    const diskCountText=formatDiskCountText(agent);
+    const diskCountText=diskModel.diskCountLabel(agent);
     const diskAlert=M?.diskAlertState?M.diskAlertState(agent):{active:[],last:null,count30d:0,iconTone:diskFault?'crit':''};
     const diskAlertTone=diskAlert.iconTone||(diskFault?'crit':'');
     const capacityAlert=!old&&agent.resources?.disk_usage_alert?agent.resources.disk_usage_alert:null;

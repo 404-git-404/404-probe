@@ -1,6 +1,6 @@
 // v1.8.2 CC-S6 acceptance suite (frontend only, synthetic fixtures built from the interface file):
 // - Item 3 scoring rework: points on the hardware benchmark (big score + baseline caption), log-scale radar
-//   (centre 0.1x, rings 0.3/1/3/10x, each ring labelled with its points), CPU stability line under the radar, 8-row table with
+//   (per-axis scales with rings at 25/50/75/100), CPU stability line under the radar, 8-row table with
 //   points, card/detail score popup showing "性能 {points} · 余量 {y}".
 // - Item 7 supplement: 202 followed by a 401 from the status endpoint always lands on /login?restored=1;
 //   the login page asks GET /api/v1/web/backup/restore/outcome once; new error code helper_timeout.
@@ -262,8 +262,9 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
   assert.equal(await top('50'), '170.0,75.0');
   assert.equal(await top('75'), `170.0,${(124 - 98 * 0.75).toFixed(1)}`);
   assert.equal(await top('100'), '170.0,26.0');
-  const basePoly = await polyPoints(box);
-  assert.equal(basePoly[0], `170.0,${(124 - 98 * HardwarePanel.radarRadiusFraction('cpu_multi', 1)).toFixed(1)}`);
+  assert.deepEqual(await polyPoints(box), [
+    '170.0,83.0', '203.9,104.4', '215.0,150.0', '170.0,212.0', '121.2,152.2', '121.9,96.3',
+  ]);
   // No old text left.
   const benchText = await box.textContent();
   assert.doesNotMatch(benchText, /取最近 3 次的中位数/);
@@ -314,8 +315,7 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
   assert.equal(await box.locator('.hw-score-big').textContent(), '1,559');
   assert.deepEqual(await axisTexts(box), ['多核 53', '内存容量 50', '内存带宽 53', '单核 90', '4K 读写 58', '顺序读写 57']);
   const p0 = await polyPoints(box);
-  const frac2 = HardwarePanel.radarRadiusFraction('cpu_multi', 23380 / 10890.6);
-  assert.equal(p0[0], `170.0,${(124 - 98 * frac2).toFixed(1)}`, 'multi 2.147x uses the per-axis log scale');
+  assert.equal(p0[0], '170.0,72.5', 'multi 2.147x uses the per-axis log scale');
   assert.equal(await rawLine(box, 'mem_size'), '8 GiB');
   assert.equal(await box.locator('[data-subitem="cpu_multi"] .hw-subscore-val').textContent(), '2,147');
   await box.locator('.hw-radar-axis[data-radar-key="mem_size"] .hw-radar-axis-text').hover();
@@ -329,15 +329,17 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
     await box.scrollIntoViewIfNeeded();
     assert.equal(await box.locator('.hw-score-big').textContent(), big, `machine ${idx}`);
     if (idx === '2') {
-      const expected2 = lineup[2].bench.radar.map(a => `${a.label} ${Math.round(HardwarePanel.radarPosition(a.key, a.ratio))}`);
-      assert.deepEqual(await axisTexts(box), expected2);
+      assert.deepEqual(await axisTexts(box), ['多核 35', '内存容量 30', '内存带宽 56', '单核 94', '4K 读写 66', '顺序读写 81']);
       assert.deepEqual(await box.locator('.hw-subscore-row[data-subitem] .hw-subscore-val').allTextContents(),
         ['603', '1,126', '1,185', '500', '651', '3,285', '2,793', '7,737']);
       await capture(page, 'perf-9700x-dark', box);
     }
     if (idx === '6') {
-      const expected6 = lineup[6].bench.radar.map(a => `${a.label} ${Math.round(HardwarePanel.radarPosition(a.key, a.ratio))}`);
-      assert.deepEqual(await axisTexts(box), expected6);
+      assert.deepEqual(await axisTexts(box), ['多核 14', '内存容量 30', '内存带宽 7', '单核 11', '4K 读写 33', '顺序读写 23']);
+      const points = await polyPoints(box);
+      assert.equal(points[0], '170.0,110.5');
+      assert.equal(points[2], '176.2,127.6');
+      assert.equal(points[5], '150.5,112.7');
       await capture(page, 'perf-8168-dark', box);
     }
   }
@@ -345,11 +347,10 @@ test('v1.8.2 CC-S6 browser: points, log radar, stability line, sub-item table, s
   // ---- D. Edge ratios (in-range, above max -> 100, null -> centre) --------------------------------------------
   ({hwPane} = await openHardwareTab(page, ID(7)));
   await box.scrollIntoViewIfNeeded();
-  const expected7 = lineup[7].bench.radar.map(a => `${a.label} ${a.ratio == null ? '—' : Math.round(HardwarePanel.radarPosition(a.key, a.ratio))}`);
-  assert.deepEqual(await axisTexts(box), expected7);
-  const pe = await polyPoints(box);
-  assert.equal(pe[3], '170.0,222.0', 'single ratio 12 > 1.3 is clamped to the outer ring (bottom)');
-  assert.equal(pe[4], '170.0,124.0', 'null ratio -> centre');
+  assert.deepEqual(await axisTexts(box), ['多核 10', '内存容量 40', '内存带宽 93', '单核 100', '4K 读写 —', '顺序读写 13']);
+  assert.deepEqual(await polyPoints(box), [
+    '170.0,114.5', '203.9,104.4', '249.2,169.7', '170.0,222.0', '170.0,124.0', '158.7,117.5',
+  ]);
   assert.deepEqual(
     await box.locator('.hw-radar-axis').evaluateAll(els => els.map(e => e.getAttribute('data-ratio'))).then(a => a.map(v => (v === 'null' ? v : Number(v).toFixed(2)))),
     ['0.10', '1.00', '10.00', '12.00', 'null', '0.05']
