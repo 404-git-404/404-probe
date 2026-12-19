@@ -112,27 +112,12 @@ func (r *Runner) runRemovalWorker(ctx context.Context) {
 	}
 	server := agentRemovalHTTPClient{baseURL: strings.TrimRight(r.config.ServerURL, "/"), token: r.config.Token, client: r.client}
 	local := updater.Client{Socket: r.config.UpdaterSocket, Timeout: 5 * time.Second}
-	emptyCycles := 0
-	for {
-		if ctx.Err() != nil {
-			return
+	r.runClaimLoop(ctx, removalLane, realClaimTimer, func() claimOutcome {
+		if r.runRemovalCycle(ctx, server, local) {
+			return claimActive
 		}
-		active := r.runRemovalCycle(ctx, server, local)
-		delay := r.config.JobInterval
-		if active {
-			emptyCycles = 0
-		} else {
-			delay = idlePollDelay(r.config.JobInterval, emptyCycles)
-			emptyCycles++
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			stopTimer(timer)
-			return
-		case <-timer.C:
-		}
-	}
+		return claimIdle
+	})
 }
 
 func (r *Runner) runRemovalCycle(ctx context.Context, server agentRemovalHTTPClient, local updater.Client) bool {

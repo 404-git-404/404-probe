@@ -147,7 +147,7 @@ func (s *Store) ClaimUpgrade(ctx context.Context, agentID string, now time.Time,
 		}
 		return nil, err
 	}
-	operation, err := readUpgrade(tx.QueryRowContext(ctx, `SELECT operation_id,agent_id,from_version,target_version,status,failure_code,failure_message,created_at,started_at,finished_at,updated_at,channel,required_protocol,target_commit,server_version,beta_confirmed FROM agent_upgrade_operations WHERE agent_id=? AND status IN ('requested','claimed','downloading','verifying','staging','installing','restarting','health_check') ORDER BY created_at LIMIT 1`, agentID))
+	operation, err := readUpgrade(tx.QueryRowContext(ctx, `SELECT operation_id,agent_id,from_version,target_version,status,failure_code,failure_message,created_at,started_at,finished_at,updated_at,channel,required_protocol,target_commit,server_version,beta_confirmed FROM agent_upgrade_operations WHERE agent_id=? AND status IN `+activeUpgradeStatuses+` ORDER BY created_at LIMIT 1`, agentID))
 	if err != nil || operation == nil {
 		return operation, err
 	}

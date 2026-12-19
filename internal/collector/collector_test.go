@@ -251,3 +251,20 @@ func TestBootIdentityDoesNotSwitchToFallback(t *testing.T) {
 		t.Fatalf("restart identity=%q err=%v", id, err)
 	}
 }
+
+func TestPVENetworkCounterDefaults(t *testing.T) {
+	counters := []net.IOCountersStat{{Name: "eth0", BytesRecv: 10, BytesSent: 20}}
+	for _, name := range []string{"vmbr1", "vmbr4", "fwbr100i0", "fwpr100p0", "fwln100i0", "vnet0", "ifb0", "veth1", "tap100i0"} {
+		counters = append(counters, net.IOCountersStat{Name: name, BytesRecv: 100, BytesSent: 200})
+	}
+	c := Collector{}
+	set, rx, tx, err := c.aggregateNetworkCounters(counters)
+	if err != nil || set == nil || len(set.Interfaces) != 1 || set.Interfaces[0].Name != "eth0" || rx != 10 || tx != 20 {
+		t.Fatalf("PVE default aggregation: %+v, %d/%d, %v", set, rx, tx, err)
+	}
+	c.Includes = []string{"vmbr1"}
+	set, rx, tx, err = c.aggregateNetworkCounters(counters)
+	if err != nil || set == nil || len(set.Interfaces) != 1 || set.Interfaces[0].Name != "vmbr1" || rx != 100 || tx != 200 {
+		t.Fatalf("PVE explicit include: %+v, %d/%d, %v", set, rx, tx, err)
+	}
+}

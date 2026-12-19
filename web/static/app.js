@@ -2315,9 +2315,9 @@ async function saveDetailCountry(agent,code){
  const id=agent.agent_id;if(planActionBlocked(agent)||planDialog.open||planRenewal.unconfirmed(id))return;
  const mutation=agentState.beginMutation(id,['plan','country']);if(!mutation)return;
  try{const plan=await savePlanPayload(id,Management.planPayload(agents.get(id)?.plan,{country_code_override:code}));planRenewal.invalidate(id);
-  let country={};if(!plan.country_code_override){try{const data=await readJSON('/api/v1/web/dashboard?ids='+encodeURIComponent(id)),row=data.items.find(a=>a.agent_id===id);if(row)country={country_code:row.country_code,country_source:row.country_source};}catch{/* Reconciliation retains responsibility if the canonical read is unavailable. */}}
+  let country={};if(!plan?.country_code_override){try{const data=await readJSON('/api/v1/web/dashboard?ids='+encodeURIComponent(id)),row=data.items.find(a=>a.agent_id===id);if(row)country={country_code:row.country_code,country_source:row.country_source};}catch{/* Reconciliation retains responsibility if the canonical read is unavailable. */}}
   agentActionErrors.delete(`${id}/country`);
-  finishPlanResource(mutation,{plan,...country});}
+  finishPlanResource(mutation,plan===null?{plan,renewal:null,...country}:{plan,...country});}
  catch(error){agentActionErrors.set(`${id}/country`,error.message||'地区保存失败');}
  finally{finishPlanResource(mutation);reconciliation.notify(id);render();}
 }

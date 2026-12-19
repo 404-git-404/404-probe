@@ -67,8 +67,10 @@
     return {set(code) { selected = /^[A-Z]{2}$/.test(code || '') ? code : ''; search.value = ''; render(); }};
   }
   function planPayload(plan={},patch={}) {
+    const base=plan&&typeof plan==='object'&&!Array.isArray(plan)?plan:{};
+    const extra=patch&&typeof patch==='object'&&!Array.isArray(patch)?patch:{};
     const keys=['traffic_mode','quota_value','quota_unit','cycle_kind','cycle_count','cycle_anchor','timezone','bandwidth_value','bandwidth_unit','currency','purchase_price','purchase_price_period','renewal_price','renewal_price_period','purchase_date','renewal_date','renewal_url','expiry_date','country_code_override'];
-    return {...Object.fromEntries(keys.map(k=>[k,plan[k]??(k==='cycle_count'?0:'')])),...patch};
+    return {...Object.fromEntries(keys.map(k=>[k,base[k]??(k==='cycle_count'?0:'')])),...extra};
   }
   function parseRenewalURL(value) {
     const text=typeof value==='string'?value.trim():'';
@@ -104,23 +106,26 @@
   }
   // Both presentations edit a disjoint subset of one full PUT contract.
   function planSectionPayload(plan={},section,fields={},options={}) {
-    const copy=keys=>Object.fromEntries(keys.map(k=>[k,String(fields[k]??'').trim()]));
+    const base=plan&&typeof plan==='object'&&!Array.isArray(plan)?plan:{};
+    const input=fields&&typeof fields==='object'&&!Array.isArray(fields)?fields:{};
+    const opts=options&&typeof options==='object'&&!Array.isArray(options)?options:{};
+    const copy=keys=>Object.fromEntries(keys.map(k=>[k,String(input[k]??'').trim()]));
     const information=['currency','purchase_price','purchase_price_period','renewal_price','renewal_price_period','purchase_date','renewal_date','renewal_url','expiry_date','bandwidth_value','bandwidth_unit'];
-    if(section==='clear')return planPayload(plan,Object.fromEntries(information.map(k=>[k,''])));
+    if(section==='clear')return planPayload(base,Object.fromEntries(information.map(k=>[k,''])));
     if(section==='plan'){
       const patch=copy([...information,'timezone']);patch.currency=patch.currency.toUpperCase();for(const key of ['purchase_date','renewal_date','expiry_date'])if(patch[key]&&!validPlanDate(patch[key]))throw Error('请填写有效日期（YYYY-MM-DD）');
       for(const [amount,unit]of [['bandwidth_value','bandwidth_unit'],['purchase_price','purchase_price_period'],['renewal_price','renewal_price_period']])if(!patch[amount])patch[unit]='';
-      return planPayload(plan,patch);
+      return planPayload(base,patch);
     }
     if(section!=='quota')throw Error('未知套餐编辑范围');
-    const patch=copy(['traffic_mode','quota_value','quota_unit','cycle_kind','cycle_count','cycle_anchor']);patch.cycle_count=Number(patch.cycle_count||0);patch.timezone=plan.timezone||String(fields.timezone||'UTC');
-    if(!options.enabled){for(const k of ['traffic_mode','quota_value','quota_unit','cycle_kind','cycle_anchor'])patch[k]='';patch.cycle_count=0;return planPayload(plan,patch);}
+    const patch=copy(['traffic_mode','quota_value','quota_unit','cycle_kind','cycle_count','cycle_anchor']);patch.cycle_count=Number(patch.cycle_count||0);patch.timezone=base.timezone||String(input.timezone||'UTC');
+    if(!opts.enabled){for(const k of ['traffic_mode','quota_value','quota_unit','cycle_kind','cycle_anchor'])patch[k]='';patch.cycle_count=0;return planPayload(base,patch);}
     if(!validPlanDate(patch.cycle_anchor))throw Error('请选择有效的周期起点日期');
-    if(!options.limited){patch.quota_value='';patch.quota_unit='';}
+    if(!opts.limited){patch.quota_value='';patch.quota_unit='';}
     else if(!patch.quota_value)throw Error('请填写每期额度，或选择“不限流量”');
     const units=root.PlanUnits||(typeof require==='function'?require('./plan-units.js'):null);
-    const result=units.payload(options.quotaSession, {...patch,calibration_value:String(fields.calibration_value||'').trim(),calibration_unit:String(fields.calibration_unit||'GB')},true);
-    const payload=planPayload(plan,result);if(result.calibration_value){payload.calibration_value=result.calibration_value;payload.calibration_unit=result.calibration_unit;}
+    const result=units.payload(opts.quotaSession, {...patch,calibration_value:String(input.calibration_value||'').trim(),calibration_unit:String(input.calibration_unit||'GB')},true);
+    const payload=planPayload(base,result);if(result.calibration_value){payload.calibration_value=result.calibration_value;payload.calibration_unit=result.calibration_unit;}
     return payload;
   }
   const matchesDeviceName=(input,name)=>typeof name==='string'&&!!name.trim()&&typeof input==='string'&&input.trim()===name.trim();
