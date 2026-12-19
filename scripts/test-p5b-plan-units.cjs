@@ -25,3 +25,8 @@ test('quantity validation matches nonnegative, twelve integer digits, positive q
 test('disabled traffic bypasses quantity validation for original app clearing; empty quota stays empty',()=>{
  const s=U.open({quota_value:'1',quota_unit:'GiB'}),p={quota_value:'nonsense',quota_unit:'GB',calibration_value:'nonsense'};assert.deepEqual(U.payload(s,p,false),p);assert.deepEqual(U.display('',''),{value:'',unit:'GB'});assert.deepEqual(U.payload(s,{quota_value:'',quota_unit:'GB'},true),{quota_value:'',quota_unit:'GB'});
 });
+test('null or non-object plan/session handled safely in open and payload',()=>{
+ for(const bad of [null,undefined,'x',42,[]]){const s=U.open(bad);assert.deepEqual(s,{shown:{value:'',unit:'GB'},legacy:false,wire:{value:'',unit:''}});}
+ assert.deepEqual(U.payload(null,{quota_value:'5',quota_unit:'TB'},true),{quota_value:'5',quota_unit:'TB'});
+ assert.deepEqual(U.payload(null,null,false),{});
+});

@@ -20,15 +20,18 @@
   return '';
  }
  function open(plan={}){
-  const wire={value:String(plan.quota_value??''),unit:plan.quota_unit||''},shown=display(wire.value,wire.unit);
+  const base=plan&&typeof plan==='object'&&!Array.isArray(plan)?plan:{};
+  const wire={value:String(base.quota_value??''),unit:base.quota_unit||''},shown=display(wire.value,wire.unit);
   return{shown,legacy:wire.unit==='GiB'||wire.unit==='TiB',wire};
  }
  function payload(session,fields,enabled){
-  const result={...fields};if(!enabled)return result;
-  const unchanged=fields.quota_value===session.shown.value&&fields.quota_unit===session.shown.unit;
-  if(session.legacy&&unchanged){result.quota_value=session.wire.value;result.quota_unit=session.wire.unit;}
-  else if(fields.quota_value){const error=validate(fields.quota_value,fields.quota_unit);if(error)throw Error('套餐流量：'+error);}
-  if(fields.calibration_value){const error=validate(fields.calibration_value,fields.calibration_unit,true);if(error)throw Error('用量校准：'+error);}
+  const input=fields&&typeof fields==='object'&&!Array.isArray(fields)?fields:{};
+  const result={...input};if(!enabled)return result;
+  const shown=session?.shown||{},wire=session?.wire||{};
+  const unchanged=input.quota_value===shown.value&&input.quota_unit===shown.unit;
+  if(session?.legacy&&unchanged){result.quota_value=wire.value;result.quota_unit=wire.unit;}
+  else if(input.quota_value){const error=validate(input.quota_value,input.quota_unit);if(error)throw Error('套餐流量：'+error);}
+  if(input.calibration_value){const error=validate(input.calibration_value,input.calibration_unit,true);if(error)throw Error('用量校准：'+error);}
   return result;
  }
  const api={display,validate,open,payload};if(typeof module==='object'&&module.exports)module.exports=api;else root.PlanUnits=api;

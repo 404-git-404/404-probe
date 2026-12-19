@@ -122,7 +122,7 @@
     return {fill:used/scale*100,tone:'neutral',title:'',usedText:sig3(used)};
   }
   function cycleDays(plan,now) {
-    if(!finite(plan.cycle_start)||!finite(plan.cycle_end)||plan.cycle_end<=plan.cycle_start)return null;
+    if(!plan||typeof plan!=='object'||!finite(plan.cycle_start)||!finite(plan.cycle_end)||plan.cycle_end<=plan.cycle_start)return null;
     const total=Math.max(1,Math.round((plan.cycle_end-plan.cycle_start)/DAY)),day=Math.min(total,Math.max(1,Math.floor((now-plan.cycle_start)/DAY)+1));
     return {day,total,elapsed:Math.max(0,Math.min(1,(now-plan.cycle_start)/(plan.cycle_end-plan.cycle_start)))};
   }
@@ -142,6 +142,7 @@
   const dateText=ms=>{if(!finite(ms))return '';const d=new Date(ms);return `${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
   // The first cycle after the upgrade may hold only part of the direction split: say since when.
   function basisMark(plan) {
+    if(!plan||typeof plan!=='object')return {mark:'',title:''};
     const since=dateText(plan.cycle_dir_since);
     if(plan.cycle_dir_basis==='backfill')return {mark:'≈',title:'按分钟数据补算，约有一分钟误差'};
     if(plan.cycle_dir_basis==='since')return {mark:'*',title:since?`${since} 起才分上下行`:'校准或升级后才分上下行'};
