@@ -59,3 +59,45 @@ test('renewal URL survives country and quota writes and clears with plan informa
     assert.equal(management.parseRenewalURL(bad).url, null);
   }
 });
+
+test('v1.8.5 planPayload and planSectionPayload handle null and non-object plan safely', () => {
+  const M = require('../web/static/management.js');
+  const keys = ['traffic_mode','quota_value','quota_unit','cycle_kind','cycle_count','cycle_anchor','timezone','bandwidth_value','bandwidth_unit','currency','purchase_price','purchase_price_period','renewal_price','renewal_price_period','purchase_date','renewal_date','renewal_url','expiry_date','country_code_override'];
+  for (const emptyPlan of [null, undefined, 'bad', 123, ['x']]) {
+    const p = M.planPayload(emptyPlan, {country_code_override: 'CH'});
+    assert.deepEqual(Object.keys(p).sort(), [...keys].sort());
+    assert.equal(p.country_code_override, 'CH');
+    assert.equal(p.cycle_count, 0);
+    for (const k of keys) {
+      if (k !== 'country_code_override' && k !== 'cycle_count') assert.equal(p[k], '', k);
+    }
+  }
+  const cleared = M.planPayload(null, null);
+  assert.equal(cleared.country_code_override, '');
+  assert.equal(cleared.cycle_count, 0);
+
+  const edited = M.planSectionPayload(null, 'plan', {currency: 'usd', renewal_price: '12.5', renewal_price_period: 'monthly', timezone: 'UTC'});
+  assert.equal(edited.currency, 'USD');
+  assert.equal(edited.renewal_price, '12.5');
+  assert.equal(edited.renewal_price_period, 'monthly');
+  assert.equal(edited.cycle_count, 0);
+  assert.equal(edited.country_code_override, '');
+
+  const clearedSection = M.planSectionPayload(null, 'clear');
+  assert.equal(clearedSection.currency, '');
+  assert.equal(clearedSection.cycle_count, 0);
+
+  const quotaDisabled = M.planSectionPayload(null, 'quota', {timezone: 'Asia/Tokyo'}, {enabled: false});
+  assert.equal(quotaDisabled.traffic_mode, '');
+  assert.equal(quotaDisabled.cycle_count, 0);
+  assert.equal(quotaDisabled.timezone, 'Asia/Tokyo');
+
+  const quotaEnabled = M.planSectionPayload(null, 'quota', {
+    traffic_mode: 'sum', quota_value: '2', quota_unit: 'TB', cycle_kind: 'monthly', cycle_count: '1', cycle_anchor: '2026-12-01', timezone: 'UTC',
+  }, {enabled: true, limited: true, quotaSession: null});
+  assert.equal(quotaEnabled.traffic_mode, 'sum');
+  assert.equal(quotaEnabled.quota_value, '2');
+  assert.equal(quotaEnabled.quota_unit, 'TB');
+  assert.equal(quotaEnabled.cycle_count, 1);
+  assert.equal(quotaEnabled.timezone, 'UTC');
+});
