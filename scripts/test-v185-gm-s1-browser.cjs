@@ -106,7 +106,7 @@ test('v1.8.5 GM-S1 unit: planPayload, planSectionPayload, PlanUnits, Card, and m
 // ============================================================================
 // Browser tests (production CSP + real 200/204 server contract)
 // ============================================================================
-test('v1.8.5 GM-S1 browser: no-plan agent country override set (200) and clear (204), YouTube region, re-identify, edit plan, renewal', async () => {
+test('v1.8.5 GM-S1 browser: country override set and clear (200/204), YouTube region, re-identify, edit plan, renewal', async () => {
   const planPuts = [];
   const youtubeOps = [];
   let countryRefreshes = 0;
@@ -142,7 +142,7 @@ test('v1.8.5 GM-S1 browser: no-plan agent country override set (200) and clear (
           agent.country_code = agent._auto_country;
           agent.country_source = 'automatic';
         }
-        const renewal = {type: 'none'};
+        const renewal = saved.renewal_date ? agent.renewal : {type: 'none'};
         agent.renewal = renewal;
         json({...saved, renewal});
         return true;
@@ -190,6 +190,19 @@ test('v1.8.5 GM-S1 browser: no-plan agent country override set (200) and clear (
     supported: true, pending: false, checked_at: Date.now(), next_due_at: Date.now() + 86400000,
     manual_region: '', result: {youtube: {status: 'not_cn', region: 'DE'}},
   };
+  const paid = f.state.items[1];
+  const paidRenewal = {type: 'upcoming', days: 10};
+  Object.assign(paid, {
+    plan: Management.planPayload({
+      currency: 'USD', renewal_price: '12.50', renewal_price_period: 'monthly',
+      renewal_date: '2027-01-01', timezone: 'UTC', country_code_override: 'CH',
+    }),
+    renewal: paidRenewal,
+    country_code: 'CH',
+    country_source: 'manual',
+    _auto_country: 'DE',
+    country_lookup_enabled: true,
+  });
 
   const context = await browser.newContext({viewport: {width: 1440, height: 900}, locale: 'zh-CN'});
   const page = await context.newPage();
@@ -217,6 +230,15 @@ test('v1.8.5 GM-S1 browser: no-plan agent country override set (200) and clear (
   try {
     await page.goto(f.base, {waitUntil: 'domcontentloaded'});
     await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && agents.size === 4);
+    await page.evaluate(() => {
+      window.planCommits = {};
+      const finishMutation = agentState.finishMutation;
+      agentState.finishMutation = (token, patch) => {
+        const committed = finishMutation(token, patch);
+        if (committed && patch && Object.hasOwn(patch, 'plan')) window.planCommits[token.id] = patch;
+        return committed;
+      };
+    });
 
     // Confirm initial state on card: plan is null, country is DE automatic
     const initialFlag = await page.locator(`.agent-card[data-agent-id="${target.agent_id}"] .country-mark`).getAttribute('data-country-code');
@@ -268,12 +290,15 @@ test('v1.8.5 GM-S1 browser: no-plan agent country override set (200) and clear (
     await countrySelect.selectOption('');
     await page.waitForFunction(id => {
       const a = agents.get(id);
-      return a?.plan === null && a?.country_code === 'DE' && a?.country_source === 'automatic';
+      return a?.plan === null && a?.renewal === null && a?.country_code === 'DE' && a?.country_source === 'automatic';
     }, target.agent_id);
 
     assert.equal(planPuts.length, 2);
     assert.equal(planPuts[1].country_code_override, '');
     assert.equal(planPuts[1].cycle_count, 0);
+    assert.deepEqual(await page.evaluate(id => window.planCommits[id], target.agent_id), {
+      plan: null, renewal: null, country_code: 'DE', country_source: 'automatic',
+    });
 
     const manageTextAfterClear = await page.locator('#device-details #details-pane-management').innerText();
     assert.match(manageTextAfterClear, /德国 DE · 自动识别/);
@@ -330,6 +355,35 @@ test('v1.8.5 GM-S1 browser: no-plan agent country override set (200) and clear (
     await capture(page, 'no-plan-renewal-dialog', renewalDialog);
     await page.locator('#renewal-dismiss').click();
     await renewalDialog.waitFor({state: 'hidden'});
+
+    // Clearing only the country override must preserve the paid plan and renewal.
+    await page.keyboard.press('Escape');
+    await page.locator('#device-details').waitFor({state: 'hidden'});
+    await page.locator(`.agent-card[data-agent-id="${paid.agent_id}"] .detail-toggle`).click();
+    await page.locator('#details-tab-management').click();
+    const paidPlan = {...paid.plan, country_code_override: ''};
+    const putResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/v1/web/agents/${paid.agent_id}/plan` &&
+      response.request().method() === 'PUT');
+    await countrySelect.selectOption('');
+    const response = await putResponse;
+    assert.equal(response.status(), 200);
+    assert.deepEqual(await response.json(), {agent_id: paid.agent_id, ...paidPlan, renewal: paidRenewal});
+    await page.waitForFunction(id => {
+      const a = agents.get(id);
+      return a?.plan?.country_code_override === '' && a?.country_code === 'DE' && a?.country_source === 'automatic';
+    }, paid.agent_id);
+    const paidState = await page.evaluate(id => {
+      const {plan, renewal} = agents.get(id);
+      return {plan, renewal};
+    }, paid.agent_id);
+    for (const [key, value] of Object.entries(paidPlan)) assert.equal(paidState.plan[key], value, key);
+    assert.deepEqual(paidState.renewal, paidRenewal);
+    assert.deepEqual(planPuts[2], paidPlan);
+    assert.deepEqual(await page.evaluate(id => window.planCommits[id], paid.agent_id), {
+      plan: {agent_id: paid.agent_id, ...paidPlan, renewal: paidRenewal},
+      country_code: 'DE', country_source: 'automatic',
+    });
 
     // Close details and check list/banner view with plan === null
     await page.keyboard.press('Escape');
