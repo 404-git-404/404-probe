@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -223,6 +224,10 @@ func decodeAgentBody(w http.ResponseWriter, r *http.Request, limit int64) (int, 
 	compressed := http.MaxBytesReader(transportWriter(w), r.Body, limit+limit/8+1024)
 	reader, err := gzip.NewReader(compressed)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return http.StatusRequestEntityTooLarge, err
+		}
 		return http.StatusBadRequest, err
 	}
 	defer reader.Close()
@@ -232,7 +237,8 @@ func decodeAgentBody(w http.ResponseWriter, r *http.Request, limit int64) (int, 
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(transportWriter(w), decoded, limit))
 	if err != nil {
-		if _, tooLarge := err.(*http.MaxBytesError); tooLarge {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
 			return http.StatusRequestEntityTooLarge, err
 		}
 		return http.StatusBadRequest, err

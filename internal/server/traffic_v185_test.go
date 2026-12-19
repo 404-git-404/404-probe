@@ -176,6 +176,18 @@ func TestTrafficGzipV185(t *testing.T) {
 					t.Fatalf("encoding %s: got %d want %d: %s", invalid.coding, w.Code, invalid.want, w.Body.String())
 				}
 			}
+			// Authentication must run before Content-Encoding / gzip validation.
+			for _, unauth := range []struct {
+				coding string
+				wire   []byte
+			}{
+				{"br", payload},
+				{"gzip", trafficGzip(t, bytes.Repeat([]byte(" "), tc.limit+1))},
+			} {
+				if w := trafficPost(t, a, tc.path, "invalid-token", unauth.coding, unauth.wire, features); w.Code != http.StatusUnauthorized {
+					t.Fatalf("unauthenticated %s: got %d want 401: %s", unauth.coding, w.Code, w.Body.String())
+				}
+			}
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -207,7 +208,11 @@ func TestTrafficV185QualityConfigFallbackAndWorkerRestart(t *testing.T) {
 			return w.Result(), nil
 		})}
 		r := &Runner{config: Config{ServerURL: "http://example.test"}, client: client,
-			quality: &qualityControl{allowed: true, wake: make(chan struct{}, 1)}}
+			quality: &qualityControl{
+				allowed: true,
+				wake:    make(chan struct{}, 1),
+				probe:   func(context.Context, protocol.QualityTarget) qualityProbeResult { return qualityProbeResult{} },
+			}}
 		r.trafficV185.Store(true)
 		start := func() (context.CancelFunc, <-chan struct{}) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -240,4 +245,84 @@ func TestTrafficV185QualityConfigFallbackAndWorkerRestart(t *testing.T) {
 		recovered()
 		<-done
 	})
+}
+
+func TestTrafficV185RollbackRetriesUncompressedWithoutOscillation(t *testing.T) {
+	caps := protocol.ReportCapabilities{TrafficV185: true, OutboundGraph: true, NetworkQuality: true}
+	revs := protocol.ReportRevs{Caps: protocol.ReportBlockRev(caps)}
+	for _, rejectStatus := range []int{http.StatusBadRequest, http.StatusUnsupportedMediaType} {
+		t.Run(http.StatusText(rejectStatus), func(t *testing.T) {
+			var calls int
+			var acceptedSeqs []uint64
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				w := httptest.NewRecorder()
+				switch calls {
+				case 1:
+					// Initial report to v1.8.5 Server negotiates traffic_v185.
+					if req.Header.Get("Content-Encoding") != "" || req.Header.Get(protocol.KnownRevsHeader) != "" || req.Header.Get(protocol.FeaturesHeader) != "" {
+						t.Errorf("call 1 must be legacy-compatible: %v", req.Header)
+					}
+					var report protocol.Report
+					if err := json.NewDecoder(req.Body).Decode(&report); err != nil {
+						t.Errorf("call 1 decode: %v", err)
+					}
+					acceptedSeqs = append(acceptedSeqs, report.Sequence)
+					_ = json.NewEncoder(w).Encode(protocol.ReportResponse{Accepted: true, Capabilities: caps, Revs: &revs})
+				case 2:
+					// Server rolled back to v1.8.4 rejects compressed report with 400 or 415.
+					if req.Header.Get("Content-Encoding") != "gzip" || req.Header.Get(protocol.FeaturesHeader) == "" || req.Header.Get(protocol.KnownRevsHeader) == "" {
+						t.Errorf("call 2 expected negotiated compressed report: %v", req.Header)
+					}
+					w.WriteHeader(rejectStatus)
+				case 3, 4:
+					// Immediate retry of call 2 (call 3) and subsequent report (call 4) must stay in legacy mode.
+					if req.Header.Get("Content-Encoding") != "" || req.Header.Get(protocol.KnownRevsHeader) != "" ||
+						req.Header.Get(protocol.FeaturesHeader) != "" || req.Header.Get(protocol.ClaimTypesHeader) != "" ||
+						req.Header.Get(protocol.QualityTCPLossHeader) != protocol.QualityTCPLossSemantics {
+						t.Errorf("call %d expected legacy format after rollback: %v", calls, req.Header)
+					}
+					var report protocol.Report
+					d := json.NewDecoder(req.Body)
+					d.DisallowUnknownFields()
+					if err := d.Decode(&report); err != nil {
+						t.Errorf("call %d rejected by strict v1.8.4 decoder: %v", calls, err)
+					}
+					acceptedSeqs = append(acceptedSeqs, report.Sequence)
+					_ = json.NewEncoder(w).Encode(protocol.ReportResponse{
+						Accepted:     true,
+						Capabilities: protocol.ReportCapabilities{OutboundGraph: true, NetworkQuality: true},
+					})
+				default:
+					t.Errorf("unexpected call %d", calls)
+				}
+				return w.Result(), nil
+			})}
+			runner, err := newRunner(Config{
+				ServerURL: "http://example.test", AgentID: "agent-rollback", Token: "token",
+				Interval: time.Second, Timeout: time.Second, AllowInsecureHTTP: true, StatePath: filepath.Join(t.TempDir(), "state"),
+			}, nil, NewProbeExecutor())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.client = client
+			runner.collector = reportCollectorFunc(staticReportCollector)
+			var seq uint64
+			for i := 1; i <= 3; i++ {
+				accepted, err := runner.sendReport(t.Context(), &seq)
+				if err != nil || !accepted {
+					t.Fatalf("report %d: accepted=%t err=%v", i, accepted, err)
+				}
+			}
+			if calls != 4 {
+				t.Fatalf("calls=%d want 4 (negotiate + rejected gzip + immediate retry + steady legacy)", calls)
+			}
+			if len(acceptedSeqs) != 3 || acceptedSeqs[0] != 1 || acceptedSeqs[1] != 2 || acceptedSeqs[2] != 3 {
+				t.Fatalf("lost or duplicated report across rollback: seqs=%v", acceptedSeqs)
+			}
+			if runner.trafficV185.Load() || runner.reportReply.supported() {
+				t.Fatalf("traffic_v185 should remain disabled after rollback")
+			}
+		})
+	}
 }
