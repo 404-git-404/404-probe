@@ -77,7 +77,7 @@ func stagedRefused(ip string) qualityProbeResult {
 	return qualityProbeResult{outcome: "refused", ip: ip, details: d.Encode()}
 }
 
-// Real new Agent against the real new Server: the negotiation, the oversized-configuration fallback,
+// Real Agent and Server with v1.8.4 report negotiation: the oversized-configuration fallback,
 // a 503, a lost response and its replay, and the authorization stop (formerly the catalog-era test).
 func TestN2bRealServerFallbackLostACKAndUniqueMinute(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,6 +102,7 @@ func TestN2bRealServerFallbackLostACKAndUniqueMinute(t *testing.T) {
 	var firstCanonical []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/report" {
+			r.Header.Del(protocol.TrafficOfferHeader) // Exercise the v1.8.4 report budget and pull cadence.
 			resources.Add(1)
 		}
 		if r.URL.Path == "/api/v1/agent/network-quality/config" {

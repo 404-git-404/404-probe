@@ -54,27 +54,12 @@ func (c countryCodeLookupHTTPClient) submit(ctx context.Context, operationID str
 
 func (r *Runner) runCountryCodeLookupWorker(ctx context.Context) {
 	client := countryCodeLookupHTTPClient{base: jobHTTPClient{baseURL: strings.TrimRight(r.config.ServerURL, "/"), token: r.config.Token, client: r.client}}
-	emptyCycles := 0
-	for {
-		if ctx.Err() != nil {
-			return
+	r.runClaimLoop(ctx, countryLane, realClaimTimer, func() claimOutcome {
+		if r.runCountryCodeLookupCycle(ctx, client) {
+			return claimFinished
 		}
-		claimed := r.runCountryCodeLookupCycle(ctx, client)
-		delay := r.config.JobInterval
-		if claimed {
-			emptyCycles = 0
-		} else {
-			delay = idlePollDelay(r.config.JobInterval, emptyCycles)
-			emptyCycles++
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			stopTimer(timer)
-			return
-		case <-timer.C:
-		}
-	}
+		return claimIdle
+	})
 }
 
 func (r *Runner) runCountryCodeLookupCycle(ctx context.Context, client countryCodeLookupHTTPClient) bool {

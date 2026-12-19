@@ -197,74 +197,71 @@ func decodeStrictJobResponse(data []byte, value any) error {
 	return nil
 }
 
-func (r *Runner) runJobWorker(ctx context.Context) {
-	baseCapabilities := append([]protocol.ProbeType(nil), r.executor.SupportedProbeTypes()...)
-	filtered := baseCapabilities[:0]
-	for _, capability := range baseCapabilities {
+func (r *Runner) jobBaseTypes() []protocol.ProbeType {
+	if r.executor == nil {
+		return nil
+	}
+	var base []protocol.ProbeType
+	for _, capability := range r.executor.SupportedProbeTypes() {
 		if capability != protocol.ProbeTypeGoogleStatus && capability != protocol.ProbeTypePublicEgress {
-			filtered = append(filtered, capability)
+			base = append(base, capability)
 		}
 	}
-	baseCapabilities = filtered
-	capabilities := append([]protocol.ProbeType(nil), baseCapabilities...)
-	if len(capabilities) == 0 && !r.clashIntegrationEnabled() && !r.googleStatusAvailable && !r.publicEgressAvailable {
+	return base
+}
+
+func (r *Runner) jobProbeTypes() []protocol.ProbeType {
+	var capabilities []protocol.ProbeType
+	if base := r.claimBaseTypes.Load(); base != nil {
+		capabilities = append(capabilities, (*base)...)
+	}
+	if r.clashIntegrationEnabled() && r.clashControlReady.Load() && !r.interactiveControlSupported.Load() {
+		capabilities = append(capabilities, protocol.ProbeTypeSelectorSwitch)
+	}
+	if r.googleStatusAvailable && r.googleStatusSupported.Load() {
+		capabilities = append(capabilities, protocol.ProbeTypeGoogleStatus)
+	}
+	// Only a Server that advertised the job type is told this Agent can run it.
+	if r.publicEgressAvailable && r.publicEgressSupported.Load() {
+		capabilities = append(capabilities, protocol.ProbeTypePublicEgress)
+	}
+	return capabilities
+}
+
+func (r *Runner) runJobWorker(ctx context.Context) {
+	base := r.jobBaseTypes()
+	r.claimBaseTypes.Store(&base)
+	if len(base) == 0 && !r.clashIntegrationEnabled() && !r.googleStatusAvailable && !r.publicEgressAvailable {
 		r.logger.Info("job worker disabled; executor has no supported probe types")
 		<-ctx.Done()
 		return
 	}
-
 	client := jobHTTPClient{baseURL: strings.TrimRight(r.config.ServerURL, "/"), token: r.config.Token, client: r.client}
-	emptyCycles := 0
-	for {
-		if ctx.Err() != nil {
-			return
+	r.runClaimLoop(ctx, jobsLane, realClaimTimer, func() claimOutcome {
+		types := r.jobProbeTypes()
+		if len(types) == 0 {
+			return claimIdle
 		}
-		cycleCapabilities := append([]protocol.ProbeType(nil), baseCapabilities...)
-		if r.clashIntegrationEnabled() && r.clashControlReady.Load() && !r.interactiveControlSupported.Load() {
-			cycleCapabilities = append(cycleCapabilities, protocol.ProbeTypeSelectorSwitch)
-		}
-		if r.googleStatusAvailable && r.googleStatusSupported.Load() {
-			cycleCapabilities = append(cycleCapabilities, protocol.ProbeTypeGoogleStatus)
-		}
-		// Only a Server that advertised the job type is told this Agent can run it.
-		if r.publicEgressAvailable && r.publicEgressSupported.Load() {
-			cycleCapabilities = append(cycleCapabilities, protocol.ProbeTypePublicEgress)
-		}
-		claimed := false
-		if len(cycleCapabilities) != 0 {
-			claimed = r.runJobCycle(ctx, client, protocol.ClaimRequest{ProtocolVersion: protocol.JobProtocolVersion, AgentEpoch: r.epoch, SessionID: r.sessionID, SupportedProbeTypes: cycleCapabilities})
-		}
-		delay := r.config.JobInterval
-		if claimed {
-			emptyCycles = 0
-		} else {
-			delay = idlePollDelay(r.config.JobInterval, emptyCycles)
-			emptyCycles++
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			stopTimer(timer)
-			return
-		case <-timer.C:
-		}
-	}
+		return r.runJobCycle(ctx, client, protocol.ClaimRequest{ProtocolVersion: protocol.JobProtocolVersion, AgentEpoch: r.epoch, SessionID: r.sessionID, SupportedProbeTypes: types})
+	})
 }
 
-func (r *Runner) runJobCycle(ctx context.Context, client jobHTTPClient, request protocol.ClaimRequest) bool {
+func (r *Runner) runJobCycle(ctx context.Context, client jobHTTPClient, request protocol.ClaimRequest) claimOutcome {
 	job, err := client.claim(ctx, request)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.logger.Warn("claim job failed; will retry", "error", err)
 		}
-		return false
+		return claimIdle
 	}
 	if job == nil || ctx.Err() != nil {
-		return false
+		return claimIdle
 	}
 	if job.ProbeType == protocol.ProbeTypeSelectorSwitch {
-		r.runSelectorJob(ctx, client, *job)
-		return true
+		if r.runSelectorJob(ctx, client, *job) {
+			return claimFinished
+		}
+		return claimActive
 	}
 
 	if job.ProbeType == protocol.ProbeTypePublicEgress {
@@ -274,8 +271,10 @@ func (r *Runner) runJobCycle(ctx context.Context, client jobHTTPClient, request 
 		defer cancel()
 	}
 	result := r.executeJob(ctx, *job)
-	r.submitJobResult(ctx, client, job.JobID, result)
-	return true
+	if r.submitJobResult(ctx, client, job.JobID, result) {
+		return claimFinished
+	}
+	return claimActive
 }
 
 func idlePollDelay(interval time.Duration, emptyCycles int) time.Duration {
@@ -294,11 +293,11 @@ func idlePollDelay(interval time.Duration, emptyCycles int) time.Duration {
 // intentionally replays an active same-session lease, so two local workers can
 // briefly receive the same job and attempt. Execute it once, retain the derived
 // result for a failed submission retry, and never repeat the Clash mutation.
-func (r *Runner) runSelectorJob(ctx context.Context, client jobHTTPClient, job protocol.Job) {
+func (r *Runner) runSelectorJob(ctx context.Context, client jobHTTPClient, job protocol.Job) bool {
 	r.selectorJobMu.Lock()
 	defer r.selectorJobMu.Unlock()
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	key := fmt.Sprintf("%s/%d", job.JobID, job.Attempt)
 	if r.selectorJobKey != key {
@@ -309,7 +308,7 @@ func (r *Runner) runSelectorJob(ctx context.Context, client jobHTTPClient, job p
 	}
 	if r.selectorJobSubmitted {
 		r.logger.Debug("selector job replay already submitted", "job_id", job.JobID, "attempt", job.Attempt)
-		return
+		return false
 	}
 	if !r.selectorJobResultReady {
 		r.selectorJobResult = r.executeJob(ctx, job)
@@ -318,6 +317,7 @@ func (r *Runner) runSelectorJob(ctx context.Context, client jobHTTPClient, job p
 	if r.submitJobResult(ctx, client, job.JobID, r.selectorJobResult) {
 		r.selectorJobSubmitted = true
 	}
+	return r.selectorJobSubmitted
 }
 
 func (r *Runner) submitJobResult(ctx context.Context, client jobHTTPClient, jobID string, result protocol.JobResult) bool {

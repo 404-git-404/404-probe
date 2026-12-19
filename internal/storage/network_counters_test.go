@@ -285,3 +285,41 @@ func TestNetworkCounterPartialPlanAccumulatesProvableDeltaAndTrafficReset(t *tes
 		t.Fatalf("traffic totals after reset=%+v err=%v", totals, err)
 	}
 }
+
+func TestPVEInterfaceRemovalPreservesUsageAndTrafficTotals(t *testing.T) {
+	store, id, _ := testStore(t, ":memory:")
+	defer store.Close()
+	ctx := t.Context()
+	at := time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC)
+	plan := AgentPlan{AgentID: id, TrafficMode: "sum", CycleKind: "monthly", CycleCount: 1, CycleAnchor: "2024-01-01", Timezone: "UTC"}
+	if _, err := store.PutAgentPlan(ctx, plan, nil, at); err != nil {
+		t.Fatal(err)
+	}
+	counters := []protocol.NetworkInterfaceCounter{{Name: "eth0", RXBytes: 100, TXBytes: 200}}
+	for _, name := range []string{"vmbr1", "vmbr4", "fwbr100i0", "fwpr100p0", "fwln100i0", "vnet0", "ifb0"} {
+		counters = append(counters, protocol.NetworkInterfaceCounter{Name: name, RXBytes: 1000, TXBytes: 2000})
+	}
+	before := reportWithNetworkCounters(id, 1, "old", "boot", 1, counters...)
+	after := reportWithNetworkCounters(id, 2, "new", "boot", 1,
+		protocol.NetworkInterfaceCounter{Name: "eth0", RXBytes: 130, TXBytes: 240})
+	next := reportWithNetworkCounters(id, 2, "new", "boot", 2,
+		protocol.NetworkInterfaceCounter{Name: "eth0", RXBytes: 150, TXBytes: 270})
+	for i, report := range []protocol.Report{before, after, next} {
+		now := at.Add(time.Duration(i+1) * 10 * time.Second)
+		report.CollectedAt = now.UnixMilli()
+		state, ok, reason, err := store.ProcessReport(ctx, id, report, now)
+		if err != nil || !ok {
+			t.Fatalf("report %d: %s (%v)", i, reason, err)
+		}
+		if i == 1 && (state.RXTotal != 30 || state.TXTotal != 40 || !state.RateUnavailable || len(state.NetworkCounters) != 1) {
+			t.Fatalf("interface transition recorded invalid graph totals/rate: %+v", state)
+		}
+		if i == 2 && (state.RXTotal != 50 || state.TXTotal != 70 || state.RateUnavailable || state.RXRate != 2 || state.TXRate != 3) {
+			t.Fatalf("graph did not resume the physical interface delta: %+v", state)
+		}
+	}
+	got, exists, err := store.GetAgentPlan(ctx, id)
+	if err != nil || !exists || got.UsageBytes != 120 || got.CycleRXBytes != 50 || got.CycleTXBytes != 70 || got.UsageStatus != "partial" {
+		t.Fatalf("plan used more than the surviving interface delta: %+v, %v", got, err)
+	}
+}

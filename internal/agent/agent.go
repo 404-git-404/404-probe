@@ -110,6 +110,11 @@ func (c Config) Validate() error {
 }
 
 type Runner struct {
+	reportReply          reportReplyCache
+	trafficV185          atomic.Bool
+	claimOnce            sync.Once
+	claimLanes           [claimLaneCount]claimLane
+	claimBaseTypes       atomic.Pointer[[]protocol.ProbeType]
 	systemUpdates        systemUpdateReports
 	updaterHealthMu      sync.Mutex
 	updaterHealthCached  protocol.UpdaterHealth
@@ -337,6 +342,7 @@ func (r *Runner) run(ctx context.Context) error {
 		cancel(nil)
 		switch {
 		case errors.Is(err, ErrAgentAuthInvalid):
+			r.resetReportTraffic()
 			delay := authRetryDelay(failures)
 			failures++
 			r.logger.Warn("Server authentication failed; retrying in " + delay.String())
@@ -373,6 +379,7 @@ func (r *Runner) runAuthenticated(ctx context.Context, sequence *uint64, failure
 			err = r.runWorkers(ctx, sequence, immediate)
 		}
 		if errors.Is(err, ErrAgentDisabled) {
+			r.resetReportTraffic()
 			r.logger.Info("agent has been disabled; pausing reports, jobs, and outbound discovery")
 			err = r.waitForReport(ctx, sequence, true)
 			if err == nil && ctx.Err() == nil {
@@ -647,6 +654,10 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		}
 	}
 	response, err := r.post(ctx, measurement)
+	if errors.Is(err, errReportCompressionRejected) {
+		r.resetReportTraffic()
+		response, err = r.post(ctx, measurement)
+	}
 	if errors.Is(err, errReportExtensionsRejected) {
 		if measurement.NetworkQualityV2 != nil {
 			r.qualityStagedSupported.Store(false)
@@ -690,6 +701,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	}
 	if !response.Accepted {
 		if strings.Contains(response.Reason, "session") || strings.Contains(response.Reason, "epoch") {
+			r.resetReportTraffic()
 			r.qualityStagedSupported.Store(false)
 			r.qualityV2Supported.Store(false)
 			r.setQualityUserTargets(false)
@@ -731,7 +743,6 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.stopQuality("user_targets_capability_withdrawn")
 	}
 	r.setQualityUserTargets(response.Capabilities.NetworkQualityUserTargets && response.Capabilities.NetworkQualityV2)
-	r.observeQualityReport(measurement.NetworkQuality, response)
 	r.reportNetworkCounters = response.Capabilities.NetworkCountersReport
 	r.reportHostHealth = response.Capabilities.HostHealthReport
 	r.reportV180 = response.Capabilities.AgentV180
@@ -774,6 +785,8 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	if response.Capabilities.Security {
 		r.securityOnce.Do(func() { close(r.securityReady) })
 	}
+	r.setTrafficMode(response.Capabilities.TrafficV185, response.Pending)
+	r.observeQualityReport(measurement.NetworkQuality, response)
 	r.logger.Debug("report accepted", "sequence", *sequence)
 	return true, nil
 }
@@ -821,6 +834,13 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	if err != nil {
 		return protocol.ReportResponse{}, err
 	}
+	compressed := r.reportReply.supported()
+	if compressed {
+		body, err = gzipAgentRequest(body)
+		if err != nil {
+			return protocol.ReportResponse{}, err
+		}
+	}
 	endpoint := strings.TrimRight(r.config.ServerURL, "/") + "/api/v1/report"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -842,6 +862,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	req.Header.Set(protocol.QualityObjectsHeader, "1")
 	req.Header.Set(protocol.OutboundTrafficHeader, "1")
 	req.Header.Set(protocol.OutboundDelayHeader, "1")
+	r.applyReportTrafficHeaders(req.Header)
 	started := time.Now()
 	resp, err := doAgentServerRequest(r.client, req)
 	roundTrip := time.Since(started)
@@ -849,12 +870,15 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		return protocol.ReportResponse{}, err
 	}
 	defer resp.Body.Close()
-	limited, err := io.ReadAll(io.LimitReader(resp.Body, (32<<10)+1))
+	limited, err := io.ReadAll(io.LimitReader(resp.Body, protocol.MaxReportResponseBytes+1))
 	if err != nil {
 		return protocol.ReportResponse{}, fmt.Errorf("read server response: %w", err)
 	}
-	if len(limited) > 32<<10 {
+	if len(limited) > protocol.MaxReportResponseBytes {
 		return protocol.ReportResponse{}, errors.New("server response is too large")
+	}
+	if compressed && (resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusBadRequest) {
+		return protocol.ReportResponse{}, errReportCompressionRejected
 	}
 	if resp.StatusCode == http.StatusBadRequest && (report.NetworkQualityV2 != nil || report.HostHealth != nil || report.SystemChecks != nil || report.Disks != nil || report.Hardware != nil || report.Benchmark != nil || report.SystemUpdate != "" || report.SystemUpdateResult != nil || report.MachineIDHash != "" || report.RAMAvailable != nil || len(report.VolumeUsage) > 0 || len(report.DiskStalls) > 0) {
 		return protocol.ReportResponse{}, errReportExtensionsRejected
@@ -889,7 +913,9 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		SystemServerTime     int64                           `json:"system_server_time"`
 		Accepted             *bool                           `json:"accepted"`
 		Reason               string                          `json:"reason"`
-		Capabilities         protocol.ReportCapabilities     `json:"capabilities"`
+		Capabilities         *protocol.ReportCapabilities    `json:"capabilities"`
+		Pending              protocol.ReportPending          `json:"pending"`
+		Revs                 *protocol.ReportRevs            `json:"revs"`
 		NetworkQuality       json.RawMessage                 `json:"network_quality"`
 	}
 	if err := json.Unmarshal(limited, &wire); err != nil {
@@ -898,26 +924,29 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	if wire.Accepted == nil {
 		return protocol.ReportResponse{}, errors.New("decode server response: accepted field is required")
 	}
-	response = protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Capabilities: wire.Capabilities, RootInventoryRequest: wire.RootInventoryRequest}
+	response = protocol.ReportResponse{Accepted: *wire.Accepted, Reason: wire.Reason, Pending: wire.Pending, Revs: wire.Revs, RootInventoryRequest: wire.RootInventoryRequest}
 	response.SystemUpdateRequest, response.SystemUpdateAck = wire.SystemUpdateRequest, wire.SystemUpdateAck
 	response.UninstallRequest, response.RebootRequest = wire.UninstallRequest, wire.RebootRequest
 	response.HardwareRequested = wire.HardwareRequested
 	response.BenchmarkEnabled, response.BenchmarkRequest, response.BenchmarkAck = wire.BenchmarkEnabled, wire.BenchmarkRequest, wire.BenchmarkAck
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {
 		response.SystemCheckSettings = wire.SystemCheckSettings
-		if wire.SystemServerTime > 0 && roundTrip < 5*time.Second {
-			offset := time.UnixMilli(wire.SystemServerTime).Sub(started.Add(roundTrip / 2)).Milliseconds()
-			r.systemClockOffset = &offset
-		}
 	}
-	if len(wire.NetworkQuality) > 0 {
+	if len(wire.NetworkQuality) > 0 && string(wire.NetworkQuality) != "null" {
 		var quality protocol.QualityConfig
 		if json.Unmarshal(wire.NetworkQuality, &quality) == nil {
 			response.NetworkQuality = &quality
 		}
 	}
+	r.reportReply.resolve(&response, wire.Capabilities)
+	if response.SystemCheckSettings != nil && wire.SystemServerTime > 0 && roundTrip < 5*time.Second {
+		offset := time.UnixMilli(wire.SystemServerTime).Sub(started.Add(roundTrip / 2)).Milliseconds()
+		r.systemClockOffset = &offset
+	}
 	return response, nil
 }
+
+var errReportCompressionRejected = errors.New("server rejected the compressed report")
 
 func randomID(bytes int) (string, error) {
 	b := make([]byte, bytes)

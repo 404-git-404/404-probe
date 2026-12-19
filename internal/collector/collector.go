@@ -24,6 +24,7 @@ import (
 var DefaultNetworkExcludes = []string{
 	"lo", "docker*", "veth*", "br-*", "virbr*", "tun*", "tap*", "wg*",
 	"tailscale*", "cni*", "flannel*",
+	"vmbr*", "fwbr*", "fwpr*", "fwln*", "vnet*", "ifb*",
 }
 
 type Collector struct {

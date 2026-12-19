@@ -360,7 +360,7 @@ func TestPublicEgressJobDeadlineIncludesResultSubmission(t *testing.T) {
 	request := protocol.ClaimRequest{ProtocolVersion: protocol.JobProtocolVersion, AgentEpoch: r.epoch,
 		SessionID: r.sessionID, SupportedProbeTypes: []protocol.ProbeType{protocol.ProbeTypePublicEgress}}
 	start := time.Now()
-	if !r.runJobCycle(context.Background(), client, request) || time.Since(start) >= 1500*time.Millisecond {
+	if r.runJobCycle(context.Background(), client, request) == claimIdle || time.Since(start) >= 1500*time.Millisecond {
 		t.Fatalf("result POST escaped the job deadline after %v", time.Since(start))
 	}
 	select {

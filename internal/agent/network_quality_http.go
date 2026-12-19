@@ -244,6 +244,15 @@ func (r *Runner) qualityHTTP(ctx context.Context, path string, body []byte, limi
 func (r *Runner) qualityHTTPWith(ctx context.Context, path string, body []byte, limit int, result any, userTargets bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	modern := r.trafficV185.Load()
+	compressed := modern && path == "/api/v1/agent/network-quality"
+	if compressed {
+		var err error
+		body, err = gzipAgentRequest(body)
+		if err != nil {
+			return err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(r.config.ServerURL, "/")+path, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -254,6 +263,12 @@ func (r *Runner) qualityHTTPWith(ctx context.Context, path string, body []byte, 
 	if userTargets {
 		req.Header.Set(protocol.QualityTargetsHeader, protocol.QualityTargetsUserV1)
 		req.Header.Set(protocol.QualityObjectsHeader, "1")
+	}
+	if modern {
+		protocol.PackFeatures(req.Header)
+	}
+	if compressed {
+		req.Header.Set("Content-Encoding", "gzip")
 	}
 	resp, err := doAgentServerRequest(r.client, req)
 	if err != nil {

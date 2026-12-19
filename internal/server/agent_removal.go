@@ -98,6 +98,7 @@ func (a *App) handleAgentRemovalStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	markTrafficAgent(r, agentID)
 	operationID := r.PathValue("operation_id")
 	if !validAgentRemovalActionPath(r, operationID, "/status") {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid Agent removal operation ID")

@@ -230,6 +230,7 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 	auth = initialStop
 	var nextUpload, nextFetch time.Time
 	var uploadFailures, fetchFailures int
+	var modernFetch bool
 	startup := clock()
 	anchor := qualityClockFence{point: startup}
 	queue.addGap(startup.UnixMilli(), startup.UnixMilli(), "restart", nil) // Known startup only, no invented prior downtime.
@@ -247,6 +248,13 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			continue
 		}
 		now := clock()
+		modern := r.trafficV185.Load()
+		if modern != modernFetch {
+			modernFetch = modern
+			nextFetch = time.Time{}
+			fetchFailures = 0
+		}
+		wantFetch = wantFetch || (modern && currentAllowed)
 		if stopSerial != auth || (!currentAllowed && allowed) {
 			auth = stopSerial
 			queue.clear()
@@ -355,7 +363,7 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 				c, err := r.fetchQualityConfig(fetchCtx)
 				httpDone <- qualityHTTPDone{config: &c, err: err, generation: token}
 			}()
-			nextFetch = now.Add(30 * time.Second)
+			nextFetch = now.Add(qualityConfigFetchInterval(modern))
 		}
 		if allowed && uploadCancel == nil && (len(queue.rows) > 0 || len(queue.gaps) > 0) && !now.Before(nextUpload) {
 			version := 1
@@ -485,7 +493,9 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 					fetchFailures = 0
 				} else {
 					fetchFailures++
-					nextFetch = clock().Add(max(30*time.Second, qualityBackoff(fetchFailures, 30*time.Second, random)))
+					if !modern {
+						nextFetch = clock().Add(max(30*time.Second, qualityBackoff(fetchFailures, 30*time.Second, random)))
+					}
 				}
 			}
 		}
