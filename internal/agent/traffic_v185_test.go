@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -196,10 +197,10 @@ func TestTrafficV185QualityRequestUsesNegotiatedCompression(t *testing.T) {
 
 func TestTrafficV185QualityConfigFallbackAndWorkerRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var pulls int
+		var pulls atomic.Int32
 		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path == "/api/v1/agent/network-quality/config" {
-				pulls++
+				pulls.Add(1)
 			}
 			w := httptest.NewRecorder()
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -216,25 +217,25 @@ func TestTrafficV185QualityConfigFallbackAndWorkerRestart(t *testing.T) {
 			return cancel, done
 		}
 		cancel, done := start()
-		if pulls != 1 {
-			t.Fatalf("startup config pulls=%d", pulls)
+		if pulls.Load() != 1 {
+			t.Fatalf("startup config pulls=%d", pulls.Load())
 		}
 		time.Sleep(10*time.Minute - time.Nanosecond)
 		synctest.Wait()
-		if pulls != 1 {
-			t.Fatalf("additional pull before fallback=%d", pulls)
+		if pulls.Load() != 1 {
+			t.Fatalf("additional pull before fallback=%d", pulls.Load())
 		}
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
-		if pulls != 2 {
-			t.Fatalf("missing 10-minute pull: %d", pulls)
+		if pulls.Load() != 2 {
+			t.Fatalf("missing 10-minute pull: %d", pulls.Load())
 		}
 		cancel()
 		<-done
 		recovered, done := start()
 		defer recovered()
-		if pulls != 3 {
-			t.Fatalf("missing pull on worker restart: %d", pulls)
+		if pulls.Load() != 3 {
+			t.Fatalf("missing pull on worker restart: %d", pulls.Load())
 		}
 		recovered()
 		<-done
