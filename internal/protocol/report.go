@@ -8,6 +8,7 @@ import (
 )
 
 const MaxReportBytes = 64 << 10
+const MaxReportResponseBytes = 32 << 10
 const MaxSystemReportBytes = 256 << 10
 const MaxInventoryReportBytes = MaxSystemReportBytes + MaxSecuritySnapshotBytes + MaxSingboxStructureBytes + 4096
 const SystemCheckHeader = "X-404-Probe-System-Checks"
@@ -271,10 +272,13 @@ type ReportResponse struct {
 	NetworkQuality       *QualityConfig         `json:"network_quality,omitempty"`
 	Accepted             bool                   `json:"accepted"`
 	Reason               string                 `json:"reason,omitempty"`
-	Capabilities         ReportCapabilities     `json:"capabilities,omitempty"`
+	Capabilities         ReportCapabilities     `json:"capabilities,omitzero"`
+	Pending              ReportPending          `json:"pending,omitzero"`
+	Revs                 *ReportRevs            `json:"revs,omitempty"`
 }
 
 type ReportCapabilities struct {
+	TrafficV185           bool `json:"traffic_v185,omitempty"`
 	AgentV180             bool `json:"agent_v180,omitempty"`
 	Reboot                bool `json:"reboot,omitempty"`
 	SystemUpdate          bool `json:"system_update,omitempty"`

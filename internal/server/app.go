@@ -46,6 +46,7 @@ type App struct {
 	readEventSystemCheckIgnores   func(context.Context, string) (storage.SystemCheckIgnores, error)
 	hub                           *hub
 	traffic                       *trafficCache
+	httpTraffic                   requestTraffic
 	deviceScores                  atomic.Pointer[deviceScoreSnapshot]
 	controlMu                     sync.Mutex
 	controlWaiters                map[string]map[chan struct{}]struct{}
@@ -142,6 +143,7 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 	a.store.SetServerMachineIDHash(storage.MachineIDHash("/etc/machine-id"))
 	a.updateServerLocalMatch(context.Background())
 	a.initializeUpdateCheck()
+	a.httpTraffic.reset(a.now())
 	a.handler = a.routes()
 	return a, nil
 }
@@ -195,14 +197,14 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/v1/control/agents", a.handleControlAgentCollectionMethodNotAllowed)
 	mux.HandleFunc("/api/v1/control/agents/", a.handleControlInvalidPath)
 	a.webRoutes(mux, a.staticAssets)
-	return securityHeaders(a.rejectAmbiguousJobPaths(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return a.meterRequests(securityHeaders(a.rejectAmbiguousJobPaths(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (r.URL.Path == "/api/v1/report" || strings.HasPrefix(r.URL.Path, "/api/v1/agent/")) &&
 			r.URL.Path != "/api/v1/agent/reattach" && r.URL.Path != "/api/v1/agent/control/claim" {
 			a.reportLifecycleMu.RLock()
 			defer a.reportLifecycleMu.RUnlock()
 		}
 		mux.ServeHTTP(w, r)
-	})))
+	}))))
 }
 
 func requirePost(w http.ResponseWriter, _ *http.Request) {
@@ -284,6 +286,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid agent token")
 		return
 	}
+	markTrafficAgent(r, authenticatedID)
 	reportLimit := int64(protocol.MaxReportBytes)
 	systemSupported := r.Header.Get(protocol.SystemCheckHeader) == "1"
 	if systemSupported {
@@ -295,7 +298,11 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(protocol.SystemUpdateHeader) == "1" {
 		reportLimit += protocol.MaxUpdateReportExtra
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, reportLimit)
+	if status, _ := decodeAgentBody(w, r, reportLimit); status != 0 {
+		writeError(w, status, http.StatusText(status))
+		return
+	}
+	r.Body = http.MaxBytesReader(transportWriter(w), r.Body, reportLimit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	var report protocol.Report
@@ -437,7 +444,8 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 			a.logger.Warn("read system check settings", "error", err)
 		}
 	}
-	writeJSON(w, http.StatusOK, a.qualityReportResponse(r, response, authenticatedID, report))
+	response = a.qualityReportResponse(r, response, authenticatedID, report)
+	writeJSON(w, http.StatusOK, a.trafficReportResponse(r, response, authenticatedID, report))
 }
 
 func (a *App) handleClaimJob(w http.ResponseWriter, r *http.Request) {
@@ -611,6 +619,7 @@ func (a *App) authenticateJobRequest(w http.ResponseWriter, r *http.Request, ope
 		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not authenticate agent")
 		return "", false
 	}
+	markTrafficAgent(r, agentID)
 	return agentID, true
 }
 
@@ -660,7 +669,7 @@ func hasJSONContentType(r *http.Request) bool {
 }
 
 func readBoundedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	r.Body = http.MaxBytesReader(transportWriter(w), r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError

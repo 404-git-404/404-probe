@@ -90,6 +90,10 @@ func (a *App) handleAgentQuality(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, 415, "invalid_content_type", "JSON required")
 		return
 	}
+	if status, _ := decodeAgentBody(w, r, protocol.QualityBodyLimit); status != 0 {
+		writeError(w, status, http.StatusText(status))
+		return
+	}
 	body, err := readBoundedBody(w, r, protocol.QualityBodyLimit)
 	if err != nil {
 		writeBodyError(w, err)
@@ -157,6 +161,11 @@ func (a *App) qualityReportResponse(r *http.Request, response protocol.ReportRes
 					break
 				}
 			}
+		}
+		if offersReportTraffic(r) {
+			// The modern Agent can receive the full config inline. Leave room
+			// for the fixed-size traffic capability, revisions and hints.
+			limit = protocol.MaxReportResponseBytes - 512
 		}
 		if encodeErr != nil || len(wire)+1 > limit {
 			err = errQualityResponseBudget
