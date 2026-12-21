@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	metricsBackfillMaxAge   = time.Hour
-	metricsBackfillMaxBytes = 6 << 20
-	metricsBackfillBatchGap = 2 * time.Second
+	metricsBackfillMaxAge     = time.Hour
+	metricsBackfillMaxBytes   = 6 << 20
+	metricsBackfillBatchGap   = 2 * time.Second
+	maxBackfillCursorAttempts = 3
 )
 
 type bufferedMetricSample struct {

@@ -110,29 +110,30 @@ func (c Config) Validate() error {
 }
 
 type Runner struct {
-	reportReply           reportReplyCache
-	trafficV185           atomic.Bool
-	haBackfillSupported   atomic.Bool
-	hadAcceptedReport     atomic.Bool
-	backfillNeeded        atomic.Bool
-	metricsBufOnce        sync.Once
-	metricsBuf            *metricsBackfillBuffer
-	backfillMu            sync.Mutex
-	backfillCancel        context.CancelFunc
-	backfillWG            sync.WaitGroup
-	backfillBatchInterval time.Duration
-	nowFunc               func() time.Time
-	claimOnce             sync.Once
-	claimLanes            [claimLaneCount]claimLane
-	claimBaseTypes        atomic.Pointer[[]protocol.ProbeType]
-	systemUpdates         systemUpdateReports
-	updaterHealthMu       sync.Mutex
-	updaterHealthCached   protocol.UpdaterHealth
-	updaterHealthExpires  time.Time
-	updaterHealthProbe    func(context.Context) protocol.UpdaterHealth
-	deferredUnsupported   bool
-	platform              *platformMonitor
-	diskHealth            interface {
+	reportReply            reportReplyCache
+	trafficV185            atomic.Bool
+	haBackfillSupported    atomic.Bool
+	hadAcceptedReport      atomic.Bool
+	backfillNeeded         atomic.Bool
+	backfillCursorFailures atomic.Int32
+	metricsBufOnce         sync.Once
+	metricsBuf             *metricsBackfillBuffer
+	backfillMu             sync.Mutex
+	backfillCancel         context.CancelFunc
+	backfillWG             sync.WaitGroup
+	backfillBatchInterval  time.Duration
+	nowFunc                func() time.Time
+	claimOnce              sync.Once
+	claimLanes             [claimLaneCount]claimLane
+	claimBaseTypes         atomic.Pointer[[]protocol.ProbeType]
+	systemUpdates          systemUpdateReports
+	updaterHealthMu        sync.Mutex
+	updaterHealthCached    protocol.UpdaterHealth
+	updaterHealthExpires   time.Time
+	updaterHealthProbe     func(context.Context) protocol.UpdaterHealth
+	deferredUnsupported    bool
+	platform               *platformMonitor
+	diskHealth             interface {
 		Run(context.Context)
 		Cleanup()
 		Snapshot() protocol.DiskHealth
@@ -355,6 +356,7 @@ func (r *Runner) run(ctx context.Context) error {
 		r.waitMetricsBackfill()
 		switch {
 		case errors.Is(err, ErrAgentAuthInvalid):
+			r.backfillCursorFailures.Store(0)
 			r.markBackfillNeeded()
 			r.resetReportTraffic()
 			delay := authRetryDelay(failures)
@@ -675,6 +677,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		}
 	}
 	var preReportCursor *protocol.MetricsBackfillCursorResponse
+	var abandonedCursorErr error
 	needBackfill := r.backfillNeeded.Load()
 	if needBackfill && r.haBackfillSupported.Load() {
 		cursor, status, cursorErr := r.fetchMetricsBackfillCursor(ctx)
@@ -692,11 +695,17 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			if status >= 400 && status < 500 {
 				// Server no longer supports backfill (e.g. rolled back to v1.8.5).
 				r.haBackfillSupported.Store(false)
+				r.backfillCursorFailures.Store(0)
 			} else {
-				r.logger.Warn("backfill cursor failed; will retry on next report", "error", cursorErr)
-				return false, nil
+				attempts := r.backfillCursorFailures.Add(1)
+				if attempts < maxBackfillCursorAttempts {
+					r.logger.Warn("backfill cursor failed; will retry on next report", "attempt", attempts, "error", cursorErr)
+					return false, nil
+				}
+				abandonedCursorErr = cursorErr
 			}
 		} else {
+			r.backfillCursorFailures.Store(0)
 			preReportCursor = &cursor
 		}
 	}
@@ -741,8 +750,12 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			return false, nil
 		}
 		if errors.Is(err, ErrAgentRevoked) || errors.Is(err, ErrAgentDisabled) {
+			r.backfillCursorFailures.Store(0)
 			r.stopQuality("resource_authorization")
 			return false, err
+		}
+		if abandonedCursorErr != nil {
+			r.backfillCursorFailures.Store(0)
 		}
 		if isBackfillTriggerError(err) {
 			r.markBackfillNeeded()
@@ -751,6 +764,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		return false, nil
 	}
 	if !response.Accepted {
+		r.backfillCursorFailures.Store(0)
 		if strings.Contains(response.Reason, "session") || strings.Contains(response.Reason, "epoch") {
 			r.haBackfillSupported.Store(false)
 			r.resetReportTraffic()
@@ -843,8 +857,14 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	r.observeQualityReport(measurement.NetworkQuality, response)
 	if needBackfill {
 		r.backfillNeeded.Store(false)
-		if response.Capabilities.HABackfillV190 && preReportCursor != nil {
-			r.startMetricsBackfill(ctx, *preReportCursor, measurement.CollectedAt)
+		r.backfillCursorFailures.Store(0)
+		if response.Capabilities.HABackfillV190 {
+			if preReportCursor != nil {
+				r.startMetricsBackfill(ctx, *preReportCursor, measurement.CollectedAt)
+			} else if abandonedCursorErr != nil {
+				r.logger.Warn("abandoning metrics backfill after repeated cursor failures; resuming normal reports",
+					"attempts", maxBackfillCursorAttempts, "error", abandonedCursorErr)
+			}
 			r.triggerQualityBackfill()
 		}
 	}

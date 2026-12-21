@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -690,5 +691,304 @@ func TestHABackfillQualityReplayOnRecoveryAndAuthRecovery(t *testing.T) {
 		}
 		cancel2()
 		<-done2
+	})
+}
+
+func TestHABackfillCursorAlways500ResumesReportsAfterThreeAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		caps := protocol.ReportCapabilities{TrafficV185: true, HABackfillV190: true, LinuxMetricsReport: true, NetworkCountersReport: true}
+		revs := protocol.ReportRevs{Caps: protocol.ReportBlockRev(caps)}
+
+		var mu sync.Mutex
+		var events []string
+		var reportFail atomic.Bool
+		var report401 atomic.Bool
+
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch req.URL.Path {
+			case protocol.MetricsBackfillCursorPath:
+				mu.Lock()
+				events = append(events, "cursor")
+				mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.WriteString(`{"error":"cursor_bug"}`)
+				return w.Result(), nil
+			case protocol.MetricsBackfillPath:
+				mu.Lock()
+				events = append(events, "backfill")
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.WriteString(`{"accepted":true}`)
+				return w.Result(), nil
+			case "/api/v1/report":
+				mu.Lock()
+				events = append(events, "report")
+				mu.Unlock()
+				if report401.Load() {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.WriteString(`{"error":{"code":"unauthorized"}}`)
+					return w.Result(), nil
+				}
+				if reportFail.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return w.Result(), nil
+				}
+				_ = json.NewEncoder(w).Encode(protocol.ReportResponse{Accepted: true, Capabilities: caps, Revs: &revs})
+				return w.Result(), nil
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return w.Result(), nil
+		})}
+
+		logs := &f1Log{}
+		r, err := newRunner(Config{
+			ServerURL: "http://example.test", AgentID: "agent-cursor-500", Token: "tok-1",
+			Interval: 10 * time.Second, Timeout: 5 * time.Second, AllowInsecureHTTP: true,
+			StatePath: filepath.Join(t.TempDir(), "state"),
+		}, slog.New(slog.NewTextHandler(logs, nil)), UnsupportedExecutor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.client = client
+		r.collector = reportCollectorFunc(func(ctx context.Context) (protocol.Report, error) {
+			rep, err := staticReportCollector(ctx)
+			rep.BootID = "boot-500"
+			return rep, err
+		})
+
+		authCtx, cancel := withAgentAuthenticationCallback(t.Context(), r.markBackfillNeeded)
+		defer cancel(nil)
+		var seq uint64
+
+		// Initial report negotiates ha_backfill_v190.
+		if ok, err := r.sendReport(authCtx, &seq); err != nil || !ok {
+			t.Fatalf("initial report failed: ok=%v err=%v", ok, err)
+		}
+
+		// Trigger a real failure (503 on report), then restore report endpoint while cursor stays 500.
+		reportFail.Store(true)
+		time.Sleep(10 * time.Second)
+		if ok, err := r.sendReport(authCtx, &seq); err != nil || ok {
+			t.Fatalf("expected 503 failure: ok=%v err=%v", ok, err)
+		}
+		reportFail.Store(false)
+
+		mu.Lock()
+		events = nil
+		mu.Unlock()
+		r.quality.mu.Lock()
+		qualitySerialBefore := r.quality.backfillSerial
+		r.quality.mu.Unlock()
+
+		// Attempts 1 & 2: cursor returns 500 and skips report.
+		for attempt := 1; attempt <= 2; attempt++ {
+			time.Sleep(10 * time.Second)
+			if ok, err := r.sendReport(authCtx, &seq); err != nil || ok {
+				t.Fatalf("attempt %d should skip report on cursor 500: ok=%v err=%v", attempt, ok, err)
+			}
+		}
+		// Attempt 3: cursor returns 500 -> abandons metrics backfill, logs Warn, and immediately succeeds normal report!
+		time.Sleep(10 * time.Second)
+		if ok, err := r.sendReport(authCtx, &seq); err != nil || !ok {
+			t.Fatalf("attempt 3 must resume normal report: ok=%v err=%v", ok, err)
+		}
+		r.waitMetricsBackfill()
+
+		// Verify Warn log and unaffected quality replay trigger.
+		if !strings.Contains(logs.text(), "abandoning metrics backfill") {
+			t.Fatalf("expected Warn log for abandoning metrics backfill, got: %s", logs.text())
+		}
+		r.quality.mu.Lock()
+		qualitySerialAfter := r.quality.backfillSerial
+		r.quality.mu.Unlock()
+		if qualitySerialAfter != qualitySerialBefore+1 {
+			t.Fatalf("quality backfill trigger must remain unaffected: before=%d after=%d", qualitySerialBefore, qualitySerialAfter)
+		}
+
+		// Subsequent cycles: continuous normal reports, ZERO cursor calls and ZERO backfill calls.
+		for i := 0; i < 3; i++ {
+			time.Sleep(10 * time.Second)
+			if ok, err := r.sendReport(authCtx, &seq); err != nil || !ok {
+				t.Fatalf("steady report %d failed: ok=%v err=%v", i, ok, err)
+			}
+		}
+		mu.Lock()
+		got := strings.Join(events, ",")
+		events = nil
+		mu.Unlock()
+		if got != "cursor,cursor,cursor,report,report,report,report" {
+			t.Fatalf("unexpected sequence after cursor 500: %q", got)
+		}
+
+		// Next failure -> recovery MUST request cursor again.
+		reportFail.Store(true)
+		time.Sleep(10 * time.Second)
+		_, _ = r.sendReport(authCtx, &seq)
+		reportFail.Store(false)
+		mu.Lock()
+		events = nil
+		mu.Unlock()
+		time.Sleep(10 * time.Second)
+		_, _ = r.sendReport(authCtx, &seq)
+		mu.Lock()
+		gotRetry := strings.Join(events, ",")
+		mu.Unlock()
+		if gotRetry != "cursor" {
+			t.Fatalf("expected cursor request on next failure recovery, got %q", gotRetry)
+		}
+
+		// Next 401 auth recovery MUST also request cursor again (and reset counter).
+		r.backfillCursorFailures.Store(2)
+		report401.Store(true)
+		time.Sleep(10 * time.Second)
+		if _, err := r.sendReport(authCtx, &seq); !errors.Is(err, ErrAgentAuthInvalid) {
+			t.Fatalf("expected ErrAgentAuthInvalid, got %v", err)
+		}
+		r.backfillCursorFailures.Store(0)
+		r.markBackfillNeeded()
+		r.resetReportTraffic()
+		report401.Store(false)
+		authCtx2, cancel2 := withAgentAuthenticationCallback(t.Context(), r.markBackfillNeeded)
+		defer cancel2(nil)
+		mu.Lock()
+		events = nil
+		mu.Unlock()
+		time.Sleep(10 * time.Second)
+		_, _ = r.sendReport(authCtx2, &seq)
+		mu.Lock()
+		gotAuth := strings.Join(events, ",")
+		mu.Unlock()
+		if gotAuth != "cursor" {
+			t.Fatalf("expected cursor request on auth recovery, got %q", gotAuth)
+		}
+	})
+}
+
+func TestHABackfillCursorSucceedsOnSecondAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		caps := protocol.ReportCapabilities{TrafficV185: true, HABackfillV190: true, LinuxMetricsReport: true, NetworkCountersReport: true}
+		revs := protocol.ReportRevs{Caps: protocol.ReportBlockRev(caps)}
+
+		var mu sync.Mutex
+		var events []string
+		var cursorCalls atomic.Int32
+		var backfillSamples int
+		var reportFail atomic.Bool
+		var cursorBucket atomic.Int64
+
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch req.URL.Path {
+			case protocol.MetricsBackfillCursorPath:
+				n := cursorCalls.Add(1)
+				mu.Lock()
+				events = append(events, "cursor")
+				mu.Unlock()
+				if n == 1 {
+					w.WriteHeader(http.StatusInternalServerError)
+					return w.Result(), nil
+				}
+				_ = json.NewEncoder(w).Encode(protocol.MetricsBackfillCursorResponse{
+					HasData:      true,
+					LatestBucket: cursorBucket.Load(),
+					ServerNow:    time.Now().UnixMilli(),
+				})
+				return w.Result(), nil
+			case protocol.MetricsBackfillPath:
+				gz, err := gzip.NewReader(req.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return w.Result(), nil
+				}
+				var batch protocol.MetricsBackfillRequest
+				err = json.NewDecoder(gz).Decode(&batch)
+				_ = gz.Close()
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return w.Result(), nil
+				}
+				mu.Lock()
+				events = append(events, "backfill")
+				backfillSamples += len(batch.Samples)
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(protocol.MetricsBackfillResponse{Accepted: true, InsertedBuckets: 1, InsertedSamples: len(batch.Samples)})
+				return w.Result(), nil
+			case "/api/v1/report":
+				mu.Lock()
+				events = append(events, "report")
+				mu.Unlock()
+				if reportFail.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return w.Result(), nil
+				}
+				_ = json.NewEncoder(w).Encode(protocol.ReportResponse{Accepted: true, Capabilities: caps, Revs: &revs})
+				return w.Result(), nil
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return w.Result(), nil
+		})}
+
+		r, err := newRunner(Config{
+			ServerURL: "http://example.test", AgentID: "agent-cursor-2nd", Token: "tok-1",
+			Interval: 10 * time.Second, Timeout: 5 * time.Second, AllowInsecureHTTP: true,
+			StatePath: filepath.Join(t.TempDir(), "state"),
+		}, nil, UnsupportedExecutor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.client = client
+		r.collector = reportCollectorFunc(func(ctx context.Context) (protocol.Report, error) {
+			rep, err := staticReportCollector(ctx)
+			rep.BootID = "boot-2nd"
+			return rep, err
+		})
+
+		authCtx, cancel := withAgentAuthenticationCallback(t.Context(), r.markBackfillNeeded)
+		defer cancel(nil)
+		var seq uint64
+
+		// Initial report succeeds and fixes snapshot cursor.
+		if ok, err := r.sendReport(authCtx, &seq); err != nil || !ok {
+			t.Fatalf("initial report failed: ok=%v err=%v", ok, err)
+		}
+		cursorBucket.Store((time.Now().UnixMilli() / 60000) * 60000)
+
+		// Advance 2 minutes across outage so buffered samples fall into missing minutes.
+		reportFail.Store(true)
+		for i := 0; i < 12; i++ {
+			time.Sleep(10 * time.Second)
+			_, _ = r.sendReport(authCtx, &seq)
+		}
+
+		// Recovery: attempt 1 cursor returns 500, attempt 2 cursor succeeds -> report -> backfill!
+		reportFail.Store(false)
+		cursorCalls.Store(0)
+		r.backfillCursorFailures.Store(0)
+		mu.Lock()
+		events = nil
+		mu.Unlock()
+
+		time.Sleep(10 * time.Second)
+		if ok, err := r.sendReport(authCtx, &seq); err != nil || ok {
+			t.Fatalf("1st cursor attempt should skip report: ok=%v err=%v", ok, err)
+		}
+		time.Sleep(10 * time.Second)
+		if ok, err := r.sendReport(authCtx, &seq); err != nil || !ok {
+			t.Fatalf("2nd cursor attempt should succeed and send report: ok=%v err=%v", ok, err)
+		}
+		done := make(chan struct{})
+		go func() { r.waitMetricsBackfill(); close(done) }()
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		<-done
+
+		mu.Lock()
+		got := strings.Join(events, ",")
+		samples := backfillSamples
+		mu.Unlock()
+		if got != "cursor,cursor,report,backfill" || samples == 0 {
+			t.Fatalf("unexpected 2nd-attempt recovery: events=%q samples=%d", got, samples)
+		}
 	})
 }
