@@ -25,8 +25,12 @@ type qualityControl struct {
 	allowed, fetch   bool
 	config           *protocol.QualityConfig
 	generation       uint64
-	stopSerial       uint64           // A stop fence cannot be coalesced away by a later resume.
-	sequence         int64            // Survives local worker restart in this Runner/session.
+	stopSerial       uint64       // A stop fence cannot be coalesced away by a later resume.
+	sequence         int64        // Survives local worker restart in this Runner/session.
+	retained         []qualityRow // Acknowledged rows preserved across temporary 401 auth recovery.
+	retainedBytes    int
+	backfillSerial   uint64
+	backfillConsumed uint64
 	now              func() time.Time // Instance-local test clock; production keeps monotonic time.Now.
 	random           func() float64
 	probe            qualityProbeFunc
@@ -67,9 +71,22 @@ func (r *Runner) stopQuality(reason string) {
 	q.config = nil
 	q.generation++
 	q.stopSerial++
+	q.retained = nil
+	q.retainedBytes = 0
+	q.backfillConsumed = q.backfillSerial
 	q.mu.Unlock()
 	q.signal()
 	r.logger.Info("quality stopped", "reason", reason)
+}
+func (r *Runner) triggerQualityBackfill() {
+	if r.quality == nil {
+		return
+	}
+	q := r.quality
+	q.mu.Lock()
+	q.backfillSerial++
+	q.mu.Unlock()
+	q.signal()
 }
 func qualityValidateConfig(c protocol.QualityConfig) error { return qualityValidateConfigFor(c, false) }
 

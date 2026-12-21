@@ -279,6 +279,7 @@ type ReportResponse struct {
 
 type ReportCapabilities struct {
 	TrafficV185           bool `json:"traffic_v185,omitempty"`
+	HABackfillV190        bool `json:"ha_backfill_v190,omitempty"`
 	AgentV180             bool `json:"agent_v180,omitempty"`
 	Reboot                bool `json:"reboot,omitempty"`
 	SystemUpdate          bool `json:"system_update,omitempty"`

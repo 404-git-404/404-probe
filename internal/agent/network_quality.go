@@ -60,6 +60,8 @@ type qualityHTTPDone struct {
 	ack              protocol.QualityBatchResponse
 	err              error
 	generation, auth uint64
+	replay           bool
+	replayCount      int
 }
 type qualitySchedule struct{ lanes map[string]*qualityLane }
 
@@ -201,13 +203,21 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 	control.mu.Lock()
 	queue.sequence = control.sequence
 	initialStop := control.stopSerial
+	if len(control.retained) > 0 {
+		queue.retained = append([]qualityRow(nil), control.retained...)
+		queue.retainedBytes = control.retainedBytes
+	}
 	control.mu.Unlock()
 	var schedule qualitySchedule
 	var workers sync.WaitGroup
 	finished := make(chan qualitySampleDone, 6)
-	httpDone := make(chan qualityHTTPDone, 2)
+	httpDone := make(chan qualityHTTPDone, 3)
 	flights := map[*qualityLane]bool{}
-	var uploadCancel, fetchCancel context.CancelFunc
+	var uploadCancel, fetchCancel, replayCancel context.CancelFunc
+	var replay []qualityRow
+	var nextReplay time.Time
+	var auth uint64
+	auth = initialStop
 	defer func() {
 		for l := range flights {
 			l.cancel()
@@ -218,16 +228,26 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 		if fetchCancel != nil {
 			fetchCancel()
 		}
+		if replayCancel != nil {
+			replayCancel()
+		}
 		workers.Wait()
-		queue.clear()
 		control.mu.Lock()
 		control.sequence = queue.sequence
+		if control.stopSerial == auth {
+			queue.expire(clock())
+			control.retained = append([]qualityRow(nil), queue.retained...)
+			control.retainedBytes = queue.retainedBytes
+		} else {
+			control.retained = nil
+			control.retainedBytes = 0
+		}
 		control.mu.Unlock()
+		queue.clear()
 	}()
 	var config *protocol.QualityConfig
 	var allowed bool
-	var generation, auth uint64
-	auth = initialStop
+	var generation uint64
 	var nextUpload, nextFetch time.Time
 	var uploadFailures, fetchFailures int
 	var modernFetch bool
@@ -267,6 +287,10 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			if fetchCancel != nil {
 				fetchCancel()
 			}
+			if replayCancel != nil {
+				replayCancel()
+			}
+			replay = nil
 			config = nil
 			schedule.reconcile(nil, now, random)
 			r.logger.Info("quality queue discarded", "reason", "authorization_stopped")
@@ -296,6 +320,26 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			fetchCancel()
 		}
 		queue.expire(now)
+		if allowed && config != nil {
+			var triggerReplay bool
+			control.mu.Lock()
+			if control.backfillSerial != control.backfillConsumed {
+				control.backfillConsumed = control.backfillSerial
+				triggerReplay = r.haBackfillSupported.Load()
+			}
+			control.mu.Unlock()
+			if triggerReplay {
+				if replayCancel != nil {
+					replayCancel()
+				}
+				replay = queue.snapshotRetained(now)
+				nextReplay = now
+				uploadFailures = 0
+				if nextUpload.After(now) {
+					nextUpload = now
+				}
+			}
+		}
 		// Oldest due lane first, stable tie break; pending lanes retain their
 		// deadline when six workers are busy instead of being skipped for 30s.
 		ordered := make([]*qualityLane, 0, len(schedule.lanes))
@@ -388,6 +432,26 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 				nextUpload = now.Add(30 * time.Second)
 			}
 		}
+		if allowed && config != nil && r.haBackfillSupported.Load() && replayCancel == nil && len(replay) > 0 && !now.Before(nextReplay) {
+			u, consumed, err := packQualityRows(replay, strconv.FormatUint(r.epoch, 10), r.sessionID, config.Version)
+			if err != nil || consumed == 0 {
+				if err != nil {
+					r.logger.Warn("quality backfill encode", "error", err)
+				}
+				replay = nil
+			} else {
+				replayCtx, cancel := context.WithCancel(withSkipBackfillTrigger(ctx))
+				replayCancel = cancel
+				frozenAuth := auth
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					var ack protocol.QualityBatchResponse
+					err := r.qualityHTTP(replayCtx, "/api/v1/agent/network-quality", u.body, protocol.QualityResponseLimit, &ack)
+					httpDone <- qualityHTTPDone{upload: &u, ack: ack, err: err, auth: frozenAuth, replay: true, replayCount: consumed}
+				}()
+			}
+		}
 		wakeAt := now.Add(time.Hour)
 		for _, l := range schedule.lanes {
 			if !l.busy && len(flights) >= 6 {
@@ -402,6 +466,9 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 		}
 		if allowed && uploadCancel == nil && (len(queue.rows) > 0 || len(queue.gaps) > 0) && nextUpload.Before(wakeAt) {
 			wakeAt = nextUpload
+		}
+		if allowed && config != nil && r.haBackfillSupported.Load() && replayCancel == nil && len(replay) > 0 && nextReplay.Before(wakeAt) {
+			wakeAt = nextReplay
 		}
 		delay := wakeAt.Sub(now)
 		if delay < 0 {
@@ -434,7 +501,45 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 				}
 			}
 		case done := <-httpDone:
-			if done.upload != nil {
+			if done.replay {
+				if replayCancel != nil {
+					replayCancel()
+					replayCancel = nil
+				}
+				if !allowed || done.auth != auth || !r.haBackfillSupported.Load() {
+					replay = nil
+					break
+				}
+				if done.err != nil {
+					r.logger.Warn("quality backfill stopped", "error", done.err)
+					replay = nil
+					break
+				}
+				seqs := make([]string, len(done.upload.batch.Samples))
+				for i, s := range done.upload.batch.Samples {
+					seqs[i] = s.Sequence
+				}
+				acks, err := qualityAckActions(done.ack.Results, seqs)
+				abort := err != nil || len(acks) != len(seqs)
+				if !abort {
+					for _, status := range acks {
+						if !qualityAckTerminal(status) {
+							abort = true
+							break
+						}
+					}
+				}
+				if abort {
+					replay = nil
+					break
+				}
+				if done.replayCount >= len(replay) {
+					replay = nil
+				} else {
+					replay = replay[done.replayCount:]
+					nextReplay = clock().Add(r.backfillInterval())
+				}
+			} else if done.upload != nil {
 				uploadCancel()
 				uploadCancel = nil
 				if !allowed || done.auth != auth {
@@ -447,7 +552,7 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 				complete := false
 				if done.err == nil {
 					var err error
-					complete, err = queue.acknowledge(*done.upload, done.ack, func(reason string) { r.logger.Warn("quality sample permanently rejected", "reason", reason) })
+					complete, err = queue.acknowledgeAt(*done.upload, done.ack, clock(), func(reason string) { r.logger.Warn("quality sample permanently rejected", "reason", reason) })
 					done.err = err
 				}
 				if done.err != nil || !complete {
