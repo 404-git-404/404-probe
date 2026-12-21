@@ -33,6 +33,8 @@ const (
 
 var configNames = []string{EnvironmentName, ControlTokenName, PasswordHashName, UpdateCheckName}
 
+func ConfigFileNames() []string { return slices.Clone(configNames) }
+
 var ErrDecrypt = errors.New("the age private key cannot decrypt this backup")
 
 type archiveManifest struct {
