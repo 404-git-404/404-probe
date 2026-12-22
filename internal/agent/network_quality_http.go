@@ -116,6 +116,10 @@ func (r *Runner) clearQualityBackfillPending() {
 	}
 	q := r.quality
 	q.mu.Lock()
+	if !q.replayPendingActive && q.backfillConsumed == q.backfillSerial {
+		q.mu.Unlock()
+		return
+	}
 	q.backfillConsumed = q.backfillSerial
 	q.backfillExternal = false
 	q.backfillHasSince = false

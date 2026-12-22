@@ -293,10 +293,11 @@ func (b *metricsBackfillBuffer) snapshot(cursorHasData bool, cursorBucket, befor
 
 func (b *metricsBackfillBuffer) snapshotFromBucket(minBucket, beforeCollectedAt int64, now time.Time) (string, []protocol.MetricsBackfillSample) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.expireLocked(now)
+	bootID := b.bootID
 	if b.count == 0 {
-		return b.bootID, nil
+		b.mu.Unlock()
+		return bootID, nil
 	}
 	out := make([]protocol.MetricsBackfillSample, 0, b.count)
 	for i := 0; i < b.count; i++ {
@@ -330,7 +331,12 @@ func (b *metricsBackfillBuffer) snapshotFromBucket(minBucket, beforeCollectedAt 
 		}
 		out = append(out, sample)
 	}
-	return b.bootID, out
+	b.mu.Unlock()
+	// A wall-clock rollback can place a newer sample in an earlier minute.
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CollectedAt < out[j].CollectedAt
+	})
+	return bootID, out
 }
 
 func (b *metricsBackfillBuffer) stats() (count, usedBytes, allocatedBytes int) {

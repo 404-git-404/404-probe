@@ -267,7 +267,16 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 		currentAllowed, wantFetch, gen := control.allowed, control.fetch, control.generation
 		cfg := control.config
 		stopSerial := control.stopSerial
+		resetSerial := control.replayResetSerial
 		control.mu.Unlock()
+		if replayReset != resetSerial {
+			replayReset = resetSerial
+			if replayCancel != nil {
+				replayCancel()
+			}
+			replayFlight++
+			replay = nil
+		}
 		if reason := r.qualityExclusion(); reason != "" && (currentAllowed || wantFetch) {
 			r.stopQuality(reason)
 			continue
@@ -294,7 +303,6 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			}
 			if replayCancel != nil {
 				replayCancel()
-				replayCancel = nil
 			}
 			replayFlight++
 			replay = nil
@@ -329,33 +337,42 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 		queue.expire(now)
 		if allowed && config != nil {
 			var triggerReplay, external bool
+			var triggerSerial uint64
 			var replaySince int64
 			control.mu.Lock()
 			if control.backfillSerial != control.backfillConsumed {
-				control.backfillConsumed = control.backfillSerial
-				triggerReplay = r.haBackfillSupported.Load()
+				triggerReplay = true
+				triggerSerial = control.backfillSerial
+				resetSerial = control.replayResetSerial
 				external = control.backfillExternal
 				if external && control.backfillHasSince {
 					replaySince = control.backfillSince
 				}
-				control.backfillExternal = false
-				control.backfillHasSince = false
-				control.backfillSince = 0
 			}
 			control.mu.Unlock()
 			if triggerReplay {
-				if replayCancel != nil {
-					replayCancel()
-					replayCancel = nil
-				}
-				replayFlight++
 				var cursorRows []qualityRow
 				if external {
 					cursorRows = queue.snapshotRetainedSince(now, replaySince)
 				}
 				control.mu.Lock()
+				if control.replayResetSerial != resetSerial || control.backfillSerial != triggerSerial {
+					control.mu.Unlock()
+					continue
+				}
+				control.backfillConsumed = triggerSerial
+				control.backfillExternal = false
+				control.backfillHasSince = false
+				control.backfillSince = 0
+				if !r.haBackfillSupported.Load() {
+					control.mu.Unlock()
+					continue
+				}
 				if external && len(cursorRows) > 0 {
 					cursorMinSeq := qualitySeqInt(cursorRows[0].seq)
+					for _, row := range cursorRows[1:] {
+						cursorMinSeq = min(cursorMinSeq, qualitySeqInt(row.seq))
+					}
 					if !control.replayPendingActive {
 						control.replayPendingActive = true
 						control.replayPendingMinSeq = cursorMinSeq
@@ -369,6 +386,10 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 				pendingMinSeq := control.replayPendingMinSeq
 				replayReset = control.replayResetSerial
 				control.mu.Unlock()
+				if replayCancel != nil {
+					replayCancel()
+				}
+				replayFlight++
 				if pendingActive {
 					replay = queue.snapshotRetainedFromSeq(now, pendingMinSeq)
 					if len(replay) == 0 {
@@ -509,7 +530,11 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 					defer workers.Done()
 					var ack protocol.QualityBatchResponse
 					err := r.qualityHTTP(replayCtx, "/api/v1/agent/network-quality", u.body, protocol.QualityResponseLimit, &ack)
-					httpDone <- qualityHTTPDone{upload: &u, ack: ack, err: err, auth: frozenAuth, replay: true, replayCount: consumed, replayFlight: flight}
+					// Report superseded flights too so the worker can release the slot.
+					select {
+					case httpDone <- qualityHTTPDone{upload: &u, ack: ack, err: err, auth: frozenAuth, replay: true, replayCount: consumed, replayFlight: flight}:
+					case <-ctx.Done():
+					}
 				}()
 			}
 		}
@@ -563,12 +588,12 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			}
 		case done := <-httpDone:
 			if done.replay {
-				if done.replayFlight != replayFlight {
-					break
-				}
 				if replayCancel != nil {
 					replayCancel()
 					replayCancel = nil
+				}
+				if done.replayFlight != replayFlight {
+					break
 				}
 				if !allowed || done.auth != auth || !r.haBackfillSupported.Load() {
 					replay = nil

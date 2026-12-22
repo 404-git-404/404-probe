@@ -165,6 +165,47 @@ func TestQualityQueueRetainedAckedOneHourAndEvictionPriority(t *testing.T) {
 	}
 }
 
+func TestMetricsBackfillSnapshotOrdersSamplesAfterClockRollback(t *testing.T) {
+	buffer := newMetricsBackfillBuffer(metricsBackfillMaxBytes, metricsBackfillMaxAge)
+	now := time.Now()
+	for i, timestamp := range []int64{60001, 120001, 60002} {
+		buffer.record(protocol.Report{BootID: "boot", CollectedAt: timestamp}, now.Add(time.Duration(i)*time.Second))
+	}
+	_, samples := buffer.snapshotFromBucket(0, 180000, now.Add(3*time.Second))
+	var timestamps []int64
+	for _, sample := range samples {
+		timestamps = append(timestamps, sample.CollectedAt)
+	}
+	if !reflect.DeepEqual(timestamps, []int64{60001, 60002, 120001}) {
+		t.Fatalf("snapshot collected_at = %v, want samples grouped in chronological order", timestamps)
+	}
+}
+
+func TestHABackfillClearOnlyWakesQualityWorkerWithPendingReplay(t *testing.T) {
+	r := Runner{quality: newQualityControl()}
+	r.clearBackfillPending()
+	select {
+	case <-r.quality.wake:
+		t.Fatal("empty backfill state woke the quality worker")
+	default:
+	}
+
+	r.triggerQualityBackfill(1)
+	<-r.quality.wake
+	r.clearBackfillPending()
+	select {
+	case <-r.quality.wake:
+	default:
+		t.Fatal("clearing a queued replay did not wake the quality worker")
+	}
+	r.clearBackfillPending()
+	select {
+	case <-r.quality.wake:
+		t.Fatal("cleared backfill state woke the quality worker again")
+	default:
+	}
+}
+
 func TestHABackfillByteIdenticalAgainstV185Server(t *testing.T) {
 	// Byte-level verification: when talking to a v1.8.5 Server (TrafficV185=true, HABackfillV190=false),
 	// New Agent sends ZERO cursor/backfill/replay requests and produces exact byte-for-byte
@@ -1608,6 +1649,7 @@ func TestHABackfillQuality3MinSnapshotMidReplayDisconnect(t *testing.T) {
 		var mu sync.Mutex
 		committedSeqs := map[string]int{} // simulates Server receipts dedup
 		var replayBatchCalls int
+		var firstReplaySeq string
 		var failSecondReplay atomic.Bool
 		var snapshotCollectedAt atomic.Int64
 		var lastCollected atomic.Int64
@@ -1679,6 +1721,9 @@ func TestHABackfillQuality3MinSnapshotMidReplayDisconnect(t *testing.T) {
 				if isReplayBatch {
 					replayBatchCalls++
 					callNum = replayBatchCalls
+					if callNum == 1 {
+						firstReplaySeq = batch.Samples[0].Sequence
+					}
 					if failSecondReplay.Load() && callNum == 2 {
 						mu.Unlock()
 						w.WriteHeader(http.StatusBadGateway)
@@ -1768,6 +1813,20 @@ func TestHABackfillQuality3MinSnapshotMidReplayDisconnect(t *testing.T) {
 				committedSeqs[strconv.Itoa(i)] = 1 // Standby snapshot already has 1..140 (00:03..07:00).
 			}
 		}
+		// Simulate a retryable acknowledgement (quota/storage_pressure) for
+		// sequences 101 and 165 and their successful confirmation after 200.
+		var lateRows []qualityRow
+		retained := seedQueue.retained[:0]
+		for _, row := range seedQueue.retained {
+			if row.seq == "101" || row.seq == "165" {
+				row.ackedAt = now
+				row.ackedWall = now.UnixMilli()
+				lateRows = append(lateRows, row)
+			} else {
+				retained = append(retained, row)
+			}
+		}
+		seedQueue.retained = append(retained, lateRows...)
 		// Install retained rows into control before starting worker.
 		r.quality.mu.Lock()
 		r.quality.retained = append([]qualityRow(nil), seedQueue.retained...)
@@ -1795,6 +1854,12 @@ func TestHABackfillQuality3MinSnapshotMidReplayDisconnect(t *testing.T) {
 		<-batch1Done
 		time.Sleep(4 * time.Second)
 		synctest.Wait()
+		mu.Lock()
+		first := firstReplaySeq
+		mu.Unlock()
+		if first != "101" {
+			t.Fatalf("first replay sequence = %s, want 101 despite late confirmation", first)
+		}
 
 		// Verify Batch 2 failed, pending start point advanced to seq 165, and retry is armed!
 		r.quality.mu.Lock()

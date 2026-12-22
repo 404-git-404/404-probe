@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -159,18 +160,16 @@ func (q *qualityQueue) snapshotRetained(now time.Time) []qualityRow {
 }
 func (q *qualityQueue) snapshotRetainedFromSeq(now time.Time, minSeq int64) []qualityRow {
 	q.expire(now)
-	if len(q.retained) == 0 {
-		return nil
-	}
-	if minSeq <= 0 {
-		return append([]qualityRow(nil), q.retained...)
-	}
 	var out []qualityRow
 	for _, r := range q.retained {
 		if qualitySeqInt(r.seq) >= minSeq {
 			out = append(out, r)
 		}
 	}
+	// Keep retention in acknowledgement order and replay in sequence order.
+	sort.Slice(out, func(i, j int) bool {
+		return qualitySeqInt(out[i].seq) < qualitySeqInt(out[j].seq)
+	})
 	return out
 }
 func (q *qualityQueue) snapshotRetainedSince(now time.Time, lastCollectedAt int64) []qualityRow {
