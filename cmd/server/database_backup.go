@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"404-probe/internal/backup"
+	"404-probe/internal/ha"
 	"filippo.io/age"
 )
 
@@ -82,6 +83,11 @@ func restoreBackupCommand(args []string, input io.Reader, output io.Writer) erro
 	}
 	if *extract == "" && *installedInit == "" {
 		return errors.New("use 404-probe-install for a service restore, or supply --extract-to")
+	}
+	if *extract == "" {
+		if _, err := os.Lstat(ha.ConfigPath); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("主备模式下不能恢复备份。先运行 404-probe-install ha leave 变回单机，恢复后再重新开通主备")
+		}
 	}
 	identityFile, err := readRestoreInput(*keyPath, 4096, true)
 	if err != nil {

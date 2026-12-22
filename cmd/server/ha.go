@@ -54,7 +54,7 @@ func haCommand(args []string, output io.Writer) error {
 		return d.Run(ctx)
 	case "status", "takeover", "auto":
 		return haControlCommand(args, os.Stdin, output)
-	case "init", "join", "join-code", "leave", "forget-standby":
+	case "init", "join", "join-code", "leave", "forget-standby", "role", "confirm-standby":
 		return haSetupCommand(args, output)
 	case "keygen":
 		path := flags.String("out", "", "new age identity file")
@@ -142,11 +142,38 @@ func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 			request.Action, request.Token = "force", prepared.Token
 		}
 	}
+	var cutover *ha.Cutover
+	if args[0] == "takeover" {
+		config, err := ha.LoadConfig(ha.ConfigPath)
+		if err != nil {
+			return err
+		}
+		watch, stopWatch := context.WithCancel(ctx)
+		defer stopWatch()
+		if cutover, err = ha.WatchCutover(watch, config); err != nil {
+			return err
+		}
+	}
 	reply, err := ha.Control(ctx, ha.RuntimeDirectory, request)
 	if err != nil {
+		if cutover != nil {
+			if status, statusErr := ha.Control(ctx, ha.RuntimeDirectory, ha.ControlRequest{Action: "status"}); statusErr == nil {
+				_, _ = fmt.Fprintln(output, status.Text)
+			}
+			return fmt.Errorf("没有切换：%w。当班机没有变时面板照常运行；解决原因后重新运行 ha takeover", err)
+		}
 		return err
 	}
-	_, err = fmt.Fprintln(output, reply.Text)
+	if _, err = fmt.Fprintln(output, reply.Text); err != nil || cutover == nil {
+		return err
+	}
+	wait, done := context.WithTimeout(ctx, 10*time.Minute)
+	defer done()
+	away, _, err := cutover.Wait(wait)
+	if err != nil {
+		return errors.New("接管请求已经发出，但面板还没有以新任期上线。用 404-probe-install ha status 查看现在谁在当班")
+	}
+	_, err = fmt.Fprintf(output, "切换完成，中断 %d 秒\n", int(away.Round(time.Second)/time.Second))
 	return err
 }
 

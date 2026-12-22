@@ -151,3 +151,32 @@ func TestDashboardServerLocalMatchesLatestMachineID(t *testing.T) {
 	reportMatch(firstID, firstToken, 2)
 	check(firstID, 2)
 }
+
+// After a takeover the other machine's Server opens the same data, and the
+// Server badge moves to the local Agent of that machine.
+func TestServerBadgeFollowsTheMachineServing(t *testing.T) {
+	app, store, firstID, firstToken := testApp(t)
+	t.Cleanup(func() { app.Shutdown(); store.Close() })
+	ctx, now := t.Context(), time.Now()
+	app.now = func() time.Time { return now }
+	secondID := strings.Repeat("a", 32)
+	const secondToken = "second-fixture-token"
+	if err := store.AddAgent(ctx, secondID, "second", auth.Hash(secondToken), now); err != nil {
+		t.Fatal(err)
+	}
+	first, second := strings.Repeat("c", 64), strings.Repeat("d", 64)
+	store.SetServerMachineIDHash(first)
+	for id, device := range map[string][2]string{firstID: {firstToken, first}, secondID: {secondToken, second}} {
+		report := reportFor(id, 1)
+		report.CollectedAt, report.MachineIDHash = now.UnixMilli(), device[1]
+		if w := postReport(t, app, device[0], report); w.Code != http.StatusOK || !decodeReportResponse(t, w).Accepted {
+			t.Fatalf("report: %d %s", w.Code, w.Body)
+		}
+	}
+	for _, step := range []struct{ machine, agent string }{{first, firstID}, {second, secondID}, {first, firstID}} {
+		store.SetServerMachineIDHash(step.machine)
+		if got, count, err := store.ServerLocalMatch(ctx); err != nil || got != step.agent || count != 1 {
+			t.Fatalf("match=%q count=%d err=%v, want %q", got, count, err, step.agent)
+		}
+	}
+}

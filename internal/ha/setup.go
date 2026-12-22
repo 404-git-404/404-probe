@@ -414,3 +414,70 @@ func (s *Setup) waitFor(ctx context.Context, limit time.Duration, progress strin
 		}
 	}
 }
+
+// Role says whether this node holds the lease, for the installer's upgrade.
+func (s *Setup) Role(ctx context.Context) (string, error) {
+	s.defaults()
+	config, l, err := s.readCluster(ctx)
+	switch {
+	case err != nil:
+		return "", err
+	case l.Retired:
+		return "", ErrRetired
+	case l.Holder == config.Node:
+		return "primary", nil
+	}
+	return "standby", nil
+}
+
+func (s *Setup) readCluster(ctx context.Context) (Config, Lease, error) {
+	var l Lease
+	config, err := s.loadConfig()
+	if err != nil {
+		return config, l, err
+	}
+	store, err := s.OpenStore(config)
+	if err != nil {
+		return config, l, err
+	}
+	if l, _, err = store.Read(ctx); err != nil {
+		return config, l, errors.New("现在读不到 R2")
+	}
+	return config, l, nil
+}
+
+var confirmLimit = 5 * time.Minute
+
+// ConfirmStandby waits for the restarted standby to report that it follows the
+// primary again. A node that meanwhile took over is running the new program.
+func (s *Setup) ConfirmStandby(ctx context.Context) error {
+	s.defaults()
+	since := time.Now()
+	config, _, err := s.readCluster(ctx)
+	if err != nil {
+		return err
+	}
+	store, err := s.OpenStore(config)
+	if err != nil {
+		return err
+	}
+	var last nodeState
+	err = s.waitFor(ctx, confirmLimit, "等待备机继续同步", func() bool {
+		if l, _, err := store.Read(ctx); err == nil && l.Holder == config.Node {
+			return true
+		}
+		var node nodeState
+		if _, err := getJSON(ctx, store.settings, "nodes/"+config.Node, &node); err != nil {
+			return false
+		}
+		last = node
+		return node.Version == s.Version && node.Updated.After(since) && node.LastError == "" && !node.NeedsBase
+	})
+	if err != nil && last.LastError != "" {
+		return errors.New("备机没有继续同步：" + last.LastError)
+	}
+	if err != nil {
+		return errors.New("备机没有在限定时间内继续同步")
+	}
+	return nil
+}

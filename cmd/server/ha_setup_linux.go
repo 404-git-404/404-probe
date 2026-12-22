@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -35,11 +36,16 @@ func haSetupCommand(args []string, output io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("请用 root 运行（sudo 404-probe-install ha " + name + "）")
 	}
-	console, closeConsole, err := ha.OpenConsole(output)
-	if err != nil {
-		return err
+	// The installer captures what role and confirm-standby print.
+	var console ha.Console = ha.Quiet(output)
+	if name != "role" && name != "confirm-standby" {
+		opened, closeConsole, err := ha.OpenConsole(output)
+		if err != nil {
+			return err
+		}
+		defer closeConsole()
+		console = opened
 	}
-	defer closeConsole()
 
 	// A dropped SSH session cancels like Ctrl-C, so that the command can still
 	// put the machine back.
@@ -80,6 +86,14 @@ func haSetupCommand(args []string, output io.Writer) error {
 		return setup.JoinCode(ctx)
 	case "leave":
 		return setup.Leave(ctx)
+	case "role":
+		role, err := setup.Role(ctx)
+		if err == nil {
+			_, err = fmt.Fprintln(output, role)
+		}
+		return err
+	case "confirm-standby":
+		return setup.ConfirmStandby(ctx)
 	default:
 		return setup.ForgetStandby(ctx)
 	}

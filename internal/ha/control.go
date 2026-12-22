@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -464,36 +463,4 @@ func validateOrigin(value string) error {
 		return errors.New("主备 public_origin 需要 HTTPS")
 	}
 	return nil
-}
-
-func publicServing(ctx context.Context, origin string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	endpoint, err := url.JoinPath(origin, "api/v1/ha/ping")
-	if err != nil {
-		return false
-	}
-	for i := 0; i < 3; i++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return false
-		}
-		req.Header.Set("Cache-Control", "no-store")
-		res, err := client.Do(req)
-		if err != nil {
-			continue
-		}
-		var reply struct {
-			Term uint64 `json:"term"`
-		}
-		decoder := json.NewDecoder(io.LimitReader(res.Body, 1024))
-		decoder.DisallowUnknownFields()
-		valid := res.StatusCode == http.StatusOK && decoder.Decode(&reply) == nil && reply.Term > 0 && decoder.Decode(new(any)) == io.EOF
-		res.Body.Close()
-		if valid {
-			return true
-		}
-	}
-	return false
 }

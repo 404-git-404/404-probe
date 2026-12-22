@@ -35,6 +35,7 @@ readonly LOCAL_AGENT_STATE="/var/lib/404-probe-local-agent"
 readonly LOCAL_AGENT_UNIT="/etc/systemd/system/404-probe-local-agent.service"
 readonly LOCAL_ROOT_STATE="/var/lib/404-probe-local-root-collector"
 readonly ROOT_COLLECTOR_STATE="/var/lib/404-probe-root-collector"
+readonly HA_CONFIG_FILE="/etc/404-probe/ha/ha.json"
 readonly ENROLLMENT_PREFIX="404p1_"
 readonly SERVER_UPGRADE_DIRECTORY="/var/lib/404-probe-upgrade"
 readonly SERVER_UPGRADE_STATE="${SERVER_UPGRADE_DIRECTORY}/pending"
@@ -1120,11 +1121,229 @@ prepare_local_agent_binary() {
   [[ "$("${destination}" version)" == "${version}" ]]
 }
 
+render_local_agent_unit() {
+  local envfile="${LOCAL_AGENT_CONFIG}/agent.env"
+  cat <<EOF
+[Unit]
+Description=404-probe Server local Agent
+After=network-online.target
+
+[Service]
+User=${LOCAL_AGENT_USER}
+Group=${LOCAL_AGENT_USER}
+EnvironmentFile=${envfile}
+ExecStart=${LOCAL_AGENT_BINARY} --allow-insecure-http
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=${LOCAL_AGENT_STATE}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# What the other commands may do on a machine of a HA pair. Only the machine
+# that is serving has the database.
+ha_mode() { [[ -e "${HA_CONFIG_FILE}" ]]; }
+ha_require_on_duty() {
+  ha_mode || return 0
+  [[ -f "${SERVER_DATABASE}" ]] && systemctl is-active --quiet 404-probe-server.service \
+    || die "本机现在不是当班机，没有改动。请在当班机上运行；用 404-probe-install ha status 查看是哪一台"
+}
+ha_use_panel() { ! ha_mode || die "主备模式下请在面板里$1，这里没有改动"; }
+
+# In a HA pair both local Agents report to the public address, so whichever
+# machine is primary receives them.
+ha_public_origin() {
+  local origin
+  origin="$(sed -n 's/^PROBE_404_WEB_PUBLIC_ORIGIN=//p' "${CONFIG_DIRECTORY}/server.env")"
+  [[ "${origin}" == https://* ]] && valid_agent_server_url "${origin}" || die "找不到面板的公网地址"
+  printf '%s' "${origin%/}"
+}
+
+# Points the local Agent at another address, keeping its identity.
+local_agent_address() {
+  local url="$1" envfile="${LOCAL_AGENT_CONFIG}/agent.env" token stage previous
+  [[ -f "${envfile}" && ! -L "${envfile}" && "$(stat -c '%U:%G:%a' -- "${envfile}")" == root:root:600 ]] \
+    || die "本机 Agent 的配置文件不对，没有改动"
+  if grep -Fxq "PROBE_404_SERVER=${url}" "${envfile}" && systemctl is-active --quiet "${LOCAL_AGENT_UNIT##*/}"; then return 0; fi
+  token="$(sed -n 's/^PROBE_404_TOKEN=//p' "${envfile}")"
+  (verify_agent_authentication "${url}" "${token}") || die "本机 Agent 用现在的身份连不上 ${url}，没有改动"
+  previous="$(cat -- "${envfile}")"
+  stage="$(mktemp "${LOCAL_AGENT_CONFIG}/.agent-env.XXXXXXXX")"
+  { grep -v -e '^PROBE_404_SERVER=' -e '^PROBE_404_HA_AGENT=' "${envfile}"
+    printf 'PROBE_404_SERVER=%s\nPROBE_404_HA_AGENT=1\n' "${url}"; } >"${stage}"
+  chmod 0600 "${stage}"
+  mv -fT -- "${stage}" "${envfile}"
+  if ! { systemctl restart "${LOCAL_AGENT_UNIT##*/}" && systemctl is-active --quiet "${LOCAL_AGENT_UNIT##*/}"; }; then
+    printf '%s\n' "${previous}" >"${envfile}"
+    systemctl restart "${LOCAL_AGENT_UNIT##*/}" || true
+    die "本机 Agent 没有启动，已换回原来的地址"
+  fi
+}
+
+local_agent_loopback() {
+  local listen
+  listen="$(sed -n "s#^ExecStart=${SERVER_BINARY} serve --listen \([^ ]*\) .*#\1#p" "${SERVER_UNIT}")"
+  [[ "${listen}" =~ ^127\.0\.0\.1:[0-9]{1,5}$ ]] || die "读不到 Server 的监听地址"
+  local_agent_address "http://${listen}"
+}
+
+local_agent_account() {
+  if ! id "${LOCAL_AGENT_USER}" >/dev/null 2>&1; then
+    ! getent group "${LOCAL_AGENT_USER}" >/dev/null || die "local Agent group already exists without a managed account"
+    useradd --system --user-group --home-dir "${LOCAL_AGENT_STATE}" --shell /usr/sbin/nologin "${LOCAL_AGENT_USER}"
+  fi
+  validate_local_agent_account || die "unrecognized local Agent account"
+  install -d -m 0700 -o root -g root "${LOCAL_AGENT_CONFIG}"
+  install -d -m 0700 -o "${LOCAL_AGENT_USER}" -g "${LOCAL_AGENT_USER}" "${LOCAL_AGENT_STATE}"
+}
+
+# Downloads the Agent that matches this Server, unless it is already in place.
+local_agent_program() {
+  local version stage
+  version="$("${SERVER_BINARY}" version)"
+  release_version "${version}" || die "Server requires an identified release version"
+  if [[ -x "${LOCAL_AGENT_BINARY}" && "$("${LOCAL_AGENT_BINARY}" version)" == "${version}" ]]; then return 0; fi
+  stage="$(mktemp "${LOCAL_AGENT_BINARY}.XXXXXXXX")"
+  prepare_local_agent_binary "${version}" "${stage}" || { rm -f -- "${stage}"; die "无法准备同版本的本机 Agent"; }
+  mv -fT -- "${stage}" "${LOCAL_AGENT_BINARY}"
+}
+
+# Writes the HA local Agent's configuration and starts it.
+start_ha_local_agent() {
+  local url="$1" id="$2" token="$3" country="$4" stage unit_stage
+  stage="$(mktemp "${LOCAL_AGENT_CONFIG}/.agent-env.XXXXXXXX")"
+  cat >"${stage}" <<EOF
+PROBE_404_AGENT_ID=${id}
+PROBE_404_TOKEN=${token}
+PROBE_404_SERVER=${url}
+PROBE_404_HA_AGENT=1
+PROBE_404_LOCAL_SERVER_AGENT=1
+PROBE_404_COUNTRY_CODE=${country}
+PROBE_404_STATE=${LOCAL_AGENT_STATE}/agent.epoch
+PROBE_404_SECURITY_ACKS=${LOCAL_AGENT_STATE}/security-acks.json
+PROBE_404_SECURITY_EXPORT=${LOCAL_AGENT_STATE}/security-export
+PROBE_404_SELECTOR_ORDER=${LOCAL_AGENT_CONFIG}/selector-order.json
+PROBE_404_UPDATER_SOCKET=/run/404-probe-local-agent/updater-disabled.sock
+EOF
+  chmod 0600 "${stage}"
+  mv -fT -- "${stage}" "${LOCAL_AGENT_CONFIG}/agent.env"
+  unit_stage="$(mktemp "${LOCAL_AGENT_UNIT}.XXXXXXXX")"
+  render_local_agent_unit >"${unit_stage}"
+  chmod 0644 "${unit_stage}"
+  mv -fT -- "${unit_stage}" "${LOCAL_AGENT_UNIT}"
+  systemctl daemon-reload && systemctl enable "${LOCAL_AGENT_UNIT##*/}" && systemctl restart "${LOCAL_AGENT_UNIT##*/}" \
+    && systemctl is-active --quiet "${LOCAL_AGENT_UNIT##*/}"
+}
+
+# Turns the ordinary Agent on a standby into its local Agent with the same
+# identity and history. The old one is stopped first and comes back on failure.
+# Its configuration is removed last, so a rerun after an interruption repeats.
+convert_agent_to_local() {
+  local url="$1" legacy="${CONFIG_DIRECTORY}/agent.env" id token country file
+  [[ -f "${legacy}" && ! -L "${legacy}" ]] || die "读不到原来的 Agent 配置"
+  id="$(sed -n 's/^PROBE_404_AGENT_ID=//p' "${legacy}")"
+  token="$(sed -n 's/^PROBE_404_TOKEN=//p' "${legacy}")"
+  country="$(sed -n 's/^PROBE_404_COUNTRY_CODE=//p' "${legacy}")"
+  [[ "${id}" =~ ^[0-9a-f]{32}$ && "${token}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "原来的 Agent 配置无法识别"
+  (verify_agent_authentication "${url}" "${token}") || die "现在的 Agent 身份连不上公网面板，保持原样"
+  local_agent_account
+  local_agent_program
+  systemctl stop 404-probe-agent.service 404-probe-agent-updater.service 2>/dev/null || true
+  ! systemctl is-active --quiet 404-probe-agent.service || die "原来的 Agent 停不下来，没有改动"
+  for file in agent.epoch:agent.epoch agent.security-acks.json:security-acks.json; do
+    if [[ -f "${STATE_DIRECTORY}/${file%%:*}" && ! -e "${LOCAL_AGENT_STATE}/${file##*:}" ]]; then
+      install -m 0600 -o "${LOCAL_AGENT_USER}" -g "${LOCAL_AGENT_USER}" -- "${STATE_DIRECTORY}/${file%%:*}" "${LOCAL_AGENT_STATE}/${file##*:}"
+    fi
+  done
+  if [[ -f "${SELECTOR_ORDER_FILE}" ]]; then
+    install -m 0640 -o root -g "${LOCAL_AGENT_USER}" -- "${SELECTOR_ORDER_FILE}" "${LOCAL_AGENT_CONFIG}/selector-order.json"
+  fi
+  if ! start_ha_local_agent "${url}" "${id}" "${token}" "${country}"; then
+    systemctl disable --now "${LOCAL_AGENT_UNIT##*/}" >/dev/null 2>&1 || true
+    if [[ -f "${LOCAL_AGENT_STATE}/agent.epoch" ]]; then
+      install -m 0600 -o "${SERVICE_USER}" -g "${SERVICE_USER}" -- "${LOCAL_AGENT_STATE}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch"
+    fi
+    rm -f -- "${LOCAL_AGENT_UNIT}" "${LOCAL_AGENT_CONFIG}/agent.env" "${LOCAL_AGENT_STATE}/agent.epoch" "${LOCAL_AGENT_STATE}/security-acks.json"
+    systemctl daemon-reload
+    systemctl start 404-probe-agent.service 404-probe-agent-updater.service || true
+    die "本机 Agent 没有启动，已换回原来的 Agent"
+  fi
+  # The new Agent is running: keep root collection on before removing the old one.
+  if systemctl is-enabled --quiet "${ROOT_COLLECTOR_STATE##*/}.timer" 2>/dev/null; then
+    (setup_root_collector --local-agent) || die "root 采集没有开启，重新运行 404-probe-install setup-local-agent"
+    uninstall_root_collector "${ROOT_COLLECTOR_STATE}" "${SERVICE_USER}"
+  fi
+  systemctl disable 404-probe-agent.service 404-probe-agent-updater.service \
+    "${AGENT_REMOVAL_WORKER_UNIT##*/}" "${AGENT_REMOVAL_FINALIZER_UNIT##*/}" >/dev/null 2>&1 || true
+  systemctl disable --now 404-probe-security-collect.timer >/dev/null 2>&1 || true
+  rm -f -- "${AGENT_UNIT}" "${AGENT_UPDATER_UNIT}" "${AGENT_REMOVAL_WORKER_UNIT}" "${AGENT_REMOVAL_FINALIZER_UNIT}" \
+    "${AGENT_REMOVAL_WORKER_BINARY}" "${SECURITY_SERVICE_UNIT}" "${SECURITY_TIMER_UNIT}" "${AGENT_BINARY}" \
+    "${CONFIG_DIRECTORY}/sandbox.conf" "${SELECTOR_ORDER_FILE}" "${STATE_DIRECTORY}/agent.epoch" \
+    "${STATE_DIRECTORY}/agent.epoch.lock" "${STATE_DIRECTORY}/agent.security-acks.json" "${STATE_DIRECTORY}/benchmark.json"
+  remove_owned_tree "${AGENT_UPDATER_STATE}"
+  remove_owned_tree "${SECURITY_STATE_DIRECTORY}"
+  rm -f -- "${legacy}"
+  systemctl daemon-reload
+  note "原来的 Agent 已转为本机 Agent，设备身份和历史不变。"
+}
+
+# Registers a new local Agent with a one-time token from the panel.
+enroll_local_agent() {
+  local url="$1" token="" name="" credentials
+  if [[ ! -r /dev/tty || ! -w /dev/tty ]]; then return 0; fi
+  printf '粘贴面板「添加 Agent」生成的一次性令牌来监控本机（回车跳过）：' >/dev/tty
+  IFS= read -r -s token </dev/tty || true
+  printf '\n' >/dev/tty
+  if [[ -z "${token}" ]]; then
+    note "跳过本机 Agent。以后运行 404-probe-install setup-local-agent 可以补装。"
+    return 0
+  fi
+  [[ "${token}" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "令牌格式不对，重新运行 404-probe-install setup-local-agent"
+  printf '生成令牌时填写的名字：' >/dev/tty
+  IFS= read -r name </dev/tty
+  valid_oneclick_agent_name "${name}" || die "名字不对，重新运行 404-probe-install setup-local-agent"
+  local_agent_account
+  local_agent_program
+  local ONECLICK_SERVER="${url}" ONECLICK_TOKEN="${token}" ONECLICK_NAME="${name}" ONECLICK_REATTACH=""
+  credentials="$(oneclick_redeem_token)" || exit 1
+  start_ha_local_agent "${url}" "${credentials%%$'\n'*}" "${credentials#*$'\n'}" "" \
+    || die "本机 Agent 没有启动（journalctl -u 404-probe-local-agent）"
+  note "本机 Agent 已接入。"
+}
+
+ha_local_agent() (
+  set +ax
+  local origin
+  origin="$(ha_public_origin)"
+  if [[ -e "${CONFIG_DIRECTORY}/agent.env" ]]; then
+    convert_agent_to_local "${origin}"
+  elif [[ -e "${LOCAL_AGENT_CONFIG}/agent.env" ]]; then
+    local_agent_address "${origin}"
+  else
+    enroll_local_agent "${origin}"
+  fi
+)
+
 setup_local_agent() (
   set +ax
   [[ $# -eq 0 ]] || die "usage: 404-probe-install setup-local-agent"
   [[ "${INSTALL_INIT:-systemd}" == systemd ]] || die "local Agent requires Debian systemd"
   acquire_server_operation_lock
+  if [[ -e "${HA_CONFIG_FILE}" ]]; then ha_local_agent; return; fi
   validate_installed_binary "${SERVER_BINARY}" || die "a safe installed Server binary is required"
   [[ -f "${SERVER_UNIT}" && ! -L "${SERVER_UNIT}" && "$(stat -c '%U:%G:%a' -- "${SERVER_UNIT}")" == root:root:644 ]] || die "a safe installed Server unit is required"
   [[ -f "${SERVER_DATABASE}" && ! -L "${SERVER_DATABASE}" && ! -e "${SERVER_UPGRADE_DIRECTORY}/pending" ]] || die "Server database is unavailable or an upgrade is pending"
@@ -1162,8 +1381,9 @@ setup_local_agent() (
   current_id="$(runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" agent local-id --db "${SERVER_DATABASE}")"
   if [[ -z "${configured_id}" || "${configured_id}" != "${current_id}" ]] || ! grep -Fxq "PROBE_404_SERVER=http://${listen}" "${envfile}"; then
     env_stage="$(mktemp "${LOCAL_AGENT_CONFIG}/.agent-env.XXXXXXXX")"
-    if [[ -n "${current_id}" && "${configured_id}" == "${current_id}" ]]; then
-      grep -E '^PROBE_404_(AGENT_ID|TOKEN|LOCAL_AGENT_EPOCH_FLOOR)=' "${envfile}" >"${env_stage}"
+    # An Agent that joined a HA pair keeps the identity this machine already has.
+    if [[ -n "${current_id}" && "${configured_id}" == "${current_id}" ]] || grep -Fxqs PROBE_404_HA_AGENT=1 "${envfile}"; then
+      grep -E '^PROBE_404_(AGENT_ID|TOKEN|LOCAL_AGENT_EPOCH_FLOOR|HA_AGENT|COUNTRY_CODE)=' "${envfile}" >"${env_stage}"
     else
       runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" agent register-local --db "${SERVER_DATABASE}" >"${env_stage}"
     fi
@@ -1181,35 +1401,7 @@ EOF
   fi
   [[ -z "${stage}" ]] || mv -fT -- "${stage}" "${LOCAL_AGENT_BINARY}"
   unit_stage="$(mktemp "${LOCAL_AGENT_UNIT}.XXXXXXXX")"
-  cat >"${unit_stage}" <<EOF
-[Unit]
-Description=404-probe Server local Agent
-After=network-online.target
-
-[Service]
-User=${LOCAL_AGENT_USER}
-Group=${LOCAL_AGENT_USER}
-EnvironmentFile=${envfile}
-ExecStart=${LOCAL_AGENT_BINARY} --allow-insecure-http
-UMask=0077
-Restart=on-failure
-RestartSec=5s
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=${LOCAL_AGENT_STATE}
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  render_local_agent_unit >"${unit_stage}"
   chmod 0644 "${unit_stage}"
   mv -fT -- "${unit_stage}" "${LOCAL_AGENT_UNIT}"
   systemctl daemon-reload
@@ -1389,10 +1581,15 @@ render_local_helper() {
     validate_local_agent_account validate_local_agent_directory validate_installed_binary prepare_local_agent_binary \
     setup_local_agent setup_root_collector uninstall_root_collector uninstall_local_agent \
     disk_media_cleanup_supported remove_disk_media_leftovers
+  declare -f render_local_agent_unit ha_public_origin local_agent_address local_agent_loopback local_agent_account \
+    local_agent_program start_ha_local_agent convert_agent_to_local enroll_local_agent ha_local_agent \
+    ha_mode ha_require_on_duty ha_use_panel \
+    oneclick_consumed_hint oneclick_die oneclick_token_body oneclick_redeem_token valid_oneclick_agent_name \
+    valid_agent_server_url verify_agent_authentication
   declare -f validate_service_user create_service_user prepare_directories install_server_restore_units \
     render_server_unit internal_standby_server internal_remove_standby_server ha_join ha_command
   declare -p REPOSITORY DEFAULT_VERSION LOCAL_AGENT_USER LOCAL_AGENT_BINARY LOCAL_AGENT_CONFIG LOCAL_AGENT_STATE \
-    LOCAL_AGENT_UNIT LOCAL_ROOT_STATE ROOT_COLLECTOR_STATE DOWNLOAD_CONNECT_TIMEOUT_SECONDS \
+    LOCAL_AGENT_UNIT LOCAL_ROOT_STATE ROOT_COLLECTOR_STATE HA_CONFIG_FILE DOWNLOAD_CONNECT_TIMEOUT_SECONDS \
     DOWNLOAD_STALL_SECONDS DOWNLOAD_SPEED_LIMIT DOWNLOAD_RETRY_MAX_SECONDS DOWNLOAD_RETRIES
   cat <<'HELPER'
 #!/usr/bin/env bash
@@ -1607,6 +1804,7 @@ recover_agent_removal() {
 enroll() {
   [[ $# -eq 1 ]] || die "usage: 404-probe-install enroll <agent-name>"
   local name="$1" output agent_id agent_token payload
+  ha_use_panel "用「添加 Agent」添加设备"
   [[ -n "${name//[[:space:]]/}" && "${name}" != -* && "${name}" != *$'\n'* && "${name}" != *$'\r'* ]] \
     || die "Agent name must be non-empty, contain no newline, and not begin with a hyphen"
   [[ -x "${SERVER_BINARY}" && -f "${SERVER_DATABASE}" && -f "$(business_unit server)" ]] \
@@ -1631,6 +1829,7 @@ run_server_enroll_token() { runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" a
 # file. The token is never printed; only the file path, the name and the expiry are.
 oneclick_token() {
   local name="" output_path="" result token expires sanitized
+  ha_use_panel "用「添加 Agent」添加设备"
   while (( $# > 0 )); do
     case "$1" in
       --output)
@@ -1750,6 +1949,7 @@ domains_disable() {
   run_domain_command disable
 }
 domains() {
+  ha_use_panel "管理域名"
   if [[ $# -eq 0 ]]; then
     domains_menu
     return
@@ -1860,6 +2060,7 @@ uninstall() {
   if [[ "${1:-}" == local-agent || ( "${1:-}" == agent && ! -e "${AGENT_UNIT}" && -e "${LOCAL_AGENT_UNIT}" ) ]]; then shift; uninstall_local_agent "$@"; return; fi
   [[ $# -ge 1 && $# -le 2 && ( "$1" == "server" || "$1" == "agent" ) ]] \
     || die "usage: 404-probe-install uninstall <server|agent> [--confirm-delete-data]"
+  [[ ! -e "${HA_CONFIG_FILE:-}" ]] || die "这台机器开着主备，没有卸载。先运行 404-probe-install ha leave，再卸载"
   if [[ "${INSTALL_INIT:-systemd}" == openrc ]]; then openrc_uninstall "$@"; return; fi
   local role="$1" unit="404-probe-$1.service" unit_path binary_path removal_pending=0
   confirm_uninstall "${role}" "${2:-}"
@@ -1990,6 +2191,7 @@ setup_security() {
 reset_web_password() (
   set +ax
   [[ $# -eq 1 && "$1" == reset ]] || die "usage: 404-probe-install web-password reset"
+  ha_require_on_duty
   local hash_file="${CONFIG_DIRECTORY}/web-password.hash" hash
   [[ -f "${SERVER_BINARY}" && ! -L "${SERVER_BINARY}" \
     && "$(stat -c '%U:%G:%a' "${SERVER_BINARY}")" == 'root:root:755' \
@@ -2009,6 +2211,7 @@ reset_web_password() (
     die "password file replaced, but the running Server could not adopt it; restart 404-probe-server.service to apply it"
   fi
   printf 'Web administrator password reset. All existing Web sessions have been signed out.\n'
+  ! ha_mode || printf '新密码会在一分钟内同步到备机。\n'
 )
 
 reject_deferred_command_on_host "${1:-}"
@@ -2023,8 +2226,11 @@ case "${1:-}" in
   ha) shift; ha_command "$@" ;;
   internal-standby-server) shift; internal_standby_server "$@" ;;
   internal-remove-standby-server) shift; internal_remove_standby_server "$@" ;;
+  internal-ha-local-agent) ha_local_agent ;;
+  internal-local-agent-loopback) local_agent_loopback ;;
   backup-now)
     [[ $# -eq 1 ]] || die "usage: 404-probe-install backup-now"
+    ha_require_on_duty
     exec runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" database backup-now --db "${SERVER_DATABASE}" --config "${CONFIG_DIRECTORY}"
     ;;
   database)
@@ -3621,6 +3827,7 @@ run_server_enroll_token() { runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" a
 # file. The token is never printed; only the file path, the name and the expiry are.
 oneclick_token() {
   local name="" output_path="" result token expires sanitized
+  ha_use_panel "用「添加 Agent」添加设备"
   while (( $# > 0 )); do
     case "$1" in
       --output)
@@ -3663,6 +3870,7 @@ enroll_agent() {
   require_root_linux_systemd
   [[ $# -eq 1 ]] || die "usage: 404-probe-install enroll <agent-name>"
   local agent_name="$1"
+  ha_use_panel "用「添加 Agent」添加设备"
   [[ -n "${agent_name//[[:space:]]/}" && "${agent_name}" != *$'\n'* && "${agent_name}" != *$'\r'* ]] \
     || die "Agent name must not be empty or contain a newline"
   [[ "${agent_name}" != -* ]] || die "Agent name must not begin with a hyphen"
@@ -3736,6 +3944,7 @@ uninstall_role() {
   if [[ "${1:-}" == local-agent || ( "${1:-}" == agent && ! -e "${AGENT_UNIT}" && -e "${LOCAL_AGENT_UNIT}" ) ]]; then shift; uninstall_local_agent "$@"; return; fi
   [[ $# -ge 1 && $# -le 2 && ( "$1" == "server" || "$1" == "agent" ) ]] \
     || die "usage: 404-probe-install uninstall <server|agent> [--confirm-delete-data]"
+  [[ ! -e "${HA_CONFIG_FILE:-}" ]] || die "这台机器开着主备，没有卸载。先运行 404-probe-install ha leave，再卸载"
   if [[ "${INSTALL_INIT:-systemd}" == openrc ]]; then openrc_uninstall "$@"; return; fi
   local role="$1"
   local unit="404-probe-${role}.service"
@@ -4258,6 +4467,88 @@ install_local_agent_upgrade() (
   fi
 )
 
+# Only the standby of a HA pair is upgraded in place: it has no database, so its
+# programs are swapped while the HA daemon is stopped. The daemon is started
+# again however this ends; old programs come back unless this node took over.
+upgrade_ha_server() (
+  local current target comparison role answer local_stage="" finished=0 previous="${SERVER_UPGRADE_DIRECTORY}/ha-previous"
+  [[ -x "${SERVER_BINARY}" && -f "${SERVER_UNIT}" ]] || die "本机的主备安装不完整，运行 404-probe-install ha leave 后重新加入"
+  acquire_server_operation_lock
+  current="$(identify_installed_server_version)" || exit 1
+  role="$("${SERVER_BINARY}" ha role)" || die "无法确认本机是当班机还是备机，没有升级。检查网络后重试"
+  if [[ "${role}" == primary ]]; then
+    printf '%s\n' "本机是当班机，主备模式下只能升级备机。按顺序做：" \
+      "1. 在备机上升级" \
+      "2. 在备机上运行 404-probe-install ha takeover" \
+      "3. 回到这台机器（这时已是备机）升级" \
+      "4. 想切回来，在这台运行 404-probe-install ha takeover" >&2
+    exit 1
+  fi
+  [[ "${role}" == standby ]] || die "无法识别本机的主备角色，没有升级"
+  target="$(target_version)"
+  comparison="$(compare_versions "${current}" "${target}")"
+  [[ "${comparison}" != 1 ]] || die "refusing to downgrade Server ${current} to ${target}"
+  if [[ "${comparison}" == 0 ]] && systemctl is-active --quiet 404-probe-ha.service \
+    && { [[ ! -e "${LOCAL_AGENT_UNIT}" ]] || [[ "$("${LOCAL_AGENT_BINARY}" version)" == "${target}" ]]; }; then
+    note "404-probe 备机已经是 ${target}，没有改动。"
+    exit 0
+  fi
+  [[ -d "${SERVER_UPGRADE_DIRECTORY}" ]] || install -d -m 0711 -o root -g root "${SERVER_UPGRADE_DIRECTORY}"
+  trap 'rm -f -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_UPGRADE_HELPER_CANDIDATE}" ${local_stage:+"${local_stage}"}' EXIT
+  download_server_upgrade_candidate "${target}"
+  render_local_helper >"${SERVER_UPGRADE_HELPER_CANDIDATE}" || die "could not render upgraded local helper"
+  chmod 0755 "${SERVER_UPGRADE_HELPER_CANDIDATE}"
+  bash -n "${SERVER_UPGRADE_HELPER_CANDIDATE}" || die "upgraded local helper failed syntax validation"
+  if [[ -e "${LOCAL_AGENT_UNIT}" ]]; then
+    local_stage="${SERVER_UPGRADE_DIRECTORY}/local-agent.candidate"
+    rm -f -- "${local_stage}"
+    prepare_local_agent_binary "${target}" "${local_stage}" || die "could not prepare the matching local Agent release"
+  fi
+  printf '备机从 %s 升级到 %s，升级时同步会暂停一小会儿。继续吗？[y/N]: ' "${current}" "${target}" >/dev/tty
+  IFS= read -r answer </dev/tty
+  [[ "${answer}" == y || "${answer}" == Y ]] || die "已取消，没有改动"
+  rm -rf -- "${previous}"
+  install -d -m 0700 -o root -g root "${previous}"
+  cp -a -- "${SERVER_BINARY}" "${previous}/server"
+  [[ ! -e "${INSTALL_HELPER}" ]] || cp -a -- "${INSTALL_HELPER}" "${previous}/helper"
+  [[ -z "${local_stage}" ]] || cp -a -- "${LOCAL_AGENT_BINARY}" "${previous}/local-agent"
+
+  finish_ha_upgrade() {
+    local status=$?
+    trap - EXIT HUP INT TERM
+    if (( finished == 0 )); then
+      systemctl stop 404-probe-ha.service || true
+      # A node that took over has a database the old program may not read.
+      if [[ ! -e "${SERVER_DATABASE}" ]]; then
+        cp -a -- "${previous}/server" "${SERVER_BINARY}.restore" && mv -fT -- "${SERVER_BINARY}.restore" "${SERVER_BINARY}"
+        [[ ! -e "${previous}/helper" ]] || { cp -a -- "${previous}/helper" "${INSTALL_HELPER}.restore" && mv -fT -- "${INSTALL_HELPER}.restore" "${INSTALL_HELPER}"; }
+        if [[ -e "${previous}/local-agent" ]]; then
+          cp -a -- "${previous}/local-agent" "${LOCAL_AGENT_BINARY}.restore" && mv -fT -- "${LOCAL_AGENT_BINARY}.restore" "${LOCAL_AGENT_BINARY}"
+          systemctl restart "${LOCAL_AGENT_UNIT##*/}" || true
+        fi
+        printf '升级没有完成，已换回旧程序。\n' >&2
+      fi
+    fi
+    systemctl start 404-probe-ha.service || printf '主备守护进程没有启动，请检查 journalctl -u 404-probe-ha\n' >&2
+    rm -f -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_UPGRADE_HELPER_CANDIDATE}" ${local_stage:+"${local_stage}"}
+    exit "${status}"
+  }
+  trap finish_ha_upgrade EXIT
+  trap 'exit 130' HUP INT TERM
+  systemctl stop 404-probe-ha.service || die "无法停止主备守护进程，没有升级"
+  mv -fT -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_BINARY}"
+  mv -fT -- "${SERVER_UPGRADE_HELPER_CANDIDATE}" "${INSTALL_HELPER}"
+  if [[ -n "${local_stage}" ]]; then
+    mv -fT -- "${local_stage}" "${LOCAL_AGENT_BINARY}"
+    systemctl restart "${LOCAL_AGENT_UNIT##*/}" || die "本机 Agent 新版本没有启动"
+  fi
+  sync -f "${SERVER_BINARY}"
+  systemctl start 404-probe-ha.service || die "新版本的主备守护进程没有启动"
+  "${SERVER_BINARY}" ha confirm-standby || die "备机没有继续同步"
+  finished=1
+  note "备机已升级到 ${target}。用 404-probe-install ha status 查看。"
+)
+
 upgrade_existing_server() (
   reject_openrc_deferred Server-upgrade
   local local_candidate="" local_active=0 restore_units_added=0
@@ -4473,6 +4764,10 @@ interactive_install() {
 
 install_or_upgrade() {
   require_root_linux_systemd
+  if [[ -e "${HA_CONFIG_FILE}" ]]; then
+    upgrade_ha_server
+    return
+  fi
   if server_residue_exists; then
     reject_openrc_deferred Server-upgrade
     upgrade_existing_server

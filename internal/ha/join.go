@@ -128,6 +128,9 @@ func (s *Setup) Join(ctx context.Context, opts JoinOptions) error {
 	if status, err := s.Ask(ctx, s.Paths.at(RuntimeDirectory), ControlRequest{Action: "status"}); err == nil {
 		s.Console.Printf("%s", status.Text)
 	}
+	if err := s.Helper(ctx, "internal-ha-local-agent"); err != nil {
+		s.Console.Printf("本机 Agent 没有接好，不影响主备。稍后运行 404-probe-install setup-local-agent")
+	}
 	s.Console.Printf("这台机器现在是备机。用 404-probe-install ha status 查看同步情况；自动切换在面板或主机上用 ha auto on 打开")
 	return nil
 }

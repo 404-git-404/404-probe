@@ -72,6 +72,11 @@ func (s *Setup) Init(ctx context.Context, opts InitOptions) error {
 		}
 		return errors.New("已恢复为原来的单机。解决上面的问题后重新运行 404-probe-install ha init")
 	}
+	if _, err := os.Stat(s.Paths.at(localAgentEnv)); err == nil {
+		if err := s.Helper(ctx, "internal-ha-local-agent"); err != nil {
+			s.Console.Printf("本机 Agent 还没有改为连公网地址，稍后运行 404-probe-install setup-local-agent")
+		}
+	}
 	return s.initFinish(ctx)
 }
 

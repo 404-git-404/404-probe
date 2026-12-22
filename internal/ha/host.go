@@ -86,6 +86,17 @@ type terminal struct {
 	out io.Writer
 }
 
+type quiet struct{ terminal }
+
+// Quiet prints but never asks, for commands the installer runs.
+func Quiet(out io.Writer) Console { return &quiet{terminal{out: out}} }
+
+func (*quiet) Ask(string) (string, error) { return "", errors.New("这一步需要在终端里运行") }
+func (*quiet) Secret(string) (string, error) {
+	return "", errors.New("这一步需要在终端里运行")
+}
+func (*quiet) ShowSecret(string) error { return errors.New("这一步需要在终端里运行") }
+
 // OpenConsole reads answers from the controlling terminal.
 func OpenConsole(out io.Writer) (Console, func(), error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
