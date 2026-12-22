@@ -20,6 +20,7 @@ import (
 
 const (
 	qualityReplayBatchGap   = 2 * time.Second
+	qualityReplayMaxDelay   = 10 * time.Second // random wait before a replay round starts
 	backfillLostReplyMargin = 10 * time.Minute
 	// 65 one-minute rows, the most one request carries: an hour of outage plus
 	// the minutes at both ends of it.

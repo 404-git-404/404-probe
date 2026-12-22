@@ -1036,6 +1036,7 @@ func TestHABackfillClearsPendingOn4xxAndLifecycleStates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := n2bConfig()
 		r := f1Runner(t, "tok-q400", &f1Log{})
+		r.quality.random = func() float64 { return 0 }
 		r.hadAcceptedReport.Store(true)
 		r.haBackfillSupported.Store(true)
 		r.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -1509,11 +1510,16 @@ func TestHABackfillUsageAcrossInterfaceChurn(t *testing.T) {
 
 // --- A broken backfill never touches normal reports -----------------------
 
-func seedRetainedQuality(t *testing.T, r *Runner, rows int) {
+// seedRetainedQuality retains rows acknowledged rows, every apart. A positive
+// every needs a synctest clock.
+func seedRetainedQuality(t *testing.T, r *Runner, rows int, every time.Duration) {
 	t.Helper()
 	queue := qualityQueue{}
-	now := time.Now()
 	for i := 1; i <= rows; i++ {
+		if i > 1 && every > 0 {
+			time.Sleep(every)
+		}
+		now := time.Now()
 		sample := n2bSample(now.UnixMilli())
 		sample.Outcome = "success"
 		if err := queue.append(sample, now); err != nil {
@@ -1588,7 +1594,8 @@ func TestHABackfillFailuresLeaveNormalReportsAlone(t *testing.T) {
 				r.quality.probe = func(context.Context, protocol.QualityTarget) qualityProbeResult {
 					return qualityProbeResult{outcome: "canceled"}
 				}
-				seedRetainedQuality(t, r, 3)
+				r.quality.random = func() float64 { return 0.999 } // the longest replay wait
+				seedRetainedQuality(t, r, 3, 0)
 				ctx, cancel := withAgentAuthenticationCallback(t.Context(), r.markBackfillNeeded)
 				defer cancel(nil)
 				workerCtx, stopWorker := context.WithCancel(ctx)
@@ -1642,11 +1649,12 @@ func TestHABackfillFailuresLeaveNormalReportsAlone(t *testing.T) {
 func TestHABackfillQualityReplayKeepsOneFlight(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := f1Runner(t, "tok-flight", &f1Log{})
+		r.quality.random = func() float64 { return 0 }
 		r.haBackfillSupported.Store(true)
 		r.quality.allowed = true
 		config := n2bConfig()
 		r.quality.config = &config
-		seedRetainedQuality(t, r, 1)
+		seedRetainedQuality(t, r, 1, 0)
 		r.quality.probe = func(context.Context, protocol.QualityTarget) qualityProbeResult {
 			return qualityProbeResult{outcome: "canceled"}
 		}
@@ -1749,6 +1757,235 @@ func TestHABackfillMetricsFailureHandling(t *testing.T) {
 					t.Fatalf("pending=%v supported=%v auth=%v", r.metricsPendingActive, r.haBackfillSupported.Load(), authenticationFailure(ctx))
 				}
 			})
+		})
+	}
+}
+
+// --- A replay round starts after a random wait -----------------------------
+
+// replayRecorder is a quality Server that notes when each replay batch arrives.
+type replayRecorder struct {
+	mu      sync.Mutex
+	replays []time.Time
+	first   []string // first sequence of each replay batch
+	uploads []time.Time
+	fail    atomic.Bool
+}
+
+func (s *replayRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/api/v1/agent/network-quality" {
+		return f1Response(http.StatusNotFound, ""), nil
+	}
+	var batch protocol.QualityBatch
+	if _, err := decodeAgentBody(req, &batch); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	replay := req.Context().Value(backfillRequestKey{}) == true
+	if replay {
+		s.replays = append(s.replays, time.Now())
+		first := ""
+		if len(batch.Samples) > 0 {
+			first = batch.Samples[0].Sequence
+		}
+		s.first = append(s.first, first)
+	} else {
+		s.uploads = append(s.uploads, time.Now())
+	}
+	s.mu.Unlock()
+	if replay && s.fail.Load() {
+		return f1Response(http.StatusInternalServerError, ""), nil
+	}
+	ack := protocol.QualityBatchResponse{Results: []protocol.QualityAck{}, Gaps: []protocol.QualityAck{}}
+	for i, sample := range batch.Samples {
+		ack.Results = append(ack.Results, protocol.QualityAck{strconv.Itoa(i), sample.Sequence, "committed"})
+	}
+	for i := range batch.Gaps {
+		ack.Gaps = append(ack.Gaps, protocol.QualityAck{strconv.Itoa(i), "", "committed"})
+	}
+	body, err := json.Marshal(ack)
+	if err != nil {
+		return nil, err
+	}
+	return f1Response(http.StatusOK, string(body)), nil
+}
+
+func (s *replayRecorder) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.replays)
+}
+
+// replayRunner has a running quality worker, rows retained samples and a random
+// source the test sets. It must be called inside synctest.
+func replayRunner(t *testing.T, rows int) (r *Runner, server *replayRecorder, draw func(float64), start func() (stop func())) {
+	t.Helper()
+	server = &replayRecorder{}
+	r = f1Runner(t, "tok-delay", &f1Log{})
+	r.client = &http.Client{Transport: server}
+	r.haBackfillSupported.Store(true)
+	r.hadAcceptedReport.Store(true)
+	var bits atomic.Uint64
+	draw = func(x float64) { bits.Store(math.Float64bits(x)) }
+	r.quality.random = func() float64 { return math.Float64frombits(bits.Load()) }
+	r.quality.allowed = true
+	config := n2bConfig()
+	r.quality.config = &config
+	r.quality.probe = func(context.Context, protocol.QualityTarget) qualityProbeResult {
+		return qualityProbeResult{outcome: "canceled"}
+	}
+	seedRetainedQuality(t, r, rows, 0)
+	start = func() func() {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); r.runQualityWorker(ctx) }()
+		synctest.Wait()
+		return func() { cancel(); <-done }
+	}
+	return r, server, draw, start
+}
+
+func TestHABackfillQualityReplayStartsAfterARandomDelay(t *testing.T) {
+	for _, x := range []float64{0, 0.25, 0.999999} {
+		synctest.Test(t, func(t *testing.T) {
+			r, server, draw, start := replayRunner(t, 100) // two batches
+			draw(x)
+			stop := start()
+			defer stop()
+			want := time.Duration(x * float64(qualityReplayMaxDelay))
+			if want < 0 || want >= 10*time.Second {
+				t.Fatalf("delay %s is outside 0..10s", want)
+			}
+			triggered := time.Now()
+			r.triggerQualityBackfill(0)
+			time.Sleep(20 * time.Second)
+			synctest.Wait()
+			if server.count() != 2 {
+				t.Fatalf("replay batches=%d", server.count())
+			}
+			// The wait is before the round; batches inside it keep their own gap.
+			if first, gap := server.replays[0].Sub(triggered), server.replays[1].Sub(server.replays[0]); first != want || gap != qualityReplayBatchGap {
+				t.Fatalf("x=%v: first after %s (want %s), gap %s", x, first, want, gap)
+			}
+			// Ordinary uploads are not held back by it.
+			if len(server.uploads) == 0 || server.uploads[0].After(triggered) {
+				t.Fatalf("ordinary upload times=%v", server.uploads)
+			}
+		})
+	}
+}
+
+// A retry and a newer round each draw their own wait.
+func TestHABackfillQualityReplayDrawsAgainEachRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, server, draw, start := replayRunner(t, 3)
+		server.fail.Store(true)
+		draw(0.2)
+		stop := start()
+		defer stop()
+		check := func(label string, trigger func(), x float64) {
+			t.Helper()
+			before, at := server.count(), time.Now()
+			draw(x)
+			trigger()
+			time.Sleep(15 * time.Second)
+			synctest.Wait()
+			want := time.Duration(x * float64(qualityReplayMaxDelay))
+			if server.count() != before+1 || server.replays[before].Sub(at) != want {
+				t.Fatalf("%s: batches=%d->%d first after %s want %s", label, before, server.count(), server.replays[len(server.replays)-1].Sub(at), want)
+			}
+		}
+		check("first", func() { r.triggerQualityBackfill(0) }, 0.2)
+		check("retry", r.triggerQualityBackfillRetry, 0.7)
+		check("second retry", r.triggerQualityBackfillRetry, 0.3)
+
+		// Superseded while waiting: only the newer round's wait counts.
+		draw(0.9)
+		r.triggerQualityBackfillRetry()
+		time.Sleep(2 * time.Second)
+		check("superseding", func() { r.triggerQualityBackfill(0) }, 0.5)
+	})
+}
+
+func TestHABackfillQualityReplayWaitIsCancelledAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"disabled", http.StatusLocked, `{"error":{"code":"agent_disabled"}}`},
+		{"revoked", http.StatusUnauthorized, `{"error":{"code":"agent_revoked"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, server, draw, start := replayRunner(t, 3)
+				draw(0.999)
+				stop := start()
+				defer stop()
+				r.triggerQualityBackfill(0)
+				time.Sleep(3 * time.Second)
+				quality := r.client
+				r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return f1Response(tc.status, tc.body), nil
+				})}
+				ctx, cancel := withAgentAuthenticationCallback(t.Context(), r.markBackfillNeeded)
+				defer cancel(nil)
+				var sequence uint64
+				_, _ = r.sendReport(ctx, &sequence)
+				synctest.Wait()
+				r.client = quality
+				r.quality.mu.Lock()
+				pending := r.quality.replayPendingActive
+				r.quality.mu.Unlock()
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if pending || server.count() != 0 {
+					t.Fatalf("pending=%v replays=%d", pending, server.count())
+				}
+			})
+		})
+	}
+	t.Run("exit", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r, server, draw, start := replayRunner(t, 3)
+			draw(0.999)
+			stop := start()
+			r.triggerQualityBackfill(0)
+			time.Sleep(3 * time.Second)
+			at := time.Now()
+			stop()
+			if time.Since(at) != 0 || server.count() != 0 {
+				t.Fatalf("exit took %s, replays=%d", time.Since(at), server.count())
+			}
+		})
+	})
+}
+
+// A second outage during the wait must not move the start point forward.
+func TestHABackfillQualityReplayKeepsStartPointAcrossOutageDuringWait(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			r, server, draw, start := replayRunner(t, 0)
+			seedRetainedQuality(t, r, 3, 5*time.Minute)
+			draw(0.8)
+			stop := start()
+			r.triggerQualityBackfill(0)
+			time.Sleep(3 * time.Second)
+			if restart { // a 401 on a normal request: the worker exits and comes back
+				stop()
+				stop = start()
+			}
+			// The next recovery reaches only the last row, less than the round still
+			// waiting.
+			time.Sleep(time.Second)
+			at := time.Now()
+			r.triggerQualityBackfill(at.UnixMilli())
+			time.Sleep(20 * time.Second)
+			synctest.Wait()
+			stop()
+			if server.count() != 1 || server.first[0] != "1" || server.replays[0].Sub(at) != 8*time.Second {
+				t.Fatalf("restart=%v: replays=%d first=%v", restart, server.count(), server.first)
+			}
 		})
 	}
 }

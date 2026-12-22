@@ -401,7 +401,9 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 						}
 						control.mu.Unlock()
 					} else {
-						nextReplay = now
+						// Every Agent recovers at once, when the Server is busiest: spread
+						// the replays. Each round, retries included, draws its own wait.
+						nextReplay = now.Add(time.Duration(random() * float64(qualityReplayMaxDelay)))
 					}
 				} else {
 					replay = nil
