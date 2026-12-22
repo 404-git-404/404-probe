@@ -48,6 +48,8 @@ type Store struct {
 	db                 *sql.DB
 	networkStatusDB    *sql.DB
 	databasePath       string
+	releaseWriter      func() error
+	checkpointHook     atomic.Pointer[func(context.Context) (WALHealth, error)]
 	qualityBudgetMu    sync.Mutex
 	qualityBudgetCache qualityBudget
 	qualityBudgetAt    time.Time
@@ -189,21 +191,38 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 // Migration-chain tests use a zero floor to exercise historical steps needed by fresh installs.
 func openDatabase(ctx context.Context, path string, minimumSchema int) (*Store, error) {
+	return openDatabaseMode(ctx, path, minimumSchema, false)
+}
+
+func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bool) (_ *Store, resultErr error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("database path is required")
 	}
+	databasePath := sqliteDatabasePath(path)
+	release, err := lockDatabaseWriter(databasePath, ha)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if resultErr != nil {
+			_ = release()
+		}
+	}()
 	if minimumSchema > 0 {
 		if err := checkExistingUpgradeSchemaReadOnly(ctx, path, minimumSchema); err != nil {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite", sqliteOpenDSN(path))
+	autoCheckpoint := sqliteWALAutoCheckpointPages
+	if ha {
+		autoCheckpoint = 0
+	}
+	db, err := sql.Open("sqlite", sqliteWriterDSN(path, autoCheckpoint))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	databasePath := sqliteDatabasePath(path)
-	s := &Store{db: db, databasePath: databasePath}
+	s := &Store{db: db, databasePath: databasePath, releaseWriter: release}
 	if err := checkUpgradeSchemaVersion(ctx, db, minimumSchema, true); err != nil {
 		db.Close()
 		return nil, err
@@ -224,7 +243,7 @@ func openDatabase(ctx context.Context, path string, minimumSchema int) (*Store, 
 	for _, pragma := range []string{
 		"PRAGMA foreign_keys=ON",
 		"PRAGMA busy_timeout=5000",
-		fmt.Sprintf("PRAGMA wal_autocheckpoint=%d", sqliteWALAutoCheckpointPages),
+		fmt.Sprintf("PRAGMA wal_autocheckpoint=%d", autoCheckpoint),
 		fmt.Sprintf("PRAGMA journal_size_limit=%d", sqliteJournalSizeLimitBytes),
 	} {
 		if _, err := db.ExecContext(ctx, pragma); err != nil {
@@ -260,6 +279,10 @@ func openDatabase(ctx context.Context, path string, minimumSchema int) (*Store, 
 }
 
 func sqliteOpenDSN(path string) string {
+	return sqliteWriterDSN(path, sqliteWALAutoCheckpointPages)
+}
+
+func sqliteWriterDSN(path string, autoCheckpoint int) string {
 	// modernc.org/sqlite applies every _pragma value whenever database/sql
 	// creates a physical connection. WAL is persistent, but foreign_keys and
 	// busy_timeout, wal_autocheckpoint, and journal_size_limit are connection-
@@ -273,17 +296,22 @@ func sqliteOpenDSN(path string) string {
 	}
 	pragmas := fmt.Sprintf(
 		"_pragma=busy_timeout%%285000%%29&_pragma=foreign_keys%%281%%29&_pragma=wal_autocheckpoint%%28%d%%29&_pragma=journal_size_limit%%28%d%%29",
-		sqliteWALAutoCheckpointPages,
+		autoCheckpoint,
 		sqliteJournalSizeLimitBytes,
 	)
 	return path + separator + pragmas
 }
 
 func (s *Store) Close() error {
+	var readerErr error
 	if s.networkStatusDB != nil {
-		return errors.Join(s.networkStatusDB.Close(), s.db.Close())
+		readerErr = s.networkStatusDB.Close()
 	}
-	return s.db.Close()
+	dbErr := s.db.Close()
+	if s.releaseWriter != nil {
+		dbErr = errors.Join(dbErr, s.releaseWriter())
+	}
+	return errors.Join(readerErr, dbErr)
 }
 
 func sqliteReadOnlyDSN(abs string) string {

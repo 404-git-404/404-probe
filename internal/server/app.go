@@ -18,6 +18,7 @@ import (
 
 	"404-probe/internal/backup"
 	"404-probe/internal/buildinfo"
+	"404-probe/internal/ha"
 	"404-probe/internal/protocol"
 	"404-probe/internal/server/updatecheck"
 	"404-probe/internal/storage"
@@ -25,6 +26,7 @@ import (
 )
 
 type App struct {
+	haStatus                      func() ha.Status
 	batches                       batchQueue
 	batchUpgradeTimeout           time.Duration
 	batchSystemUpdateTimeout      time.Duration

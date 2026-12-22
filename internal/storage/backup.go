@@ -60,6 +60,11 @@ func PauseBackupForRestore(ctx context.Context, path string, version int) error 
 	if version < 45 {
 		return nil
 	}
+	release, err := lockDatabaseWriter(sqliteDatabasePath(path), false)
+	if err != nil {
+		return err
+	}
+	defer release()
 	db, err := sql.Open("sqlite", sqliteOpenDSN(path))
 	if err != nil {
 		return err

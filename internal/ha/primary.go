@@ -1,0 +1,277 @@
+package ha
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"404-probe/internal/storage"
+)
+
+const (
+	syncInterval     = 10 * time.Second
+	statusInterval   = time.Minute
+	baseInterval     = 12 * time.Hour
+	pollInterval     = time.Second
+	checkpointPages  = 1000
+	operationTimeout = 30 * time.Second
+	baseTimeout      = 30 * time.Minute
+)
+
+type Status struct {
+	Enabled      bool      `json:"enabled"`
+	Generation   string    `json:"gen"`
+	Uploaded     uint64    `json:"uploaded_seq"`
+	PendingBytes int64     `json:"pending_bytes"`
+	LastError    string    `json:"last_error"`
+	LastBase     time.Time `json:"last_base_at"`
+}
+
+type Primary struct {
+	settings
+	store   *storage.Store
+	journal journal
+	schema  int
+	version string
+	paths   map[string]string
+	log     *slog.Logger
+	now     func() time.Time
+	space   func(int64) error
+	db      string
+
+	mu         sync.Mutex // protects the journal, checkpoint exclusion and status
+	copying    context.CancelFunc
+	localErr   error
+	publishErr error
+	metaErr    error
+	repairGen  string
+
+	// Only the publisher goroutine changes checkedHead.
+	checkedHead bool
+	cancel      context.CancelFunc
+	workers     sync.WaitGroup
+}
+
+// StartPrimary attaches replication before the Server starts accepting work.
+// Close waits for the workers and captures the last WAL before the Store closes.
+func StartPrimary(ctx context.Context, config Config, store *storage.Store, version string, paths map[string]string, logger *slog.Logger) (*Primary, error) {
+	p, err := newPrimary(ctx, config, store, version, paths, logger)
+	if err != nil {
+		return nil, err
+	}
+	run, cancel := context.WithCancel(ctx)
+	p.cancel = cancel
+	p.workers.Add(3)
+	go func() {
+		defer p.workers.Done()
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
+		for run.Err() == nil {
+			p.poll(run)
+			select {
+			case <-run.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	go func() {
+		defer p.workers.Done()
+		ticker := time.NewTicker(syncInterval)
+		defer ticker.Stop()
+		for run.Err() == nil {
+			err := p.publish(run)
+			p.notePublish(err)
+			select {
+			case <-run.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	go func() {
+		defer p.workers.Done()
+		p.metadataLoop(run)
+	}()
+	return p, nil
+}
+
+func newPrimary(ctx context.Context, config Config, store *storage.Store, version string, paths map[string]string, logger *slog.Logger) (*Primary, error) {
+	s, err := configure(config)
+	if err != nil {
+		return nil, err
+	}
+	schema, err := store.SchemaVersion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(store.StateDirectory(), "ha-pending")
+	j, err := openJournal(dir, s.binding, s.Term)
+	if err != nil && !j.state.Broken {
+		err = errors.Join(err, j.breakStream())
+	}
+	p := &Primary{
+		settings: s, store: store, journal: j, schema: schema, version: version, paths: paths,
+		db: store.HAPath(), now: time.Now, log: logger, localErr: err,
+		space: func(needed int64) error {
+			return storage.CheckHAWorkingSpace(store.StateDirectory(), diskReserve, needed)
+		},
+	}
+	store.SetHACheckpoint(p.checkpoint)
+	return p, nil
+}
+
+func (p *Primary) Status() Status {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.journal.state
+	return Status{true, state.Head.Generation, state.Sequence, state.Bytes,
+		errorText(errors.Join(p.localErr, p.publishErr, p.metaErr)), state.Head.Published}
+}
+
+func (p *Primary) notePublish(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err != nil && errorText(err) != errorText(p.publishErr) && !errors.Is(err, context.Canceled) {
+		p.log.Warn("HA replication upload", "error", err)
+	}
+	p.publishErr = err
+}
+
+func (p *Primary) Close() error {
+	if p.cancel != nil {
+		p.cancel()
+		p.workers.Wait()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, err := p.doCheckpoint(ctx)
+	return err
+}
+
+func (p *Primary) poll(ctx context.Context) {
+	p.mu.Lock()
+	needSpace := p.space(0)
+	view, err := openWAL(p.db)
+	frames := view.frames
+	view.close()
+	if needSpace == nil && err == nil {
+		err = p.harvest()
+	}
+	if needSpace != nil || err != nil || !p.journal.state.Broken {
+		p.localErr = errors.Join(needSpace, err)
+	}
+	p.mu.Unlock()
+	if frames >= checkpointPages || needSpace != nil || err != nil {
+		if _, err := p.doCheckpoint(ctx); err != nil && ctx.Err() == nil {
+			p.mu.Lock()
+			p.localErr = err
+			p.mu.Unlock()
+		}
+	}
+}
+
+// Called under p.mu. The observed index and validated frames are read from
+// regular files while SQLite continues writing on its own connection.
+func (p *Primary) harvest() error {
+	j := &p.journal
+	if j.state.Broken && !j.tracking {
+		return nil
+	}
+	stamp, err := databaseStamp(p.db)
+	if err != nil {
+		return err
+	}
+	if j.state.Checkpointing || stamp != j.state.Database {
+		return errWALContinuity
+	}
+	view, err := openWAL(p.db)
+	if err != nil {
+		return err
+	}
+	defer view.close()
+	cursor, pages, err := view.scan(j.state.Cursor)
+	if err != nil || cursor == j.state.Cursor {
+		return err
+	}
+	return j.append(view, cursor, pages, p.space)
+}
+
+func (p *Primary) checkpoint(ctx context.Context) (storage.WALHealth, error) {
+	return p.doCheckpoint(ctx)
+}
+
+func (p *Primary) doCheckpoint(ctx context.Context) (health storage.WALHealth, err error) {
+	err = p.store.WithWALWriter(ctx, func(writer *sql.Conn) error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		j := &p.journal
+		if p.copying != nil {
+			// Abort the snapshot if something is consuming the disk faster than
+			// we can copy it. The next poll may checkpoint after the copy exits.
+			observed, err := p.store.ObserveWAL(storage.WALHealth{CheckpointBusy: 1})
+			if observed.WALBytes >= pendingLimit || p.space(0) != nil {
+				p.copying()
+			}
+			health = observed
+			return err
+		}
+		captureErr := p.space(0)
+		if captureErr == nil {
+			captureErr = p.harvest()
+		}
+		if captureErr != nil && (!j.state.Broken || j.tracking) {
+			if err := j.breakStream(); err != nil {
+				return errors.Join(captureErr, err)
+			}
+			p.localErr = captureErr
+		}
+		tracking := !j.state.Broken || j.tracking
+		if tracking {
+			staged := j.state
+			staged.Checkpointing = true
+			if err := j.save(staged); err != nil {
+				if dropErr := j.breakStream(); dropErr != nil {
+					return errors.Join(err, dropErr)
+				}
+				p.localErr = err
+				tracking = false
+			}
+		}
+		var checkpointErr error
+		health, checkpointErr = p.store.TruncateWAL(ctx, writer)
+		if !tracking {
+			return checkpointErr
+		}
+		next := j.state
+		stamp, stampErr := databaseStamp(p.db)
+		if checkpointErr != nil || stampErr != nil {
+			return errors.Join(checkpointErr, stampErr, j.breakStream())
+		}
+		next.Database = stamp
+		next.Checkpointing = false
+		if health.CheckpointBusy == 0 && health.WALBytes == 0 {
+			next.Cursor = walCursor{}
+		} else if next.Cursor.Frames != 0 && health.LogFrames == int(next.Cursor.Frames) &&
+			health.LogFrames == health.CheckpointedFrames {
+			next.Cursor.Backfilled = true
+		}
+		if err := j.save(next); err != nil {
+			return errors.Join(err, j.breakStream())
+		}
+		return nil
+	})
+	return health, err
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return fmt.Sprintf("%.512s", err.Error())
+}

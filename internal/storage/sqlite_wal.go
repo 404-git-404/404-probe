@@ -32,6 +32,9 @@ type WALHealth struct {
 // records the database, WAL, and SHM file sizes. It never truncates or removes
 // database files.
 func (s *Store) CheckpointWAL(ctx context.Context) (WALHealth, error) {
+	if hook := s.checkpointHook.Load(); hook != nil {
+		return (*hook)(ctx)
+	}
 	var health WALHealth
 	checkpointErr := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(
 		&health.CheckpointBusy,
@@ -44,6 +47,10 @@ func (s *Store) CheckpointWAL(ctx context.Context) (WALHealth, error) {
 	if health.LogFrames > health.CheckpointedFrames {
 		health.RemainingFrames = health.LogFrames - health.CheckpointedFrames
 	}
+	return s.walHealthSizes(health, checkpointErr)
+}
+
+func (s *Store) walHealthSizes(health WALHealth, checkpointErr error) (WALHealth, error) {
 	if s.databasePath == "" {
 		return health, checkpointErr
 	}
