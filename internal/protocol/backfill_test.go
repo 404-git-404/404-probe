@@ -28,6 +28,32 @@ func TestReportCapabilitiesHABackfillV190JSON(t *testing.T) {
 	}
 }
 
+func TestMetricsBackfillCursorResponseJSON(t *testing.T) {
+	empty, err := json.Marshal(MetricsBackfillCursorResponse{HasData: false, ServerNow: 1700000000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), "last_collected_at") || strings.Contains(string(empty), "latest_bucket") {
+		t.Fatalf("empty cursor should omit latest_bucket and last_collected_at: %s", empty)
+	}
+	full, err := json.Marshal(MetricsBackfillCursorResponse{
+		HasData:         true,
+		LatestBucket:    1700000040000,
+		LastCollectedAt: 1700000055000,
+		ServerNow:       1700000060000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(full), `"last_collected_at":1700000055000`) {
+		t.Fatalf("missing last_collected_at: %s", full)
+	}
+	var decoded MetricsBackfillCursorResponse
+	if err := json.Unmarshal(full, &decoded); err != nil || decoded.LastCollectedAt != 1700000055000 || decoded.LatestBucket != 1700000040000 || !decoded.HasData {
+		t.Fatalf("decoded=%+v err=%v", decoded, err)
+	}
+}
+
 func TestMetricsBackfillRequestValidate(t *testing.T) {
 	steal := 1.5
 	rxRate := 100.0

@@ -25,15 +25,16 @@ func (a *App) handleAgentMetricsBackfillCursor(w http.ResponseWriter, r *http.Re
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid metrics backfill cursor path")
 		return
 	}
-	bucket, hasData, err := a.store.LatestMinuteMetricBucket(r.Context(), agentID)
+	cursor, err := a.store.MetricsBackfillCursor(r.Context(), agentID)
 	if err != nil {
 		a.writeMetricsBackfillError(w, agentID, "metrics backfill cursor", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, protocol.MetricsBackfillCursorResponse{
-		HasData:      hasData,
-		LatestBucket: bucket,
-		ServerNow:    a.now().UnixMilli(),
+		HasData:         cursor.HasData,
+		LatestBucket:    cursor.LatestBucket,
+		LastCollectedAt: cursor.LastCollectedAt,
+		ServerNow:       a.now().UnixMilli(),
 	})
 }
 

@@ -17,30 +17,57 @@ const (
 
 var ErrMetricsBackfillStaleSession = errors.New("metrics backfill session is stale")
 
-// LatestMinuteMetricBucket returns the newest minute_metrics bucket recorded
-// for an active Agent so the Agent can request a cursor before its first
-// post-recovery normal report advances MAX(bucket).
-func (s *Store) LatestMinuteMetricBucket(ctx context.Context, agentID string) (int64, bool, error) {
+type MetricsBackfillCursor struct {
+	HasData         bool
+	LatestBucket    int64
+	LastCollectedAt int64
+}
+
+// MetricsBackfillCursor returns the newest minute_metrics bucket and
+// agent_state.collected_at for an active Agent in a single read-only
+// transaction so the Agent can capture a consistent cursor before its first
+// post-recovery normal report advances either value.
+func (s *Store) MetricsBackfillCursor(ctx context.Context, agentID string) (MetricsBackfillCursor, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return 0, false, err
+		return MetricsBackfillCursor{}, err
 	}
 	defer tx.Rollback()
 	if err := requireActiveAgentTx(ctx, tx, agentID); err != nil {
-		return 0, false, err
+		return MetricsBackfillCursor{}, err
 	}
 	if err := requireNoAgentRemovalTx(ctx, tx, agentID); err != nil {
-		return 0, false, err
+		return MetricsBackfillCursor{}, err
 	}
+	var out MetricsBackfillCursor
 	var bucket int64
 	err = tx.QueryRowContext(ctx, `SELECT bucket FROM minute_metrics WHERE agent_id=? ORDER BY bucket DESC LIMIT 1`, agentID).Scan(&bucket)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return MetricsBackfillCursor{}, err
 	}
+	if err == nil {
+		out.HasData = true
+		out.LatestBucket = bucket
+	}
+	var collectedAt int64
+	err = tx.QueryRowContext(ctx, `SELECT collected_at FROM agent_state WHERE agent_id=?`, agentID).Scan(&collectedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return MetricsBackfillCursor{}, err
+	}
+	if err == nil && collectedAt > 0 {
+		out.LastCollectedAt = collectedAt
+	}
+	return out, nil
+}
+
+// LatestMinuteMetricBucket returns the newest minute_metrics bucket recorded
+// for an active Agent.
+func (s *Store) LatestMinuteMetricBucket(ctx context.Context, agentID string) (int64, bool, error) {
+	cursor, err := s.MetricsBackfillCursor(ctx, agentID)
 	if err != nil {
 		return 0, false, err
 	}
-	return bucket, true, nil
+	return cursor.LatestBucket, cursor.HasData, nil
 }
 
 type backfillBucketGroup struct {

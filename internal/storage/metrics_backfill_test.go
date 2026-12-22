@@ -62,29 +62,35 @@ func TestLatestMinuteMetricBucket(t *testing.T) {
 	store, id, base := openBackfillTestStore(t)
 	ctx := t.Context()
 
-	bucket, hasData, err := store.LatestMinuteMetricBucket(ctx, id)
-	if err != nil || hasData || bucket != 0 {
-		t.Fatalf("empty cursor: bucket=%d hasData=%v err=%v", bucket, hasData, err)
+	cursor, err := store.MetricsBackfillCursor(ctx, id)
+	if err != nil || cursor.HasData || cursor.LatestBucket != 0 || cursor.LastCollectedAt != 0 {
+		t.Fatalf("empty cursor: %+v err=%v", cursor, err)
 	}
 
 	r1 := makeBackfillTestReport(id, 1, base.Add(10*time.Second), 1000, 2000, 10)
 	if _, accepted, _, err := store.ProcessReport(ctx, id, r1, base.Add(10*time.Second)); err != nil || !accepted {
 		t.Fatalf("r1: accepted=%v err=%v", accepted, err)
 	}
-	r2 := makeBackfillTestReport(id, 2, base.Add(2*time.Minute+5*time.Second), 2000, 4000, 20)
-	if _, accepted, _, err := store.ProcessReport(ctx, id, r2, base.Add(2*time.Minute+5*time.Second)); err != nil || !accepted {
+	r2At := base.Add(2*time.Minute + 5*time.Second)
+	r2 := makeBackfillTestReport(id, 2, r2At, 2000, 4000, 20)
+	if _, accepted, _, err := store.ProcessReport(ctx, id, r2, r2At); err != nil || !accepted {
 		t.Fatalf("r2: accepted=%v err=%v", accepted, err)
 	}
 
-	bucket, hasData, err = store.LatestMinuteMetricBucket(ctx, id)
+	cursor, err = store.MetricsBackfillCursor(ctx, id)
+	if err != nil || !cursor.HasData || cursor.LatestBucket != base.Add(2*time.Minute).UnixMilli() || cursor.LastCollectedAt != r2At.UnixMilli() {
+		t.Fatalf("cursor=%+v err=%v want bucket=%d collected=%d", cursor, err, base.Add(2*time.Minute).UnixMilli(), r2At.UnixMilli())
+	}
+
+	bucket, hasData, err := store.LatestMinuteMetricBucket(ctx, id)
 	if err != nil || !hasData || bucket != base.Add(2*time.Minute).UnixMilli() {
-		t.Fatalf("cursor=%d hasData=%v err=%v want=%d", bucket, hasData, err, base.Add(2*time.Minute).UnixMilli())
+		t.Fatalf("wrapper cursor=%d hasData=%v err=%v want=%d", bucket, hasData, err, base.Add(2*time.Minute).UnixMilli())
 	}
 
 	if _, err := store.DisableAgent(ctx, id, base.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.LatestMinuteMetricBucket(ctx, id); !errors.Is(err, ErrAgentDisabled) {
+	if _, err := store.MetricsBackfillCursor(ctx, id); !errors.Is(err, ErrAgentDisabled) {
 		t.Fatalf("disabled cursor err=%v want ErrAgentDisabled", err)
 	}
 }

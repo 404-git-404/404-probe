@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"404-probe/internal/agent"
+	"404-probe/internal/auth"
 	"404-probe/internal/protocol"
+	"404-probe/internal/storage"
 )
 
 func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
@@ -22,6 +24,15 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 	defer a.Shutdown()
 	base := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
 	a.now = func() time.Time { return base.Add(10 * time.Minute) }
+
+	// Cursor before any report omits last_collected_at and latest_bucket.
+	emptyCursorReq := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillCursorPath, nil)
+	emptyCursorReq.Header.Set("Authorization", "Bearer "+token)
+	emptyCursorW := httptest.NewRecorder()
+	a.Handler().ServeHTTP(emptyCursorW, emptyCursorReq)
+	if emptyCursorW.Code != http.StatusOK || strings.Contains(emptyCursorW.Body.String(), "last_collected_at") {
+		t.Fatalf("empty cursor=%d body=%s", emptyCursorW.Code, emptyCursorW.Body.String())
+	}
 
 	// Seed an initial report at 15:00:10.
 	report := reportFor(id, 1)
@@ -39,7 +50,7 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 		}
 	}
 
-	// Cursor GET before recovery report returns 15:00:00.
+	// Cursor GET before recovery report returns 15:00:00 and last_collected_at 15:00:10.
 	a.now = func() time.Time { return base.Add(8*time.Minute + 10*time.Second) }
 	a.httpTraffic.reset(a.now())
 
@@ -54,8 +65,8 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 	if err := json.Unmarshal(cursorW.Body.Bytes(), &cursor); err != nil {
 		t.Fatal(err)
 	}
-	if !cursor.HasData || cursor.LatestBucket != base.UnixMilli() {
-		t.Fatalf("cursor=%+v want has_data=true latest_bucket=%d", cursor, base.UnixMilli())
+	if !cursor.HasData || cursor.LatestBucket != base.UnixMilli() || cursor.LastCollectedAt != report.CollectedAt {
+		t.Fatalf("cursor=%+v want has_data=true latest_bucket=%d last_collected_at=%d", cursor, base.UnixMilli(), report.CollectedAt)
 	}
 
 	// Wrong methods must return 405.
@@ -296,5 +307,186 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 	rows := a.httpTraffic.rows
 	if rows[trafficKey{"GET " + protocol.MetricsBackfillCursorPath, "remote_agent"}].Requests == 0 {
 		t.Fatalf("expected cursor request after outage, firstBucket=%d rows=%+v", firstBucket, rows)
+	}
+}
+
+func TestHABackfillQualityStandbySnapshot3MinRollback(t *testing.T) {
+	// Simulates switching Server to a 3-minute-old database snapshot:
+	// - Primary and Standby share 12 minutes of history (00:00..12:00, 24 quality samples).
+	// - Primary receives 3 more minutes (12:00..15:00, 6 more quality samples) while Standby stays at 12:00.
+	// - On failover at 15:00, Standby cursor returns last_collected_at = 12:00.
+	// - Replaying retained quality samples acked after (last_collected_at - 2m = 10:00) sends only
+	//   10:00..15:00 (10 samples: 4 overlap deduplicated + 6 missing committed) and skips 00:00..10:00.
+	base := time.Now().Truncate(time.Minute).Add(-20 * time.Minute)
+	tmpDir := t.TempDir()
+	primaryStore, err := storage.Open(t.Context(), filepath.Join(tmpDir, "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primaryStore.Close()
+	id, err := auth.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, hash, err := auth.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := primaryStore.AddAgent(t.Context(), id, "test", hash, base); err != nil {
+		t.Fatal(err)
+	}
+	primaryApp, err := NewApp(primaryStore, 30*time.Second, nil, WithWebAuthentication(WebAuthenticationConfig{
+		PasswordHash: webTestPasswordHash(t), PublicOrigin: "https://probe.test",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primaryApp.Shutdown()
+
+	now := base
+	primaryApp.now = func() time.Time { return now }
+	cfg := qualityServerConfig(t, primaryApp, primaryStore, id, token)
+
+	snapPath := filepath.Join(tmpDir, "standby.db")
+
+	type retainedSample struct {
+		ackedWall int64
+		sample    protocol.QualitySample
+	}
+	var retained []retainedSample
+	reportSeq := uint64(2)
+	sampleSeq := int64(1)
+
+	postReport := func(app *App, at time.Time) {
+		t.Helper()
+		now = at
+		r := userReport(id, reportSeq)
+		reportSeq++
+		r.CollectedAt = at.UnixMilli()
+		w := postWithHeaders(t, app, token, "/api/v1/report", r, map[string]string{
+			protocol.TrafficOfferHeader:     "1",
+			protocol.QualityVersionHeader:   "2",
+			protocol.QualitySemanticsHeader: protocol.QualityStagedSemantics,
+			protocol.QualityTargetsHeader:   protocol.QualityTargetsUserV1,
+			protocol.QualityObjectsHeader:   "1",
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("report at %v: %d %s", at, w.Code, w.Body.String())
+		}
+	}
+	postQuality := func(app *App, at time.Time, samples []protocol.QualitySample) protocol.QualityBatchResponse {
+		t.Helper()
+		now = at
+		batch := protocol.QualityBatch{Version: 2, Epoch: "1", SessionID: userReport(id, 1).SessionID, Samples: samples}
+		wire, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := http.Header{}
+		for k, v := range userHeaders {
+			h.Set(k, v)
+		}
+		w := trafficPost(t, app, "/api/v1/agent/network-quality", token, "", wire, h)
+		if w.Code != http.StatusOK {
+			t.Fatalf("quality at %v: %d %s", at, w.Code, w.Body.String())
+		}
+		var ack protocol.QualityBatchResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &ack); err != nil {
+			t.Fatal(err)
+		}
+		return ack
+	}
+
+	// Phase 1: 00:00..12:00 (24 quality samples, 1 every 30s).
+	for i := 0; i < 24; i++ {
+		at := base.Add(time.Duration(i+1) * 30 * time.Second)
+		postReport(primaryApp, at)
+		s := userTCPSample(t, cfg, "telecom", sampleSeq, at, 12.0, "success")
+		sampleSeq++
+		ack := postQuality(primaryApp, at, []protocol.QualitySample{s})
+		if len(ack.Results) != 1 || ack.Results[0][2] != "committed" {
+			t.Fatalf("phase1 ack=%+v", ack)
+		}
+		retained = append(retained, retainedSample{ackedWall: at.UnixMilli(), sample: s})
+	}
+	snapshotCollectedAt := base.Add(12 * time.Minute).UnixMilli()
+
+	// Snapshot primaryStore at T=12m using SQLite BackupSnapshot.
+	if _, err := primaryStore.BackupSnapshot(t.Context(), snapPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase 2: 12:00..15:00 on Primary ONLY (6 more quality samples, missing from Standby snapshot).
+	for i := 24; i < 30; i++ {
+		at := base.Add(time.Duration(i+1) * 30 * time.Second)
+		postReport(primaryApp, at)
+		s := userTCPSample(t, cfg, "telecom", sampleSeq, at, 14.0, "success")
+		sampleSeq++
+		ack := postQuality(primaryApp, at, []protocol.QualitySample{s})
+		if len(ack.Results) != 1 || ack.Results[0][2] != "committed" {
+			t.Fatalf("phase2 ack=%+v", ack)
+		}
+		retained = append(retained, retainedSample{ackedWall: at.UnixMilli(), sample: s})
+	}
+
+	// Phase 3: Open Standby from the 3-minute-old snapshot at T=15:05.
+	standbyStore, err := storage.Open(t.Context(), snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer standbyStore.Close()
+	standbyApp, err := NewApp(standbyStore, 30*time.Second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer standbyApp.Shutdown()
+	now = base.Add(15*time.Minute + 5*time.Second)
+	standbyApp.now = func() time.Time { return now }
+
+	// Fetch cursor BEFORE recovery report: must return last_collected_at == T=12:00!
+	cursorReq := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillCursorPath, nil)
+	cursorReq.Header.Set("Authorization", "Bearer "+token)
+	cursorW := httptest.NewRecorder()
+	standbyApp.Handler().ServeHTTP(cursorW, cursorReq)
+	if cursorW.Code != http.StatusOK {
+		t.Fatalf("standby cursor=%d %s", cursorW.Code, cursorW.Body.String())
+	}
+	var cursor protocol.MetricsBackfillCursorResponse
+	if err := json.Unmarshal(cursorW.Body.Bytes(), &cursor); err != nil {
+		t.Fatal(err)
+	}
+	if cursor.LastCollectedAt != snapshotCollectedAt {
+		t.Fatalf("standby cursor last_collected_at=%d want %d", cursor.LastCollectedAt, snapshotCollectedAt)
+	}
+
+	// Recovery normal report at T=15:05.
+	postReport(standbyApp, now)
+
+	// Replay ONLY retained samples with ackedWall > cursor.LastCollectedAt - 2m (10:00).
+	cutoff := cursor.LastCollectedAt - int64(2*time.Minute/time.Millisecond)
+	var replaySamples []protocol.QualitySample
+	for _, r := range retained {
+		if r.ackedWall > cutoff {
+			replaySamples = append(replaySamples, r.sample)
+		}
+	}
+	// Expect 4 overlap (10:30, 11:00, 11:30, 12:00) + 6 missing (12:30..15:00) = 10 samples (skipping 20 older samples).
+	if len(replaySamples) != 10 {
+		t.Fatalf("replay count=%d want 10 (4 overlap + 6 missing)", len(replaySamples))
+	}
+	ack := postQuality(standbyApp, now, replaySamples)
+	duplicates, committed := 0, 0
+	for _, res := range ack.Results {
+		switch res[2] {
+		case "duplicate":
+			duplicates++
+		case "committed":
+			committed++
+		default:
+			t.Fatalf("unexpected ack status %+v", res)
+		}
+	}
+	if duplicates != 4 || committed != 6 {
+		t.Fatalf("standby replay results: duplicates=%d committed=%d want 4/6", duplicates, committed)
 	}
 }

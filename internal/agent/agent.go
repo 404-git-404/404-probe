@@ -116,6 +116,7 @@ type Runner struct {
 	hadAcceptedReport      atomic.Bool
 	backfillNeeded         atomic.Bool
 	backfillCursorFailures atomic.Int32
+	wallClock              wallClockTracker
 	metricsBufOnce         sync.Once
 	metricsBuf             *metricsBackfillBuffer
 	backfillMu             sync.Mutex
@@ -617,6 +618,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	measurement.SessionID = r.sessionID
 	measurement.Sequence = *sequence
 	now := r.currentTime()
+	r.wallClock.observe(now)
 	measurement.CollectedAt = now.UnixMilli()
 	bufferedSample := measurement
 	bufferedSample.CPUStealPercent = rawSteal
@@ -859,13 +861,17 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.backfillNeeded.Store(false)
 		r.backfillCursorFailures.Store(0)
 		if response.Capabilities.HABackfillV190 {
+			var qualitySince int64
 			if preReportCursor != nil {
 				r.startMetricsBackfill(ctx, *preReportCursor, measurement.CollectedAt)
+				if preReportCursor.LastCollectedAt > 0 && !r.wallClock.untrusted(now, qualityRetainedAge) {
+					qualitySince = preReportCursor.LastCollectedAt
+				}
 			} else if abandonedCursorErr != nil {
 				r.logger.Warn("abandoning metrics backfill after repeated cursor failures; resuming normal reports",
 					"attempts", maxBackfillCursorAttempts, "error", abandonedCursorErr)
 			}
-			r.triggerQualityBackfill()
+			r.triggerQualityBackfill(qualitySince)
 		}
 	}
 	r.logger.Debug("report accepted", "sequence", *sequence)

@@ -14,9 +14,10 @@ const (
 )
 
 type MetricsBackfillCursorResponse struct {
-	HasData      bool  `json:"has_data"`
-	LatestBucket int64 `json:"latest_bucket,omitempty"`
-	ServerNow    int64 `json:"server_now"`
+	HasData         bool  `json:"has_data"`
+	LatestBucket    int64 `json:"latest_bucket,omitempty"`
+	LastCollectedAt int64 `json:"last_collected_at,omitempty"`
+	ServerNow       int64 `json:"server_now"`
 }
 
 type MetricsBackfillSample struct {

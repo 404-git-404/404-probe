@@ -18,11 +18,83 @@ import (
 )
 
 const (
-	metricsBackfillMaxAge     = time.Hour
-	metricsBackfillMaxBytes   = 6 << 20
-	metricsBackfillBatchGap   = 2 * time.Second
-	maxBackfillCursorAttempts = 3
+	metricsBackfillMaxAge        = time.Hour
+	metricsBackfillMaxBytes      = 6 << 20
+	metricsBackfillBatchGap      = 2 * time.Second
+	maxBackfillCursorAttempts    = 3
+	wallClockRollbackToleranceMS = 1000
 )
+
+type wallClockTracker struct {
+	mu          sync.Mutex
+	initialized bool
+	lastAt      time.Time
+	lastWallMS  int64
+	rollbackAt  time.Time
+	hasRollback bool
+}
+
+func hasMonotonicClock(t time.Time) bool {
+	return t != t.Round(0)
+}
+
+func (w *wallClockTracker) observe(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wallMS := now.UnixMilli()
+	if w.initialized {
+		wallDelta := wallMS - w.lastWallMS
+		rolledBack := wallDelta < 0
+		if !rolledBack && hasMonotonicClock(now) && hasMonotonicClock(w.lastAt) {
+			monoDelta := now.Sub(w.lastAt).Milliseconds()
+			if monoDelta-wallDelta > wallClockRollbackToleranceMS {
+				rolledBack = true
+			}
+		}
+		if rolledBack {
+			w.rollbackAt = now
+			w.hasRollback = true
+		}
+	}
+	w.initialized = true
+	w.lastAt = now
+	w.lastWallMS = wallMS
+}
+
+func (w *wallClockTracker) untrusted(now time.Time, window time.Duration) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.hasRollback {
+		return false
+	}
+	return now.Sub(w.rollbackAt) < window
+}
+
+func (w *wallClockTracker) snapshotRollback() (time.Time, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.rollbackAt, w.hasRollback
+}
+
+func (w *wallClockTracker) restoreRollback(at time.Time, ok bool) {
+	if !ok {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.rollbackAt = at
+	w.hasRollback = true
+}
+
+func (w *wallClockTracker) reset() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.initialized = false
+	w.lastAt = time.Time{}
+	w.lastWallMS = 0
+	w.rollbackAt = time.Time{}
+	w.hasRollback = false
+}
 
 type bufferedMetricSample struct {
 	addedAt         time.Time

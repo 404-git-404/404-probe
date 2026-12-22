@@ -13,13 +13,15 @@ const qualityQueueRows = 6000
 const qualityQueueBytes = 2 << 20
 const qualityQueueAge = 6 * time.Hour
 const qualityRetainedAge = time.Hour
+const qualityReplayMarginMS = int64(2 * time.Minute / time.Millisecond)
 
 type qualityRow struct {
-	seq     string
-	raw     []byte
-	added   time.Time
-	ackedAt time.Time
-	wall    int64
+	seq       string
+	raw       []byte
+	added     time.Time
+	ackedAt   time.Time
+	ackedWall int64
+	wall      int64
 }
 type qualityGapRow struct {
 	id  uint64
@@ -30,6 +32,7 @@ type qualityQueue struct {
 	bytes                      int
 	retained                   []qualityRow
 	retainedBytes              int
+	wallClock                  wallClockTracker
 	sequence                   int64
 	gaps                       []qualityGapRow
 	gapID                      uint64
@@ -92,6 +95,7 @@ func (q *qualityQueue) dropFirstRetained() {
 	q.retained = q.retained[:len(q.retained)-1]
 }
 func (q *qualityQueue) expire(now time.Time) {
+	q.wallClock.observe(now)
 	for len(q.retained) > 0 && (now.Sub(q.retained[0].ackedAt) >= qualityRetainedAge || now.Sub(q.retained[0].added) >= qualityQueueAge) {
 		q.dropFirstRetained()
 	}
@@ -143,11 +147,50 @@ func (q *qualityQueue) append(sample protocol.QualitySample, now time.Time) erro
 	return nil
 }
 func (q *qualityQueue) snapshotRetained(now time.Time) []qualityRow {
+	return q.snapshotRetainedSince(now, 0)
+}
+func (q *qualityQueue) snapshotRetainedSince(now time.Time, lastCollectedAt int64) []qualityRow {
 	q.expire(now)
 	if len(q.retained) == 0 {
 		return nil
 	}
-	return append([]qualityRow(nil), q.retained...)
+	if lastCollectedAt <= 0 || q.wallClockUntrusted(now, lastCollectedAt) {
+		return append([]qualityRow(nil), q.retained...)
+	}
+	cutoff := lastCollectedAt - qualityReplayMarginMS
+	var out []qualityRow
+	for _, r := range q.retained {
+		if r.ackedWall > cutoff {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+func (q *qualityQueue) wallClockUntrusted(now time.Time, lastCollectedAt int64) bool {
+	if q.wallClock.untrusted(now, qualityRetainedAge) {
+		return true
+	}
+	nowWall := now.UnixMilli()
+	if nowWall < lastCollectedAt {
+		return true
+	}
+	nowMono := hasMonotonicClock(now)
+	for i, r := range q.retained {
+		if r.ackedWall <= 0 || r.ackedWall > nowWall {
+			return true
+		}
+		if i > 0 && r.ackedWall < q.retained[i-1].ackedWall {
+			return true
+		}
+		if nowMono && hasMonotonicClock(r.ackedAt) {
+			monoElapsed := now.Sub(r.ackedAt).Milliseconds()
+			wallElapsed := nowWall - r.ackedWall
+			if monoElapsed-wallElapsed > wallClockRollbackToleranceMS {
+				return true
+			}
+		}
+	}
+	return false
 }
 func packQualityRows(rows []qualityRow, epoch, session string, version int) (qualityUpload, int, error) {
 	u := qualityUpload{batch: protocol.QualityBatch{Version: 1, Epoch: epoch, SessionID: session, Samples: []protocol.QualitySample{}}}
@@ -287,6 +330,7 @@ func (q *qualityQueue) acknowledgeAt(u qualityUpload, result protocol.QualityBat
 			q.bytes -= len(r.raw)
 			if retain[r.seq] {
 				r.ackedAt = now
+				r.ackedWall = now.UnixMilli()
 				q.retained = append(q.retained, r)
 				q.retainedBytes += len(r.raw)
 			}

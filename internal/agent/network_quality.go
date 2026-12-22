@@ -207,6 +207,7 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 		queue.retained = append([]qualityRow(nil), control.retained...)
 		queue.retainedBytes = control.retainedBytes
 	}
+	queue.wallClock.restoreRollback(control.wallRollbackAt, control.hasWallRollback)
 	control.mu.Unlock()
 	var schedule qualitySchedule
 	var workers sync.WaitGroup
@@ -238,6 +239,7 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			queue.expire(clock())
 			control.retained = append([]qualityRow(nil), queue.retained...)
 			control.retainedBytes = queue.retainedBytes
+			control.wallRollbackAt, control.hasWallRollback = queue.wallClock.snapshotRollback()
 		} else {
 			control.retained = nil
 			control.retainedBytes = 0
@@ -322,17 +324,23 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 		queue.expire(now)
 		if allowed && config != nil {
 			var triggerReplay bool
+			var replaySince int64
 			control.mu.Lock()
 			if control.backfillSerial != control.backfillConsumed {
 				control.backfillConsumed = control.backfillSerial
 				triggerReplay = r.haBackfillSupported.Load()
+				if control.backfillHasSince {
+					replaySince = control.backfillSince
+				}
+				control.backfillHasSince = false
+				control.backfillSince = 0
 			}
 			control.mu.Unlock()
 			if triggerReplay {
 				if replayCancel != nil {
 					replayCancel()
 				}
-				replay = queue.snapshotRetained(now)
+				replay = queue.snapshotRetainedSince(now, replaySince)
 				nextReplay = now
 				uploadFailures = 0
 				if nextUpload.After(now) {

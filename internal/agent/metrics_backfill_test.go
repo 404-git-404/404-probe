@@ -661,7 +661,7 @@ func TestHABackfillQualityReplayOnRecoveryAndAuthRecovery(t *testing.T) {
 		}
 
 		// Trigger backfill while worker is running (5xx recovery case): must replay committed seq!
-		r.triggerQualityBackfill()
+		r.triggerQualityBackfill(0)
 		synctest.Wait()
 		mu.Lock()
 		afterReplay := append([]string(nil), uploadedSeqs...)
@@ -677,7 +677,7 @@ func TestHABackfillQualityReplayOnRecoveryAndAuthRecovery(t *testing.T) {
 		cancel1()
 		<-done1
 
-		r.triggerQualityBackfill()
+		r.triggerQualityBackfill(0)
 		ctx2, cancel2 := context.WithCancel(t.Context())
 		done2 := make(chan struct{})
 		go func() { defer close(done2); r.runQualityWorker(ctx2) }()
@@ -801,9 +801,12 @@ func TestHABackfillCursorAlways500ResumesReportsAfterThreeAttempts(t *testing.T)
 		}
 		r.quality.mu.Lock()
 		qualitySerialAfter := r.quality.backfillSerial
+		qualityHasSince := r.quality.backfillHasSince
+		qualitySince := r.quality.backfillSince
 		r.quality.mu.Unlock()
-		if qualitySerialAfter != qualitySerialBefore+1 {
-			t.Fatalf("quality backfill trigger must remain unaffected: before=%d after=%d", qualitySerialBefore, qualitySerialAfter)
+		if qualitySerialAfter != qualitySerialBefore+1 || qualityHasSince || qualitySince != 0 {
+			t.Fatalf("quality backfill trigger must fall back to full 1h after 3 cursor failures: before=%d after=%d hasSince=%v since=%d",
+				qualitySerialBefore, qualitySerialAfter, qualityHasSince, qualitySince)
 		}
 
 		// Subsequent cycles: continuous normal reports, ZERO cursor calls and ZERO backfill calls.
@@ -990,5 +993,369 @@ func TestHABackfillCursorSucceedsOnSecondAttempt(t *testing.T) {
 		if got != "cursor,cursor,report,backfill" || samples == 0 {
 			t.Fatalf("unexpected 2nd-attempt recovery: events=%q samples=%d", got, samples)
 		}
+	})
+}
+
+func TestQualityReplayScopedByLastCollectedAtAndFallbacks(t *testing.T) {
+	base := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+	buildQueue := func() qualityQueue {
+		q := qualityQueue{}
+		// 120 samples over 60 minutes (1 every 30s), acknowledged immediately at each sample time.
+		for i := 1; i <= 120; i++ {
+			at := base.Add(time.Duration(i) * 30 * time.Second)
+			sample := n2bSample(at.UnixMilli())
+			sample.ResolvedIP = "1.1.1.1"
+			lat := 12.5
+			sample.Outcome = "success"
+			sample.LatencyMS = &lat
+			sample.DurationMS = 12.5
+			if err := q.append(sample, at); err != nil {
+				t.Fatal(err)
+			}
+			u, err := q.pack("1", "sess-scope")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.acknowledgeAt(u, protocol.QualityBatchResponse{
+				Results: []protocol.QualityAck{{"0", strconv.Itoa(i), "committed"}},
+			}, at, func(string) {}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return q
+	}
+
+	// 1. Single 502 recovery with no Server data loss: last_collected_at is 15:59:50, recovery at 16:00:05.
+	// Cutoff is 15:57:50 -> only samples acked strictly after 15:57:50 (15:58:00, 15:58:30, 15:59:00, 15:59:30, 16:00:00 = 5 samples)
+	// should be replayed instead of all 120 retained samples!
+	q := buildQueue()
+	recoverAt := base.Add(60*time.Minute + 5*time.Second)
+	lastCollected := base.Add(59*time.Minute + 50*time.Second).UnixMilli()
+	scoped := q.snapshotRetainedSince(recoverAt, lastCollected)
+	full := q.snapshotRetainedSince(recoverAt, 0)
+	if len(full) != 120 {
+		t.Fatalf("full retained count=%d want 120 (all 120 rows within 1h at +60m05s)", len(full))
+	}
+	if len(scoped) != 5 || scoped[0].seq != "116" || scoped[len(scoped)-1].seq != "120" {
+		t.Fatalf("scoped single-502 replay mismatch: len=%d first=%s last=%s", len(scoped), scoped[0].seq, scoped[len(scoped)-1].seq)
+	}
+	// Measure raw JSON & gzip wire byte reduction between full 1h replay and cursor-scoped replay.
+	measureBatchBytes := func(rows []qualityRow) (rawBytes int, gzipBytes int) {
+		var buf bytes.Buffer
+		buf.WriteString(`{"version":2,"epoch":"1","session_id":"sess-scope","samples":[`)
+		for i, r := range rows {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.Write(r.raw)
+		}
+		buf.WriteString(`]}`)
+		raw := buf.Bytes()
+		var gzBuf bytes.Buffer
+		gw := gzip.NewWriter(&gzBuf)
+		_, _ = gw.Write(raw)
+		_ = gw.Close()
+		return len(raw), gzBuf.Len()
+	}
+	fullJSONBytes, fullGzipBytes := measureBatchBytes(full)
+	scopedJSONBytes, scopedGzipBytes := measureBatchBytes(scoped)
+	t.Logf("single-502 quality replay comparison (1 target, 30s interval, 1h retention): before=%d rows (%d JSON bytes, %d gzip bytes) -> after=%d rows (%d JSON bytes, %d gzip bytes)",
+		len(full), fullJSONBytes, fullGzipBytes, len(scoped), scopedJSONBytes, scopedGzipBytes)
+
+	// 2. Standby snapshot 3 minutes behind (last_collected_at = 15:57:00):
+	// Cutoff is 15:55:00 -> replays 15:55:30..16:00:00 (10 samples: 4 overlap + 6 missing).
+	qSnap := buildQueue()
+	snapCollected := base.Add(57 * time.Minute).UnixMilli()
+	snapReplay := qSnap.snapshotRetainedSince(recoverAt, snapCollected)
+	if len(snapReplay) != 10 || snapReplay[0].seq != "111" || snapReplay[len(snapReplay)-1].seq != "120" {
+		t.Fatalf("3m-snapshot replay mismatch: len=%d first=%s last=%s", len(snapReplay), snapReplay[0].seq, snapReplay[len(snapReplay)-1].seq)
+	}
+
+	// 3. Missing last_collected_at (0): falls back to full 1-hour replay.
+	qMissing := buildQueue()
+	missingReplay := qMissing.snapshotRetainedSince(recoverAt, 0)
+	if len(missingReplay) != 120 {
+		t.Fatalf("missing last_collected_at should replay full 1h (120), got %d", len(missingReplay))
+	}
+
+	// 4. System wall clock rolled back:
+	// 4a. Wall clock rolled back by 10 minutes right before recovery (now < last_collected_at).
+	qRoll1 := buildQueue()
+	rolledBackNow := base.Add(50 * time.Minute)
+	roll1Replay := qRoll1.snapshotRetainedSince(rolledBackNow, lastCollected)
+	if len(roll1Replay) != 120 {
+		t.Fatalf("wall clock rollback (now < last_collected_at) should fall back to full retained (120), got %d", len(roll1Replay))
+	}
+
+	// 4b. Wall clock rolled back earlier, then later caught up past last_collected_at:
+	// wallClock tracker must remember the rollback for the 1-hour retention window.
+	qRoll2 := buildQueue()
+	qRoll2.expire(base.Add(55 * time.Minute)) // wall went backwards from 16:00 to 15:55!
+	caughtUpNow := base.Add(60*time.Minute + 5*time.Second)
+	roll2Replay := qRoll2.snapshotRetainedSince(caughtUpNow, lastCollected)
+	if len(roll2Replay) != 120 {
+		t.Fatalf("wall clock rollback remembered across catch-up should fall back to full retained (120), got %d", len(roll2Replay))
+	}
+
+	// 4c. Monotonic-vs-wall drift detection: acked with real monotonic time.Now(),
+	// but ackedWall drifted backwards relative to monotonic elapsed time -> falls back to full 1h!
+	qMono := qualityQueue{}
+	monoStart := time.Now()
+	if err := qMono.append(n2bSample(monoStart.UnixMilli()), monoStart); err != nil {
+		t.Fatal(err)
+	}
+	uMono, err := qMono.pack("1", "sess-mono")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := qMono.acknowledgeAt(uMono, protocol.QualityBatchResponse{
+		Results: []protocol.QualityAck{{"0", "1", "committed"}},
+	}, monoStart, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate wall clock stepping backwards by 5 minutes while monotonic clock advanced 10 minutes
+	// (monoElapsed = 10m, wallElapsed = 5m -> monoElapsed - wallElapsed = 5m > 1s!).
+	// Note: in Go, monoStart.Add(10*time.Minute) advances BOTH wall and mono by 10m;
+	// setting r.ackedWall forward by 5m produces identical (monoElapsed - wallElapsed == +5m).
+	qMono.retained[0].ackedWall = monoStart.Add(5 * time.Minute).UnixMilli()
+	monoLater := monoStart.Add(10 * time.Minute)
+	monoReplay := qMono.snapshotRetainedSince(monoLater, monoStart.Add(9*time.Minute).UnixMilli())
+	if len(monoReplay) != 1 {
+		t.Fatalf("monotonic-vs-wall rollback drift must fall back to full retained, got %d", len(monoReplay))
+	}
+}
+
+func TestHABackfillSingle502ScopedQualityReplayAndFallbacks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := n2bConfig()
+		caps := protocol.ReportCapabilities{TrafficV185: true, HABackfillV190: true, NetworkQuality: true, LinuxMetricsReport: true, NetworkCountersReport: true}
+		revs := protocol.ReportRevs{Caps: protocol.ReportBlockRev(caps)}
+
+		var mu sync.Mutex
+		var replayedSeqs []string
+		var recordingReplay atomic.Bool
+		var report502 atomic.Bool
+		var cursorMode atomic.Int32 // 0=normal(with last_collected_at), 1=missing last_collected_at, 2=cursor 500
+		var lastReportCollected atomic.Int64
+
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch req.URL.Path {
+			case "/api/v1/report":
+				if report502.Load() {
+					w.WriteHeader(http.StatusBadGateway)
+					return w.Result(), nil
+				}
+				var body io.Reader = req.Body
+				if req.Header.Get("Content-Encoding") == "gzip" {
+					gz, err := gzip.NewReader(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					defer gz.Close()
+					body = gz
+				}
+				var rep protocol.Report
+				if err := json.NewDecoder(body).Decode(&rep); err == nil && rep.CollectedAt > 0 {
+					lastReportCollected.Store(rep.CollectedAt)
+				}
+				_ = json.NewEncoder(w).Encode(protocol.ReportResponse{
+					Accepted:       true,
+					Capabilities:   caps,
+					Revs:           &revs,
+					NetworkQuality: &cfg,
+				})
+				return w.Result(), nil
+			case protocol.MetricsBackfillCursorPath:
+				cm := cursorMode.Load()
+				if cm == 2 {
+					w.WriteHeader(http.StatusInternalServerError)
+					return w.Result(), nil
+				}
+				resp := protocol.MetricsBackfillCursorResponse{
+					HasData:      true,
+					LatestBucket: (lastReportCollected.Load() / 60000) * 60000,
+					ServerNow:    time.Now().UnixMilli(),
+				}
+				if cm == 0 {
+					resp.LastCollectedAt = lastReportCollected.Load()
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+				return w.Result(), nil
+			case protocol.MetricsBackfillPath:
+				_ = json.NewEncoder(w).Encode(protocol.MetricsBackfillResponse{Accepted: true})
+				return w.Result(), nil
+			case "/api/v1/agent/network-quality/config":
+				_ = json.NewEncoder(w).Encode(cfg)
+				return w.Result(), nil
+			case "/api/v1/agent/network-quality":
+				var body io.Reader = req.Body
+				if req.Header.Get("Content-Encoding") == "gzip" {
+					gz, err := gzip.NewReader(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					defer gz.Close()
+					body = gz
+				}
+				var batch protocol.QualityBatch
+				if err := json.NewDecoder(body).Decode(&batch); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return w.Result(), nil
+				}
+				var results, gaps []protocol.QualityAck
+				mu.Lock()
+				for i, s := range batch.Samples {
+					if recordingReplay.Load() {
+						replayedSeqs = append(replayedSeqs, s.Sequence)
+					}
+					results = append(results, protocol.QualityAck{strconv.Itoa(i), s.Sequence, "committed"})
+				}
+				for i := range batch.Gaps {
+					gaps = append(gaps, protocol.QualityAck{strconv.Itoa(i), "", "committed"})
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(protocol.QualityBatchResponse{Results: results, Gaps: gaps})
+				return w.Result(), nil
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return w.Result(), nil
+		})}
+
+		r := f1Runner(t, "tok-502", &f1Log{})
+		r.client = client
+		r.collector = reportCollectorFunc(func(ctx context.Context) (protocol.Report, error) {
+			rep, err := staticReportCollector(ctx)
+			rep.BootID = "boot-502"
+			return rep, err
+		})
+		r.quality.random = func() float64 { return 0 }
+		r.quality.probe = func(context.Context, protocol.QualityTarget) qualityProbeResult {
+			lat := 10.0
+			return qualityProbeResult{outcome: "success", ip: "127.0.0.1", latency: &lat}
+		}
+
+		ctx, cancel := withAgentAuthenticationCallback(t.Context(), r.markBackfillNeeded)
+		defer cancel(nil)
+		var seq uint64
+
+		// Run quality worker alongside periodic reports for 15 minutes (~36 quality samples committed).
+		wCtx, wCancel := context.WithCancel(ctx)
+		wDone := make(chan struct{})
+		go func() { defer close(wDone); r.runQualityWorker(wCtx) }()
+
+		for i := 0; i < 90; i++ {
+			if ok, err := r.sendReport(ctx, &seq); err != nil || !ok {
+				t.Fatalf("report %d failed: ok=%v err=%v", i, ok, err)
+			}
+			time.Sleep(10 * time.Second)
+		}
+		synctest.Wait()
+
+		// Case A: Single 502 then immediate recovery -> must replay ONLY samples in last ~2 minutes!
+		report502.Store(true)
+		_, _ = r.sendReport(ctx, &seq)
+		report502.Store(false)
+		time.Sleep(5 * time.Second)
+		mu.Lock()
+		replayedSeqs = nil
+		mu.Unlock()
+		recordingReplay.Store(true)
+		if ok, err := r.sendReport(ctx, &seq); err != nil || !ok {
+			t.Fatalf("502 recovery report failed: ok=%v err=%v", ok, err)
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		recordingReplay.Store(false)
+		mu.Lock()
+		scopedCount := len(replayedSeqs)
+		scopedList := append([]string(nil), replayedSeqs...)
+		mu.Unlock()
+		if scopedCount == 0 || scopedCount > 8 {
+			t.Fatalf("single-502 scoped replay expected ~4-6 samples (<=8), got %d: %v", scopedCount, scopedList)
+		}
+
+		// Case B: Cursor omits last_collected_at -> must replay ALL retained samples (~36)!
+		cursorMode.Store(1)
+		report502.Store(true)
+		_, _ = r.sendReport(ctx, &seq)
+		report502.Store(false)
+		time.Sleep(5 * time.Second)
+		mu.Lock()
+		replayedSeqs = nil
+		mu.Unlock()
+		recordingReplay.Store(true)
+		if ok, err := r.sendReport(ctx, &seq); err != nil || !ok {
+			t.Fatalf("missing-field recovery report failed: ok=%v err=%v", ok, err)
+		}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		recordingReplay.Store(false)
+		mu.Lock()
+		missingCount := len(replayedSeqs)
+		mu.Unlock()
+		if missingCount < 25 {
+			t.Fatalf("missing last_collected_at expected full retained replay (>=25), got %d", missingCount)
+		}
+
+		// Case C: Cursor fails 3 times (500) -> resumes reports and replays ALL retained samples!
+		cursorMode.Store(2)
+		report502.Store(true)
+		_, _ = r.sendReport(ctx, &seq)
+		report502.Store(false)
+		time.Sleep(5 * time.Second)
+		mu.Lock()
+		replayedSeqs = nil
+		mu.Unlock()
+		recordingReplay.Store(true)
+		for attempt := 1; attempt <= 2; attempt++ {
+			if ok, err := r.sendReport(ctx, &seq); err != nil || ok {
+				t.Fatalf("cursor 500 attempt %d: ok=%v err=%v", attempt, ok, err)
+			}
+			time.Sleep(10 * time.Second)
+		}
+		if ok, err := r.sendReport(ctx, &seq); err != nil || !ok {
+			t.Fatalf("cursor 500 attempt 3 must resume report: ok=%v err=%v", ok, err)
+		}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		recordingReplay.Store(false)
+		mu.Lock()
+		cursorFailCount := len(replayedSeqs)
+		mu.Unlock()
+		if cursorFailCount < 25 {
+			t.Fatalf("3x cursor failure expected full retained replay (>=25), got %d", cursorFailCount)
+		}
+
+		// Case D: System wall clock rolled back on Runner -> passes qualitySince=0 -> full retained replay!
+		cursorMode.Store(0)
+		// Simulate wall clock rollback observed by Runner (step back 10 minutes).
+		nowT := time.Now()
+		r.wallClock.observe(nowT)
+		r.wallClock.observe(nowT.Add(-10 * time.Minute).Round(0))
+		report502.Store(true)
+		_, _ = r.sendReport(ctx, &seq)
+		report502.Store(false)
+		time.Sleep(5 * time.Second)
+		mu.Lock()
+		replayedSeqs = nil
+		mu.Unlock()
+		recordingReplay.Store(true)
+		if ok, err := r.sendReport(ctx, &seq); err != nil || !ok {
+			t.Fatalf("clock-rollback recovery report failed: ok=%v err=%v", ok, err)
+		}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		recordingReplay.Store(false)
+		mu.Lock()
+		rollbackCount := len(replayedSeqs)
+		mu.Unlock()
+		if rollbackCount < 25 {
+			t.Fatalf("wall clock rollback expected full retained replay (>=25), got %d", rollbackCount)
+		}
+
+		wCancel()
+		<-wDone
+		r.waitMetricsBackfill()
 	})
 }
