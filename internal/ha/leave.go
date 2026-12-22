@@ -356,6 +356,9 @@ func (s *Setup) leaveLocal(ctx context.Context, record installation) error {
 		return err
 	}
 	s.Console.Printf("本机已退出主备。本地 Agent 保留。")
+	if kept, err := os.ReadDir(s.work("fenced")); err == nil && len(kept) != 0 {
+		s.Console.Printf("以前让出当班时留下的数据库仍在 %s/fenced，确认不需要后可以删除。", WorkDirectory)
+	}
 	return nil
 }
 

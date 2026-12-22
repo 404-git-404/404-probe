@@ -401,6 +401,10 @@ func (s *Setup) removeStandbyFiles(ctx context.Context, record installation) err
 			return errors.New("删除 Server 程序失败")
 		}
 	}
+	// A unit that had failed stays listed as failed after its file is gone.
+	for _, unit := range []string{serverUnitName, tunnelUnitName} {
+		_, _ = s.Command(ctx, "systemctl", "reset-failed", unit)
+	}
 	if err := os.RemoveAll(s.Paths.at(haConfigDir)); err != nil {
 		return err
 	}
