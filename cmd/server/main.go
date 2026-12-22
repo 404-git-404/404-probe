@@ -41,7 +41,13 @@ import (
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		slog.Error("server command failed", "error", err)
+		// HA setup commands are read by a person, and their advice spans lines;
+		// a log record would escape it into one.
+		if len(os.Args) > 2 && os.Args[1] == "ha" && os.Args[2] != "run" {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			slog.Error("server command failed", "error", err)
+		}
 		os.Exit(haExitStatus(err))
 	}
 }
