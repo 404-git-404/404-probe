@@ -16,6 +16,16 @@ import (
 	"404-probe/internal/backup"
 )
 
+var (
+	handoffWaitLimit    = 5 * time.Minute
+	handoffWaitPoll     = 2 * time.Second
+	handoffPrimaryFresh = 90 * time.Second
+	forceObserveLimit   = 2 * time.Minute
+	forceObservePoll    = 2 * time.Second
+	drainStopTimeout    = 25 * time.Second
+	controlPeerUID      = 0
+)
+
 type ControlRequest struct {
 	Action string `json:"action"`
 	Auto   bool   `json:"auto,omitempty"`
@@ -32,15 +42,15 @@ type ControlResponse struct {
 }
 
 func Control(ctx context.Context, runtime string, request ControlRequest) (ControlResponse, error) {
-	return controlCall(ctx, filepath.Join(runtime, "control.sock"), request)
+	return controlCall(ctx, filepath.Join(runtime, "control.sock"), func(uid int) bool { return uid == controlPeerUID }, request)
 }
 
 func StopTunnel(ctx context.Context, runtime string) error {
-	_, err := controlCall(ctx, filepath.Join(runtime, "drain.sock"), ControlRequest{Action: "drain"})
+	_, err := controlCall(ctx, filepath.Join(runtime, "drain.sock"), func(uid int) bool { return uid == controlPeerUID }, ControlRequest{Action: "drain"})
 	return err
 }
 
-func controlCall(ctx context.Context, path string, request ControlRequest) (ControlResponse, error) {
+func controlCall(ctx context.Context, path string, allowPeer func(int) bool, request ControlRequest) (ControlResponse, error) {
 	var response ControlResponse
 	dialer := net.Dialer{}
 	conn, err := dialer.DialContext(ctx, "unix", path)
@@ -48,8 +58,8 @@ func controlCall(ctx context.Context, path string, request ControlRequest) (Cont
 		return response, err
 	}
 	defer conn.Close()
-	if filepath.Base(path) != "server.sock" {
-		if uid, err := peerUID(conn); err != nil || uid != 0 {
+	if allowPeer != nil {
+		if uid, err := peerUID(conn); err != nil || !allowPeer(uid) {
 			return response, errors.New("主备守护进程的 Unix socket 身份无效")
 		}
 	}
@@ -67,7 +77,7 @@ func controlCall(ctx context.Context, path string, request ControlRequest) (Cont
 	return response, nil
 }
 
-func listenControl(ctx context.Context, path string, uid int, rootOnly bool, handle func(context.Context, ControlRequest) (ControlResponse, error)) error {
+func listenControl(ctx context.Context, path string, uid int, allowPeer func(int) bool, handle func(context.Context, ControlRequest) (ControlResponse, error)) error {
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
 			return errors.New("主备控制路径已被占用")
@@ -91,7 +101,7 @@ func listenControl(ctx context.Context, path string, uid int, rootOnly bool, han
 		listener.Close()
 		return err
 	}
-	if uid >= 0 {
+	if uid >= 0 && uid != os.Geteuid() {
 		if err := os.Chown(path, uid, -1); err != nil {
 			listener.Close()
 			return err
@@ -106,8 +116,8 @@ func listenControl(ctx context.Context, path string, uid int, rootOnly bool, han
 			}
 			go func() {
 				defer conn.Close()
-				if rootOnly {
-					if uid, err := peerUID(conn); err != nil || uid != 0 {
+				if allowPeer != nil {
+					if uid, err := peerUID(conn); err != nil || !allowPeer(uid) {
 						return
 					}
 				}
@@ -133,7 +143,7 @@ func listenControl(ctx context.Context, path string, uid int, rootOnly bool, han
 }
 
 func (a *Authority) ListenSettings(ctx context.Context) error {
-	return listenControl(ctx, filepath.Join(a.runtime, "server.sock"), -1, true, func(ctx context.Context, request ControlRequest) (ControlResponse, error) {
+	return listenControl(ctx, filepath.Join(a.runtime, "server.sock"), -1, func(uid int) bool { return uid == controlPeerUID }, func(ctx context.Context, request ControlRequest) (ControlResponse, error) {
 		if request.Action != "auto" {
 			return ControlResponse{}, errors.New("未知主备控制命令")
 		}
@@ -146,16 +156,13 @@ func (a *Authority) ListenSettings(ctx context.Context) error {
 }
 
 func (d *Daemon) listenControls(ctx context.Context) error {
-	if err := os.Mkdir(d.Runtime, 0755); err == nil {
-		if d.OwnerUID >= 0 {
-			if err := os.Chown(d.Runtime, d.OwnerUID, -1); err != nil {
-				return err
-			}
-		}
-	} else if !errors.Is(err, os.ErrExist) {
+	if err := ensureRuntimeDir(d.Runtime, d.OwnerUID); err != nil {
 		return err
 	}
-	if err := listenControl(ctx, filepath.Join(d.Runtime, "drain.sock"), d.OwnerUID, false, func(ctx context.Context, request ControlRequest) (ControlResponse, error) {
+	allowServer := func(uid int) bool {
+		return uid == controlPeerUID || (d.OwnerUID > 0 && uid == d.OwnerUID)
+	}
+	if err := listenControl(ctx, filepath.Join(d.Runtime, "drain.sock"), d.OwnerUID, allowServer, func(ctx context.Context, request ControlRequest) (ControlResponse, error) {
 		if request.Action != "drain" {
 			return ControlResponse{}, errors.New("未知主备控制命令")
 		}
@@ -164,13 +171,13 @@ func (d *Daemon) listenControls(ctx context.Context) error {
 		if _, err := os.Stat(serveMarker(d.Runtime)); !errors.Is(err, os.ErrNotExist) {
 			return ControlResponse{}, errors.New("Server 尚未停写")
 		}
-		stop, cancel := context.WithTimeout(ctx, 25*time.Second)
+		stop, cancel := context.WithTimeout(ctx, drainStopTimeout)
 		defer cancel()
 		return ControlResponse{}, d.Services.Stop(stop, d.tunnel)
 	}); err != nil {
 		return err
 	}
-	return listenControl(ctx, filepath.Join(d.Runtime, "control.sock"), -1, true, d.command)
+	return listenControl(ctx, filepath.Join(d.Runtime, "control.sock"), -1, func(uid int) bool { return uid == controlPeerUID }, d.command)
 }
 
 func (d *Daemon) command(ctx context.Context, request ControlRequest) (ControlResponse, error) {
@@ -187,7 +194,10 @@ func (d *Daemon) command(ctx context.Context, request ControlRequest) (ControlRe
 		if l.Holder != d.Config.Node {
 			return ControlResponse{}, errors.New("请在当班机或面板修改自动切换")
 		}
-		return controlCall(ctx, filepath.Join(d.Runtime, "server.sock"), request)
+		allowServer := func(uid int) bool {
+			return uid == controlPeerUID || (d.OwnerUID > 0 && uid == d.OwnerUID)
+		}
+		return controlCall(ctx, filepath.Join(d.Runtime, "server.sock"), allowServer, request)
 	case "takeover":
 		return d.manual(ctx)
 	case "force-prepare":
@@ -207,7 +217,7 @@ func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
 	if l.Holder == d.Config.Node {
 		return ControlResponse{}, errors.New("本机已经是当班机")
 	}
-	if time.Since(l.RenewedAt) > 90*time.Second {
+	if time.Since(l.RenewedAt) > handoffPrimaryFresh {
 		return ControlResponse{}, errors.New("旧主机最近 90 秒没有续约")
 	}
 	d.mu.Lock()
@@ -226,10 +236,12 @@ func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
 		return ControlResponse{}, err
 	}
 	request := handoff{To: d.Config.Node, Term: l.Term, Nonce: rand.Text(), RequestedAt: time.Now().UTC()}
-	if err := d.leases.write(ctx, "handoff", etag, request); errors.Is(err, backup.ErrObjectPrecondition) {
-		return ControlResponse{}, err
+	writeErr := d.leases.write(ctx, "handoff", etag, request)
+	if errors.Is(writeErr, backup.ErrObjectPrecondition) {
+		return ControlResponse{}, writeErr
 	}
-	wait, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	confirmed := writeErr == nil
+	wait, cancel := context.WithTimeout(ctx, handoffWaitLimit)
 	defer cancel()
 	for wait.Err() == nil {
 		next, _, err := d.leases.Read(wait)
@@ -239,7 +251,22 @@ func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
 		if err == nil && next.Term != l.Term {
 			return ControlResponse{}, errors.New("租约已改变，计划交接未完成")
 		}
-		if !pause(wait, 2*time.Second) {
+		if err == nil {
+			var current handoff
+			_, hErr := d.leases.read(wait, "handoff", &current)
+			if hErr == nil && current.Nonce == request.Nonce && current.Term == l.Term {
+				confirmed = true
+			} else if confirmed && errors.Is(hErr, backup.ErrObjectMissing) {
+				check, _, checkErr := d.leases.Read(wait)
+				if checkErr == nil && check.Holder == d.Config.Node && check.Term == l.Term+1 && check.Released != nil {
+					return ControlResponse{Text: "已收到交出租约，正在封口并安装副本"}, nil
+				}
+				if checkErr == nil && check.Term == l.Term && check.Holder == l.Holder {
+					return ControlResponse{}, errors.New("当班机取消了交接，请稍后再试（原因见当班机日志）")
+				}
+			}
+		}
+		if !pause(wait, handoffWaitPoll) {
 			break
 		}
 	}
@@ -270,18 +297,18 @@ func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 		return ControlResponse{}, err
 	}
 	for {
-		if !pause(ctx, 2*time.Second) {
+		if !pause(ctx, forceObservePoll) {
 			return ControlResponse{}, ctx.Err()
+		}
+		before, err := d.now()
+		if err != nil {
+			return ControlResponse{}, err
 		}
 		_, observed, err := d.leases.Read(ctx)
 		if err != nil || observed != tag {
 			return ControlResponse{}, errors.New("两分钟内租约发生变化或无法读取")
 		}
-		now, err := d.now()
-		if err != nil {
-			return ControlResponse{}, err
-		}
-		if now.boot-start.boot >= 2*time.Minute {
+		if before.boot-start.boot >= forceObserveLimit {
 			break
 		}
 	}

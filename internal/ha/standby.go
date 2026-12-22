@@ -19,7 +19,7 @@ import (
 	"404-probe/internal/storage"
 )
 
-const standbyPoll = 5 * time.Second
+var standbyPoll = 5 * time.Second
 
 var errReplicaCorrupt = errors.New("HA replica object failed validation")
 

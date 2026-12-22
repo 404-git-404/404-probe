@@ -37,7 +37,7 @@ func (a *App) haRoutes(mux *http.ServeMux) {
 
 func (a *App) handleHASettings(w http.ResponseWriter, r *http.Request) {
 	if a.haAuthority == nil {
-		writeError(w, http.StatusNotFound, "未开启主备")
+		writeJobError(w, http.StatusNotFound, "ha_disabled", "未开启主备")
 		return
 	}
 	var change struct {
@@ -46,7 +46,7 @@ func (a *App) handleHASettings(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&change) != nil || change.Auto == nil || ensureJSONEOF(decoder) != nil {
-		writeError(w, http.StatusBadRequest, "无效的自动切换设置")
+		writeJobError(w, http.StatusBadRequest, "invalid_request", "无效的自动切换设置")
 		return
 	}
 	status := http.StatusOK
@@ -55,7 +55,7 @@ func (a *App) handleHASettings(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ha.ErrPending):
 		status = http.StatusAccepted
 	default:
-		writeError(w, http.StatusServiceUnavailable, ha.ErrLeaseOffline.Error())
+		writeJobError(w, http.StatusServiceUnavailable, "ha_r2_offline", ha.ErrLeaseOffline.Error())
 		return
 	}
 	view := a.haAuthority.Dashboard()

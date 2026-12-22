@@ -76,7 +76,10 @@ func (p *Primary) readPublishHead(ctx context.Context) (Head, string, error) {
 	if err != nil {
 		return Head{}, "", err
 	}
-	if confirmed.Nonce != p.confirmationNonce || confirmed.SealedTerm > p.Term || confirmed.Term > p.Term {
+	if confirmed.Term > p.Term || confirmed.SealedTerm > p.Term {
+		return Head{}, "", ErrFenced
+	}
+	if confirmed.Nonce != p.confirmationNonce {
 		return Head{}, "", errHeadChanged
 	}
 	return confirmed, etag, nil

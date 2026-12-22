@@ -104,6 +104,15 @@ func (s Systemd) Stop(ctx context.Context, unit string) error {
 	cancel()
 	if err != nil && ctx.Err() == nil {
 		_ = exec.CommandContext(ctx, "systemctl", "kill", "--signal=SIGKILL", "--kill-whom=all", unit).Run()
+		for range 10 {
+			state, checkErr := s.State(ctx, unit)
+			if checkErr == nil && state.Stopped {
+				return nil
+			}
+			if !pause(ctx, 100*time.Millisecond) {
+				break
+			}
+		}
 	}
 	state, checkErr := s.State(ctx, unit)
 	if checkErr == nil && state.Stopped {

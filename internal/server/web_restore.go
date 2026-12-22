@@ -29,7 +29,7 @@ func (a *App) handleBackupObjects(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if a.haAuthority != nil {
-		writeError(w, http.StatusConflict, "主备模式下不能在面板恢复备份")
+		writeJobError(w, http.StatusConflict, "ha_restore_disabled", "主备模式下不能在面板恢复备份")
 		return
 	}
 	// Keep even unexpected panics local. net/http's panic logger can print

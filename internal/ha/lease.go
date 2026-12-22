@@ -10,9 +10,10 @@ import (
 	"404-probe/internal/backup"
 )
 
-const (
+var (
 	leaseTimeout = 10 * time.Second
 	renewEvery   = 30 * time.Second
+	renewRetry   = 5 * time.Second
 	leaseLimit   = 4 * time.Minute
 	staleLease   = 5 * time.Minute
 )

@@ -25,12 +25,19 @@ type PrimaryState struct {
 }
 
 type mutation struct {
-	ctx     context.Context
-	desired *bool
-	request handoff
-	pos     *Position
-	result  chan error
+	ctx      context.Context
+	desired  *bool
+	request  handoff
+	pos      *Position
+	accepted *atomic.Bool
+	result   chan error
 }
+
+var (
+	watchTick            = time.Second
+	watchdogEvery        = 5
+	settingsOfflineLimit = time.Minute
+)
 
 // Authority owns the serial lease mutation loop. Deadline checks and watchdog
 // notification do not wait for R2 requests or the database.
@@ -66,6 +73,7 @@ func StartAuthority(ctx context.Context, config Config, database, runtime, versi
 	if err := removeMarker(runtime); err != nil {
 		return nil, err
 	}
+	_ = os.Remove(filepath.Join(runtime, "primary.json"))
 	objects, err := OpenLeaseStore(config)
 	if err != nil {
 		return nil, err
@@ -92,6 +100,7 @@ func startAuthority(ctx context.Context, objects *LeaseStore, l Lease, etag, run
 		}
 		return nil, ErrLeaseOffline
 	}
+	_ = writeLocalJSON(filepath.Join(a.runtime, "primary.json"), a.state())
 	ctx, a.cancel = context.WithCancel(ctx)
 	a.workers.Go(func() { a.run(ctx) })
 	a.workers.Go(func() { a.watch(ctx) })
@@ -227,7 +236,7 @@ func (a *Authority) writeState(ctx context.Context) {
 }
 
 func (a *Authority) watch(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(watchTick)
 	defer ticker.Stop()
 	for count := 0; ; count++ {
 		select {
@@ -239,7 +248,7 @@ func (a *Authority) watch(ctx context.Context) {
 			if !a.Valid() {
 				return
 			}
-			if count%5 == 0 {
+			if count%watchdogEvery == 0 {
 				_ = NotifySystemd("WATCHDOG=1")
 			}
 		}
@@ -315,7 +324,7 @@ func (a *Authority) run(ctx context.Context) {
 			return
 		case <-timer.C:
 			if err := a.renew(ctx); err != nil {
-				timer.Reset(5 * time.Second)
+				timer.Reset(renewRetry)
 			} else {
 				timer.Reset(renewEvery)
 			}
@@ -323,7 +332,7 @@ func (a *Authority) run(ctx context.Context) {
 			err := a.applyMutation(ctx, request)
 			request.result <- err
 			if err != nil {
-				timer.Reset(5 * time.Second)
+				timer.Reset(renewRetry)
 			} else {
 				timer.Reset(renewEvery)
 			}
@@ -338,12 +347,15 @@ func (a *Authority) applyMutation(ctx context.Context, request mutation) error {
 	if request.desired != nil {
 		now, err := a.now()
 		a.mu.Lock()
-		if err != nil || a.last.elapsed(now) > time.Minute || !a.serving || a.fenced {
+		if err != nil || a.last.elapsed(now) > settingsOfflineLimit || !a.serving || a.fenced {
 			a.mu.Unlock()
 			return ErrLeaseOffline
 		}
 		a.desired, a.pending = *request.desired, true
 		a.armed = a.armed || a.desired
+		if request.accepted != nil {
+			request.accepted.Store(true)
+		}
 		a.mu.Unlock()
 		a.signalState()
 		if err := a.renew(ctx); err != nil && !errors.Is(err, ErrFenced) {
@@ -382,6 +394,9 @@ func (a *Authority) submit(request mutation) error {
 	}
 	select {
 	case <-request.ctx.Done():
+		if request.accepted != nil && request.accepted.Load() {
+			return ErrPending
+		}
 		return request.ctx.Err()
 	case <-a.done:
 		return ErrFenced
@@ -391,5 +406,5 @@ func (a *Authority) submit(request mutation) error {
 }
 
 func (a *Authority) SetAuto(ctx context.Context, desired bool) error {
-	return a.submit(mutation{ctx: ctx, desired: &desired})
+	return a.submit(mutation{ctx: ctx, desired: &desired, accepted: &atomic.Bool{}})
 }

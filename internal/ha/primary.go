@@ -13,12 +13,13 @@ import (
 	"404-probe/internal/storage"
 )
 
-const (
+const checkpointPages = 1000
+
+var (
 	syncInterval     = 10 * time.Second
 	statusInterval   = time.Minute
 	baseInterval     = 12 * time.Hour
 	pollInterval     = time.Second
-	checkpointPages  = 1000
 	operationTimeout = 30 * time.Second
 	baseTimeout      = 30 * time.Minute
 )

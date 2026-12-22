@@ -201,7 +201,7 @@ func (o stagedObject) create(ctx context.Context, s settings, key string) error 
 		if headErr != nil {
 			return headErr
 		}
-		if existing.Get(contentSHAHeader) == o.plainSHA {
+		if sealTerm(existing) == 0 && existing.Get(contentSHAHeader) == o.plainSHA {
 			return nil
 		}
 	}
