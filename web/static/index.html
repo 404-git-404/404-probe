@@ -456,6 +456,7 @@
   <dialog id="reboot-agent-dialog" class="agent-dialog" aria-labelledby="reboot-agent-title">
     <h2 id="reboot-agent-title">重启设备</h2>
     <p id="reboot-agent-desc" class="remove-delete-desc">机器会马上重启，通常 1–3 分钟恢复</p>
+    <p id="reboot-agent-pve-warning" class="reboot-dialog-pve-warning hidden" role="alert">这是 PVE 宿主机，重启会同时停掉上面所有虚拟机和容器。如果面板也在上面，会一起断开，等宿主机恢复后才能访问。</p>
     <form id="reboot-agent-form" autocomplete="off">
       <div id="reboot-agent-error" class="dialog-error reboot-dialog-error hidden" role="alert"></div>
       <div class="dialog-actions"><button id="reboot-agent-cancel" type="button">取消</button><button id="reboot-agent-confirm" class="danger-action" type="button">重启</button></div>

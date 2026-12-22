@@ -9,18 +9,31 @@ import (
 	"404-probe/internal/systemchecks"
 )
 
+const (
+	faultMarkerUnknown int8 = iota
+	faultMarkerAbsent
+	faultMarkerPresent
+)
+
 type systemUpdateReports struct {
-	supported bool
-	faultSet  bool
-	queued    string
-	acked     string
+	supported   bool
+	faultMarker int8
+	queued      string
+	acked       string
 }
 
 func (r *Runner) prepareSystemUpdate(report *protocol.Report) {
 	if r.reportIO != nil {
-		if report.HostHealth != nil && report.HostHealth.Disk.Status == protocol.DiskError {
-			r.reportIO.diskFault.Store(true)
+		status := diskStatusUnknown
+		if report.HostHealth != nil {
+			switch report.HostHealth.Disk.Status {
+			case protocol.DiskError:
+				status = diskStatusError
+			case protocol.DiskOK:
+				status = diskStatusOK
+			}
 		}
+		r.reportIO.diskStatus.Store(status)
 		if r.systemUpdates.supported {
 			if sample := r.reportIO.systemUpdate.Load(); sample != nil {
 				report.SystemUpdate = sample.capability
@@ -35,13 +48,27 @@ func (r *Runner) prepareSystemUpdate(report *protocol.Report) {
 }
 
 func (r *Runner) prepareSystemUpdateIO(state *systemUpdateReports, report *protocol.Report) {
-	if !state.faultSet && report.HostHealth != nil && report.HostHealth.Disk.Status == protocol.DiskError {
+	if r.config.StatePath != "" && report.HostHealth != nil {
 		marker := filepath.Join(filepath.Dir(r.config.StatePath), systemchecks.SystemUpdateDiskFault)
-		file, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err == nil {
-			err = file.Close()
+		switch report.HostHealth.Disk.Status {
+		case protocol.DiskError:
+			if state.faultMarker != faultMarkerPresent {
+				file, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+				if err == nil {
+					err = file.Close()
+				}
+				if err == nil || errors.Is(err, os.ErrExist) {
+					state.faultMarker = faultMarkerPresent
+				}
+			}
+		case protocol.DiskOK:
+			if state.faultMarker != faultMarkerAbsent {
+				err := os.Remove(marker)
+				if err == nil || errors.Is(err, os.ErrNotExist) {
+					state.faultMarker = faultMarkerAbsent
+				}
+			}
 		}
-		state.faultSet = err == nil || errors.Is(err, os.ErrExist)
 	}
 	if !state.supported {
 		return
@@ -68,6 +95,23 @@ func (r *Runner) observeSystemUpdate(report protocol.Report, response protocol.R
 		return
 	}
 	r.queueSystemUpdate(state, report.SystemUpdate, response.SystemUpdateRequest)
+}
+
+func (r *Runner) stripSystemUpdateV190(measurement *protocol.Report) {
+	if r.reportSystemUpdateV190 {
+		return
+	}
+	if checks := measurement.SystemChecks; checks != nil {
+		checks.Hypervisor = ""
+		checks.Packages.LastUpdate = nil
+	}
+	if result := measurement.SystemUpdateResult; result != nil && result.PackageCheck != nil {
+		legacy := *result
+		pkg := *result.PackageCheck
+		pkg.LastUpdate = nil
+		legacy.PackageCheck = &pkg
+		measurement.SystemUpdateResult = &legacy
+	}
 }
 
 func (r *Runner) queueSystemUpdate(state *systemUpdateReports, capability string, request *protocol.SystemUpdateRequest) {

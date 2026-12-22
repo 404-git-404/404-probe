@@ -146,6 +146,7 @@ func (c *Collector) collect(ctx context.Context, settings protocol.SystemCheckSe
 	if value, _ := runShort(ctx, "/usr/bin/systemd-detect-virt"); value != "" && len(value) <= 80 {
 		result.Virtualization = value
 	}
+	result.Hypervisor = detectHypervisor("/usr/bin/pveversion", "/run/systemd/container", "/.dockerenv", "/run/.containerenv")
 	return result
 }
 

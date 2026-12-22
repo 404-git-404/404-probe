@@ -282,6 +282,7 @@ type ReportCapabilities struct {
 	AgentV180             bool `json:"agent_v180,omitempty"`
 	Reboot                bool `json:"reboot,omitempty"`
 	SystemUpdate          bool `json:"system_update,omitempty"`
+	SystemUpdateV190      bool `json:"system_update_v190,omitempty"`
 	HardwareReport        bool `json:"hardware_report,omitempty"`
 	RootInventory         bool `json:"root_inventory,omitempty"`
 	UpdaterHealthReport   bool `json:"updater_health_report,omitempty"`

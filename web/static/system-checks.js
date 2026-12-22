@@ -67,10 +67,143 @@
 
   const REBOOT_CONFLICT_ERRORS = {
     reboot_offline: '设备离线，不能重启',
+    reboot_paused: '监控已暂停，不能重启',
+    reboot_server_local: 'Server 本机不能从面板重启',
+    reboot_not_allowed: '未允许面板更新和重启',
+    reboot_not_available: '未开启系统更新能力，不能重启',
+    reboot_unsupported: '当前 Agent 不支持面板重启',
     reboot_busy: '系统更新或重启正在进行',
-    reboot_already_rebooted: '这次系统更新之后已经重启过',
     reboot_not_required: '机器已经不需要重启',
   };
+
+  const REBOOT_BLOCKED_TOOLTIPS = {
+    paused: '监控已暂停，无法从面板重启',
+    offline: '设备离线，无法从面板重启',
+    server_local: 'Server 本机不能从面板重启',
+    not_allowed: '未允许面板更新和重启',
+    not_available: '未开启系统更新能力，无法从面板重启',
+    unsupported: '当前 Agent 不支持面板重启',
+    busy: '系统更新或重启正在进行',
+  };
+
+  function rebootBlockedTooltip(code) {
+    const c = typeof code === 'string' ? code.trim() : '';
+    if (!c) return '';
+    if (Object.hasOwn(REBOOT_BLOCKED_TOOLTIPS, c)) return REBOOT_BLOCKED_TOOLTIPS[c];
+    return '当前无法从面板重启';
+  }
+
+  function isPVEHostAgent(agent) {
+    if (!agent || typeof agent !== 'object') return false;
+    if (agent.hypervisor === 'pve' || agent.system_update?.hypervisor === 'pve' || agent.system_checks?.hypervisor === 'pve') {
+      return true;
+    }
+    const pkgs = agent.system_checks?.reboot_packages;
+    if (Array.isArray(pkgs)) {
+      return pkgs.some(pkg => typeof pkg === 'string' && (pkg.startsWith('proxmox-kernel') || pkg.startsWith('pve-kernel')));
+    }
+    return false;
+  }
+
+  function estimateBootedAt(uptimeSeconds, online, lastSeenMs, nowMs) {
+    if (typeof uptimeSeconds !== 'number' || !Number.isFinite(uptimeSeconds) || uptimeSeconds < 0) return 0;
+    const ref = online
+      ? (typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now())
+      : (typeof lastSeenMs === 'number' && Number.isFinite(lastSeenMs) && lastSeenMs > 0 ? lastSeenMs : 0);
+    if (!ref) return 0;
+    return ref - uptimeSeconds * 1000;
+  }
+
+  function isUpdateFailureStale(failedAt, bootedAt, upgradable) {
+    if (typeof upgradable === 'number' && upgradable === 0) return true;
+    if (bootedAt > 0 && typeof failedAt === 'number' && failedAt > 0 && failedAt < bootedAt) return true;
+    return false;
+  }
+
+  function isRebootFailureStale(failedAt, bootedAt) {
+    return bootedAt > 0 && typeof failedAt === 'number' && failedAt > 0 && failedAt < bootedAt;
+  }
+
+  function resolveLastUpdateResult(panelEntry, hostUpdate, {bootedAt = 0, upgradable = null, errText = null, mode = 'detail'} = {}) {
+    const formatErr = typeof errText === 'function' ? errText : (c => c || '更新失败');
+    const panelActive = Boolean(panelEntry && (panelEntry.state === 'running' || panelEntry.state === 'requested'));
+    const panelTs = panelEntry ? (panelEntry.finished_at || panelEntry.started_at || panelEntry.requested_at || 0) : 0;
+    const hostTs = hostUpdate && typeof hostUpdate.finished_at === 'number' && hostUpdate.finished_at > 0 ? hostUpdate.finished_at : 0;
+
+    if (!panelActive && hostTs > 0 && hostTs > panelTs) {
+      const sourceLabel = hostUpdate.source === 'auto' ? '自动' : '手动';
+      const at = formatBaselineTime(hostUpdate.finished_at);
+      const count = hostUpdate.upgraded_count ?? 0;
+      if (hostUpdate.failed) {
+        const stale = isUpdateFailureStale(hostTs, bootedAt, upgradable);
+        return {
+          kind: 'host',
+          state: 'failed',
+          stale,
+          tone: stale ? 'muted' : 'danger',
+          text: `失败（${count}）· ${at} · ${sourceLabel}`,
+          timestamp: hostTs,
+        };
+      }
+      return {
+        kind: 'host',
+        state: 'succeeded',
+        stale: false,
+        tone: 'ok',
+        text: `成功（${count}）· ${at} · ${sourceLabel}`,
+        timestamp: hostTs,
+      };
+    }
+
+    if (!panelEntry || !panelEntry.state) return null;
+    const state = panelEntry.state;
+    if (state === 'running' || state === 'requested') {
+      return mode === 'list' ? {kind: 'panel', state, stale: false, tone: 'accent', text: '更新中', timestamp: panelTs} : null;
+    }
+    const ts = panelEntry.finished_at || panelEntry.started_at || 0;
+    const atSuffix = ts ? ` · ${formatBaselineTime(ts)}` : '';
+    if (state === 'succeeded') {
+      return {
+        kind: 'panel',
+        state,
+        stale: false,
+        tone: 'ok',
+        text: mode === 'list'
+          ? `成功（${panelEntry.upgraded_count ?? 0}）${atSuffix}`
+          : `成功（${panelEntry.upgraded_count ?? 0} 个）${atSuffix}`,
+        timestamp: panelTs,
+      };
+    }
+    if (state === 'failed') {
+      const stale = isUpdateFailureStale(panelTs, bootedAt, upgradable);
+      return {
+        kind: 'panel',
+        state,
+        stale,
+        tone: stale ? 'muted' : 'danger',
+        text: mode === 'list'
+          ? `失败（${formatErr(panelEntry.error_code)}）`
+          : `失败（${formatErr(panelEntry.error_code)}）${atSuffix}`,
+        timestamp: panelTs,
+      };
+    }
+    if (state === 'skipped') {
+      return {
+        kind: 'panel',
+        state,
+        stale: false,
+        tone: 'muted',
+        text: mode === 'list'
+          ? `已跳过（${formatErr(panelEntry.error_code)}）`
+          : `已跳过（${formatErr(panelEntry.error_code)}）${atSuffix}`,
+        timestamp: panelTs,
+      };
+    }
+    if (state === 'unknown') {
+      return {kind: 'panel', state, stale: false, tone: 'warn', text: '结果未知', timestamp: panelTs};
+    }
+    return mode === 'list' ? {kind: 'panel', state, stale: false, tone: '', text: state, timestamp: panelTs} : null;
+  }
 
   function rebootConflictText(code) {
     const c = typeof code === 'string' ? code.trim() : '';
@@ -78,21 +211,21 @@
     return c ? `现在不能重启（${c}）` : '现在不能重启';
   }
 
-  function formatRebootStatus(reboot, online) {
+  function formatRebootStatus(reboot, online, bootedAt = 0) {
     if (!reboot || typeof reboot !== 'object' || !reboot.state) return null;
     const state = reboot.state;
     const code = typeof reboot.error_code === 'string' ? reboot.error_code.trim() : '';
     if (state === 'requested' || state === 'rebooting') {
-      return {text: '重启中…', tone: 'neutral', state};
+      return {text: '重启中…', tone: 'neutral', state, stale: false};
     }
     if (state === 'succeeded') {
       const at = reboot.finished_at ? formatBaselineTime(reboot.finished_at) : '';
-      return {text: at ? `上次重启：成功 · ${at}` : '上次重启：成功', tone: 'ok', state};
+      return {text: at ? `上次重启：成功 · ${at}` : '上次重启：成功', tone: 'ok', state, stale: false};
     }
     if (state === 'timeout') {
       return online
-        ? {text: '上次重启未完成', tone: 'muted', state}
-        : {text: '重启后未恢复连接', tone: 'danger', state};
+        ? {text: '上次重启未完成', tone: 'muted', state, stale: false}
+        : {text: '重启后未恢复连接', tone: 'danger', state, stale: false};
     }
     if (state === 'rejected') {
       return {
@@ -101,12 +234,16 @@
           : (code ? `上次重启被拒绝（${code}）` : '上次重启被拒绝'),
         tone: 'muted',
         state,
+        stale: false,
       };
     }
     if (state === 'failed') {
-      if (code === 'no_response') return {text: '上次重启失败：Agent 没有响应', tone: 'danger', state};
-      if (code === 'updater_failed') return {text: '上次重启失败：无法安排重启', tone: 'danger', state};
-      return {text: code ? `上次重启失败（${code}）` : '上次重启失败', tone: 'danger', state};
+      const failedAt = reboot.finished_at || reboot.acked_at || reboot.requested_at || 0;
+      const stale = isRebootFailureStale(failedAt, bootedAt);
+      const tone = stale ? 'muted' : 'danger';
+      if (code === 'no_response') return {text: '上次重启失败：Agent 没有响应', tone, state, stale};
+      if (code === 'updater_failed') return {text: '上次重启失败：无法安排重启', tone, state, stale};
+      return {text: code ? `上次重启失败（${code}）` : '上次重启失败', tone, state, stale};
     }
     return null;
   }
@@ -962,8 +1099,14 @@
       ? su.security
       : (packageInfo?.status === 'ok' ? packageInfo.security : 0);
     const rebootNeeded = Boolean(su?.reboot_required || (checks?.reboot_status === 'ok' && checks.reboot_required));
-    const rebootStatus = suShown ? formatRebootStatus(su.reboot, Boolean(agent?.online)) : null;
+    const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
+    const uptimeVal = agent?.state?.uptime;
+    const bootedAt = estimateBootedAt(uptimeVal, Boolean(agent?.online), agent?.last_seen || agent?.state?.collected_at, now);
+    const rebootStatus = suShown ? formatRebootStatus(su.reboot, Boolean(agent?.online), bootedAt) : null;
     const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
+    const lastResult = suShown ? resolveLastUpdateResult(latest, su.last_host_update, {bootedAt, upgradable, errText, mode: 'detail'}) : null;
+    const updateFailureActive = Boolean(lastResult && lastResult.state === 'failed' && !lastResult.stale);
+    const rebootFailureActive = Boolean(rebootStatus && rebootStatus.tone === 'danger');
 
     if (rebootStatus?.tone === 'danger' && !agent?.online) summaries.update = {tone: 'danger', text: '重启后未恢复连接'};
     else if (!agent?.online) summaries.update = noData;
@@ -972,12 +1115,11 @@
     else if (rebootNeeded) summaries.update = {tone: 'warning', text: upgradable ? `${upgradable} 个 · 需要重启` : '需要重启'};
     else if (su?.capability === 'needs_setup') summaries.update = {tone: 'off', text: '未开启'};
     else if (upgradable == null) summaries.update = noData;
-    else if (latest?.state === 'failed' || rebootStatus?.tone === 'danger') {
-      summaries.update = {tone: 'warning', text: latest?.state === 'failed' ? '上次更新失败' : '上次重启失败'};
+    else if (updateFailureActive || rebootFailureActive) {
+      summaries.update = {tone: 'warning', text: updateFailureActive ? '上次更新失败' : '上次重启失败'};
     } else summaries.update = {tone: security > 0 ? 'warning' : 'ok', text: upgradable ? `${upgradable} 个待更新` : '已是最新'};
 
     let installBtn = null, rebootBtn = null;
-    const getNow = typeof options.serverNow === 'function' ? () => options.serverNow() ?? Date.now() : () => Date.now();
     if (suShown && !isRunning) {
       if (su.reboot_available === true) {
         rebootBtn = element(doc, 'button', 'su-reboot-btn', '重启');
@@ -1000,6 +1142,10 @@
     }
     const updateBadge = isRunning ? pill(doc, '更新中', 'server') : isRebooting ? pill(doc, '重启中') :
       rebootNeeded ? pill(doc, '需要重启', 'warning') : null;
+    if (updateBadge && rebootNeeded && !isRunning && !isRebooting && su && !su.reboot_available && su.reboot_blocked) {
+      const tip = rebootBlockedTooltip(su.reboot_blocked);
+      if (tip) updateBadge.title = tip;
+    }
     const packages = card(pair, 'update', '系统更新', updateBadge, rebootBtn, installBtn);
     if (suShown) {
       packages.dataset.section = 'system-update';
@@ -1097,28 +1243,22 @@
         }
       }
 
-      if (latest && latest.state !== 'running' && latest.state !== 'requested') {
-        const at = latest.finished_at || latest.started_at ? ` · ${formatBaselineTime(latest.finished_at || latest.started_at)}` : '';
-        const text = latest.state === 'unknown' ? '结果未知'
-          : latest.state === 'succeeded' ? `成功（${latest.upgraded_count ?? 0} 个）${at}`
-          : latest.state === 'skipped' ? `已跳过（${errText(latest.error_code)}）${at}`
-          : latest.state === 'failed' ? `失败（${errText(latest.error_code)}）${at}`
-          : '';
-        if (text) {
-          const resultRow = fact(packages, '上次结果', text);
-          resultRow.classList.add('su-last-result');
-          resultRow.dataset.state = latest.state;
-        }
+      if (lastResult && lastResult.text) {
+        const resultRow = fact(packages, '上次结果', lastResult.text);
+        resultRow.classList.add('su-last-result');
+        resultRow.dataset.state = lastResult.state;
+        if (lastResult.stale) resultRow.dataset.stale = 'true';
       }
 
       if (rebootStatus) {
         const rebootRow = element(doc, 'div', 'su-reboot-status', rebootStatus.text);
         rebootRow.dataset.tone = rebootStatus.tone;
         rebootRow.dataset.state = rebootStatus.state;
+        if (rebootStatus.stale) rebootRow.dataset.stale = 'true';
         packages.append(rebootRow);
       }
 
-      if (latest && latest.state !== 'running' && latest.state !== 'requested' && typeof latest.log_tail === 'string' && latest.log_tail.length > 0) {
+      if (lastResult?.kind === 'panel' && latest && latest.state !== 'running' && latest.state !== 'requested' && typeof latest.log_tail === 'string' && latest.log_tail.length > 0) {
         const logDetails = element(doc, 'details', 'su-log-details');
         logDetails.append(element(doc, 'summary', '', '查看上次输出'));
         const pre = element(doc, 'pre', 'su-log-tail');
@@ -1349,7 +1489,9 @@
     badges, systemPane, fail2banPane, settingsEditor, virtualization, clearSystemTimers,
     recordSystemUpdateCooldown, getSystemUpdateCooldown, isCooldownSkippedEntry,
     formatRemainingMinSec, formatMMDDHHMM, heldBackTooltip,
-    REBOOT_CONFLICT_ERRORS, rebootConflictText, formatRebootStatus, formatHistoryRebootNote,
+    REBOOT_CONFLICT_ERRORS, REBOOT_BLOCKED_TOOLTIPS, rebootConflictText, rebootBlockedTooltip, isPVEHostAgent,
+    estimateBootedAt, isUpdateFailureStale, isRebootFailureStale, resolveLastUpdateResult,
+    formatRebootStatus, formatHistoryRebootNote,
     shortFingerprint, shortSHA256, isDisabledBaselineReason, describeBaselineError, formatBaselineTime,
     baselineChangeTone, formatBaselineChange, renderBaselineChange, baselineHoverLines,
     renderBaselineInventory, renderSecurityBaselineSection,

@@ -172,5 +172,5 @@ func collectPackages(ctx context.Context, root string, now time.Time) protocol.P
 			cancel()
 		}
 	}
-	return readPackageCheck(ctx, "/var/lib/apt/lists", time.Now, runAPT, runCommand)
+	return readPackageCheck(ctx, "/var/lib/apt/lists", "/var/log/apt", time.Now, runAPT, runCommand)
 }

@@ -22,7 +22,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 56
+const currentSchemaVersion = 57
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
 const minimumUpgradeSchemaVersion = 55
@@ -42,18 +42,19 @@ var (
 )
 
 type Store struct {
-	deletePlan         atomic.Pointer[[]deletionTable]
-	serverMachineID    atomic.Pointer[string]
-	dashboardSlots     dashboardSlotCache
-	db                 *sql.DB
-	networkStatusDB    *sql.DB
-	databasePath       string
-	releaseWriter      func() error
-	checkpointHook     atomic.Pointer[func(context.Context) (WALHealth, error)]
-	qualityBudgetMu    sync.Mutex
-	qualityBudgetCache qualityBudget
-	qualityBudgetAt    time.Time
-	qualityDiskObserve func() (qualityDisk, error)
+	deletePlan          atomic.Pointer[[]deletionTable]
+	serverMachineID     atomic.Pointer[string]
+	rebootRecoveryFloor atomic.Int64
+	dashboardSlots      dashboardSlotCache
+	db                  *sql.DB
+	networkStatusDB     *sql.DB
+	databasePath        string
+	releaseWriter       func() error
+	checkpointHook      atomic.Pointer[func(context.Context) (WALHealth, error)]
+	qualityBudgetMu     sync.Mutex
+	qualityBudgetCache  qualityBudget
+	qualityBudgetAt     time.Time
+	qualityDiskObserve  func() (qualityDisk, error)
 }
 
 type DatabaseVerification struct {
@@ -1137,6 +1138,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 56: %w", err)
 		}
 	}
+	if version < 57 && !migration34Skip {
+		if err := migrateReboots57Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 57: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1565,16 +1571,16 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	}
 	r.SystemChecks = systemChecksAtReceipt(r.SystemChecks, received)
 	state.SystemChecks = r.SystemChecks
+	if exists {
+		state.SystemUpdate.Packages = previous.SystemUpdate.Packages
+	}
 	if r.SystemUpdate != "" {
 		state.SystemUpdate.Capability = r.SystemUpdate
-		if r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion {
-			state.SystemUpdate.Packages = previous.SystemUpdate.Packages
-		}
-		if r.SystemChecks != nil {
-			state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, &r.SystemChecks.Packages)
-		}
-	} else if exists && (r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion) {
-		state.SystemUpdate = previous.SystemUpdate
+	} else if exists && (r.AgentVersion == "" || previous.AgentVersion == "unknown" || r.AgentVersion == previous.AgentVersion) {
+		state.SystemUpdate.Capability = previous.SystemUpdate.Capability
+	}
+	if r.SystemChecks != nil {
+		state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, &r.SystemChecks.Packages, received)
 	}
 	if systemUpdateAllowed || r.SystemUpdateResult != nil {
 		if err := updateSystemUpdateReport(ctx, tx, &state, r, received, systemUpdateAllowed); err != nil {
@@ -1926,7 +1932,7 @@ func writeStateTx(ctx context.Context, tx *sql.Tx, s State) error {
 		disksJSON = string(encoded)
 	}
 	var healthJSON any
-	if s.HostHealth != nil || s.SystemUpdate.Capability != "" {
+	if s.HostHealth != nil || s.SystemUpdate.Capability != "" || s.SystemUpdate.Packages != nil {
 		encoded, err := json.Marshal(storedHostState{s.HostHealth, s.SystemUpdate})
 		if err != nil {
 			return err

@@ -1192,38 +1192,34 @@
         if (item.reboot_required) {
           const rb = el(doc, 'span', 'system-pill', '需要重启');
           rb.dataset.tone = 'warning';
+          if (!item.reboot_available && item.reboot_blocked) {
+            const tip = root.SystemChecks?.rebootBlockedTooltip?.(item.reboot_blocked);
+            if (tip) rb.title = tip;
+          }
           statusWrap.append(rb);
         }
         statusTd.append(statusWrap);
 
         const lastTd = el(doc, 'td', 'su-col-last');
-        const last = resolveVisibleLast(item);
-        if (!last) {
+        const panelLast = resolveVisibleLast(item);
+        const bootedAt = root.SystemChecks?.estimateBootedAt
+          ? root.SystemChecks.estimateBootedAt(item.uptime, Boolean(item.online), item.last_seen, now)
+          : 0;
+        const resolvedLast = root.SystemChecks?.resolveLastUpdateResult
+          ? root.SystemChecks.resolveLastUpdateResult(panelLast, item.last_host_update, {
+            bootedAt,
+            upgradable: item.upgradable,
+            errText: systemUpdateErrorText,
+            mode: 'list',
+          })
+          : null;
+        if (!resolvedLast) {
           lastTd.append(el(doc, 'span', 'details-note', '—'));
         } else {
           const lastWrap = el(doc, 'div', 'su-last-wrap');
-          let text = '';
-          let tone = '';
-          if (last.state === 'succeeded') {
-            text = `成功（${last.upgraded_count ?? 0}）· ${formatTime(last.finished_at || last.started_at)}`;
-            tone = 'ok';
-          } else if (last.state === 'skipped') {
-            text = `已跳过（${systemUpdateErrorText(last.error_code)}）`;
-            tone = 'muted';
-          } else if (last.state === 'failed') {
-            text = `失败（${systemUpdateErrorText(last.error_code)}）`;
-            tone = 'danger';
-          } else if (last.state === 'unknown') {
-            text = '结果未知';
-            tone = 'warn';
-          } else if (last.state === 'running' || last.state === 'requested') {
-            text = '更新中';
-            tone = 'accent';
-          } else {
-            text = last.state || '—';
-          }
-          const lastSpan = el(doc, 'span', 'su-last-text', text);
-          if (tone) lastSpan.dataset.tone = tone;
+          const lastSpan = el(doc, 'span', 'su-last-text', resolvedLast.text);
+          if (resolvedLast.tone) lastSpan.dataset.tone = resolvedLast.tone;
+          if (resolvedLast.stale) lastSpan.dataset.stale = 'true';
           lastWrap.append(lastSpan);
           lastTd.append(lastWrap);
         }
