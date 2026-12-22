@@ -51,6 +51,28 @@ func publicServing(ctx context.Context, origin string) bool {
 	return false
 }
 
+// publicAlone reports whether the address is answered by a Server that is not
+// part of a pair, which has no ping of its own.
+func publicAlone(ctx context.Context, origin string) bool {
+	endpoint, err := url.JoinPath(origin, "api/v1/ha/ping")
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Cache-Control", "no-store")
+	res, err := pingClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	return res.StatusCode == http.StatusNotFound
+}
+
 // Cutover times how long the panel is away during a takeover.
 type Cutover struct {
 	done chan cutoverResult

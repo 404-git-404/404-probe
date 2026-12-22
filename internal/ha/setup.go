@@ -31,7 +31,8 @@ type Setup struct {
 	// Command runs another program, such as cloudflared.
 	Command func(context.Context, string, ...string) (string, error)
 	// The following have working defaults.
-	Probe     func(context.Context, string) bool
+	Probe     func(context.Context, string) bool // a pair serves the address
+	Alone     func(context.Context, string) bool // a single Server serves it
 	FreeSpace func(path string, needed int64) error
 	OpenStore func(Config) (*LeaseStore, error)
 	Ask       func(context.Context, string, ControlRequest) (ControlResponse, error)
@@ -44,6 +45,9 @@ var errDeclined = errors.New("已取消，没有改动")
 func (s *Setup) defaults() {
 	if s.Probe == nil {
 		s.Probe = publicServing
+	}
+	if s.Alone == nil {
+		s.Alone = publicAlone
 	}
 	if s.FreeSpace == nil {
 		s.FreeSpace = defaultFreeSpace

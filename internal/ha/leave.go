@@ -220,7 +220,7 @@ func (s *Setup) leaveRestore(ctx context.Context, record installation, store *Le
 	if err := s.restoreSingle(ctx, true, true, restore); err != nil {
 		return fmt.Errorf("恢复单机没有完成：%w。处理后重新运行 404-probe-install ha leave", err)
 	}
-	if origin != "" && s.waitFor(ctx, initRetireLimit, "等待面板从公网恢复", func() bool { return s.Probe(ctx, origin) }) != nil {
+	if origin != "" && s.waitFor(ctx, initRetireLimit, "等待面板从公网恢复", func() bool { return s.Alone(ctx, origin) }) != nil {
 		s.Console.Printf("单机服务已经启动，但公网地址还访问不到，请检查 systemctl status 404-probe-server cloudflared")
 	}
 	if _, err := os.Stat(s.Paths.at(localAgentEnv)); err == nil {

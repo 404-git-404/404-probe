@@ -197,6 +197,11 @@ func (m *setupMachine) open(config Config) (*LeaseStore, error) {
 	return &LeaseStore{settings}, nil
 }
 
+func (m *setupMachine) configured() bool {
+	_, err := os.Stat(m.at(haConfigFile))
+	return err == nil
+}
+
 // daemon does what the HA daemon would do right after starting.
 func (m *setupMachine) daemon(ctx context.Context) {
 	t := m.world.t
@@ -297,7 +302,10 @@ func (m *setupMachine) setup() *Setup {
 			if m.unit(daemonUnitName).active {
 				m.daemon(ctx)
 			}
-			return m.unit(serverUnitName).active && m.unit(tunnelUnitName).active
+			return m.configured() && m.unit(serverUnitName).active && m.unit(tunnelUnitName).active
+		},
+		Alone: func(context.Context, string) bool {
+			return !m.configured() && m.unit(serverUnitName).active && m.unit(tunnelUnitName).active
 		},
 		FreeSpace: func(string, int64) error { return nil },
 		OpenStore: m.open,
@@ -714,6 +722,15 @@ func TestSetupStandbyLeaveInterrupted(t *testing.T) {
 			t.Logf("standby leave interrupted at %d steps", k-1)
 			return
 		}
+	}
+}
+
+// After leaving, the panel no longer answers as a pair; that is not a failure.
+func TestSetupPrimaryLeaveSeesSingleServer(t *testing.T) {
+	_, primary, _ := joined(t)
+	must(t, primary.setup().Leave(context.Background()))
+	if output := strings.Join(primary.printed, "\n"); strings.Contains(output, "访问不到") {
+		t.Fatal(output)
 	}
 }
 
