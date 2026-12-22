@@ -1222,11 +1222,12 @@ local_agent_program() {
   mv -fT -- "${stage}" "${LOCAL_AGENT_BINARY}"
 }
 
-# Writes the HA local Agent's configuration and starts it.
+# Writes the HA local Agent's configuration and starts it. Callers test the
+# result, which turns errexit off here, so every step checks its own.
 start_ha_local_agent() {
   local url="$1" id="$2" token="$3" country="$4" stage unit_stage
-  stage="$(mktemp "${LOCAL_AGENT_CONFIG}/.agent-env.XXXXXXXX")"
-  cat >"${stage}" <<EOF
+  stage="$(mktemp "${LOCAL_AGENT_CONFIG}/.agent-env.XXXXXXXX")" || return 1
+  cat >"${stage}" <<EOF || return 1
 PROBE_404_AGENT_ID=${id}
 PROBE_404_TOKEN=${token}
 PROBE_404_SERVER=${url}
@@ -1239,12 +1240,10 @@ PROBE_404_SECURITY_EXPORT=${LOCAL_AGENT_STATE}/security-export
 PROBE_404_SELECTOR_ORDER=${LOCAL_AGENT_CONFIG}/selector-order.json
 PROBE_404_UPDATER_SOCKET=/run/404-probe-local-agent/updater-disabled.sock
 EOF
-  chmod 0600 "${stage}"
-  mv -fT -- "${stage}" "${LOCAL_AGENT_CONFIG}/agent.env"
-  unit_stage="$(mktemp "${LOCAL_AGENT_UNIT}.XXXXXXXX")"
-  render_local_agent_unit >"${unit_stage}"
-  chmod 0644 "${unit_stage}"
-  mv -fT -- "${unit_stage}" "${LOCAL_AGENT_UNIT}"
+  chmod 0600 "${stage}" && mv -fT -- "${stage}" "${LOCAL_AGENT_CONFIG}/agent.env" || return 1
+  unit_stage="$(mktemp "${LOCAL_AGENT_UNIT}.XXXXXXXX")" || return 1
+  render_local_agent_unit >"${unit_stage}" && chmod 0644 "${unit_stage}" \
+    && mv -fT -- "${unit_stage}" "${LOCAL_AGENT_UNIT}" || return 1
   systemctl daemon-reload && systemctl enable "${LOCAL_AGENT_UNIT##*/}" && systemctl restart "${LOCAL_AGENT_UNIT##*/}" \
     && systemctl is-active --quiet "${LOCAL_AGENT_UNIT##*/}"
 }
@@ -1266,13 +1265,17 @@ convert_agent_to_local() {
   ! systemctl is-active --quiet 404-probe-agent.service || die "原来的 Agent 停不下来，没有改动"
   for file in agent.epoch:agent.epoch agent.security-acks.json:security-acks.json; do
     if [[ -f "${STATE_DIRECTORY}/${file%%:*}" && ! -e "${LOCAL_AGENT_STATE}/${file##*:}" ]]; then
-      install -m 0600 -o "${LOCAL_AGENT_USER}" -g "${LOCAL_AGENT_USER}" -- "${STATE_DIRECTORY}/${file%%:*}" "${LOCAL_AGENT_STATE}/${file##*:}"
+      # A half-written copy would be kept by the next run.
+      install -m 0600 -o "${LOCAL_AGENT_USER}" -g "${LOCAL_AGENT_USER}" -- "${STATE_DIRECTORY}/${file%%:*}" "${LOCAL_AGENT_STATE}/.copy"
+      mv -fT -- "${LOCAL_AGENT_STATE}/.copy" "${LOCAL_AGENT_STATE}/${file##*:}"
     fi
   done
   if [[ -f "${SELECTOR_ORDER_FILE}" ]]; then
     install -m 0640 -o root -g "${LOCAL_AGENT_USER}" -- "${SELECTOR_ORDER_FILE}" "${LOCAL_AGENT_CONFIG}/selector-order.json"
   fi
   if ! start_ha_local_agent "${url}" "${id}" "${token}" "${country}"; then
+    # After an interrupted removal there is no old Agent left to return to.
+    [[ -e "${AGENT_UNIT}" && -e "${AGENT_BINARY}" ]] || die "本机 Agent 没有启动。排查后重新运行 404-probe-install setup-local-agent"
     systemctl disable --now "${LOCAL_AGENT_UNIT##*/}" >/dev/null 2>&1 || true
     if [[ -f "${LOCAL_AGENT_STATE}/agent.epoch" ]]; then
       install -m 0600 -o "${SERVICE_USER}" -g "${SERVICE_USER}" -- "${LOCAL_AGENT_STATE}/agent.epoch" "${STATE_DIRECTORY}/agent.epoch"
@@ -1284,7 +1287,9 @@ convert_agent_to_local() {
   fi
   # The new Agent is running: keep root collection on before removing the old one.
   if systemctl is-enabled --quiet "${ROOT_COLLECTOR_STATE##*/}.timer" 2>/dev/null; then
-    (setup_root_collector --local-agent) || die "root 采集没有开启，重新运行 404-probe-install setup-local-agent"
+    # Not tested with ||, which would turn errexit off inside it. The old
+    # configuration is still there, so a rerun repeats this.
+    setup_root_collector --local-agent
     uninstall_root_collector "${ROOT_COLLECTOR_STATE}" "${SERVICE_USER}"
   fi
   systemctl disable 404-probe-agent.service 404-probe-agent-updater.service \
@@ -1587,7 +1592,7 @@ render_local_helper() {
     oneclick_consumed_hint oneclick_die oneclick_token_body oneclick_redeem_token valid_oneclick_agent_name \
     valid_agent_server_url verify_agent_authentication
   declare -f validate_service_user create_service_user prepare_directories install_server_restore_units \
-    render_server_unit internal_standby_server internal_remove_standby_server ha_join ha_command
+    render_server_unit internal_standby_server internal_remove_standby_server ha_with_download ha_join ha_command
   declare -p REPOSITORY DEFAULT_VERSION LOCAL_AGENT_USER LOCAL_AGENT_BINARY LOCAL_AGENT_CONFIG LOCAL_AGENT_STATE \
     LOCAL_AGENT_UNIT LOCAL_ROOT_STATE ROOT_COLLECTOR_STATE HA_CONFIG_FILE DOWNLOAD_CONNECT_TIMEOUT_SECONDS \
     DOWNLOAD_STALL_SECONDS DOWNLOAD_SPEED_LIMIT DOWNLOAD_RETRY_MAX_SECONDS DOWNLOAD_RETRIES
@@ -2629,25 +2634,28 @@ internal_remove_standby_server() {
   systemctl daemon-reload
 }
 
-# A machine without a Server joins with a copy of it that is removed afterwards.
-ha_join() (
-  [[ "${INSTALL_INIT:-systemd}" == systemd ]] || die "主备模式只支持使用 systemd 的 Debian"
-  if [[ -x "${SERVER_BINARY}" ]]; then exec "${SERVER_BINARY}" ha join "$@"; fi
-  temporary="$(mktemp -d "${SERVER_BINARY%/*}/.404-probe-join.XXXXXXXX")" || die "could not create a temporary directory"
+# Runs a HA command with a freshly downloaded program that is removed afterwards,
+# for a machine that has no Server, or only part of one after an interruption.
+ha_with_download() (
+  temporary="$(mktemp -d "${SERVER_BINARY%/*}/.404-probe-ha.XXXXXXXX")" || die "could not create a temporary directory"
   trap 'rm -rf -- "${temporary}"' EXIT
   download_binary server "${temporary}/404-probe-server"
   ha_write_helper "${temporary}/helper"
-  PROBE_404_HA_HELPER="${temporary}/helper" "${temporary}/404-probe-server" ha join "$@"
+  PROBE_404_HA_HELPER="${temporary}/helper" "${temporary}/404-probe-server" ha "$@"
 )
-
-ha_write_helper() {
-  render_local_helper >"$1" && chmod 0755 "$1"
+ha_join() {
+  [[ "${INSTALL_INIT:-systemd}" == systemd ]] || die "主备模式只支持使用 systemd 的 Debian"
+  ha_with_download join "$@"
 }
-
 ha_command() {
   case "${1:-}" in
     join) shift; ha_join "$@" ;;
     init|join-code|status|takeover|auto|leave|forget-standby)
+      # A standby that was leaving may already have lost its program.
+      if [[ "$1" == leave && ! -x "${SERVER_BINARY}" ]] && { [[ -e "${HA_CONFIG_FILE}" || -e /var/lib/404-probe-ha/leave.json ]]; }; then
+        ha_with_download "$@"
+        return
+      fi
       [[ -x "${SERVER_BINARY}" ]] || die "这台机器没有安装 Server；加入主备请用 404-probe-install ha join"
       exec "${SERVER_BINARY}" ha "$@"
       ;;
@@ -4546,12 +4554,12 @@ upgrade_ha_server() (
   trap finish_ha_upgrade EXIT
   trap 'exit 130' HUP INT TERM
   systemctl stop 404-probe-ha.service || die "无法停止主备守护进程，没有升级"
-  mv -fT -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_BINARY}"
   mv -fT -- "${SERVER_UPGRADE_HELPER_CANDIDATE}" "${INSTALL_HELPER}"
   if [[ -n "${local_stage}" ]]; then
     mv -fT -- "${local_stage}" "${LOCAL_AGENT_BINARY}"
     systemctl restart "${LOCAL_AGENT_UNIT##*/}" || die "本机 Agent 新版本没有启动"
   fi
+  mv -fT -- "${SERVER_UPGRADE_CANDIDATE}" "${SERVER_BINARY}"
   sync -f "${SERVER_BINARY}"
   systemctl start 404-probe-ha.service || die "新版本的主备守护进程没有启动"
   "${SERVER_BINARY}" ha confirm-standby || die "备机没有继续同步"
