@@ -429,6 +429,11 @@ func serve(args []string) error {
 		return err
 	}
 	defer store.Close()
+	if authority != nil {
+		if err := authority.WatchDatabase(ctx, store.LatestAgentReport); err != nil {
+			return err
+		}
+	}
 	var configPaths map[string]string
 	if dir := store.StateDirectory(); dir != "" && (webConfigured || *haConfigPath != "") {
 		configPaths = map[string]string{

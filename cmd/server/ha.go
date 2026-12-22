@@ -92,7 +92,7 @@ func haCommand(args []string, output io.Writer) error {
 func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Minute) // a forced takeover may download a whole base
 	defer cancel()
 	request := ha.ControlRequest{Action: args[0]}
 	switch args[0] {
@@ -116,9 +116,14 @@ func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 				return err
 			}
 			reader := bufio.NewReader(io.LimitReader(input, 4096))
-			_, _ = fmt.Fprintf(output, "请确认 %s 已关机，或已停止 cloudflared，否则会两台同时运行。请输入对方节点名。\n", prepared.Peer)
+			node := ha.ShortName(prepared.Peer)
+			if prepared.Reclaim {
+				_, _ = fmt.Fprintf(output, "本机会换一个新任期并从 R2 重新装数据，现有数据库移到一旁保留。请确认另一份相同的安装已经关机。请输入本机节点名 %s。\n", node)
+			} else {
+				_, _ = fmt.Fprintf(output, "请确认 %s 已关机，或已停止 cloudflared，否则会两台同时运行。请输入对方节点名。\n", node)
+			}
 			name, err := reader.ReadString('\n')
-			if err != nil || strings.TrimSpace(name) != prepared.Peer {
+			if name = strings.TrimSpace(name); err != nil || name != node && name != prepared.Peer {
 				return errors.New("节点名不符，已取消强制接管")
 			}
 			if prepared.Lag != 0 {
@@ -145,6 +150,14 @@ func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 
 func haExitStatus(err error) int {
 	switch {
+	case errors.Is(err, ha.ErrDuplicate):
+		return ha.ExitDuplicate
+	case errors.Is(err, ha.ErrDatabaseOld):
+		return ha.ExitOldData
+	case errors.Is(err, ha.ErrRetired):
+		return ha.ExitRetired
+	case errors.Is(err, ha.ErrColdStart):
+		return ha.ExitColdStart
 	case errors.Is(err, ha.ErrNotHolder):
 		return ha.ExitNotHolder
 	case errors.Is(err, ha.ErrLeaseOffline):

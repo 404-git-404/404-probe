@@ -54,6 +54,9 @@ func (a *App) handleHASettings(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 	case errors.Is(err, ha.ErrPending):
 		status = http.StatusAccepted
+	case errors.Is(err, ha.ErrNoStandby):
+		writeJobError(w, http.StatusConflict, "ha_no_standby", ha.ErrNoStandby.Error())
+		return
 	default:
 		writeJobError(w, http.StatusServiceUnavailable, "ha_r2_offline", ha.ErrLeaseOffline.Error())
 		return

@@ -47,6 +47,11 @@ func replaceFile(path string, data []byte) error {
 }
 
 func replaceFileMode(path string, data []byte, mode os.FileMode) error {
+	return replaceFileOwned(path, data, mode, 0)
+}
+
+// replaceFileOwned gives the new file to uid before publishing it.
+func replaceFileOwned(path string, data []byte, mode os.FileMode, uid int) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".write-*")
 	if err != nil {
@@ -54,7 +59,11 @@ func replaceFileMode(path string, data []byte, mode os.FileMode) error {
 	}
 	defer os.Remove(f.Name())
 	_, writeErr := f.Write(data)
-	if err := errors.Join(writeErr, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
+	var ownerErr error
+	if uid > 0 && uid != os.Geteuid() {
+		ownerErr = f.Chown(uid, -1)
+	}
+	if err := errors.Join(writeErr, ownerErr, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	if err := os.Rename(f.Name(), path); err != nil {

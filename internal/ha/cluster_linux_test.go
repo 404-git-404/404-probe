@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ type simulatedR2 struct {
 	items    map[string]simulatedRequest
 	fault    string
 	inFlight []simulatedRequest
+	after    func() // runs once a faulty write has been attempted
 }
 
 func (s *simulatedR2) Head(ctx context.Context, key string) (http.Header, error) {
@@ -68,6 +70,9 @@ func (s *simulatedR2) Put(ctx context.Context, key string, h http.Header, r io.R
 	if o.headers == nil {
 		o.headers = make(http.Header)
 	}
+	if s.fault != "" && s.after != nil {
+		defer s.after()
+	}
 	switch s.fault {
 	case "offline", "drop":
 		return context.DeadlineExceeded
@@ -104,10 +109,13 @@ func (s *simulatedR2) List(_ context.Context, prefix string) ([]backup.ListedObj
 	return out, nil
 }
 
-func simulatedAuthority(l Lease, etag string, s *LeaseStore, runtime string, now *moment) *Authority {
+// simulatedAuthority continues an installation: records is its disk.
+func simulatedAuthority(t *testing.T, l Lease, etag string, s *LeaseStore, runtime string, now *moment, records ownerFile) *Authority {
+	record, _, err := records.load()
+	must(t, err)
 	return &Authority{store: s, runtime: runtime, version: l.Version, schema: l.Schema, etag: etag, lease: l, last: *now,
 		now: func() (moment, error) { return *now, nil }, desired: l.AutoFailover, armed: l.AutoFailover, serving: true,
-		wake: make(chan struct{}, 1), done: make(chan struct{})}
+		owner: record, records: records, wake: make(chan struct{}, 1), done: make(chan struct{})}
 }
 
 func testDelayedObject(t *testing.T, ctx context.Context, i int, rng *rand.Rand, counts map[string]int) {
@@ -163,6 +171,86 @@ func testDelayedObject(t *testing.T, ctx context.Context, i int, rng *rand.Rand,
 	}
 }
 
+// testMembership sends a standby registration, revocation or retirement
+// through a faulty R2 and checks that a later confirmed state is never undone.
+func testMembership(t *testing.T, ctx context.Context, i int, rng *rand.Rand, counts map[string]int) {
+	t.Helper()
+	store := &simulatedR2{items: map[string]simulatedRequest{}}
+	a := &LeaseStore{settings: settings{Config: Config{Node: "A"}, objects: store}}
+	b := &LeaseStore{settings: settings{Config: Config{Node: "B"}, objects: store}}
+	now := time.Unix(1900000000, 0)
+	must(t, a.Create(ctx, fixtureVersion, storage.SupportedSchemaVersion(), false, now))
+	action := []string{"register", "revoke", "retire"}[rng.IntN(3)]
+	if action != "register" {
+		outcome, err := b.Register(ctx)
+		must(t, err)
+		if outcome != MemberDone {
+			t.Fatalf("round=%d register: %s", i, outcome)
+		}
+	}
+	fault := []string{"hold", "drop", "lose-reply"}[rng.IntN(3)]
+	counts["member:"+action+":"+fault]++
+	store.fault = fault
+	// One attempt only: the retry loop would outlast the fault.
+	short, cancel := context.WithCancel(ctx)
+	owned := func(Lease) bool { return true }
+	store.after = cancel
+	switch action {
+	case "register":
+		_, _ = b.Register(short)
+	case "revoke":
+		_, _ = b.Revoke(short)
+	case "retire":
+		_, _ = a.Retire(short, owned)
+	}
+	store.fault, store.after = "", nil
+	cancel()
+	// Somebody then confirms a different state on top of what they read.
+	var outcome string
+	var err error
+	switch action {
+	case "register":
+		outcome, err = b.Revoke(ctx)
+	case "revoke":
+		outcome, err = b.Revoke(ctx)
+	case "retire":
+		l, etag, readErr := a.Read(ctx)
+		must(t, readErr)
+		if !l.Retired {
+			l.Counter++
+			must(t, a.writeLease(ctx, etag, l))
+		}
+		outcome = MemberDone
+	}
+	must(t, err)
+	before, _, err := a.Read(ctx)
+	must(t, err)
+	for _, op := range store.inFlight {
+		if err := store.execute(op); err == nil && outcome == MemberDone {
+			after, _, readErr := a.Read(ctx)
+			must(t, readErr)
+			// A held write may only land if nothing was written after it.
+			if before.Standby != after.Standby && action != "register" || before.Retired != after.Retired && action != "retire" {
+				t.Fatalf("round=%d %s: stale write changed %+v to %+v", i, action, before, after)
+			}
+			if action == "revoke" {
+				t.Fatalf("round=%d a revoked slot was written by an old request", i)
+			}
+		}
+		counts["member:late"]++
+	}
+	l, etag, err := a.Read(ctx)
+	must(t, err)
+	if action != "retire" && l.Standby != "" {
+		t.Fatalf("round=%d %s left %q eligible", i, action, l.Standby)
+	}
+	if action != "retire" {
+		if err := a.transfer(ctx, l, etag, "B", nil, "token", now); err == nil {
+			t.Fatalf("round=%d transferred to a node that is not the standby", i)
+		}
+	}
+}
+
 func TestVirtualClusterLeaseFaults(t *testing.T) {
 	const seed = 19051222
 	const rounds = 10000
@@ -172,6 +260,7 @@ func TestVirtualClusterLeaseFaults(t *testing.T) {
 	ctx := t.Context()
 	for i := 0; i < rounds; i++ {
 		testDelayedObject(t, ctx, i, rng, counts)
+		testMembership(t, ctx, i, rng, counts)
 		func() {
 			store := &simulatedR2{items: map[string]simulatedRequest{}}
 			aStore := &LeaseStore{settings: settings{Config: Config{Node: "A"}, objects: store}}
@@ -181,9 +270,18 @@ func TestVirtualClusterLeaseFaults(t *testing.T) {
 			kind := []string{"auto", "manual", "force", "enable"}[rng.IntN(4)]
 			counts[kind]++
 			must(t, aStore.Create(ctx, fixtureVersion, storage.SupportedSchemaVersion(), kind == "auto", clockA.wall))
+			outcome, err := bStore.Register(ctx)
+			must(t, err)
+			if outcome != MemberDone {
+				t.Fatalf("seed=%d round=%d register: %s", seed, i, outcome)
+			}
 			l, etag, err := aStore.Read(ctx)
 			must(t, err)
-			a := simulatedAuthority(l, etag, aStore, runtime, &clockA)
+			recordsA := ownerFile{path: filepath.Join(runtime, "a-owner")}
+			recordsB := ownerFile{path: filepath.Join(runtime, "b-owner")}
+			must(t, recordsA.remove())
+			must(t, recordsB.remove())
+			a := simulatedAuthority(t, l, etag, aStore, runtime, &clockA, recordsA)
 			must(t, a.renew(ctx))
 			l, etag, err = aStore.Read(ctx)
 			must(t, err)
@@ -258,7 +356,10 @@ func TestVirtualClusterLeaseFaults(t *testing.T) {
 			db.observe(l, etag, clockB)
 			if l.Holder == "A" && (db.canAutoClaim(clockB) || kind == "force") {
 				_ = a.Valid()
-				must(t, bStore.transfer(ctx, l, etag, "B", nil, clockB.wall))
+				record := ownerRecord{}
+				token := record.next(l, etag, l.Term+1)
+				must(t, recordsB.save(record))
+				must(t, bStore.transfer(ctx, l, etag, "B", nil, token, clockB.wall))
 			}
 			l, etag, err = bStore.Read(ctx)
 			must(t, err)
@@ -272,7 +373,8 @@ func TestVirtualClusterLeaseFaults(t *testing.T) {
 					}
 					counts["cross-term-late"] += len(store.inFlight)
 				}
-				b := simulatedAuthority(l, etag, bStore, runtime, &clockB)
+				// A planned release leaves the token for the new holder to set.
+				b := simulatedAuthority(t, l, etag, bStore, runtime, &clockB, recordsB)
 				must(t, b.renew(ctx))
 				if !b.Valid() {
 					t.Fatalf("seed=%d round=%d new holder invalid", seed, i)
@@ -286,7 +388,7 @@ func TestVirtualClusterLeaseFaults(t *testing.T) {
 				counts["switches"]++
 			} else if kind == "manual" {
 				if !a.Valid() {
-					a = simulatedAuthority(l, etag, aStore, runtime, &clockA)
+					a = simulatedAuthority(t, l, etag, aStore, runtime, &clockA, recordsA)
 					a.serving = false
 				}
 				must(t, a.renew(ctx))

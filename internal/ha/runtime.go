@@ -14,6 +14,8 @@ const (
 	WorkDirectory    = "/var/lib/404-probe-ha"
 )
 
+var bootInstance = readBootInstance
+
 type moment struct {
 	wall time.Time
 	boot time.Duration

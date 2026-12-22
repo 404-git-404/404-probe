@@ -72,3 +72,11 @@ func CheckHAWorkingSpace(path string, reserve, needed int64) error {
 	}
 	return nil
 }
+
+// LatestAgentReport is the newest device report in milliseconds, or 0. A HA
+// primary compares it with its own record to notice a restored database.
+func (s *Store) LatestAgentReport(ctx context.Context) (int64, error) {
+	var seen sql.NullInt64
+	err := s.db.QueryRowContext(ctx, "SELECT MAX(last_seen) FROM agent_state").Scan(&seen)
+	return seen.Int64, err
+}

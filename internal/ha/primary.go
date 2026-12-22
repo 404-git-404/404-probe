@@ -70,6 +70,32 @@ type Primary struct {
 	rotating      bool
 	uploadUsage   dailyUpload
 	fence         func()
+	renewal       renewalGate // nil without a lease authority
+}
+
+// renewalGate keeps a primary that has lost touch with the lease from writing
+// anything else to R2.
+type renewalGate interface {
+	Fresh() bool
+	Confirm(context.Context) error
+}
+
+var errStaleLease = errors.New("超过一分钟没有续上租约，暂停上传")
+
+func (p *Primary) fresh() error {
+	if p.renewal != nil && !p.renewal.Fresh() {
+		return errStaleLease
+	}
+	return nil
+}
+
+// confirmLease renews after something unexpected was seen in R2, so that a
+// replaced primary stops instead of publishing over its successor.
+func (p *Primary) confirmLease(ctx context.Context) error {
+	if p.renewal == nil {
+		return nil
+	}
+	return p.renewal.Confirm(ctx)
 }
 
 // StartPrimary attaches replication before the Server starts accepting work.
@@ -81,6 +107,7 @@ func StartPrimary(ctx context.Context, config Config, store *storage.Store, vers
 	}
 	if len(authority) > 0 {
 		p.fence = authority[0].Fence
+		p.renewal = authority[0]
 	}
 	run, cancel := context.WithCancel(ctx)
 	p.cancel = cancel

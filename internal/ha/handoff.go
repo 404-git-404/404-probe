@@ -33,6 +33,9 @@ func (p *Primary) suspendPublisher() func() {
 
 func (p *Primary) flushHandoff(ctx context.Context, drain time.Time) (Position, error) {
 	p.checkedHead, p.confirmationNonce = false, ""
+	if err := p.fresh(); err != nil {
+		return Position{}, err
+	}
 	head, _, err := p.readPublishHead(ctx)
 	if err != nil {
 		return Position{}, err
@@ -92,6 +95,10 @@ func (a *Authority) RunHandoffs(ctx context.Context, p *Primary, stopTunnel func
 		etag, err := a.store.read(ctx, "handoff", &h)
 		l := a.Lease()
 		if err != nil || h.Term != l.Term || h.To == l.Holder || !nodeName.MatchString(h.To) || h.Nonce == "" || seen[h.Nonce] == h.Term || !a.Serving() {
+			continue
+		}
+		// Only the registered standby may ask. The transfer checks again.
+		if fresh, _, err := a.store.Read(ctx); err != nil || fresh.Standby != h.To {
 			continue
 		}
 		seen[h.Nonce] = h.Term

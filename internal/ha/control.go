@@ -39,6 +39,8 @@ type ControlResponse struct {
 	Token   string `json:"token,omitempty"`
 	Lag     int64  `json:"lag_seconds,omitempty"`
 	Pending bool   `json:"pending,omitempty"`
+	// Reclaim means the holder itself is starting over from R2.
+	Reclaim bool `json:"reclaim,omitempty"`
 }
 
 func Control(ctx context.Context, runtime string, request ControlRequest) (ControlResponse, error) {
@@ -128,7 +130,11 @@ func listenControl(ctx context.Context, path string, uid int, allowPeer func(int
 				if err := decoder.Decode(&request); err != nil {
 					return
 				}
-				call, cancel := context.WithTimeout(ctx, 6*time.Minute)
+				limit := 6 * time.Minute
+				if request.Action == "force-prepare" || request.Action == "register" {
+					limit = daemonInstallBudget // may download a whole base
+				}
+				call, cancel := context.WithTimeout(ctx, limit)
 				defer cancel()
 				reply, err := handle(call, request)
 				if err != nil {
@@ -204,9 +210,41 @@ func (d *Daemon) command(ctx context.Context, request ControlRequest) (ControlRe
 		return d.prepareForce(ctx)
 	case "force":
 		return d.force(ctx, request.Token)
+	case "register":
+		return d.register(ctx)
 	default:
 		return ControlResponse{}, errors.New("未知主备控制命令")
 	}
+}
+
+// register makes this node the standby once its replica is usable.
+func (d *Daemon) register(ctx context.Context) (ControlResponse, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l, _, err := d.leases.Read(ctx)
+	if err != nil {
+		return ControlResponse{}, ErrLeaseOffline
+	}
+	if l.Retired {
+		return ControlResponse{}, ErrRetired
+	}
+	d.stopReplica()
+	if _, err := d.preparedReplica(ctx, l); err != nil {
+		return ControlResponse{}, err
+	}
+	outcome, err := d.leases.Register(ctx)
+	if err != nil {
+		return ControlResponse{}, err
+	}
+	if outcome != MemberDone {
+		return ControlResponse{}, errors.New("无法登记为备机：" + map[string]string{
+			MemberHolder: "本机已经是当班机", MemberRetired: ErrRetired.Error(),
+			MemberMissing: "R2 上没有租约", MemberTaken: "已经有另一台备机"}[outcome])
+	}
+	if err := d.setMember(); err != nil {
+		return ControlResponse{}, err
+	}
+	return ControlResponse{Text: "已登记为备机"}, nil
 }
 
 func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
@@ -214,8 +252,8 @@ func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
 	if err != nil {
 		return ControlResponse{}, err
 	}
-	if l.Holder == d.Config.Node {
-		return ControlResponse{}, errors.New("本机已经是当班机")
+	if err := d.mayTakeOver(l); err != nil {
+		return ControlResponse{}, err
 	}
 	if time.Since(l.RenewedAt) > handoffPrimaryFresh {
 		return ControlResponse{}, errors.New("旧主机最近 90 秒没有续约")
@@ -273,6 +311,26 @@ func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
 	return ControlResponse{}, errors.New("五分钟内未确认交接结果")
 }
 
+// mayTakeOver allows only the registered standby to ask for the lease.
+func (d *Daemon) mayTakeOver(l Lease) error {
+	record, _, err := d.records.load()
+	if err != nil {
+		return err
+	}
+	if err := record.blockedError(); err != nil {
+		return err
+	}
+	switch {
+	case l.Retired:
+		return ErrRetired
+	case l.Holder == d.Config.Node:
+		return errors.New("本机已经是当班机")
+	case l.Standby != d.Config.Node:
+		return errNotStandby
+	}
+	return nil
+}
+
 func pause(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -289,8 +347,19 @@ func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 	if err != nil {
 		return ControlResponse{}, err
 	}
-	if l.Holder == d.Config.Node || l.AutoFailover {
-		return ControlResponse{}, errors.New("强制接管需要本机为备机，且自动切换已关闭")
+	if l.Retired {
+		return ControlResponse{}, ErrRetired
+	}
+	// The holder may force too: it takes a new term and reinstalls from R2,
+	// which is how a blocked installation recovers.
+	reclaim := l.Holder == d.Config.Node
+	if !reclaim {
+		if err := d.mayTakeOver(l); err != nil {
+			return ControlResponse{}, err
+		}
+		if l.AutoFailover {
+			return ControlResponse{}, errors.New("自动切换开着，不需要强制接管；要强制请先在当班机关闭它")
+		}
 	}
 	start, err := d.now()
 	if err != nil {
@@ -318,12 +387,21 @@ func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.stopReplica()
+	if reclaim {
+		if err := d.stopUnitPair(ctx); err != nil {
+			return ControlResponse{}, err
+		}
+		// Start over from R2 and nothing that was on this disk.
+		if err := os.RemoveAll(d.replica); err != nil {
+			return ControlResponse{}, err
+		}
+	}
 	s, err := d.preparedReplica(ctx, l)
 	if err != nil {
 		return ControlResponse{}, err
 	}
 	d.forceToken, d.forceETag = rand.Text(), tag
-	return ControlResponse{Peer: l.Holder, Token: d.forceToken, Lag: d.replicaLag(ctx, l, s.local)}, nil
+	return ControlResponse{Peer: l.Holder, Reclaim: reclaim, Token: d.forceToken, Lag: d.replicaLag(ctx, l, s.local)}, nil
 }
 
 func (d *Daemon) replicaLag(ctx context.Context, l Lease, local progress) int64 {
@@ -350,6 +428,21 @@ func (d *Daemon) force(ctx context.Context, token string) (ControlResponse, erro
 		return ControlResponse{}, errors.New("旧主机仍在线，请使用不带 --force 的命令")
 	}
 	d.stopReplica()
+	if l.Holder == d.Config.Node {
+		if err := d.stopUnitPair(ctx); err != nil {
+			return ControlResponse{}, err
+		}
+		// Keep the doubtful database aside; the new term installs a replica.
+		if term := readTerm(d.Database); term != 0 {
+			done := d.enterLongTask(daemonRetireBudget)
+			err := d.Retire(ctx, term)
+			done()
+			if err != nil {
+				return ControlResponse{}, err
+			}
+		}
+		_ = removeDurably(filepath.Join(d.Work, "install.json"))
+	}
 	if err := d.claim(ctx, l, etag, "force"); err != nil {
 		return ControlResponse{}, err
 	}

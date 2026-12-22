@@ -42,10 +42,11 @@ func TestInstallResumesAfterSIGKILL(t *testing.T) {
 	leases, err := OpenLeaseStore(f.primary)
 	must(t, err)
 	must(t, leases.Create(f.ctx, fixtureVersion, storage.SupportedSchemaVersion(), false, time.Now()))
+	registerStandby(t, f.replica)
 	l, tag, err := leases.Read(f.ctx)
 	must(t, err)
 	status := p.Status()
-	must(t, leases.transfer(f.ctx, l, tag, f.replica.Node, &Position{status.Generation, status.Uploaded, time.Now().UTC()}, time.Now()))
+	must(t, leases.transfer(f.ctx, l, tag, f.replica.Node, &Position{status.Generation, status.Uploaded, time.Now().UTC()}, "", time.Now()))
 	f.replica.PublicOrigin = "http://127.0.0.1:1"
 	path := filepath.Join(f.dir, "recovery-fixture.json")
 	dir := filepath.Join(f.dir, "child")
@@ -88,6 +89,7 @@ func TestHandoffSurvivesServerAndDaemonSIGKILL(t *testing.T) {
 			leases, err := OpenLeaseStore(f.primary)
 			must(t, err)
 			must(t, leases.Create(f.ctx, fixtureVersion, storage.SupportedSchemaVersion(), false, time.Now()))
+			registerStandby(t, f.replica)
 			path := filepath.Join(f.dir, "handoff-process.json")
 			must(t, writeJSON(path, recoveryFixture{Config: f.primary, Dir: f.dir, StopAt: point, Database: f.db, Target: f.replica.Node}))
 			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHAHandoffChild$")
@@ -175,7 +177,7 @@ func TestHAHandoffChild(t *testing.T) {
 		t.Fatal("invalid handoff fixture authority")
 	}
 	leases.objects = cutHandoffStore{leases.objects, cut, f.Target}
-	a, err := startAuthority(ctx, leases, l, etag, f.Dir, fixtureVersion, storage.SupportedSchemaVersion(), clockNow)
+	a, err := startAuthority(ctx, leases, l, etag, f.Database, f.Dir, fixtureVersion, storage.SupportedSchemaVersion(), clockNow)
 	must(t, err)
 	defer a.Close()
 	store, err := storage.OpenHA(ctx, f.Database)

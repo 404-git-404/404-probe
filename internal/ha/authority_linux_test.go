@@ -24,14 +24,26 @@ func clockAt(offset *atomic.Int64) func() (moment, error) {
 	}
 }
 
+func registerStandby(t *testing.T, config Config) {
+	t.Helper()
+	leases, err := OpenLeaseStore(config)
+	must(t, err)
+	outcome, err := leases.Register(t.Context())
+	must(t, err)
+	if outcome != MemberDone {
+		t.Fatalf("register standby: %s", outcome)
+	}
+}
+
 func fixtureAuthority(t *testing.T, f fixture, auto bool, offset *atomic.Int64) (*Authority, *LeaseStore) {
 	t.Helper()
 	leases, err := OpenLeaseStore(f.primary)
 	must(t, err)
 	must(t, leases.Create(f.ctx, fixtureVersion, storage.SupportedSchemaVersion(), auto, time.Now()))
+	registerStandby(t, f.replica)
 	l, etag, err := leases.Read(f.ctx)
 	must(t, err)
-	a, err := startAuthority(f.ctx, leases, l, etag, f.dir, fixtureVersion, l.Schema, clockAt(offset))
+	a, err := startAuthority(f.ctx, leases, l, etag, f.db, f.dir, fixtureVersion, l.Schema, clockAt(offset))
 	must(t, err)
 	t.Cleanup(a.Close)
 	must(t, a.MarkServing())

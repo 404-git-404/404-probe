@@ -48,6 +48,7 @@ type standby struct {
 	head       Head // only the replay loop accesses the cached head
 	headAt     time.Time
 	statusWake chan struct{}
+	started    time.Time
 }
 
 func RunStandby(ctx context.Context, config Config, dir, version string, logger *slog.Logger) error {
@@ -123,7 +124,7 @@ func newStandby(config Config, dir, version string) (*standby, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	return &standby{settings: s, dir: dir, version: version, statusWake: make(chan struct{}, 1)}, nil
+	return &standby{settings: s, dir: dir, version: version, statusWake: make(chan struct{}, 1), started: time.Now()}, nil
 }
 
 func (s *standby) progressPath() string { return filepath.Join(s.dir, "progress.json") }
@@ -480,8 +481,22 @@ func (s *standby) report(ctx context.Context) error {
 			state.Sequence, state.Schema, state.LagSeconds, state.Generated = 0, 0, -1, time.Time{}
 		}
 	}
+	instance, err := bootInstance()
+	if err == nil {
+		state.Instance = instance
+		var last nodeState
+		if _, err := getJSON(ctx, s.settings, "nodes/"+s.Node, &last); err == nil &&
+			last.Instance != "" && last.Instance != instance && last.Updated.After(s.started) {
+			// Someone else reports as this node; ha leave must not touch the lease.
+			if err := writeLocalJSON(filepath.Join(s.dir, foreignReport), now); err != nil {
+				return err
+			}
+		}
+	}
 	return putJSON(ctx, s.settings, "nodes/"+s.Node, nil, state)
 }
+
+const foreignReport = "foreign-report.json"
 
 func (s *standby) metadataLoop(ctx context.Context) {
 	ticker := time.NewTicker(statusInterval)

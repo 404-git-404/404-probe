@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -32,7 +34,10 @@ import (
 	"404-probe/internal/storage"
 )
 
-const chaosChildEnv = "PROBE_GM_CHAOS_SERVER_CHILD"
+const (
+	chaosChildEnv = "PROBE_GM_CHAOS_SERVER_CHILD"
+	chaosBootEnv  = "PROBE_GM_CHAOS_BOOT"
+)
 
 // applyChaosScale scales all HA timers proportionally by factor (e.g. 60 => 1 real second = 1 simulated minute).
 func applyChaosScale(factor int) func() {
@@ -63,6 +68,7 @@ func applyChaosScale(factor int) func() {
 	origForcePoll := forceObservePoll
 	origDrainStop := drainStopTimeout
 	origControlUID := controlPeerUID
+	origObserve, origFresh, origLeaseRetry := observeLimit, freshLimit, leaseRetry
 
 	d := time.Duration(factor)
 	leaseTimeout = max(150*time.Millisecond, (10*time.Second)/d)
@@ -92,6 +98,9 @@ func applyChaosScale(factor int) func() {
 	forceObservePoll = (2 * time.Second) / d
 	drainStopTimeout = max(350*time.Millisecond, (25*time.Second)/d)
 	controlPeerUID = os.Geteuid()
+	observeLimit = (45 * time.Second) / d
+	freshLimit = time.Minute / d
+	leaseRetry = (2 * time.Second) / d
 
 	return func() {
 		leaseTimeout = origLeaseTimeout
@@ -121,6 +130,7 @@ func applyChaosScale(factor int) func() {
 		forceObservePoll = origForcePoll
 		drainStopTimeout = origDrainStop
 		controlPeerUID = origControlUID
+		observeLimit, freshLimit, leaseRetry = origObserve, origFresh, origLeaseRetry
 	}
 }
 
@@ -146,6 +156,9 @@ func TestDualDaemonServerChild(t *testing.T) {
 	}
 	restore := applyChaosScale(spec.Scale)
 	defer restore()
+	if boot := os.Getenv(chaosBootEnv); boot != "" {
+		bootInstance = func() (string, error) { return boot, nil }
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -174,6 +187,17 @@ func TestDualDaemonServerChild(t *testing.T) {
 	// Ensure chaos_writes table exists (stored in real SQLite, replicated via WAL segments!).
 	if err := ensureChaosTable(ctx, store); err != nil {
 		os.Exit(1)
+	}
+
+	// Each acknowledged write stands for a device report one minute later.
+	if err := authority.WatchDatabase(ctx, func(ctx context.Context) (int64, error) {
+		rows, err := readChaosRows(ctx, store)
+		if err != nil || len(rows) == 0 {
+			return 0, err
+		}
+		return rows[len(rows)-1] * time.Minute.Milliseconds(), nil
+	}); err != nil {
+		os.Exit(chaosExitCode(err))
 	}
 
 	envPath := filepath.Join(spec.ConfigDir, backup.EnvironmentName)
@@ -392,6 +416,12 @@ func registerChildSignal(ch chan<- os.Signal) {
 
 func chaosExitCode(err error) int {
 	switch {
+	case errors.Is(err, ErrDuplicate):
+		return ExitDuplicate
+	case errors.Is(err, ErrDatabaseOld):
+		return ExitOldData
+	case errors.Is(err, ErrColdStart):
+		return ExitColdStart
 	case errors.Is(err, ErrNotHolder):
 		return ExitNotHolder
 	case errors.Is(err, ErrLeaseOffline):
@@ -666,23 +696,42 @@ type overlapTracker struct {
 	connectorOverlaps int
 	serverOverlaps    int
 	overlapDetail     string
+	history           []string
+	// markers maps a machine to its serving marker: a fenced process that has
+	// not exited yet has removed it and can no longer serve.
+	markers map[string]string
+}
+
+// note keeps the recent unit changes and test steps for a failure report.
+// The caller holds o.mu.
+func (o *overlapTracker) note(text string) {
+	o.history = append(o.history, time.Now().Format("05.000 ")+text)
+	o.history = o.history[max(0, len(o.history)-60):]
+}
+
+func (o *overlapTracker) step(text string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.note(text)
 }
 
 func newOverlapTracker() *overlapTracker {
 	return &overlapTracker{
 		activeConnectors: make(map[string]bool),
 		activeServers:    make(map[string]bool),
+		markers:          make(map[string]string),
 	}
 }
 
 func (o *overlapTracker) setConnector(node string, active bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.note(fmt.Sprintf("%s connector %t", node, active))
 	if active {
 		o.activeConnectors[node] = true
 		if len(o.activeConnectors) > 1 {
 			o.connectorOverlaps++
-			o.overlapDetail = fmt.Sprintf("connector overlap: %v", o.activeConnectors)
+			o.overlapDetail = fmt.Sprintf("connector overlap: %v\n%s", o.activeConnectors, strings.Join(o.history, "\n"))
 		}
 	} else {
 		delete(o.activeConnectors, node)
@@ -692,11 +741,18 @@ func (o *overlapTracker) setConnector(node string, active bool) {
 func (o *overlapTracker) setServer(node string, active bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.note(fmt.Sprintf("%s server %t", node, active))
 	if active {
 		o.activeServers[node] = true
-		if len(o.activeServers) > 1 {
+		serving := 0
+		for other := range o.activeServers {
+			if _, err := os.Stat(o.markers[other]); err == nil || other == node {
+				serving++
+			}
+		}
+		if serving > 1 {
 			o.serverOverlaps++
-			o.overlapDetail = fmt.Sprintf("server overlap: %v", o.activeServers)
+			o.overlapDetail = fmt.Sprintf("server overlap: %v\n%s", o.activeServers, strings.Join(o.history, "\n"))
 		}
 	} else {
 		delete(o.activeServers, node)
@@ -724,6 +780,7 @@ type fakeSystemd struct {
 	watchdogSec  time.Duration
 	stopTimeout  time.Duration
 	tracker      *overlapTracker
+	serverStarts int
 
 	serverCmd    *exec.Cmd
 	serverActive bool
@@ -735,6 +792,11 @@ type fakeSystemd struct {
 	tunnelActive bool
 	tunnelStarts int
 	wdKills      int
+	boot         atomic.Int64
+}
+
+func (s *fakeSystemd) instance() (string, error) {
+	return fmt.Sprintf("%s-boot-%d", s.node, s.boot.Load()), nil
 }
 
 func newFakeSystemd(node, specPath, runtime, hangFile, listenAddr string, scale int, tracker *overlapTracker) *fakeSystemd {
@@ -796,7 +858,8 @@ func (s *fakeSystemd) startServer(ctx context.Context) error {
 		return err
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDualDaemonServerChild$")
-	cmd.Env = append(os.Environ(), chaosChildEnv+"="+s.specPath, "NOTIFY_SOCKET="+notifyPath)
+	instance, _ := s.instance()
+	cmd.Env = append(os.Environ(), chaosChildEnv+"="+s.specPath, "NOTIFY_SOCKET="+notifyPath, chaosBootEnv+"="+instance)
 	if err := cmd.Start(); err != nil {
 		conn.Close()
 		_ = os.Remove(notifyPath)
@@ -858,6 +921,7 @@ func (s *fakeSystemd) startServer(ctx context.Context) error {
 		s.mu.Lock()
 		if s.serverCmd == cmd {
 			s.serverActive = true
+			s.serverStarts++
 			s.tracker.setServer(s.node, true)
 		}
 		s.mu.Unlock()
@@ -978,6 +1042,7 @@ func (s *fakeSystemd) hangServer() bool {
 
 type chaosMachine struct {
 	name      string
+	faultKey  string // the R2 endpoint this machine was built with
 	dir       string
 	dbPath    string
 	runtime   string
@@ -1023,7 +1088,72 @@ func newChaosMachine(t *testing.T, name, baseDir string, cfg Config, scale int, 
 		configDir: configDir, specPath: specPath, hangFile: hangFile, listen: listen,
 		cfg: cfg, systemd: newFakeSystemd(name, specPath, runtime, hangFile, listen, scale, tracker),
 	}
+	tracker.mu.Lock()
+	tracker.markers[name] = serveMarker(runtime)
+	tracker.mu.Unlock()
 	return m
+}
+
+// copyDisk copies what a disk image of the machine would carry. Run-time state
+// and the replica cache are left out.
+func copyDisk(t *testing.T, from, to string) {
+	t.Helper()
+	skip := map[string]bool{"run": true, filepath.Join("work", "replica"): true, "server-spec.json": true, "hang": true, "etc": true}
+	// Remove what the image replaces.
+	for _, name := range []string{"404-probe.db", "404-probe.db-wal", "404-probe.db-shm", "404-probe.db.ha-term", "404-probe.db.ha-owner", "ha-pending"} {
+		must(t, os.RemoveAll(filepath.Join(to, name)))
+	}
+	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(from, path)
+		if err != nil || name == "." {
+			return err
+		}
+		if skip[name] {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return os.MkdirAll(filepath.Join(to, name), 0700)
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(to, name), data, 0600)
+	})
+	must(t, err)
+}
+
+// rename gives a winning clone its node's machine name. Its daemon and Server
+// keep running, so only the bookkeeping changes.
+func (m *chaosMachine) rename(name string, tracker *overlapTracker) {
+	tracker.mu.Lock()
+	tracker.markers[name] = tracker.markers[m.name]
+	for _, active := range []map[string]bool{tracker.activeConnectors, tracker.activeServers} {
+		if active[m.name] {
+			delete(active, m.name)
+			active[name] = true
+		}
+	}
+	tracker.mu.Unlock()
+	m.systemd.mu.Lock()
+	m.systemd.node = name
+	m.systemd.mu.Unlock()
+	m.name = name
 }
 
 func (m *chaosMachine) startDaemon() error {
@@ -1036,7 +1166,7 @@ func (m *chaosMachine) startDaemon() error {
 	d, err := NewDaemon(DaemonOptions{
 		Config: m.cfg, Version: fixtureVersion, Database: m.dbPath,
 		Runtime: m.runtime, Work: m.work, Services: m.systemd, Logger: logger,
-		OwnerUID: os.Geteuid(),
+		OwnerUID: os.Geteuid(), Instance: m.systemd.instance,
 		Install: func(_ context.Context, replica, config string, _ uint64) error {
 			if _, err := ReadReplicaConfig(config); err != nil {
 				return err
@@ -1106,6 +1236,9 @@ func (m *chaosMachine) powerOff() {
 	m.stopDaemon()
 	m.systemd.killServerSIGKILL()
 	_ = m.systemd.Stop(context.Background(), "cloudflared.service")
+	m.systemd.boot.Add(1)
+	_ = os.RemoveAll(m.runtime) // /run does not survive a reboot
+	_ = os.MkdirAll(m.runtime, 0700)
 }
 
 func (m *chaosMachine) stallDaemon(d time.Duration) {
@@ -1125,26 +1258,30 @@ func (m *chaosMachine) stallDaemon(d time.Duration) {
 // --- Connector-routed client proxy & continuous writer ---
 
 type chaosStats struct {
-	mu             sync.Mutex
-	rounds         int
-	planned        int
-	autoFailover   int
-	forceTakeover  int
-	forceBlocked   int
-	r2Disconnects  int
-	r2Timeouts     int
-	r2ReplyLost    int
-	r2Delayed      int
-	lateApplied    int
-	late412        int
-	serverKills    int
-	daemonKills    int
-	powerCycles    int
-	daemonStalls   int
-	serverHangs    int
-	autoToggles    int
-	ackedWrites    int
-	pageChecks     int
+	mu            sync.Mutex
+	rounds        int
+	planned       int
+	autoFailover  int
+	forceTakeover int
+	forceBlocked  int
+	r2Disconnects int
+	r2Timeouts    int
+	r2ReplyLost   int
+	r2Delayed     int
+	lateApplied   int
+	late412       int
+	serverKills   int
+	daemonKills   int
+	powerCycles   int
+	daemonStalls  int
+	serverHangs   int
+	replaced      int
+	primaryClones int
+	standbyClones int
+	restores      int
+	autoToggles   int
+	ackedWrites   int
+	pageChecks    int
 }
 
 func (s *chaosStats) add(fn func(*chaosStats)) {
@@ -1172,6 +1309,22 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 
 	tracker := newOverlapTracker()
 	machines := map[string]*chaosMachine{}
+	var machinesMu sync.Mutex
+	machine := func(key string) *chaosMachine {
+		machinesMu.Lock()
+		defer machinesMu.Unlock()
+		return machines[key]
+	}
+	byNode := func(node string) *chaosMachine {
+		machinesMu.Lock()
+		defer machinesMu.Unlock()
+		for key, m := range machines {
+			if m.cfg.Node == node && !strings.Contains(key, "~") {
+				return m
+			}
+		}
+		return nil
+	}
 
 	// Public connector router: ONLY routes to whichever machine has cloudflared active!
 	var router *httptest.Server
@@ -1185,7 +1338,11 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		target := machines[active[0]]
+		target := machine(active[0])
+		if target == nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		proxyReq, err := http.NewRequestWithContext(req.Context(), req.Method, "http://"+target.listen+req.URL.RequestURI(), req.Body)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
@@ -1220,14 +1377,39 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 		}
 	}
 
-	mA := newChaosMachine(t, "nodeA", baseDir, makeCfg("nodeA", r2A.URL), scale, tracker)
-	mB := newChaosMachine(t, "nodeB", baseDir, makeCfg("nodeB", r2B.URL), scale, tracker)
-	machines["nodeA"] = mA
-	machines["nodeB"] = mB
+	var servers []*httptest.Server
 	defer func() {
-		mA.powerOff()
-		mB.powerOff()
+		for _, server := range servers {
+			server.Close()
+		}
 	}()
+	newMachine := func(key, node string) *chaosMachine {
+		endpoint := httptest.NewServer(r2.handlerFor(key))
+		servers = append(servers, endpoint)
+		m := newChaosMachine(t, key, baseDir, makeCfg(node, endpoint.URL), scale, tracker)
+		m.faultKey = key
+		machinesMu.Lock()
+		machines[key] = m
+		machinesMu.Unlock()
+		return m
+	}
+	destroy := func(m *chaosMachine) {
+		m.powerOff()
+		machinesMu.Lock()
+		delete(machines, m.name)
+		machinesMu.Unlock()
+		must(t, os.RemoveAll(m.dir))
+	}
+	defer func() {
+		machinesMu.Lock()
+		all := slices.Collect(maps.Values(machines))
+		machinesMu.Unlock()
+		for _, m := range all {
+			m.powerOff()
+		}
+	}()
+	mA := newMachine("nodeA", "nodeA")
+	mB := newMachine("nodeB", "nodeB")
 
 	// Initialize term 1 on nodeA with an empty SQLite DB and initial lease.
 	initStore, err := storage.OpenHA(context.Background(), mA.dbPath)
@@ -1243,33 +1425,65 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 	must(t, mA.startDaemon())
 	must(t, mB.startDaemon())
 
+	register := func(m *chaosMachine) {
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := Control(rctx, m.runtime, ControlRequest{Action: "register"})
+			cancel()
+			if err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("seed=%d session=%d: %s did not register: %v", seed, sessionID, m.name, err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+
 	waitForSteady := func(ctx context.Context, expectedHolder string) (Lease, *chaosMachine, *chaosMachine) {
 		deadline := time.Now().Add(20 * time.Second)
 		for time.Now().Before(deadline) {
 			l, _, err := leases.Read(ctx)
 			if err == nil && (expectedHolder == "" || l.Holder == expectedHolder) {
 				active := tracker.activeNodes()
-				if len(active) == 1 && active[0] == l.Holder {
-					p := machines[l.Holder]
-					other := "nodeB"
-					if l.Holder == "nodeB" {
-						other = "nodeA"
-					}
-					s := machines[other]
+				p, standby := byNode(l.Holder), byNode(l.Standby)
+				if p != nil && standby != nil && len(active) == 1 && active[0] == p.name {
 					// Check standby has caught up to current term.
 					var prog progress
-					if readLocalJSON(filepath.Join(s.work, "replica", "progress.json"), &prog) == nil &&
+					if readLocalJSON(filepath.Join(standby.work, "replica", "progress.json"), &prog) == nil &&
 						prog.Head.Term == l.Term && !prog.Rebuild && prog.Head.Generation != "" {
-						return l, p, s
+						return l, p, standby
 					}
 				}
 			}
 			time.Sleep(40 * time.Millisecond)
 		}
 		l, _, _ := leases.Read(ctx)
-		t.Fatalf("seed=%d session=%d: cluster did not converge (expected=%q, lease=%+v, active=%v)", seed, sessionID, expectedHolder, l, tracker.activeNodes())
+		details := ""
+		machinesMu.Lock()
+		for key, m := range machines {
+			record, _, _ := ownerFor(m.dbPath, 0).load()
+			reason := ""
+			if m.daemon != nil {
+				m.daemon.mu.Lock()
+				reason = m.daemon.reason
+				m.daemon.mu.Unlock()
+			}
+			details += fmt.Sprintf("\n%s node=%s running=%t blocked=%q reason=%q", key, m.cfg.Node, m.daemon != nil, record.Blocked, reason)
+		}
+		machinesMu.Unlock()
+		t.Fatalf("seed=%d session=%d: cluster did not converge (expected=%q, lease=%+v, active=%v)%s", seed, sessionID, expectedHolder, l, tracker.activeNodes(), details)
 		return Lease{}, nil, nil
 	}
+
+	// waitForHolder registers nothing: it waits for the first Server to serve.
+	for deadline := time.Now().Add(20 * time.Second); !slices.Equal(tracker.activeNodes(), []string{"nodeA"}); time.Sleep(40 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("seed=%d session=%d: first primary did not start", seed, sessionID)
+		}
+	}
+	register(mB)
 
 	// Continuous writing client goroutine.
 	var nextSeq atomic.Int64
@@ -1382,6 +1596,168 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 	ctx := context.Background()
 	curLease, prim, stby := waitForSteady(ctx, "nodeA")
 
+	setAuto := func(on bool) {
+		if curLease.AutoFailover == on {
+			return
+		}
+		actx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		_, err := Control(actx, prim.runtime, ControlRequest{Action: "auto", Auto: on})
+		must(t, err)
+		stats.add(func(s *chaosStats) { s.autoToggles++ })
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(30 * time.Millisecond) {
+			if l, _, err := leases.Read(ctx); err == nil && l.AutoFailover == on {
+				curLease = l
+				return
+			}
+		}
+		t.Fatalf("seed=%d session=%d: auto failover did not become %t", seed, sessionID, on)
+	}
+	waitBlocked := func(m *chaosMachine) {
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(40 * time.Millisecond) {
+			if record, _, err := ownerFor(m.dbPath, 0).load(); err == nil && record.Blocked != "" {
+				return
+			}
+		}
+		record, _, err := ownerFor(m.dbPath, 0).load()
+		l, _, _ := leases.Read(ctx)
+		t.Fatalf("seed=%d session=%d: %s was not blocked: record=%+v err=%v lease=%+v", seed, sessionID, m.name, record, err, l)
+	}
+	nextMachine, nextClone := 0, 0
+	cloneOf := func(m *chaosMachine) *chaosMachine {
+		nextClone++
+		c := newMachine(fmt.Sprintf("%s~%d", m.name, nextClone), m.cfg.Node)
+		c.systemd.boot.Store(1000)
+		copyDisk(t, m.dir, c.dir)
+		return c
+	}
+	// The standby leaves and another machine joins in its place.
+	replaceStandby := func() {
+		stby.stopDaemon()
+		own, err := OpenLeaseStore(stby.cfg)
+		must(t, err)
+		if rng.IntN(2) == 0 {
+			r2.setFault(stby.faultKey, chaosNodeFault{loseReply: true})
+			time.AfterFunc(100*time.Millisecond, r2.clearFaults)
+		}
+		rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		outcome, err := own.Revoke(rctx)
+		cancel()
+		r2.clearFaults()
+		if err != nil || outcome != MemberDone {
+			t.Fatalf("seed=%d session=%d: standby leave: %s %v", seed, sessionID, outcome, err)
+		}
+		destroy(stby)
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(30 * time.Millisecond) {
+			l, _, err := leases.Read(ctx)
+			if err == nil && l.Standby == "" && !l.AutoFailover {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("seed=%d session=%d: auto failover stayed on without a standby: %+v", seed, sessionID, l)
+			}
+		}
+		nextMachine++
+		key := fmt.Sprintf("node%d", nextMachine)
+		m := newMachine(key, key)
+		must(t, m.startDaemon())
+		register(m)
+		stats.add(func(s *chaosStats) { s.replaced++ })
+	}
+	// A copy of the running primary must never serve.
+	clonePrimary := func() {
+		c := cloneOf(prim)
+		must(t, c.startDaemon())
+		waitBlocked(c)
+		c.systemd.mu.Lock()
+		servers, tunnels := c.systemd.serverStarts, c.systemd.tunnelStarts
+		c.systemd.mu.Unlock()
+		if tunnels != 0 {
+			t.Fatalf("seed=%d session=%d: a clone of the primary published (servers=%d tunnels=%d)", seed, sessionID, servers, tunnels)
+		}
+		destroy(c)
+		stats.add(func(s *chaosStats) { s.primaryClones++ })
+	}
+	// Two copies of the standby race to take over; only one may go on.
+	cloneStandby := func() {
+		setAuto(true)
+		old := prim
+		c := cloneOf(stby)
+		must(t, c.startDaemon())
+		time.Sleep(time.Duration(rng.IntN(300)) * time.Millisecond)
+		old.powerOff()
+		var winner, loser *chaosMachine
+		for deadline := time.Now().Add(20 * time.Second); winner == nil; time.Sleep(40 * time.Millisecond) {
+			switch active := tracker.activeNodes(); {
+			case slices.Equal(active, []string{stby.name}):
+				winner, loser = stby, c
+			case slices.Equal(active, []string{c.name}):
+				winner, loser = c, stby
+			case time.Now().After(deadline):
+				t.Fatalf("seed=%d session=%d: neither standby copy took over", seed, sessionID)
+			}
+		}
+		waitBlocked(loser)
+		if winner == c {
+			// Keep the winner under the node's own name.
+			destroy(stby)
+			machinesMu.Lock()
+			delete(machines, c.name)
+			machinesMu.Unlock()
+			c.rename(stby.name, tracker)
+			machinesMu.Lock()
+			machines[c.name] = c
+			machinesMu.Unlock()
+		} else {
+			destroy(loser)
+		}
+		newRows := getRecords(winner)
+		ackMu.Lock()
+		acked = pruneAckedToPresent(acked, newRows)
+		ackMu.Unlock()
+		must(t, old.startDaemon())
+		stats.add(func(s *chaosStats) { s.standbyClones++ })
+	}
+	// Restoring an older snapshot of the primary blocks it until a forced takeover.
+	restoreSnapshot := func() {
+		setAuto(false)
+		snapshot := t.TempDir()
+		copyDisk(t, prim.dir, snapshot)
+		time.Sleep(3 * renewEvery)
+		prim.powerOff()
+		copyDisk(t, snapshot, prim.dir)
+		must(t, prim.startDaemon())
+		waitBlocked(prim)
+		if active := tracker.activeNodes(); len(active) != 0 {
+			t.Fatalf("seed=%d session=%d: a restored snapshot served: %v", seed, sessionID, active)
+		}
+		var prep ControlResponse
+		var err error
+		for attempt := 0; attempt < 5; attempt++ {
+			fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			prep, err = Control(fctx, prim.runtime, ControlRequest{Action: "force-prepare"})
+			cancel()
+			if err == nil {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatalf("seed=%d session=%d: reclaim prepare: %v", seed, sessionID, err)
+		}
+		fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, err = Control(fctx, prim.runtime, ControlRequest{Action: "force", Token: prep.Token})
+		cancel()
+		if err != nil {
+			t.Fatalf("seed=%d session=%d: reclaim: %v", seed, sessionID, err)
+		}
+		curLease, prim, stby = waitForSteady(ctx, prim.cfg.Node)
+		newRows := getRecords(prim)
+		ackMu.Lock()
+		acked = pruneAckedToPresent(acked, newRows)
+		ackMu.Unlock()
+		stats.add(func(s *chaosStats) { s.restores++ })
+	}
+
 	for round := 0; round < rounds; round++ {
 		// Allow a few writes before switching.
 		time.Sleep(80 * time.Millisecond)
@@ -1409,12 +1785,12 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 		// Optional pre-switch fault injection on primary or standby.
 		switch rng.IntN(6) {
 		case 0:
-			r2.setFault(prim.name, chaosNodeFault{delayPut: true})
+			r2.setFault(prim.faultKey, chaosNodeFault{delayPut: true})
 			stats.add(func(s *chaosStats) { s.r2Delayed++ })
 			time.Sleep(180 * time.Millisecond)
 			r2.clearFaults()
 		case 1:
-			r2.setFault(prim.name, chaosNodeFault{loseReply: true})
+			r2.setFault(prim.faultKey, chaosNodeFault{loseReply: true})
 			stats.add(func(s *chaosStats) { s.r2ReplyLost++ })
 			time.Sleep(180 * time.Millisecond)
 			r2.clearFaults()
@@ -1438,19 +1814,28 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 			must(t, prim.startDaemon())
 		}
 
+		if event := rng.IntN(8); event < 4 {
+			curLease, prim, stby = waitForSteady(ctx, "")
+			tracker.step(fmt.Sprintf("round %d event %d prim=%s standby=%s", round, event, prim.name, stby.name))
+			[]func(){replaceStandby, clonePrimary, cloneStandby, restoreSnapshot}[event]()
+			curLease, prim, stby = waitForSteady(ctx, "")
+			verifyByteEqual(ctx, prim, stby, curLease.Term)
+		}
+
 		// Choose switch type for this round: 0=planned, 1=auto, 2=force.
 		switchKind := round % 3
 		if round >= 3 {
 			switchKind = rng.IntN(3)
 		}
 
+		tracker.step(fmt.Sprintf("round %d switch %d", round, switchKind))
 		switch switchKind {
 		case 0: // Planned handoff (zero data loss!)
 			// Ensure steady primary & standby before planned handoff.
 			curLease, prim, stby = waitForSteady(ctx, "")
 			if rng.IntN(4) == 0 {
 				// Inject brief R2 timeout during handoff -> may cancel/rollback, then retry cleanly!
-				r2.setFault(prim.name, chaosNodeFault{timeout: true})
+				r2.setFault(prim.faultKey, chaosNodeFault{timeout: true})
 				stats.add(func(s *chaosStats) { s.r2Timeouts++ })
 				go func() {
 					time.Sleep(250 * time.Millisecond)
@@ -1540,10 +1925,10 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 			mode := rng.IntN(5)
 			switch mode {
 			case 0: // Primary disconnected from R2 (self-fence at 4m, standby claims at 5m)
-				r2.setFault(oldPrim.name, chaosNodeFault{offline: true})
+				r2.setFault(oldPrim.faultKey, chaosNodeFault{offline: true})
 				stats.add(func(s *chaosStats) { s.r2Disconnects++ })
 			case 1: // Primary R2 timeout + daemon stalled (proves self-fence + systemd BindsTo works without daemon!)
-				r2.setFault(oldPrim.name, chaosNodeFault{timeout: true})
+				r2.setFault(oldPrim.faultKey, chaosNodeFault{timeout: true})
 				oldPrim.stallDaemon(staleLease + time.Second)
 				stats.add(func(s *chaosStats) { s.r2Timeouts++; s.daemonStalls++ })
 			case 2: // Full primary power-off (both Daemon and Server SIGKILLed)
@@ -1554,10 +1939,10 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 				oldPrim.systemd.hangServer()
 				stats.add(func(s *chaosStats) { s.serverHangs++; s.daemonKills++ })
 			case 4: // Primary R2 delayed writes + then disconnected
-				r2.setFault(oldPrim.name, chaosNodeFault{delayPut: true})
+				r2.setFault(oldPrim.faultKey, chaosNodeFault{delayPut: true})
 				stats.add(func(s *chaosStats) { s.r2Delayed++ })
 				time.Sleep(250 * time.Millisecond)
-				r2.setFault(oldPrim.name, chaosNodeFault{offline: true})
+				r2.setFault(oldPrim.faultKey, chaosNodeFault{offline: true})
 				stats.add(func(s *chaosStats) { s.r2Disconnects++ })
 			}
 
@@ -1626,7 +2011,7 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 
 			// Randomly verify 5.1 public probe rejects force takeover while old primary is still serving!
 			if rng.IntN(3) == 0 {
-				r2.setFault(oldPrim.name, chaosNodeFault{offline: true})
+				r2.setFault(oldPrim.faultKey, chaosNodeFault{offline: true})
 				pctx, pcancel := context.WithTimeout(ctx, 4*time.Second)
 				_, err := Control(pctx, newTarget.runtime, ControlRequest{Action: "force-prepare"})
 				pcancel()
@@ -1788,9 +2173,10 @@ func TestDualDaemonChaos(t *testing.T) {
 	}
 	wg.Wait()
 
-	t.Logf("PASS dual-daemon chaos: seed=%d rounds=%d switches(planned=%d auto=%d force=%d force_blocked=%d) faults(r2_off=%d r2_to=%d r2_lost=%d r2_delay=%d late_ok=%d late_412=%d srv_kill=%d dmn_kill=%d pwr=%d dmn_stall=%d srv_hang=%d auto_toggle=%d) acked_writes=%d byte_equal_checks=%d",
+	t.Logf("PASS dual-daemon chaos: seed=%d rounds=%d switches(planned=%d auto=%d force=%d force_blocked=%d) faults(r2_off=%d r2_to=%d r2_lost=%d r2_delay=%d late_ok=%d late_412=%d srv_kill=%d dmn_kill=%d pwr=%d dmn_stall=%d srv_hang=%d auto_toggle=%d) acked_writes=%d byte_equal_checks=%d events(standby_replaced=%d primary_clone=%d standby_clone=%d restored=%d)",
 		seed, stats.rounds, stats.planned, stats.autoFailover, stats.forceTakeover, stats.forceBlocked,
 		stats.r2Disconnects, stats.r2Timeouts, stats.r2ReplyLost, stats.r2Delayed, stats.lateApplied, stats.late412,
 		stats.serverKills, stats.daemonKills, stats.powerCycles, stats.daemonStalls, stats.serverHangs, stats.autoToggles,
-		stats.ackedWrites, stats.pageChecks)
+		stats.ackedWrites, stats.pageChecks,
+		stats.replaced, stats.primaryClones, stats.standbyClones, stats.restores)
 }

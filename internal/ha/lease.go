@@ -2,6 +2,7 @@ package ha
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"math"
 	"net/http"
@@ -16,6 +17,11 @@ var (
 	renewRetry   = 5 * time.Second
 	leaseLimit   = 4 * time.Minute
 	staleLease   = 5 * time.Minute
+	// A renewal older than this no longer authorizes publishing to R2.
+	freshLimit = time.Minute
+	// Longer than a renewal period: an on duty primary always shows up.
+	observeLimit = 45 * time.Second
+	leaseRetry   = 2 * time.Second
 )
 
 var (
@@ -24,6 +30,13 @@ var (
 	ErrFenced       = errors.New("主备租约已失效")
 	ErrDatabaseTerm = errors.New("本地库尚未安装到当前任期")
 	ErrRebuild      = errors.New("正在重建同步，请几分钟后再试")
+	ErrDuplicate    = errors.New("发现另一份相同的安装正在使用主备。如果这台是从备份还原或克隆出来的，请运行 404-probe-install ha leave")
+	ErrDatabaseOld  = errors.New("本机数据库比记录旧，可能被还原过。请运行 404-probe-install ha takeover --force 从 R2 重装，或运行 404-probe-install ha leave")
+	ErrRetired      = errors.New("主备已解除，请在本机运行 404-probe-install ha leave")
+	ErrRemoved      = errors.New("本机已被移除，请运行 404-probe-install ha leave")
+	ErrColdStart    = errors.New("机器重启过，需要主备守护进程先确认；请启动 404-probe-ha.service")
+	ErrNoStandby    = errors.New("还没有备机")
+	ErrStandbyGone  = errors.New("备机已经变了，交接取消")
 )
 
 type Position struct {
@@ -32,6 +45,7 @@ type Position struct {
 	DrainAt time.Time `json:"drain_at"`
 }
 
+// Lease is the only object that decides ownership. Every write is conditional.
 type Lease struct {
 	Format       int       `json:"format"`
 	Home         string    `json:"home"`
@@ -43,6 +57,15 @@ type Lease struct {
 	Version      string    `json:"version"`
 	Schema       int       `json:"schema"`
 	Released     *Position `json:"released,omitempty"`
+	// Standby is the only node that may take over. Empty means there is none.
+	Standby string `json:"standby,omitempty"`
+	// Retired is permanent: this cluster never has a primary again.
+	Retired bool `json:"retired,omitempty"`
+	// OwnerToken changes with every write by the primary and proves which
+	// installation wrote last. Empty means a handoff is waiting to be taken.
+	OwnerToken string `json:"owner_token,omitempty"`
+	// WriteID keeps every body, and so every ETag, unique.
+	WriteID string `json:"write_id,omitempty"`
 }
 
 type handoff struct {
@@ -74,6 +97,7 @@ func OpenLeaseStore(config Config) (*LeaseStore, error) {
 func (l Lease) valid() bool {
 	return l.Format == formatVersion && nodeName.MatchString(l.Home) && nodeName.MatchString(l.Holder) &&
 		l.Term > 0 && !l.RenewedAt.IsZero() && l.Version != "" && l.Schema > 0 &&
+		(l.Standby == "" || nodeName.MatchString(l.Standby) && l.Standby != l.Holder) &&
 		(l.Released == nil || generationName.MatchString(l.Released.Gen) &&
 			l.Released.Seq <= maxSequence && !l.Released.DrainAt.IsZero())
 }
@@ -116,31 +140,126 @@ func (s *LeaseStore) write(ctx context.Context, key, etag string, value any) err
 	return putJSON(ctx, s.settings, key, condition(etag), value)
 }
 
-func (s *LeaseStore) Create(ctx context.Context, version string, schema int, auto bool, now time.Time) error {
-	l := Lease{Format: formatVersion, Home: s.Node, Holder: s.Node, Term: 1,
-		AutoFailover: auto, RenewedAt: now.UTC(), Version: version, Schema: schema}
+// writeLease is the only way the lease object is ever written.
+func (s *LeaseStore) writeLease(ctx context.Context, etag string, l Lease) error {
+	l.WriteID = rand.Text()
 	if !l.valid() {
 		return errors.New("主备租约格式无效")
 	}
-	return s.write(ctx, "lease", "", l)
+	return s.write(ctx, "lease", etag, l)
 }
 
-func (s *LeaseStore) Delete(ctx context.Context, etag string) error {
-	if etag == "" {
-		return errors.New("删除主备租约需要 ETag")
-	}
-	ctx, cancel := context.WithTimeout(ctx, leaseTimeout)
-	defer cancel()
-	return s.objects.Delete(ctx, "lease", etag)
+// Create publishes term 1 with no standby. The first start takes ownership.
+func (s *LeaseStore) Create(ctx context.Context, version string, schema int, auto bool, now time.Time) error {
+	l := Lease{Format: formatVersion, Home: s.Node, Holder: s.Node, Term: 1,
+		AutoFailover: auto, RenewedAt: now.UTC(), Version: version, Schema: schema}
+	return s.writeLease(ctx, "", l)
 }
 
-func (s *LeaseStore) transfer(ctx context.Context, l Lease, etag, to string, released *Position, now time.Time) error {
-	if etag == "" || l.Term == math.MaxUint64 || !nodeName.MatchString(to) || l.Holder == to {
+// transfer moves the lease to another term. The old holder becomes the standby,
+// except when the holder takes its own cluster back with a new term.
+func (s *LeaseStore) transfer(ctx context.Context, l Lease, etag, to string, released *Position, owner string, now time.Time) error {
+	reclaim := l.Holder == to
+	if etag == "" || l.Retired || l.Term == math.MaxUint64 || !nodeName.MatchString(to) || !reclaim && l.Standby != to {
 		return errors.New("无法转移主备租约")
 	}
-	l.Holder, l.Term, l.Counter, l.Released = to, l.Term+1, 0, released
+	if !reclaim {
+		l.Standby = l.Holder
+	}
+	l.Holder, l.Term, l.Counter, l.Released, l.OwnerToken = to, l.Term+1, 0, released, owner
 	l.RenewedAt = now.UTC()
-	return s.write(ctx, "lease", etag, l)
+	return s.writeLease(ctx, etag, l)
+}
+
+// Membership outcomes of a standby's own lease writes.
+const (
+	MemberDone    = "done"    // the requested state is confirmed
+	MemberHolder  = "holder"  // this node is the primary
+	MemberRetired = "retired" // the cluster is gone
+	MemberMissing = "missing" // there is no lease at all
+	MemberTaken   = "taken"   // another node is registered
+)
+
+// Register makes this node the standby. It only takes an empty or own slot.
+func (s *LeaseStore) Register(ctx context.Context) (string, error) {
+	return s.member(ctx, func(l *Lease) (bool, string) {
+		switch l.Standby {
+		case s.Node:
+			return false, MemberDone
+		case "":
+			l.Standby = s.Node
+			return true, MemberDone
+		}
+		return false, MemberTaken
+	})
+}
+
+// Revoke gives up takeover eligibility. MemberDone means that no earlier
+// registration, claim or handoff can still make this node eligible: an empty
+// slot is written too, which supersedes a registration still in flight.
+func (s *LeaseStore) Revoke(ctx context.Context) (string, error) {
+	return s.member(ctx, func(l *Lease) (bool, string) {
+		if l.Standby == "" || l.Standby == s.Node {
+			l.Standby = ""
+			return true, MemberDone
+		}
+		return false, MemberDone
+	})
+}
+
+// member retries an unresolved conditional write until one succeeds or a read
+// shows that no write is needed.
+func (s *LeaseStore) member(ctx context.Context, change func(*Lease) (bool, string)) (string, error) {
+	for {
+		l, etag, err := s.Read(ctx)
+		switch {
+		case errors.Is(err, backup.ErrObjectMissing):
+			return MemberMissing, nil
+		case err != nil:
+		case l.Retired:
+			return MemberRetired, nil
+		case l.Holder == s.Node:
+			return MemberHolder, nil
+		default:
+			write, outcome := change(&l)
+			if !write {
+				return outcome, nil
+			}
+			l.Counter++
+			if err = s.writeLease(ctx, etag, l); err == nil {
+				return outcome, nil
+			}
+		}
+		if !pause(ctx, leaseRetry) {
+			return "", errors.Join(ErrLeaseOffline, err)
+		}
+	}
+}
+
+// Retire permanently ends the cluster. The caller has already proved that it
+// was on duty and has stopped serving. owns verifies the record on each read.
+func (s *LeaseStore) Retire(ctx context.Context, owns func(Lease) bool) (string, error) {
+	for {
+		l, etag, err := s.Read(ctx)
+		switch {
+		case errors.Is(err, backup.ErrObjectMissing):
+			return MemberMissing, nil
+		case err != nil:
+		case l.Retired:
+			return MemberRetired, nil
+		case l.Holder != s.Node || !owns(l):
+			return MemberTaken, nil
+		default:
+			l.Retired, l.AutoFailover, l.Standby, l.Released = true, false, "", nil
+			l.Counter++
+			if err = s.writeLease(ctx, etag, l); err == nil {
+				return MemberRetired, nil
+			}
+		}
+		if !pause(ctx, leaseRetry) {
+			return "", errors.Join(ErrLeaseOffline, err)
+		}
+	}
 }
 
 func (s *LeaseStore) events(ctx context.Context) ([]Event, string, error) {

@@ -60,6 +60,11 @@ type Authority struct {
 	started   time.Time
 	dashboard atomic.Pointer[DashboardCache]
 
+	ownerMu   sync.Mutex // guards owner; never held while checking deadlines
+	owner     ownerRecord
+	records   ownerFile
+	agentSeen atomic.Int64
+
 	markerMu sync.Mutex
 	etag     string // mutation loop only, after startup
 	mutate   chan mutation
@@ -82,20 +87,30 @@ func StartAuthority(ctx context.Context, config Config, database, runtime, versi
 	if err != nil {
 		return nil, ErrLeaseOffline
 	}
+	if l.Retired {
+		return nil, ErrRetired
+	}
 	if l.Holder != config.Node {
 		return nil, ErrNotHolder
 	}
 	if term := readTerm(database); term == 0 || term != l.Term {
 		return nil, ErrDatabaseTerm
 	}
-	return startAuthority(ctx, objects, l, etag, runtime, version, schema, clockNow)
+	return startAuthority(ctx, objects, l, etag, database, runtime, version, schema, clockNow)
 }
 
-func startAuthority(ctx context.Context, objects *LeaseStore, l Lease, etag, runtime, version string, schema int, now func() (moment, error)) (*Authority, error) {
+func startAuthority(ctx context.Context, objects *LeaseStore, l Lease, etag, database, runtime, version string, schema int, now func() (moment, error)) (*Authority, error) {
 	a := &Authority{store: objects, lease: l, etag: etag, runtime: runtime, version: version, schema: schema,
+		records: ownerFor(database, 0),
 		desired: l.AutoFailover, armed: l.AutoFailover, now: now, started: time.Now().UTC(), mutate: make(chan mutation), wake: make(chan struct{}, 1), done: make(chan struct{})}
+	if err := a.admit(l); err != nil {
+		return nil, err
+	}
 	if err := a.renew(ctx); err != nil {
-		if errors.Is(err, ErrFenced) {
+		switch {
+		case errors.Is(err, ErrDuplicate):
+			return nil, ErrDuplicate
+		case errors.Is(err, ErrFenced):
 			return nil, ErrNotHolder
 		}
 		return nil, ErrLeaseOffline
@@ -118,6 +133,90 @@ func startAuthority(ctx context.Context, objects *LeaseStore, l Lease, etag, run
 		}
 	})
 	return a, nil
+}
+
+// admit decides from the local record whether this Server may run at all.
+func (a *Authority) admit(l Lease) error {
+	record, found, err := a.records.load()
+	if err != nil {
+		return err
+	}
+	if err := record.blockedError(); err != nil {
+		return err
+	}
+	instance, err := bootInstance()
+	if err != nil {
+		return err
+	}
+	if found && record.Instance != instance {
+		return ErrColdStart
+	}
+	record.Instance = instance
+	a.owner = record
+	if l.OwnerToken != "" && !record.owns(l) {
+		return a.block(blockedDuplicate)
+	}
+	return nil
+}
+
+// block records that this installation must not continue and returns why.
+func (a *Authority) block(reason string) error {
+	a.ownerMu.Lock()
+	defer a.ownerMu.Unlock()
+	a.owner.Blocked = reason
+	return errors.Join(a.owner.blockedError(), a.records.save(a.owner))
+}
+
+// WatchDatabase refuses a database older than this installation has recorded,
+// then keeps the newest device report time available to lease renewal.
+func (a *Authority) WatchDatabase(ctx context.Context, latest func(context.Context) (int64, error)) error {
+	seen, err := latest(ctx)
+	if err != nil {
+		return err
+	}
+	a.ownerMu.Lock()
+	recorded := a.owner.AgentSeen
+	a.ownerMu.Unlock()
+	if seen > 0 && recorded-seen > oldDataLimit.Milliseconds() {
+		err := a.block(blockedOldData)
+		a.Fence()
+		return err
+	}
+	a.agentSeen.Store(seen)
+	a.workers.Go(func() {
+		ticker := time.NewTicker(renewEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-a.done:
+				return
+			case <-ticker.C:
+			}
+			query, cancel := context.WithTimeout(ctx, leaseTimeout)
+			seen, err := latest(query)
+			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil && seen > a.agentSeen.Load() {
+				a.agentSeen.Store(seen)
+			}
+		}
+	})
+	return nil
+}
+
+// Fresh reports whether a recent renewal still authorizes publishing to R2.
+func (a *Authority) Fresh() bool {
+	now, err := a.now()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return err == nil && !a.fenced && a.last.elapsed(now) <= freshLimit
+}
+
+// Confirm renews the lease with a request sent after this call.
+func (a *Authority) Confirm(ctx context.Context) error {
+	return a.submit(mutation{ctx: ctx})
 }
 
 func (a *Authority) Lease() Lease {
@@ -178,7 +277,17 @@ func (a *Authority) MarkServing() error {
 	}
 	a.serving = true
 	a.signalState()
+	go a.markServed()
 	return nil
+}
+
+func (a *Authority) markServed() {
+	a.ownerMu.Lock()
+	defer a.ownerMu.Unlock()
+	if !a.owner.Served && a.owner.Blocked == "" {
+		a.owner.Served = true
+		_ = a.records.save(a.owner) // the next renewal saves it again
+	}
 }
 
 func (a *Authority) PauseServing() error {
@@ -261,6 +370,19 @@ func (a *Authority) refresh(ctx context.Context) error {
 		return err
 	}
 	previous := a.Lease()
+	if l.Retired {
+		a.Fence()
+		return errors.Join(ErrFenced, ErrRetired)
+	}
+	a.ownerMu.Lock()
+	mine := l.OwnerToken == "" || a.owner.owns(l)
+	a.ownerMu.Unlock()
+	if l.Holder == a.store.Node && !mine {
+		// Another copy of this installation wrote the lease.
+		err := a.block(blockedDuplicate)
+		a.Fence()
+		return errors.Join(ErrFenced, err)
+	}
 	if l.Holder != previous.Holder || l.Term != previous.Term {
 		a.Fence()
 		return ErrFenced
@@ -286,14 +408,25 @@ func (a *Authority) renew(ctx context.Context) error {
 		if fenced || l.Counter == math.MaxUint64 {
 			return ErrFenced
 		}
+		if l.Standby == "" && desired {
+			// Nothing can take over, so turn the switch off. The self fence
+			// stays armed until this write is confirmed.
+			desired = false
+			a.mu.Lock()
+			a.desired = false
+			a.mu.Unlock()
+		}
 		sent, err := a.now()
 		if err != nil {
+			return err
+		}
+		if l.OwnerToken, err = a.token(l, a.etag); err != nil {
 			return err
 		}
 		l.Counter++
 		l.AutoFailover, l.Released = desired, nil
 		l.RenewedAt, l.Version, l.Schema = sent.wall.UTC(), a.version, a.schema
-		err = a.store.write(ctx, "lease", a.etag, l)
+		err = a.store.writeLease(ctx, a.etag, l)
 		a.etag = ""
 		if errors.Is(err, backup.ErrObjectPrecondition) {
 			continue
@@ -311,6 +444,18 @@ func (a *Authority) renew(ctx context.Context) error {
 		return err
 	}
 	return backup.ErrObjectPrecondition
+}
+
+// token stores the next owner token before it can reach R2.
+func (a *Authority) token(l Lease, etag string) (string, error) {
+	a.ownerMu.Lock()
+	defer a.ownerMu.Unlock()
+	if a.owner.Blocked != "" {
+		return "", errors.Join(ErrFenced, a.owner.blockedError())
+	}
+	token := a.owner.next(l, etag, l.Term)
+	a.owner.AgentSeen = max(a.owner.AgentSeen, a.agentSeen.Load())
+	return token, a.records.save(a.owner)
 }
 
 func (a *Authority) run(ctx context.Context) {
@@ -345,6 +490,15 @@ func (a *Authority) applyMutation(ctx context.Context, request mutation) error {
 		return err
 	}
 	if request.desired != nil {
+		if *request.desired && a.Lease().Standby == "" {
+			a.etag = ""
+			if err := a.refresh(ctx); err != nil {
+				return ErrLeaseOffline
+			}
+			if a.Lease().Standby == "" {
+				return ErrNoStandby
+			}
+		}
 		now, err := a.now()
 		a.mu.Lock()
 		if err != nil || a.last.elapsed(now) > settingsOfflineLimit || !a.serving || a.fenced {
@@ -367,12 +521,15 @@ func (a *Authority) applyMutation(ctx context.Context, request mutation) error {
 	if request.pos == nil {
 		return a.renew(request.ctx)
 	}
-	if a.etag == "" {
-		if err := a.refresh(request.ctx); err != nil {
-			return err
-		}
+	// The standby check and the transfer use one read.
+	a.etag = ""
+	if err := a.refresh(request.ctx); err != nil {
+		return err
 	}
-	err := a.store.transfer(request.ctx, a.Lease(), a.etag, request.request.To, request.pos, time.Now())
+	if a.Lease().Standby != request.request.To {
+		return ErrStandbyGone
+	}
+	err := a.store.transfer(request.ctx, a.Lease(), a.etag, request.request.To, request.pos, "", time.Now())
 	a.etag = ""
 	if err == nil {
 		a.Fence()

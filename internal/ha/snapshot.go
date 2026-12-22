@@ -274,6 +274,10 @@ func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair
 	// Do not reuse a nonce from before this attempt to publish another head.
 	p.confirmationNonce = ""
 	p.checkedHead = false
+	// Nothing replaces the head without a renewal sent after the base was built.
+	if err := p.confirmLease(ctx); err != nil {
+		return err
+	}
 	if err := putJSON(ctx, p.settings, "head", headers, head); err != nil {
 		if remote, _, readErr := readHead(ctx, p.settings); readErr == nil && max(remote.Term, remote.SealedTerm) > p.Term {
 			return ErrFenced

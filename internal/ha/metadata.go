@@ -29,6 +29,8 @@ type nodeState struct {
 	Generated    time.Time `json:"generated_at"`
 	NeedsBase    bool      `json:"needs_base,omitempty"`
 	PendingBytes int64     `json:"pending_bytes,omitempty"`
+	// Instance is the standby's boot, so that a copy of the machine shows up.
+	Instance string `json:"instance,omitempty"`
 }
 
 func lagSeconds(now, at time.Time) int64 {
@@ -102,6 +104,9 @@ func validateConfigPackage(raw []byte) error {
 func (p *Primary) uploadConfig(ctx context.Context) error {
 	p.configMu.Lock()
 	defer p.configMu.Unlock()
+	if err := p.fresh(); err != nil {
+		return err
+	}
 	raw, err := packConfig(p.paths)
 	if err != nil {
 		return err
@@ -224,6 +229,9 @@ func (p *Primary) checkReplicaRepair(ctx context.Context, active Head) error {
 }
 
 func (p *Primary) cleanOld(ctx context.Context, active Head) (bool, error) {
+	if err := p.fresh(); err != nil {
+		return false, err
+	}
 	current, _, err := readHead(ctx, p.settings)
 	if err != nil || current.Generation != active.Generation || current.Term != active.Term {
 		return false, err

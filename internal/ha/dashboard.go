@@ -2,7 +2,6 @@ package ha
 
 import (
 	"context"
-	"strings"
 	"time"
 )
 
@@ -56,18 +55,8 @@ func (a *Authority) RefreshDashboard(ctx context.Context) {
 	if events, _, err := a.store.events(ctx); err == nil {
 		next.events = events[:min(20, len(events))]
 	}
-	if next.standby == "" {
-		if home := a.Lease().Home; home != a.store.Node {
-			next.standby = home
-		} else if objects, err := a.store.objects.List(ctx, "nodes/"); err == nil {
-			for _, object := range objects {
-				name := strings.TrimPrefix(object.Name, "nodes/")
-				if nodeName.MatchString(name) && name != a.store.Node {
-					next.standby = name
-					break
-				}
-			}
-		}
+	if standby := a.Lease().Standby; standby != next.standby {
+		next.standby, next.peer = standby, nodeState{}
 	}
 	if next.standby != "" {
 		var node nodeState
@@ -80,28 +69,37 @@ func (a *Authority) RefreshDashboard(ctx context.Context) {
 
 func (a *Authority) Dashboard() Dashboard {
 	l, state := a.Lease(), a.state()
-	view := Dashboard{Enabled: true, Self: a.store.Node, Home: l.Home, AutoFailover: state.Auto,
-		Pending: state.Pending, Events: []Event{}}
-	view.Active.Node, view.Active.Since = l.Holder, a.started
+	home := l.Home
+	if home != l.Holder && home != l.Standby {
+		home = l.Holder // the first primary has left the pair
+	}
+	view := Dashboard{Enabled: true, Self: displayName(a.store.Node, l), Home: displayName(home, l),
+		AutoFailover: state.Auto, Pending: state.Pending, Events: []Event{}}
+	view.Active.Node, view.Active.Since = displayName(l.Holder, l), a.started
 	view.Data.LastBaseAt, view.Data.UploadedTodayBytes = when(state.Sync.LastBase), state.Sync.UploadedToday
 	if cache := a.dashboard.Load(); cache != nil {
-		if len(cache.events) > 0 {
-			view.Events = cache.events
-			for _, event := range cache.events {
-				if event.To == l.Holder {
-					view.Active.Since = event.At
-					break
-				}
+		for _, event := range cache.events {
+			if event.To == l.Holder {
+				view.Active.Since = event.At
+				break
 			}
 		}
-		if cache.standby != "" {
-			view.Standby = dashboardStandby(cache.standby, cache.peer, l, state.Sync, time.Now())
+		for _, event := range cache.events {
+			event.From, event.To = displayName(event.From, l), displayName(event.To, l)
+			view.Events = append(view.Events, event)
 		}
+	}
+	if l.Standby != "" {
+		var peer nodeState
+		if cache := a.dashboard.Load(); cache != nil && cache.standby == l.Standby {
+			peer = cache.peer
+		}
+		view.Standby = dashboardStandby(displayName(l.Standby, l), peer, l, state.Sync, time.Now())
 	}
 	if view.Standby != nil && view.Standby.Status == "lost" {
 		alert := "standby_lost"
 		view.Alert = &alert
-	} else if l.Holder != l.Home {
+	} else if l.Holder != home {
 		alert := "on_standby"
 		view.Alert = &alert
 	}

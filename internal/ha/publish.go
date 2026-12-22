@@ -19,6 +19,9 @@ var errJournalChanged = errors.New("HA shadow journal changed during upload")
 var errHeadChanged = errors.New("R2 HA head changed before confirmation")
 
 func (p *Primary) publish(ctx context.Context) error {
+	if err := p.fresh(); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	local := p.journal.state
 	repair := p.repairGen != "" && p.repairGen == local.Head.Generation &&
@@ -34,6 +37,9 @@ func (p *Primary) publish(ctx context.Context) error {
 		same := remote.Generation == local.Head.Generation && remote.Term == local.Head.Term &&
 			remote.BaseSHA == local.Head.BaseSHA && remote.PageSize == local.Head.PageSize && remote.Schema == p.schema
 		if !local.Broken && !same {
+			if err := p.confirmLease(ctx); err != nil {
+				return err
+			}
 			p.mu.Lock()
 			err = p.journal.breakStream()
 			p.mu.Unlock()
@@ -214,6 +220,9 @@ func (p *Primary) uploadSegment(ctx context.Context, cut uint64) error {
 	defer object.remove()
 	uploadCtx, cancel := context.WithTimeout(ctx, baseTimeout)
 	defer cancel()
+	if err := p.fresh(); err != nil {
+		return err
+	}
 	if err := object.create(uploadCtx, p.settings, segmentKey(header.Generation, header.Sequence)); err != nil {
 		if errors.Is(err, backup.ErrObjectPrecondition) {
 			meta, checkErr := p.objects.Head(uploadCtx, segmentKey(header.Generation, header.Sequence))
@@ -222,6 +231,9 @@ func (p *Primary) uploadSegment(ctx context.Context, cut uint64) error {
 			}
 			if head, _, checkErr := readHead(uploadCtx, p.settings); checkErr == nil && max(head.Term, head.SealedTerm) > p.Term {
 				return ErrFenced
+			}
+			if confirmErr := p.confirmLease(uploadCtx); confirmErr != nil {
+				return errors.Join(err, confirmErr)
 			}
 			return errors.Join(err, p.breakIfCurrent(job.epoch))
 		}
