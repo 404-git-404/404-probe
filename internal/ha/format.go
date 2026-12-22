@@ -29,11 +29,39 @@ const (
 )
 
 var (
-	generationName    = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{4}$`)
-	validDigest       = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	errSegment        = errors.New("invalid HA segment")
-	errObjectEncoding = errors.New("invalid HA object encoding")
+	generationName         = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[a-f0-9]{4}$`)
+	validDigest            = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	errSegment             = errors.New("invalid HA segment")
+	errObjectEncoding      = errors.New("invalid HA object encoding")
+	errDownloadInterrupted = errors.New("R2 object download interrupted")
 )
+
+type bodyReader struct {
+	context.Context
+	r   io.Reader
+	err error
+}
+
+func (b *bodyReader) Read(buf []byte) (int, error) {
+	if err := b.Context.Err(); err != nil {
+		return 0, err
+	}
+	n, err := b.r.Read(buf)
+	if err != nil && !errors.Is(err, io.EOF) && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+func (b *bodyReader) transportErr() error {
+	if b.err == nil {
+		return nil
+	}
+	if err := b.Context.Err(); err != nil {
+		return err
+	}
+	return errDownloadInterrupted
+}
 
 type Head struct {
 	Format     int        `json:"format"`
@@ -91,8 +119,12 @@ func getJSON(ctx context.Context, s settings, key string, value any) (http.Heade
 		return nil, err
 	}
 	defer in.Close()
-	raw, err := readLimited(in, configLimit)
+	src := &bodyReader{Context: ctx, r: in}
+	raw, err := readLimited(src, configLimit)
 	if err != nil {
+		if tErr := src.transportErr(); tErr != nil {
+			return nil, tErr
+		}
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, value); err != nil {
@@ -184,21 +216,34 @@ func decryptObject(ctx context.Context, s settings, key string, read func(io.Rea
 		return err
 	}
 	defer in.Close()
-	encrypted, err := age.Decrypt(contextReader{ctx, in}, s.identity)
+	src := &bodyReader{Context: ctx, r: in}
+	encrypted, err := age.Decrypt(src, s.identity)
 	if err != nil {
+		if tErr := src.transportErr(); tErr != nil {
+			return tErr
+		}
 		return errors.Join(errObjectEncoding, err)
 	}
 	compressed, err := zstd.NewReader(encrypted, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(32<<20))
 	if err != nil {
+		if tErr := src.transportErr(); tErr != nil {
+			return tErr
+		}
 		return errors.Join(errObjectEncoding, err)
 	}
 	defer compressed.Close()
 	if err := read(compressed); err != nil {
+		if tErr := src.transportErr(); tErr != nil {
+			return tErr
+		}
 		return err
 	}
 	// The callback must consume all decompressed bytes. Ensure the final age
 	// chunk was also authenticated before making anything visible locally.
 	if extra, err := io.Copy(io.Discard, encrypted); err != nil || extra != 0 {
+		if tErr := src.transportErr(); tErr != nil {
+			return tErr
+		}
 		return errors.Join(errObjectEncoding, err)
 	}
 	return nil

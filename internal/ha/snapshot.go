@@ -184,12 +184,17 @@ func (p *Primary) snapshot(ctx context.Context) (result snapshot, resultErr erro
 	return result, ctx.Err()
 }
 
-func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair bool) error {
+func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair bool) (resultErr error) {
 	copy, err := p.snapshot(ctx)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(copy.path)
+	defer func() {
+		if resultErr != nil && copy.broken {
+			_ = p.breakIfCurrent(copy.epoch)
+		}
+	}()
 	gen, err := nextGeneration(p.now(), previous.Generation)
 	if err != nil {
 		return err

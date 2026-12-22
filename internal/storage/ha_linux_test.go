@@ -3,9 +3,13 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSingleNodeWALMatches185(t *testing.T) {
@@ -75,4 +79,82 @@ func checkWALPragma(t *testing.T, ctx context.Context, store *Store, want int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLockDatabaseWriterErrorHandling(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "db")
+
+	t.Run("non-HA ignores unsupported flock", func(t *testing.T) {
+		origFlock := lockDatabaseFlock
+		lockDatabaseFlock = func(int, int) error { return unix.EOPNOTSUPP }
+		t.Cleanup(func() { lockDatabaseFlock = origFlock })
+
+		store, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("non-HA Open failed when flock is unsupported: %v", err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("non-HA ignores directory open error", func(t *testing.T) {
+		origOpen := lockDatabaseDirOpen
+		lockDatabaseDirOpen = func(string) (*os.File, error) { return nil, os.ErrPermission }
+		t.Cleanup(func() { lockDatabaseDirOpen = origOpen })
+
+		release, err := lockDatabaseWriter(path, false)
+		if err != nil {
+			t.Fatalf("non-HA lockDatabaseWriter failed when dir open failed: %v", err)
+		}
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("non-HA still rejects HA exclusive lock", func(t *testing.T) {
+		origFlock := lockDatabaseFlock
+		lockDatabaseFlock = func(int, int) error { return unix.EWOULDBLOCK }
+		t.Cleanup(func() { lockDatabaseFlock = origFlock })
+
+		store, err := Open(ctx, path)
+		if err == nil {
+			store.Close()
+			t.Fatal("non-HA Open succeeded despite EWOULDBLOCK")
+		}
+		if !strings.Contains(err.Error(), "incompatible Server writer") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("HA rejects unsupported flock", func(t *testing.T) {
+		origFlock := lockDatabaseFlock
+		lockDatabaseFlock = func(int, int) error { return unix.EOPNOTSUPP }
+		t.Cleanup(func() { lockDatabaseFlock = origFlock })
+
+		store, err := OpenHA(ctx, path)
+		if err == nil {
+			store.Close()
+			t.Fatal("OpenHA succeeded when flock is unsupported")
+		}
+		if !errors.Is(err, unix.EOPNOTSUPP) {
+			t.Fatalf("expected EOPNOTSUPP, got %v", err)
+		}
+	})
+
+	t.Run("HA rejects directory open error", func(t *testing.T) {
+		origOpen := lockDatabaseDirOpen
+		lockDatabaseDirOpen = func(string) (*os.File, error) { return nil, os.ErrPermission }
+		t.Cleanup(func() { lockDatabaseDirOpen = origOpen })
+
+		store, err := OpenHA(ctx, path)
+		if err == nil {
+			store.Close()
+			t.Fatal("OpenHA succeeded when dir open failed")
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("expected permission error, got %v", err)
+		}
+	})
 }

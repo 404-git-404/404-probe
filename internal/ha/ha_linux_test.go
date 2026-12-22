@@ -33,11 +33,13 @@ type fakeObject struct {
 }
 
 type fakeR2 struct {
-	mu         sync.Mutex
-	objects    map[string]fakeObject
-	gets, puts map[string]int
-	offline    bool
-	loseReply  bool
+	mu          sync.Mutex
+	objects     map[string]fakeObject
+	gets, puts  map[string]int
+	offline     bool
+	loseReply   bool
+	dropGetKey  string
+	failBasePut bool
 }
 
 func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -82,9 +84,29 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("ETag", current.etag)
 		w.Header().Set(contentSHAHeader, current.headers.Get(contentSHAHeader))
 		if req.Method == http.MethodGet {
+			if r.dropGetKey == key && len(current.data) > 4 {
+				r.dropGetKey = ""
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(current.data)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(current.data[:len(current.data)/2])
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				if hijacker, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hijacker.Hijack(); err == nil {
+						_ = conn.Close()
+					}
+				}
+				return
+			}
 			_, _ = w.Write(current.data)
 		}
 	case http.MethodPut:
+		if r.failBasePut && strings.HasSuffix(key, "/base") {
+			r.failBasePut = false
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		data, err := io.ReadAll(req.Body)
 		if err != nil || req.Header.Get("X-Amz-Content-Sha256") != digest(data) || req.Header.Get("Authorization") == "" {
 			w.WriteHeader(http.StatusBadRequest)

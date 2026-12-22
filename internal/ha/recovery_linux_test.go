@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -143,4 +144,87 @@ func TestStandbyRejectsHeadWithLowerTermBeforeReplay(t *testing.T) {
 		f.r2.gets["test/"+segmentKey(head.Generation, 1)] != 1 { // Only the original end-of-stream GET.
 		t.Fatal("lower-term head changed replica state")
 	}
+}
+
+func TestStandbyInterruptedDownloadIsTransientNotCorrupt(t *testing.T) {
+	f := newFixture(t)
+	store, p := f.start()
+	defer store.Close()
+	must(t, p.publish(f.ctx))
+	s := f.standby("replica")
+	f.drain(s)
+	gen := p.Status().Generation
+	baseGetsBefore := f.r2.gets["test/"+baseKey(gen)]
+
+	must(t, writeTest(f.ctx, store, 1))
+	_, err := store.CheckpointWAL(f.ctx)
+	must(t, err)
+	must(t, p.publish(f.ctx))
+
+	f.r2.mu.Lock()
+	f.r2.dropGetKey = "test/" + segmentKey(gen, 1)
+	f.r2.mu.Unlock()
+
+	more, err := s.step(f.ctx)
+	if more || err == nil {
+		t.Fatalf("expected download error, got more=%v err=%v", more, err)
+	}
+	var bad *badReplicaObject
+	if errors.As(err, &bad) || errors.Is(err, errReplicaCorrupt) {
+		t.Fatalf("mid-download disconnect misclassified as corrupt object: %v", err)
+	}
+	if !errors.Is(err, errDownloadInterrupted) || strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("unexpected download error text: %v", err)
+	}
+	if s.fault.needsBase() || len(s.fault.Failures) != 0 {
+		t.Fatalf("transient disconnect recorded replica fault: %+v", s.fault)
+	}
+	ready, err := ReplicaReady(s.dir)
+	must(t, err)
+	if !ready {
+		t.Fatal("transient disconnect invalidated healthy local replica")
+	}
+
+	// Next step succeeds and replays the segment without re-downloading the base.
+	f.drain(s)
+	if f.r2.gets["test/"+baseKey(gen)] != baseGetsBefore {
+		t.Fatalf("standby re-downloaded base after transient disconnect: %d -> %d", baseGetsBefore, f.r2.gets["test/"+baseKey(gen)])
+	}
+	f.compare(s.database())
+}
+
+func TestAbortedBrokenRotateClearsTracking(t *testing.T) {
+	f := newFixture(t)
+	store, p := f.start()
+	defer store.Close()
+
+	f.r2.mu.Lock()
+	f.r2.failBasePut = true
+	f.r2.mu.Unlock()
+
+	if err := p.publish(f.ctx); err == nil {
+		t.Fatal("expected initial base upload to fail")
+	}
+	p.mu.Lock()
+	tracking := p.journal.tracking
+	broken := p.journal.state.Broken
+	pending := p.journal.state.Bytes
+	p.mu.Unlock()
+	if tracking || !broken || pending != 0 {
+		t.Fatalf("aborted broken rotate left tracking active: tracking=%v broken=%v pending=%d", tracking, broken, pending)
+	}
+	// Polling while still broken should not accumulate useless chunks.
+	must(t, writeTest(f.ctx, store, 1))
+	p.poll(f.ctx)
+	if p.Status().PendingBytes != 0 {
+		t.Fatalf("poll accumulated %d pending bytes while stream is broken", p.Status().PendingBytes)
+	}
+	// Once R2 recovers, rotate succeeds and standby matches.
+	must(t, p.publish(f.ctx))
+	_, err := store.CheckpointWAL(f.ctx)
+	must(t, err)
+	must(t, p.publish(f.ctx))
+	s := f.standby("replica")
+	f.drain(s)
+	f.compare(s.database())
 }
