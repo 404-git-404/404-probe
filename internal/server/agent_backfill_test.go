@@ -220,9 +220,16 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 	defer a.Shutdown()
 
 	var failMode atomic.Bool
+	reportFailed := make(chan struct{}, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if failMode.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
+			if r.URL.Path == "/api/v1/report" {
+				select {
+				case reportFailed <- struct{}{}:
+				default:
+				}
+			}
 			return
 		}
 		a.Handler().ServeHTTP(w, r)
@@ -277,6 +284,12 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- runner.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
 
 	// Wait for first report to commit at base.
 	deadline := time.Now().Add(5 * time.Second)
@@ -294,21 +307,27 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 
 	// Simulate brief outage so Agent marks backfillNeeded, then recover.
 	failMode.Store(true)
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-reportFailed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Agent did not send a report during the outage")
+	}
 	clockMS.Store(time.Now().UnixMilli())
 	failMode.Store(false)
-	time.Sleep(250 * time.Millisecond)
 
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	// The meter updates after the handler returns, which can outlive the client reading the response.
+	key := trafficKey{"GET " + protocol.MetricsBackfillCursorPath, "remote_agent"}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.httpTraffic.mu.Lock()
+		observed := a.httpTraffic.rows[key].Status2xx > 0
+		a.httpTraffic.mu.Unlock()
+		if observed {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-
-	// Verify server received cursor request after outage and traffic meter recorded it.
-	rows := a.httpTraffic.rows
-	if rows[trafficKey{"GET " + protocol.MetricsBackfillCursorPath, "remote_agent"}].Requests == 0 {
-		t.Fatalf("expected cursor request after outage, firstBucket=%d rows=%+v", firstBucket, rows)
-	}
+	t.Fatalf("expected a successful cursor request recorded after the outage, firstBucket=%d", firstBucket)
 }
 
 func TestHABackfillQualityStandbySnapshot3MinRollback(t *testing.T) {
