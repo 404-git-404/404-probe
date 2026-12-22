@@ -17,7 +17,7 @@ const (
 	syncInterval     = 10 * time.Second
 	statusInterval   = time.Minute
 	baseInterval     = 12 * time.Hour
-	pollInterval     = 250 * time.Millisecond
+	pollInterval     = time.Second
 	checkpointPages  = 1000
 	operationTimeout = 30 * time.Second
 	baseTimeout      = 30 * time.Minute
@@ -49,6 +49,7 @@ type Primary struct {
 	localErr   error
 	publishErr error
 	metaErr    error
+	repairGen  string
 
 	// Only the publisher goroutine changes checkedHead.
 	checkedHead bool
@@ -256,6 +257,9 @@ func (p *Primary) doCheckpoint(ctx context.Context) (health storage.WALHealth, e
 		next.Checkpointing = false
 		if health.CheckpointBusy == 0 && health.WALBytes == 0 {
 			next.Cursor = walCursor{}
+		} else if next.Cursor.Frames != 0 && health.LogFrames == int(next.Cursor.Frames) &&
+			health.LogFrames == health.CheckpointedFrames {
+			next.Cursor.Backfilled = true
 		}
 		if err := j.save(next); err != nil {
 			return errors.Join(err, j.breakStream())

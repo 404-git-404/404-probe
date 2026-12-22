@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -337,12 +338,22 @@ func TestExactBaseCutAndStandbyContinuation(t *testing.T) {
 	f.compare(full.database())
 }
 
-func TestReplicaRebuildsAfterInterruptedApplyAndReplaysShrink(t *testing.T) {
+func TestStandbySIGKILLResumesSegmentWithoutBase(t *testing.T) {
+	for _, shrink := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shrink=%v", shrink), func(t *testing.T) {
+			testStandbyRedo(t, shrink)
+		})
+	}
+}
+
+func testStandbyRedo(t *testing.T, shrink bool) {
 	f := newFixture(t)
 	store, p := f.start()
 	defer store.Close()
-	for i := range 130 {
-		must(t, writeTest(f.ctx, store, i))
+	if shrink {
+		for i := range 130 {
+			must(t, writeTest(f.ctx, store, i))
+		}
 	}
 	_, err := store.CheckpointWAL(f.ctx)
 	must(t, err)
@@ -350,10 +361,12 @@ func TestReplicaRebuildsAfterInterruptedApplyAndReplaysShrink(t *testing.T) {
 	s := f.standby("replica")
 	f.drain(s)
 	sizeBefore := s.local.Size
-	must(t, store.WithWALWriter(f.ctx, func(conn *sql.Conn) error {
-		_, err := conn.ExecContext(f.ctx, "DELETE FROM ha_test; VACUUM")
-		return err
-	}))
+	if shrink {
+		must(t, store.WithWALWriter(f.ctx, func(conn *sql.Conn) error {
+			_, err := conn.ExecContext(f.ctx, "DELETE FROM ha_test; VACUUM")
+			return err
+		}))
+	}
 	p.poll(f.ctx)
 	// Preserve the shrink as a durable capture, then coalesce later growth
 	// into the same upload window.
@@ -363,21 +376,103 @@ func TestReplicaRebuildsAfterInterruptedApplyAndReplaysShrink(t *testing.T) {
 	_, err = store.CheckpointWAL(f.ctx)
 	must(t, err)
 	must(t, p.publish(f.ctx))
-	f.drain(s)
-	if s.local.Size >= sizeBefore {
-		t.Fatal("fixture did not reduce the replica page count")
-	}
-	f.compare(s.database())
-
-	// Model death after the durable invalidation and one completed page write.
-	must(t, s.invalidate())
-	file, err := os.OpenFile(s.database(), os.O_WRONLY, 0)
+	input := filepath.Join(f.dir, "redo.json")
+	ready := filepath.Join(f.dir, "redo-ready")
+	must(t, writeJSON(input, redoFixture{f.replica, s.dir, ready, shrink}))
+	killFixture(t, "^TestStandbyCrashChild$", "PROBE_HA_TEST_REDO", input, ready)
+	readyForPromotion, err := ReplicaReady(s.dir)
 	must(t, err)
-	_, err = file.WriteAt(make([]byte, 4096), 0)
-	must(t, errors.Join(err, file.Sync(), file.Close()))
+	if readyForPromotion {
+		t.Fatal("partially applied replica is eligible for promotion")
+	}
 	s = f.standby("replica")
 	f.drain(s)
+	if shrink && s.local.Size >= sizeBefore {
+		t.Fatal("fixture did not reduce the replica page count")
+	}
+	if f.r2.gets["test/"+baseKey(p.Status().Generation)] != 1 {
+		t.Fatal("standby downloaded a base to recover an interrupted segment")
+	}
+	readyForPromotion, err = ReplicaReady(s.dir)
+	must(t, err)
+	if !readyForPromotion {
+		t.Fatal("replayed replica is ineligible")
+	}
 	f.compare(s.database())
+}
+
+type redoFixture struct {
+	Config     Config
+	Dir, Ready string
+	Shrink     bool
+}
+
+func TestStandbyCrashChild(t *testing.T) {
+	input := os.Getenv("PROBE_HA_TEST_REDO")
+	if input == "" {
+		return
+	}
+	data, err := os.ReadFile(input)
+	must(t, err)
+	var f redoFixture
+	must(t, json.Unmarshal(data, &f))
+	s, err := newStandby(f.Config, f.Dir, "test")
+	must(t, err)
+	must(t, s.load())
+	local := s.local
+	var raw []byte
+	must(t, decryptObject(t.Context(), s.settings, segmentKey(local.Head.Generation, local.Sequence+1), func(in io.Reader) error {
+		var err error
+		raw, err = io.ReadAll(in)
+		return err
+	}))
+	in := bytes.NewReader(raw)
+	header, err := validateSegment(in, local)
+	must(t, err)
+	local.Applying, local.ApplyingSHA = header.Sequence, digest(raw)
+	must(t, s.save(local))
+	file, err := os.OpenFile(s.database(), os.O_RDWR, 0)
+	must(t, err)
+	record := make([]byte, 4+header.PageSize)
+	_, err = io.ReadFull(in, record)
+	must(t, err)
+	page := binary.BigEndian.Uint32(record[:4])
+	_, err = file.WriteAt(record[4:], int64(page-1)*int64(header.PageSize))
+	must(t, err)
+	if f.Shrink {
+		must(t, file.Truncate(int64(header.Pages)*int64(header.PageSize)))
+	}
+	must(t, file.Sync())
+	must(t, os.WriteFile(f.Ready, []byte("ready"), 0600))
+	for {
+		time.Sleep(time.Second)
+	}
+}
+
+func killFixture(t *testing.T, test, variable, input, ready string) {
+	t.Helper()
+	child := exec.Command(os.Args[0], "-test.run="+test)
+	child.Env = append(os.Environ(), variable+"="+input)
+	var log bytes.Buffer
+	child.Stdout, child.Stderr = &log, &log
+	must(t, child.Start())
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+			t.Fatalf("subprocess did not reach crash point: %s", &log)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	must(t, child.Process.Kill())
+	if err := child.Wait(); err == nil {
+		t.Fatal("child was not killed")
+	}
 }
 
 func TestOfflineWritesBreakContinuityEvenWithAnEmptyWAL(t *testing.T) {
@@ -407,15 +502,18 @@ func TestOfflineWritesBreakContinuityEvenWithAnEmptyWAL(t *testing.T) {
 	f.compare(s.database())
 }
 
+type primaryCrashFixture struct {
+	Config    Config
+	DB, Ready string
+	Reset     bool
+}
+
 func TestPrimaryCrashChild(t *testing.T) {
 	file := os.Getenv("PROBE_HA_TEST_CHILD")
 	if file == "" {
 		return
 	}
-	var child struct {
-		Config    Config
-		DB, Ready string
-	}
+	var child primaryCrashFixture
 	data, err := os.ReadFile(file)
 	must(t, err)
 	must(t, json.Unmarshal(data, &child))
@@ -428,7 +526,30 @@ func TestPrimaryCrashChild(t *testing.T) {
 	must(t, p.publish(t.Context()))
 	must(t, writeTest(t.Context(), store, 101))
 	p.poll(t.Context())
+	if child.Reset {
+		reader, err := sql.Open("sqlite", "file:"+child.DB+"?mode=ro")
+		must(t, err)
+		defer reader.Close()
+		tx, err := reader.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		must(t, err)
+		var n int
+		must(t, tx.QueryRowContext(t.Context(), "SELECT count(*) FROM ha_test").Scan(&n))
+		_, err = store.CheckpointWAL(t.Context())
+		must(t, err)
+		must(t, tx.Rollback())
+		if !p.journal.state.Cursor.Backfilled {
+			t.Fatal("missing durable backfill proof before kill")
+		}
+	}
 	must(t, writeTest(t.Context(), store, 102))
+	if child.Reset {
+		view, err := openWAL(child.DB)
+		must(t, err)
+		defer view.close()
+		if view.salt == p.journal.state.Cursor.Salt {
+			t.Fatal("SQLite did not reset before kill")
+		}
+	}
 	must(t, os.WriteFile(child.Ready, []byte("ready"), 0600))
 	for {
 		time.Sleep(time.Second)
@@ -436,6 +557,14 @@ func TestPrimaryCrashChild(t *testing.T) {
 }
 
 func TestPrimarySIGKILLResumesWALAndShadow(t *testing.T) {
+	for _, reset := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reset=%v", reset), func(t *testing.T) {
+			testPrimaryCrash(t, reset)
+		})
+	}
+}
+
+func testPrimaryCrash(t *testing.T, reset bool) {
 	f := newFixture(t)
 	store, p := f.start()
 	must(t, p.publish(f.ctx))
@@ -444,32 +573,8 @@ func TestPrimarySIGKILLResumesWALAndShadow(t *testing.T) {
 	must(t, store.Close())
 	ready := filepath.Join(f.dir, "ready")
 	input := filepath.Join(f.dir, "child.json")
-	must(t, writeJSON(input, struct {
-		Config    Config
-		DB, Ready string
-	}{f.primary, f.db, ready}))
-	child := exec.Command(os.Args[0], "-test.run=^TestPrimaryCrashChild$")
-	child.Env = append(os.Environ(), "PROBE_HA_TEST_CHILD="+input)
-	var log bytes.Buffer
-	child.Stdout, child.Stderr = &log, &log
-	must(t, child.Start())
-	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = child.Process.Kill()
-			_ = child.Wait()
-			t.Fatalf("subprocess did not reach crash point: %s", &log)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	must(t, child.Process.Kill())
-	if err := child.Wait(); err == nil {
-		t.Fatal("child was not killed")
-	}
+	must(t, writeJSON(input, primaryCrashFixture{f.primary, f.db, ready, reset}))
+	killFixture(t, "^TestPrimaryCrashChild$", "PROBE_HA_TEST_CHILD", input, ready)
 	store, p = f.start()
 	defer store.Close()
 	p.poll(f.ctx)

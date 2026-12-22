@@ -184,7 +184,7 @@ func (p *Primary) snapshot(ctx context.Context) (result snapshot, resultErr erro
 	return result, ctx.Err()
 }
 
-func (p *Primary) rotate(ctx context.Context, previous Head, etag string) error {
+func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair bool) error {
 	copy, err := p.snapshot(ctx)
 	if err != nil {
 		return err
@@ -195,8 +195,8 @@ func (p *Primary) rotate(ctx context.Context, previous Head, etag string) error 
 		return err
 	}
 	head := Head{
-		Format: formatVersion, Generation: gen, Term: p.Term, Base: copy.broken,
-		BaseSize: copy.size, PageSize: copy.pageSize, Schema: p.schema, Created: copy.created,
+		Format: formatVersion, Generation: gen, Term: p.Term, Base: copy.broken || repair,
+		BaseSize: copy.size, PageSize: copy.pageSize, Schema: p.schema, Created: copy.created, RepairAt: previous.RepairAt,
 	}
 	if !copy.broken {
 		for {
@@ -207,7 +207,9 @@ func (p *Primary) rotate(ctx context.Context, previous Head, etag string) error 
 				return errJournalChanged
 			}
 			if state.Ack == copy.cut {
-				head.FromGen, head.FromSeq = state.Head.Generation, state.Sequence
+				if !head.Base {
+					head.FromGen, head.FromSeq = state.Head.Generation, state.Sequence
+				}
 				break
 			}
 			if err := p.uploadSegment(ctx, copy.cut); err != nil {
@@ -233,6 +235,9 @@ func (p *Primary) rotate(ctx context.Context, previous Head, etag string) error 
 	}
 	head.BaseSHA = object.plainSHA
 	head.Published = p.now().UTC()
+	if repair {
+		head.RepairAt = &head.Published
+	}
 	p.mu.Lock()
 	changed := p.journal.epoch != copy.epoch
 	p.mu.Unlock()

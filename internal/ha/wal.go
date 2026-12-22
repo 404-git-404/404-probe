@@ -34,9 +34,10 @@ func checksumAt(order binary.ByteOrder, data []byte) checksum {
 }
 
 type walCursor struct {
-	Salt   uint64                 `json:"salt"`
-	Frames uint32                 `json:"frames"`
-	Tail   [frameHeaderBytes]byte `json:"tail"`
+	Salt       uint64                 `json:"salt"`
+	Frames     uint32                 `json:"frames"`
+	Tail       [frameHeaderBytes]byte `json:"tail"`
+	Backfilled bool                   `json:"backfilled,omitempty"`
 }
 
 type walView struct {
@@ -145,6 +146,17 @@ func (v walView) unchanged() bool {
 // It retains offsets instead of allocating enough memory for all WAL pages.
 func (v walView) scan(start walCursor) (walCursor, map[uint32]int64, error) {
 	sum := v.sum
+	if start.Frames != 0 && start.Salt != v.salt {
+		// A busy TRUNCATE can still backfill every committed frame. When
+		// the reader releases its lock, SQLite may start a new WAL cycle.
+		if !start.Backfilled || v.file == nil || uint32(v.salt>>32) != uint32(start.Salt>>32)+1 {
+			return walCursor{}, nil, errWALContinuity
+		}
+		if v.frames == 0 {
+			return start, nil, nil
+		}
+		start = walCursor{}
+	}
 	if start.Frames != 0 {
 		var tail [frameHeaderBytes]byte
 		if start.Salt != v.salt || start.Frames > v.frames || v.file == nil {
@@ -191,5 +203,5 @@ func (v walView) scan(start walCursor) (walCursor, map[uint32]int64, error) {
 			delete(pages, page)
 		}
 	}
-	return walCursor{v.salt, v.frames, tail}, pages, nil
+	return walCursor{Salt: v.salt, Frames: v.frames, Tail: tail}, pages, nil
 }

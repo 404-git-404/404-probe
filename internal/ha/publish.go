@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"404-probe/internal/backup"
 )
@@ -17,8 +18,10 @@ var errJournalChanged = errors.New("HA shadow journal changed during upload")
 func (p *Primary) publish(ctx context.Context) error {
 	p.mu.Lock()
 	local := p.journal.state
+	repair := p.repairGen != "" && p.repairGen == local.Head.Generation &&
+		(local.Head.RepairAt == nil || p.now().Sub(*local.Head.RepairAt) >= time.Hour)
 	p.mu.Unlock()
-	if local.Broken || !p.checkedHead || p.now().Sub(local.Head.Published) >= baseInterval {
+	if local.Broken || !p.checkedHead || repair || p.now().Sub(local.Head.Published) >= baseInterval {
 		headCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 		remote, etag, err := readHead(headCtx, p.settings)
 		cancel()
@@ -39,11 +42,12 @@ func (p *Primary) publish(ctx context.Context) error {
 			}
 			local.Broken = true
 		}
-		if local.Broken || p.now().Sub(local.Head.Published) >= baseInterval {
+		repair = repair && same && (remote.RepairAt == nil || p.now().Sub(*remote.RepairAt) >= time.Hour)
+		if local.Broken || repair || p.now().Sub(local.Head.Published) >= baseInterval {
 			p.checkedHead = false
 			baseCtx, cancel := context.WithTimeout(ctx, baseTimeout)
 			defer cancel()
-			return p.rotate(baseCtx, remote, etag)
+			return p.rotate(baseCtx, remote, etag, repair)
 		}
 		p.checkedHead = true
 	}

@@ -36,18 +36,19 @@ var (
 )
 
 type Head struct {
-	Format     int       `json:"format"`
-	Generation string    `json:"gen"`
-	Term       uint64    `json:"term"`
-	Base       bool      `json:"base,omitempty"`
-	FromGen    string    `json:"from_gen,omitempty"`
-	FromSeq    uint64    `json:"from_seq,omitempty"`
-	BaseSize   int64     `json:"base_size"`
-	BaseSHA    string    `json:"base_sha256"`
-	PageSize   int       `json:"page_size"`
-	Schema     int       `json:"schema"`
-	Created    time.Time `json:"generated_at"`
-	Published  time.Time `json:"published_at"`
+	Format     int        `json:"format"`
+	Generation string     `json:"gen"`
+	Term       uint64     `json:"term"`
+	Base       bool       `json:"base,omitempty"`
+	FromGen    string     `json:"from_gen,omitempty"`
+	FromSeq    uint64     `json:"from_seq,omitempty"`
+	BaseSize   int64      `json:"base_size"`
+	BaseSHA    string     `json:"base_sha256"`
+	PageSize   int        `json:"page_size"`
+	Schema     int        `json:"schema"`
+	Created    time.Time  `json:"generated_at"`
+	Published  time.Time  `json:"published_at"`
+	RepairAt   *time.Time `json:"repaired_at,omitempty"`
 }
 
 func (h Head) valid() bool {

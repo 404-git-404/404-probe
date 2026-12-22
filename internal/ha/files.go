@@ -82,17 +82,20 @@ type spaceWriter struct {
 	check     func(int64) error
 	out       io.Writer
 	remaining int
+	err       error
 }
 
 func (w *spaceWriter) Write(data []byte) (int, error) {
 	if w.remaining < len(data) {
 		const interval = 4 << 20
 		if err := w.check(int64(max(interval, len(data)))); err != nil {
+			w.err = err
 			return 0, err
 		}
 		w.remaining = max(interval, len(data))
 	}
 	n, err := w.out.Write(data)
+	w.err = err
 	w.remaining -= n
 	return n, err
 }

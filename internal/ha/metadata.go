@@ -24,6 +24,8 @@ type nodeState struct {
 	LagSeconds int64     `json:"lag_seconds"`
 	LastError  string    `json:"last_error"`
 	Updated    time.Time `json:"updated_at"`
+	Generated  time.Time `json:"generated_at"`
+	NeedsBase  bool      `json:"needs_base,omitempty"`
 }
 
 func lagSeconds(now, at time.Time) int64 {
@@ -138,7 +140,7 @@ func (p *Primary) metadataLoop(ctx context.Context) {
 		state := nodeState{
 			Role: "primary", Version: p.version, Schema: p.schema, Term: p.Term, Updated: now,
 			Generation: local.Head.Generation, Sequence: local.Sequence, LagSeconds: lagSeconds(now, local.LastSegment),
-			LastError: errorText(errors.Join(p.localErr, p.publishErr, p.metaErr)),
+			LastError: errorText(errors.Join(p.localErr, p.publishErr, p.metaErr)), Generated: local.LastSegment,
 		}
 		p.mu.Unlock()
 		statusErr := putJSON(reportCtx, p.settings, "nodes/"+p.Node, nil, state)
@@ -148,6 +150,12 @@ func (p *Primary) metadataLoop(ctx context.Context) {
 		configSum = sum
 		cancel()
 		var cleanErr error
+		var repairErr error
+		if !local.Broken {
+			watchCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+			repairErr = p.checkReplicaRepair(watchCtx, local.Head)
+			cancel()
+		}
 		if !local.Broken && local.Head.Generation != cleanedGen {
 			cleanCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 			var done bool
@@ -158,7 +166,7 @@ func (p *Primary) metadataLoop(ctx context.Context) {
 			}
 		}
 		p.mu.Lock()
-		p.metaErr = errors.Join(statusErr, configErr, cleanErr)
+		p.metaErr = errors.Join(statusErr, configErr, repairErr, cleanErr)
 		p.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -166,6 +174,38 @@ func (p *Primary) metadataLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (p *Primary) checkReplicaRepair(ctx context.Context, active Head) error {
+	nodes, err := p.objects.List(ctx, "nodes/")
+	if err != nil {
+		return err
+	}
+	var request string
+	for _, object := range nodes {
+		node := strings.TrimPrefix(object.Name, "nodes/")
+		if node == p.Node || !nodeName.MatchString(node) {
+			continue
+		}
+		var status nodeState
+		if _, err := getJSON(ctx, p.settings, object.Name, &status); err != nil {
+			if errors.Is(err, backup.ErrObjectMissing) {
+				continue
+			}
+			return err
+		}
+		if status.Role == "standby" && status.Generation == active.Generation &&
+			status.Term == active.Term && status.NeedsBase {
+			request = active.Generation
+			break
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.journal.state.Head.Generation == active.Generation {
+		p.repairGen = request
+	}
+	return nil
 }
 
 func (p *Primary) cleanOld(ctx context.Context, active Head) (bool, error) {
@@ -186,7 +226,8 @@ func (p *Primary) cleanOld(ctx context.Context, active Head) (bool, error) {
 			}
 			var status nodeState
 			if _, err := getJSON(ctx, p.settings, object.Name, &status); err == nil &&
-				status.Role == "standby" && status.Generation == current.Generation && status.Term == current.Term {
+				status.Role == "standby" && !status.NeedsBase &&
+				status.Generation == current.Generation && status.Term == current.Term {
 				eligible = true
 				break
 			}

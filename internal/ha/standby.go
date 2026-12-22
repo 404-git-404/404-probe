@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,23 +24,30 @@ const standbyPoll = 5 * time.Second
 var errReplicaCorrupt = errors.New("HA replica object failed validation")
 
 type progress struct {
-	Format   int       `json:"format"`
-	Binding  string    `json:"binding"`
-	Head     Head      `json:"head"`
-	Sequence uint64    `json:"seq"`
-	Previous string    `json:"sha256"`
-	Size     int64     `json:"db_size"`
-	At       time.Time `json:"generated_at"`
+	Format      int       `json:"format"`
+	Binding     string    `json:"binding"`
+	Head        Head      `json:"head"`
+	Sequence    uint64    `json:"seq"`
+	Previous    string    `json:"sha256"`
+	Size        int64     `json:"db_size"`
+	At          time.Time `json:"generated_at"`
+	Applying    uint64    `json:"applying_seq,omitempty"`
+	ApplyingSHA string    `json:"applying_sha256,omitempty"`
+	Rebuild     bool      `json:"rebuild,omitempty"`
 }
 
 type standby struct {
 	settings
-	dir     string
-	version string
-	mu      sync.Mutex
-	local   progress
-	lastErr error
-	metaErr error
+	dir        string
+	version    string
+	mu         sync.Mutex
+	local      progress
+	lastErr    error
+	metaErr    error
+	fault      replicaFault
+	head       Head // only the replay loop accesses the cached head
+	headAt     time.Time
+	statusWake chan struct{}
 }
 
 func RunStandby(ctx context.Context, config Config, dir, version string, logger *slog.Logger) error {
@@ -68,25 +74,38 @@ func RunStandby(ctx context.Context, config Config, dir, version string, logger 
 		<-done
 	}()
 	for ctx.Err() == nil {
+		wasRepeated := s.fault.needsBase()
 		stepCtx, stop := context.WithTimeout(ctx, baseTimeout)
 		advanced, err := s.step(stepCtx)
 		stop()
+		if err != nil && ctx.Err() == nil {
+			var fault *badReplicaObject
+			if errors.As(err, &fault) {
+				retry, recoverErr := s.recoverObject(fault)
+				advanced = retry && recoverErr == nil
+				err = errors.Join(err, recoverErr)
+			}
+		}
 		s.mu.Lock()
 		if err != nil && errorText(s.lastErr) != errorText(err) && ctx.Err() == nil {
 			logger.Warn("HA standby", "error", err)
 		}
 		s.lastErr = err
+		wait := standbyPoll
+		if s.fault.needsBase() {
+			wait = statusInterval
+		}
 		s.mu.Unlock()
-		if errors.Is(err, errReplicaCorrupt) {
-			report, stop := context.WithTimeout(ctx, operationTimeout)
-			_ = s.report(report)
-			stop()
-			return err
+		if wasRepeated != s.fault.needsBase() {
+			select {
+			case s.statusWake <- struct{}{}:
+			default:
+			}
 		}
 		if advanced {
 			continue
 		}
-		timer := time.NewTimer(standbyPoll)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
@@ -104,7 +123,7 @@ func newStandby(config Config, dir, version string) (*standby, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	return &standby{settings: s, dir: dir, version: version}, nil
+	return &standby{settings: s, dir: dir, version: version, statusWake: make(chan struct{}, 1)}, nil
 }
 
 func (s *standby) progressPath() string { return filepath.Join(s.dir, "progress.json") }
@@ -136,20 +155,20 @@ func (s *standby) load() error {
 			}
 		}
 	}
-	raw, err := readLimitedFile(s.progressPath(), configLimit)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	fault, err := readReplicaFault(s.dir, s.binding)
+	if err != nil {
 		return err
 	}
-	var local progress
-	if json.Unmarshal(raw, &local) != nil || local.Format != formatVersion || local.Binding != s.binding ||
-		!local.Head.valid() || local.Size <= 0 || local.Size%int64(local.Head.PageSize) != 0 || local.At.IsZero() ||
-		local.Sequence > maxSequence || (local.Sequence == 0 && local.Previous != "") ||
-		(local.Sequence != 0 && !validDigest.MatchString(local.Previous)) {
-		return nil
+	s.fault = fault
+	local, err := readReplicaProgress(s.dir)
+	if err != nil {
+		return err
 	}
-	info, err := os.Lstat(s.database())
-	if err == nil && info.Mode().IsRegular() && info.Size() == local.Size {
+	if local.Binding == s.binding {
 		s.local = local
+		if !local.Rebuild && !replicaFileMatches(s.dir, local) {
+			return s.markRebuilding()
+		}
 	}
 	return nil
 }
@@ -164,52 +183,92 @@ func (s *standby) save(next progress) error {
 	return nil
 }
 
-func (s *standby) invalidate() error {
-	if err := removeDurably(s.progressPath()); err != nil {
-		return err
-	}
+func (s *standby) markRebuilding() error {
 	s.mu.Lock()
-	s.local = progress{}
+	local := s.local
 	s.mu.Unlock()
-	return nil
+	if local.Head.Generation == "" || local.Rebuild {
+		return nil
+	}
+	local.Applying, local.ApplyingSHA, local.Rebuild = 0, "", true
+	return s.save(local)
 }
 
-// Check head on first use and on the first absent segment. In a backlog the
-// standby immediately requests successive sequence numbers without LIST.
 func (s *standby) step(ctx context.Context) (bool, error) {
 	s.mu.Lock()
 	local := s.local
 	s.mu.Unlock()
-	if local.Head.Generation != "" {
-		err := s.replay(ctx, local)
-		if !errors.Is(err, backup.ErrObjectMissing) {
-			return err == nil, err
+	if time.Since(s.headAt) >= standbyPoll || local.Rebuild {
+		if err := s.refreshHead(ctx, local); err != nil {
+			return false, err
 		}
 	}
-	headCtx, stop := context.WithTimeout(ctx, operationTimeout)
-	head, _, err := readHead(headCtx, s.settings)
-	stop()
-	if errors.Is(err, backup.ErrObjectMissing) && local.Head.Generation == "" {
+	head := s.head
+	if head.Generation == "" {
 		return false, nil
+	}
+	// Finish a durable redo even if the latest head already moved to another
+	// generation in this term. A newer term fences the old stream.
+	canReplay := !local.Rebuild && head.Term == local.Head.Term &&
+		(!s.fault.needsBase() || s.fault.Generation >= head.Generation) &&
+		(local.Applying != 0 || head.Generation == local.Head.Generation ||
+			(head.FromGen == local.Head.Generation && local.Sequence < head.FromSeq))
+	if canReplay {
+		err := s.replay(ctx, local)
+		if err == nil {
+			return true, s.clearRecovered(local.Head, local.Sequence+1)
+		}
+		if !errors.Is(err, backup.ErrObjectMissing) {
+			return false, classifyReplicaObject(local.Head, local.Sequence+1, err)
+		}
+		if err := s.refreshHead(ctx, local); err != nil {
+			return false, err
+		}
+		head = s.head
+		if head.Generation == local.Head.Generation && local.Applying == 0 {
+			return false, nil
+		}
+	}
+	next := progress{Format: formatVersion, Binding: s.binding, Head: head, Size: head.BaseSize, At: head.Created}
+	if !local.Rebuild && local.Applying == 0 && !head.Base &&
+		head.FromGen == local.Head.Generation && head.FromSeq == local.Sequence &&
+		head.Term == local.Head.Term && head.PageSize == local.Head.PageSize && head.BaseSize == local.Size {
+		if err := s.save(next); err != nil {
+			return false, err
+		}
+		return true, s.clearRecovered(head, 0)
+	}
+	if err := s.downloadBase(ctx, next); err != nil {
+		if errors.Is(err, backup.ErrObjectMissing) {
+			// Head only references a fully published base. Unlike the next
+			// segment, an absent base is a broken object reference.
+			err = errors.Join(errReplicaCorrupt, err)
+		}
+		return false, classifyReplicaObject(head, 0, err)
+	}
+	return true, s.clearRecovered(head, 0)
+}
+
+func (s *standby) refreshHead(ctx context.Context, local progress) error {
+	s.headAt = time.Time{}
+	headCtx, stop := context.WithTimeout(ctx, operationTimeout)
+	defer stop()
+	head, _, err := readHead(headCtx, s.settings)
+	if errors.Is(err, backup.ErrObjectMissing) && local.Head.Generation == "" && s.head.Generation == "" {
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	if head.Term < max(s.Term, local.Head.Term) || head.Generation < local.Head.Generation {
-		return false, errors.Join(errReplicaCorrupt, errors.New("HA head moved backwards"))
+	if head.Term < max(s.Term, local.Head.Term, s.head.Term, s.fault.Term) ||
+		head.Generation < max(local.Head.Generation, s.head.Generation, s.fault.Generation) {
+		return errors.New("HA head moved backwards")
 	}
-	if head.Generation == local.Head.Generation {
-		if head.Term != local.Head.Term || head.BaseSHA != local.Head.BaseSHA {
-			return false, errors.Join(errReplicaCorrupt, errors.New("HA head changed in place"))
-		}
-		return false, nil
+	if head.Generation == local.Head.Generation && (head.Term != local.Head.Term || head.BaseSHA != local.Head.BaseSHA) {
+		return errors.New("HA head changed in place")
 	}
-	next := progress{formatVersion, s.binding, head, 0, "", head.BaseSize, head.Created}
-	if !head.Base && head.FromGen == local.Head.Generation && head.FromSeq == local.Sequence &&
-		head.Term == local.Head.Term && head.PageSize == local.Head.PageSize && head.BaseSize == local.Size {
-		return true, s.save(next)
-	}
-	return true, s.downloadBase(ctx, next)
+	s.head, s.headAt = head, time.Now()
+	return nil
 }
 
 func (s *standby) downloadBase(ctx context.Context, next progress) error {
@@ -218,21 +277,22 @@ func (s *standby) downloadBase(ctx context.Context, next progress) error {
 	}
 	temp, err := os.CreateTemp(s.dir, ".download-*")
 	if err != nil {
-		if errors.Is(err, errObjectEncoding) {
-			return errors.Join(errReplicaCorrupt, err)
-		}
 		return err
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
 	hash := sha256.New()
 	err = decryptObject(ctx, s.settings, baseKey(next.Head.Generation), func(in io.Reader) error {
-		n, err := io.Copy(&spaceWriter{
+		out := &spaceWriter{
 			out:   io.MultiWriter(temp, hash),
 			check: func(n int64) error { return storage.CheckHAWorkingSpace(s.dir, diskReserve, n) },
-		}, io.LimitReader(in, next.Size+1))
+		}
+		n, err := io.Copy(out, io.LimitReader(in, next.Size+1))
 		if err != nil {
-			return err
+			if out.err != nil || ctx.Err() != nil {
+				return err
+			}
+			return errors.Join(errObjectEncoding, err)
 		}
 		if n != next.Size || hex.EncodeToString(hash.Sum(nil)) != next.Head.BaseSHA {
 			return errors.Join(errReplicaCorrupt, errors.New("HA base size or digest mismatch"))
@@ -256,7 +316,7 @@ func (s *standby) downloadBase(ctx context.Context, next progress) error {
 	if err := errors.Join(temp.Sync(), temp.Close()); err != nil {
 		return err
 	}
-	if err := s.invalidate(); err != nil {
+	if err := s.markRebuilding(); err != nil {
 		return err
 	}
 	if err := os.Rename(temp.Name(), s.database()); err != nil {
@@ -324,16 +384,23 @@ func (s *standby) replay(ctx context.Context, local progress) error {
 	key := segmentKey(local.Head.Generation, local.Sequence+1)
 	err = decryptObject(ctx, s.settings, key, func(in io.Reader) error {
 		limit := &io.LimitedReader{R: in, N: segmentLimit + 1}
-		stream := io.TeeReader(limit, &spaceWriter{
+		out := &spaceWriter{
 			out:   io.MultiWriter(temp, hash),
 			check: func(n int64) error { return storage.CheckHAWorkingSpace(s.dir, diskReserve, n) },
-		})
+		}
+		stream := io.TeeReader(limit, out)
 		var err error
 		header, err = validateSegment(stream, local)
 		if err != nil {
+			if out.err != nil {
+				return out.err
+			}
 			return err
 		}
 		err = walkSegment(ctx, stream, header, nil)
+		if out.err != nil {
+			return out.err
+		}
 		if limit.N == 0 {
 			return errSegment
 		}
@@ -351,11 +418,22 @@ func (s *standby) replay(ctx context.Context, local progress) error {
 	if _, err := validateSegment(temp, local); err != nil {
 		return err
 	}
+	segmentSHA := hex.EncodeToString(hash.Sum(nil))
+	if local.Applying != 0 && local.ApplyingSHA != segmentSHA {
+		return errors.Join(errReplicaCorrupt, errors.New("HA redo segment changed after apply began"))
+	}
+	if local.Applying == 0 {
+		local.Applying, local.ApplyingSHA = header.Sequence, segmentSHA
+		if err := s.save(local); err != nil {
+			return err
+		}
+	}
 	if err := s.apply(ctx, temp, header, local.Size); err != nil {
 		return fmt.Errorf("apply HA segment %d: %w", header.Sequence, err)
 	}
 	local.Sequence = header.Sequence
-	local.Previous = hex.EncodeToString(hash.Sum(nil))
+	local.Applying, local.ApplyingSHA = 0, ""
+	local.Previous = segmentSHA
 	local.Size = int64(header.Pages) * int64(header.PageSize)
 	local.At = header.Created
 	return s.save(local)
@@ -371,11 +449,6 @@ func (s *standby) apply(ctx context.Context, pages io.Reader, header segmentHead
 		return err
 	}
 	defer file.Close()
-	// If killed halfway through WriteAt, the on-disk progress is absent.
-	// On restart the partially applied file is rebuilt from base.
-	if err := s.invalidate(); err != nil {
-		return err
-	}
 	if err := walkSegment(ctx, pages, header, func(page uint32, data []byte) error {
 		_, err := file.WriteAt(data, int64(page-1)*int64(header.PageSize))
 		return err
@@ -390,14 +463,21 @@ func (s *standby) apply(ctx context.Context, pages io.Reader, header segmentHead
 
 func (s *standby) report(ctx context.Context) error {
 	s.mu.Lock()
-	local, err := s.local, errors.Join(s.lastErr, s.metaErr)
+	local, fault, err := s.local, s.fault, errors.Join(s.lastErr, s.metaErr)
 	s.mu.Unlock()
 	now := time.Now().UTC()
-	return putJSON(ctx, s.settings, "nodes/"+s.Node, nil, nodeState{
+	state := nodeState{
 		Role: "standby", Version: s.version, Schema: local.Head.Schema, Term: local.Head.Term,
 		Generation: local.Head.Generation, Sequence: local.Sequence, LagSeconds: lagSeconds(now, local.At),
-		LastError: errorText(err), Updated: now,
-	})
+		LastError: errorText(err), Updated: now, Generated: local.At,
+	}
+	if fault.needsBase() {
+		state.NeedsBase, state.Generation, state.Term = true, fault.Generation, fault.Term
+		if state.Generation != local.Head.Generation {
+			state.Sequence, state.Schema, state.LagSeconds, state.Generated = 0, 0, -1, time.Time{}
+		}
+	}
+	return putJSON(ctx, s.settings, "nodes/"+s.Node, nil, state)
 }
 
 func (s *standby) metadataLoop(ctx context.Context) {
@@ -416,6 +496,7 @@ func (s *standby) metadataLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.statusWake:
 		case <-ticker.C:
 		}
 	}
