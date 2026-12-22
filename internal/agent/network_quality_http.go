@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -18,21 +19,49 @@ import (
 
 var errQualityAuthorization = errors.New("quality session unavailable")
 
+type qualityHTTPStatusError struct {
+	status int
+	code   string
+	auth   bool
+	msg    string
+}
+
+func (e qualityHTTPStatusError) Error() string { return e.msg }
+func (e qualityHTTPStatusError) Unwrap() error {
+	if e.auth {
+		return errQualityAuthorization
+	}
+	return nil
+}
+
 type qualityControl struct {
-	excludedReason   string // Local platform gate, immutable for this Runner.
-	mu               sync.Mutex
-	wake             chan struct{}
-	allowed, fetch   bool
-	config           *protocol.QualityConfig
-	generation       uint64
-	stopSerial       uint64           // A stop fence cannot be coalesced away by a later resume.
-	sequence         int64            // Survives local worker restart in this Runner/session.
-	now              func() time.Time // Instance-local test clock; production keeps monotonic time.Now.
-	random           func() float64
-	probe            qualityProbeFunc
-	uploadScheduled  func(time.Time) // Instance-local deterministic timing observation.
-	scheduleObserved func(uint64, int)
-	sampleQueued     func(string, string)
+	excludedReason        string // Local platform gate, immutable for this Runner.
+	mu                    sync.Mutex
+	wake                  chan struct{}
+	allowed, fetch        bool
+	config                *protocol.QualityConfig
+	generation            uint64
+	stopSerial            uint64       // A stop fence cannot be coalesced away by a later resume.
+	sequence              int64        // Survives local worker restart in this Runner/session.
+	retained              []qualityRow // Acknowledged rows preserved across temporary 401 auth recovery.
+	retainedBytes         int
+	wallRollbackAt        time.Time
+	hasWallRollback       bool
+	backfillSerial        uint64
+	backfillConsumed      uint64
+	backfillExternal      bool
+	backfillHasSince      bool
+	backfillSince         int64
+	replayPendingActive   bool
+	replayPendingMinSeq   int64
+	replayPendingFailures int
+	replayResetSerial     uint64
+	now                   func() time.Time // Instance-local test clock; production keeps monotonic time.Now.
+	random                func() float64
+	probe                 qualityProbeFunc
+	uploadScheduled       func(time.Time) // Instance-local deterministic timing observation.
+	scheduleObserved      func(uint64, int)
+	sampleQueued          func(string, string)
 	// userTargets is true while the Server answered the targets header of this session: user-entered
 	// targets are accepted, and catalog targets are not (guarded by mu).
 	userTargets bool
@@ -67,9 +96,81 @@ func (r *Runner) stopQuality(reason string) {
 	q.config = nil
 	q.generation++
 	q.stopSerial++
+	q.retained = nil
+	q.retainedBytes = 0
+	q.backfillConsumed = q.backfillSerial
+	q.backfillExternal = false
+	q.backfillHasSince = false
+	q.backfillSince = 0
+	q.replayPendingActive = false
+	q.replayPendingMinSeq = 0
+	q.replayPendingFailures = 0
+	q.replayResetSerial++
 	q.mu.Unlock()
 	q.signal()
 	r.logger.Info("quality stopped", "reason", reason)
+}
+func (r *Runner) clearQualityBackfillPending() {
+	if r.quality == nil {
+		return
+	}
+	q := r.quality
+	q.mu.Lock()
+	if !q.replayPendingActive && q.backfillConsumed == q.backfillSerial {
+		q.mu.Unlock()
+		return
+	}
+	q.backfillConsumed = q.backfillSerial
+	q.backfillExternal = false
+	q.backfillHasSince = false
+	q.backfillSince = 0
+	q.replayPendingActive = false
+	q.replayPendingMinSeq = 0
+	q.replayPendingFailures = 0
+	q.replayResetSerial++
+	q.mu.Unlock()
+	q.signal()
+}
+func (r *Runner) triggerQualityBackfill(lastCollectedAt int64) {
+	if r.quality == nil {
+		return
+	}
+	q := r.quality
+	q.mu.Lock()
+	pending := q.backfillSerial != q.backfillConsumed
+	if !pending || !q.backfillExternal {
+		q.backfillExternal = true
+		q.backfillHasSince = lastCollectedAt > 0
+		q.backfillSince = max(int64(0), lastCollectedAt)
+	} else if lastCollectedAt <= 0 {
+		q.backfillHasSince = false
+		q.backfillSince = 0
+	} else if q.backfillHasSince && lastCollectedAt < q.backfillSince {
+		q.backfillSince = lastCollectedAt
+	}
+	q.backfillSerial++
+	q.mu.Unlock()
+	q.signal()
+}
+func (r *Runner) triggerQualityBackfillRetry() {
+	if r.quality == nil {
+		return
+	}
+	q := r.quality
+	q.mu.Lock()
+	if !q.replayPendingActive {
+		q.mu.Unlock()
+		return
+	}
+	pending := q.backfillSerial != q.backfillConsumed
+	if !pending {
+		q.backfillExternal = false
+		q.backfillHasSince = false
+		q.backfillSince = 0
+		q.backfillSerial++
+	}
+	q.mu.Unlock()
+	q.signal()
 }
 func qualityValidateConfig(c protocol.QualityConfig) error { return qualityValidateConfigFor(c, false) }
 
@@ -290,9 +391,18 @@ func (r *Runner) qualityHTTPWith(ctx context.Context, path string, body []byte, 
 		}
 		_ = json.Unmarshal(wire, &envelope)
 		if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 404 || envelope.Error.Code == "agent_disabled" || envelope.Error.Code == "unsupported" || envelope.Error.Code == "unavailable" {
-			return errQualityAuthorization
+			return qualityHTTPStatusError{
+				status: resp.StatusCode,
+				code:   envelope.Error.Code,
+				auth:   true,
+				msg:    errQualityAuthorization.Error(),
+			}
 		}
-		return errors.New("quality HTTP retryable response")
+		return qualityHTTPStatusError{
+			status: resp.StatusCode,
+			code:   envelope.Error.Code,
+			msg:    fmt.Sprintf("quality HTTP returned %s", resp.Status),
+		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(wire))
 	decoder.DisallowUnknownFields()

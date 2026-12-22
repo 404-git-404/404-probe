@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -12,12 +13,16 @@ import (
 const qualityQueueRows = 6000
 const qualityQueueBytes = 2 << 20
 const qualityQueueAge = 6 * time.Hour
+const qualityRetainedAge = time.Hour
+const qualityReplayMarginMS = int64(2 * time.Minute / time.Millisecond)
 
 type qualityRow struct {
-	seq   string
-	raw   []byte
-	added time.Time
-	wall  int64
+	seq       string
+	raw       []byte
+	added     time.Time
+	ackedAt   time.Time
+	ackedWall int64
+	wall      int64
 }
 type qualityGapRow struct {
 	id  uint64
@@ -26,6 +31,9 @@ type qualityGapRow struct {
 type qualityQueue struct {
 	rows                       []qualityRow
 	bytes                      int
+	retained                   []qualityRow
+	retainedBytes              int
+	wallClock                  wallClockTracker
 	sequence                   int64
 	gaps                       []qualityGapRow
 	gapID                      uint64
@@ -39,8 +47,10 @@ type qualityUpload struct {
 
 func (q *qualityQueue) clear() {
 	q.rows = nil
+	q.retained = nil
 	q.gaps = nil
 	q.bytes = 0
+	q.retainedBytes = 0
 	q.overflowStart = 0
 	q.overflowEnd = 0
 	// Sequence never resets during the same session, even after authorization loss.
@@ -78,7 +88,18 @@ func (q *qualityQueue) dropFirst() {
 	q.rows[len(q.rows)-1] = qualityRow{}
 	q.rows = q.rows[:len(q.rows)-1]
 }
+func (q *qualityQueue) dropFirstRetained() {
+	row := q.retained[0]
+	q.retainedBytes -= len(row.raw)
+	copy(q.retained, q.retained[1:])
+	q.retained[len(q.retained)-1] = qualityRow{}
+	q.retained = q.retained[:len(q.retained)-1]
+}
 func (q *qualityQueue) expire(now time.Time) {
+	q.wallClock.observe(now)
+	for len(q.retained) > 0 && (now.Sub(q.retained[0].ackedAt) >= qualityRetainedAge || now.Sub(q.retained[0].added) >= qualityQueueAge) {
+		q.dropFirstRetained()
+	}
 	for len(q.rows) > 0 && now.Sub(q.rows[0].added) >= qualityQueueAge {
 		q.dropFirst()
 	}
@@ -110,15 +131,121 @@ func (q *qualityQueue) append(sample protocol.QualitySample, now time.Time) erro
 		return errors.New("quality row exceeds queue")
 	}
 	q.expire(now)
-	for len(q.rows) > 0 && (len(q.rows) >= qualityQueueRows || q.bytes+len(raw) > qualityQueueBytes) {
-		q.dropFirst()
+	for len(q.rows)+len(q.retained) >= qualityQueueRows || q.bytes+q.retainedBytes+len(raw) > qualityQueueBytes {
+		if len(q.retained) > 0 {
+			q.dropFirstRetained()
+		} else if len(q.rows) > 0 {
+			q.dropFirst()
+		} else {
+			break
+		}
 	}
 	if q.rows == nil {
 		q.rows = make([]qualityRow, 0, qualityQueueRows)
 	}
-	q.rows = append(q.rows, qualityRow{sample.Sequence, raw, now, sample.StartedAt})
+	q.rows = append(q.rows, qualityRow{seq: sample.Sequence, raw: raw, added: now, wall: sample.StartedAt})
 	q.bytes += len(raw)
 	return nil
+}
+func qualitySeqInt(seq string) int64 {
+	n, err := strconv.ParseInt(seq, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func (q *qualityQueue) snapshotRetained(now time.Time) []qualityRow {
+	return q.snapshotRetainedSince(now, 0)
+}
+func (q *qualityQueue) snapshotRetainedFromSeq(now time.Time, minSeq int64) []qualityRow {
+	q.expire(now)
+	var out []qualityRow
+	for _, r := range q.retained {
+		if qualitySeqInt(r.seq) >= minSeq {
+			out = append(out, r)
+		}
+	}
+	// Keep retention in acknowledgement order and replay in sequence order.
+	sort.Slice(out, func(i, j int) bool {
+		return qualitySeqInt(out[i].seq) < qualitySeqInt(out[j].seq)
+	})
+	return out
+}
+func (q *qualityQueue) snapshotRetainedSince(now time.Time, lastCollectedAt int64) []qualityRow {
+	q.expire(now)
+	if len(q.retained) == 0 {
+		return nil
+	}
+	if lastCollectedAt <= 0 || q.wallClockUntrusted(now, lastCollectedAt) {
+		return append([]qualityRow(nil), q.retained...)
+	}
+	cutoff := lastCollectedAt - qualityReplayMarginMS
+	var out []qualityRow
+	for _, r := range q.retained {
+		if r.ackedWall > cutoff {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+func (q *qualityQueue) wallClockUntrusted(now time.Time, lastCollectedAt int64) bool {
+	if q.wallClock.untrusted(now, qualityRetainedAge) {
+		return true
+	}
+	nowWall := now.UnixMilli()
+	if nowWall < lastCollectedAt {
+		return true
+	}
+	nowMono := hasMonotonicClock(now)
+	for i, r := range q.retained {
+		if r.ackedWall <= 0 || r.ackedWall > nowWall {
+			return true
+		}
+		if i > 0 && r.ackedWall < q.retained[i-1].ackedWall {
+			return true
+		}
+		if nowMono && hasMonotonicClock(r.ackedAt) {
+			monoElapsed := now.Sub(r.ackedAt).Milliseconds()
+			wallElapsed := nowWall - r.ackedWall
+			if monoElapsed-wallElapsed > wallClockRollbackToleranceMS || wallElapsed-monoElapsed > wallClockForwardJumpToleranceMS {
+				return true
+			}
+		}
+	}
+	return false
+}
+func packQualityRows(rows []qualityRow, epoch, session string, version int) (qualityUpload, int, error) {
+	u := qualityUpload{batch: protocol.QualityBatch{Version: 1, Epoch: epoch, SessionID: session, Samples: []protocol.QualitySample{}}}
+	if version == 2 {
+		u.batch.Version = 2
+	}
+	consumed := 0
+	for _, r := range rows {
+		if len(u.batch.Samples) == protocol.QualityBatchLimit {
+			break
+		}
+		var sample protocol.QualitySample
+		if err := json.Unmarshal(r.raw, &sample); err != nil {
+			return u, 0, err
+		}
+		u.batch.Samples = append(u.batch.Samples, sample)
+		body, err := json.Marshal(u.batch)
+		if err != nil {
+			return u, 0, err
+		}
+		if len(body) > protocol.QualityBodyLimit {
+			u.batch.Samples = u.batch.Samples[:len(u.batch.Samples)-1]
+			break
+		}
+		consumed++
+	}
+	var err error
+	u.body, err = json.Marshal(u.batch)
+	if len(u.body) > protocol.QualityBodyLimit {
+		return u, 0, errors.New("quality batch exceeds body budget")
+	}
+	return u, consumed, err
 }
 func (q *qualityQueue) pack(epoch, session string, versions ...int) (qualityUpload, error) {
 	u := qualityUpload{batch: protocol.QualityBatch{Version: 1, Epoch: epoch, SessionID: session, Samples: []protocol.QualitySample{}}}
@@ -176,6 +303,9 @@ func qualityAckActions(acks []protocol.QualityAck, seqs []string) (map[int]strin
 }
 func qualityAckTerminal(status string) bool { return status != "quota" && status != "storage_pressure" }
 func (q *qualityQueue) acknowledge(u qualityUpload, result protocol.QualityBatchResponse, record func(string)) (bool, error) {
+	return q.acknowledgeAt(u, result, time.Now(), record)
+}
+func (q *qualityQueue) acknowledgeAt(u qualityUpload, result protocol.QualityBatchResponse, now time.Time, record func(string)) (bool, error) {
 	seqs := make([]string, len(u.batch.Samples))
 	for i, s := range u.batch.Samples {
 		seqs[i] = s.Sequence
@@ -189,6 +319,7 @@ func (q *qualityQueue) acknowledge(u qualityUpload, result protocol.QualityBatch
 		return false, err
 	}
 	remove := map[string]bool{}
+	retain := map[string]bool{}
 	gapRemove := map[uint64]bool{}
 	progress := false
 	for i, status := range samples {
@@ -200,7 +331,9 @@ func (q *qualityQueue) acknowledge(u qualityUpload, result protocol.QualityBatch
 			}
 			remove[seqs[i]] = true
 			progress = true
-			if status != "committed" && status != "duplicate" {
+			if status == "committed" || status == "duplicate" {
+				retain[seqs[i]] = true
+			} else {
 				record(status)
 			}
 		}
@@ -218,6 +351,12 @@ func (q *qualityQueue) acknowledge(u qualityUpload, result protocol.QualityBatch
 	for _, r := range q.rows {
 		if remove[r.seq] {
 			q.bytes -= len(r.raw)
+			if retain[r.seq] {
+				r.ackedAt = now
+				r.ackedWall = now.UnixMilli()
+				q.retained = append(q.retained, r)
+				q.retainedBytes += len(r.raw)
+			}
 		} else {
 			kept = append(kept, r)
 		}
@@ -226,6 +365,14 @@ func (q *qualityQueue) acknowledge(u qualityUpload, result protocol.QualityBatch
 		q.rows[i] = qualityRow{}
 	}
 	q.rows = kept
+	q.expire(now)
+	for len(q.rows)+len(q.retained) > qualityQueueRows || q.bytes+q.retainedBytes > qualityQueueBytes {
+		if len(q.retained) > 0 {
+			q.dropFirstRetained()
+		} else {
+			break
+		}
+	}
 	keepGaps := q.gaps[:0]
 	for _, g := range q.gaps {
 		if !gapRemove[g.id] {

@@ -157,6 +157,8 @@ func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	a.qualityRoutes(mux)
 	mux.HandleFunc("POST /api/v1/report", a.handleReport)
+	mux.HandleFunc("POST "+protocol.MetricsBackfillPath, a.handleAgentMetricsBackfill)
+	mux.HandleFunc(protocol.MetricsBackfillPath, requirePost)
 	mux.HandleFunc("POST /api/v1/agent/enroll", a.handleAgentEnroll)
 	mux.HandleFunc("POST /api/v1/agent/reattach", a.handleAgentReattach)
 	mux.HandleFunc("/api/v1/agent/reattach", requirePost)
@@ -420,6 +422,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		if report.Benchmark != nil {
 			response.BenchmarkAck = report.Benchmark.RunID
 		}
+	}
+	if accepted && r.Header.Get(protocol.BackfillHeader) == "1" {
+		response.BackfillSince = state.PreviousCollectedAt
 	}
 	if request := state.RootInventoryRequest; accepted && (request.SecurityBaseline || request.SingboxStructure) {
 		response.RootInventoryRequest = &request

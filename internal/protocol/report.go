@@ -275,10 +275,14 @@ type ReportResponse struct {
 	Capabilities         ReportCapabilities     `json:"capabilities,omitzero"`
 	Pending              ReportPending          `json:"pending,omitzero"`
 	Revs                 *ReportRevs            `json:"revs,omitempty"`
+	// BackfillSince answers BackfillHeader: the collected_at the Server held
+	// before storing this report. Omitted when it held none.
+	BackfillSince int64 `json:"backfill_since,omitempty"`
 }
 
 type ReportCapabilities struct {
 	TrafficV185           bool `json:"traffic_v185,omitempty"`
+	HABackfillV190        bool `json:"ha_backfill_v190,omitempty"`
 	AgentV180             bool `json:"agent_v180,omitempty"`
 	Reboot                bool `json:"reboot,omitempty"`
 	SystemUpdate          bool `json:"system_update,omitempty"`

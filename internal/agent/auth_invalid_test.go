@@ -71,7 +71,7 @@ func f1Entries() []f1Entry {
 	}
 	country := func(r *Runner) countryCodeLookupHTTPClient { return countryCodeLookupHTTPClient{base: job(r)} }
 	return []f1Entry{
-		{"report", func(r *Runner, c context.Context) error { _, e := r.post(c, protocol.Report{}); return e }},
+		{"report", func(r *Runner, c context.Context) error { _, e := r.post(c, protocol.Report{}, false); return e }},
 		{"job-claim", func(r *Runner, c context.Context) error { _, e := job(r).claim(c, protocol.ClaimRequest{}); return e }},
 		{"control-claim", func(r *Runner, c context.Context) error {
 			_, e := job(r).claimControl(c, protocol.ControlClaimRequest{})
@@ -304,7 +304,7 @@ func TestF1OtherErrorsAndLocal401DoNotLockServerAuthentication(t *testing.T) {
 			r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return f1Response(status, `{"error":{"code":"agent_disabled"}}`), nil
 			})}
-			_, _ = r.post(ctx, protocol.Report{})
+			_, _ = r.post(ctx, protocol.Report{}, false)
 			if ctx.Err() != nil {
 				t.Fatal("non-401 invalidated credentials")
 			}
@@ -314,7 +314,7 @@ func TestF1OtherErrorsAndLocal401DoNotLockServerAuthentication(t *testing.T) {
 		r := f1Runner(t, "token", &f1Log{})
 		ctx, cancel := withAgentAuthentication(context.Background())
 		r.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, fault })}
-		_, _ = r.post(ctx, protocol.Report{})
+		_, _ = r.post(ctx, protocol.Report{}, false)
 		if ctx.Err() != nil {
 			t.Fatal("transport fault invalidated credentials")
 		}
@@ -396,7 +396,7 @@ func TestF1InvalidAuthCancelsRunningJobAndQualityProbe(t *testing.T) {
 		}
 		workerCtx := <-firstReportCtx
 		invalid.Store(true)
-		if _, err := r.post(workerCtx, protocol.Report{}); !errors.Is(err, ErrAgentAuthInvalid) {
+		if _, err := r.post(workerCtx, protocol.Report{}, false); !errors.Is(err, ErrAgentAuthInvalid) {
 			t.Fatalf("post=%v", err)
 		}
 		synctest.Wait()
@@ -555,7 +555,7 @@ func TestF1CanceledChild401DoesNotInvalidateRun(t *testing.T) {
 			if cancelDuring == "before-request" {
 				cancelChild()
 			}
-			_, err := r.post(child, protocol.Report{})
+			_, err := r.post(child, protocol.Report{}, false)
 			wantCalls := int32(1)
 			if cancelDuring == "before-request" {
 				wantCalls = 0
@@ -564,7 +564,7 @@ func TestF1CanceledChild401DoesNotInvalidateRun(t *testing.T) {
 				t.Fatalf("err=%v run=%v calls=%d closed=%d", err, context.Cause(run), calls.Load(), closed.Load())
 			}
 			// A later live request must still trigger the ordinary401 protection.
-			if _, err := r.post(run, protocol.Report{}); !errors.Is(err, ErrAgentAuthInvalid) {
+			if _, err := r.post(run, protocol.Report{}, false); !errors.Is(err, ErrAgentAuthInvalid) {
 				t.Fatalf("live401 protection weakened: %v", err)
 			}
 		})
@@ -593,7 +593,7 @@ func TestF1SharedAuthenticationCauseWinsOverCanceledChild(t *testing.T) {
 		resp.Body = f1TrackedBody{resp.Body, &closed}
 		return resp, nil
 	})}
-	if _, err := r.post(child, protocol.Report{}); !errors.Is(err, ErrAgentRevoked) || closed.Load() != 1 || !errors.Is(context.Cause(run), ErrAgentRevoked) {
+	if _, err := r.post(child, protocol.Report{}, false); !errors.Is(err, ErrAgentRevoked) || closed.Load() != 1 || !errors.Is(context.Cause(run), ErrAgentRevoked) {
 		t.Fatalf("shared cause/body: %v closed=%d", err, closed.Load())
 	}
 }

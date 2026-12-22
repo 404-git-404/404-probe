@@ -17,6 +17,7 @@ func (a *App) trafficReportResponse(r *http.Request, response protocol.ReportRes
 	}
 	response.Capabilities.TrafficV185 = true
 	response.Capabilities.SystemUpdateV190 = true
+	response.Capabilities.HABackfillV190 = true
 	revs := &protocol.ReportRevs{Caps: protocol.ReportBlockRev(response.Capabilities)}
 	known := protocol.ParseKnownRevs(r.Header.Get(protocol.KnownRevsHeader))
 	if revs.Caps != "" && known.Caps == revs.Caps {

@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,6 +77,9 @@ type HardwareUsage struct {
 }
 
 type State struct {
+	// PreviousCollectedAt is the collected_at this report replaced. Set only by
+	// ProcessReport; a recovering Agent backfills from it.
+	PreviousCollectedAt    int64                              `json:"-"`
 	DiskEventsChanged      bool                               `json:"-"`
 	HardwareUsage          HardwareUsage                      `json:"-"`
 	RootInventoryRequest   protocol.RootInventoryRequest      `json:"-"`
@@ -1556,6 +1558,9 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	if err != nil {
 		return State{}, false, "", err
 	}
+	if exists {
+		state.PreviousCollectedAt = previous.CollectedAt
+	}
 	if !exists {
 		if err := restoreReattachedTrafficTx(ctx, tx, &state); err != nil {
 			return State{}, false, "", err
@@ -1731,52 +1736,14 @@ func calculateState(name string, old State, exists bool, r protocol.Report, rece
 }
 
 func calculateTrafficDelta(old State, exists bool, report protocol.Report) (uint64, uint64, bool, uint32, []protocol.NetworkInterfaceCounter) {
-	var version uint32
-	var current []protocol.NetworkInterfaceCounter
-	if report.NetworkCounters != nil {
-		version = 1
-		current = append(make([]protocol.NetworkInterfaceCounter, 0, len(report.NetworkCounters.Interfaces)), report.NetworkCounters.Interfaces...)
-		sort.Slice(current, func(i, j int) bool { return current[i].Name < current[j].Name })
-	}
+	current := protocol.NewTrafficSample(report)
 	if !exists {
-		return 0, 0, false, version, current
+		return 0, 0, false, current.Version, current.Interfaces
 	}
-	if old.BootID != report.BootID || old.NetworkCountersVersion != version {
-		return 0, 0, true, version, current
-	}
-	if version == 0 {
-		if report.RXBytes < old.RXBytes || report.TXBytes < old.TXBytes {
-			return 0, 0, true, version, current
-		}
-		return report.RXBytes - old.RXBytes, report.TXBytes - old.TXBytes, false, version, current
-	}
-	previous := make(map[string]protocol.NetworkInterfaceCounter, len(old.NetworkCounters))
-	for _, counter := range old.NetworkCounters {
-		previous[counter.Name] = counter
-	}
-	currentNames := make(map[string]struct{}, len(current))
-	var rxDelta, txDelta uint64
-	partial := false
-	for _, counter := range current {
-		currentNames[counter.Name] = struct{}{}
-		before, ok := previous[counter.Name]
-		if !ok {
-			partial = true
-			continue
-		}
-		if counter.RXBytes < before.RXBytes || counter.TXBytes < before.TXBytes {
-			partial = true
-			continue
-		}
-		rxDelta += counter.RXBytes - before.RXBytes
-		txDelta += counter.TXBytes - before.TXBytes
-	}
-	for name := range previous {
-		if _, ok := currentNames[name]; !ok {
-			partial = true
-		}
-	}
-	return rxDelta, txDelta, partial, version, current
+	rx, tx, partial := protocol.TrafficDelta(protocol.TrafficSample{
+		BootID: old.BootID, Version: old.NetworkCountersVersion, RXBytes: old.RXBytes, TXBytes: old.TXBytes, Interfaces: old.NetworkCounters,
+	}, current)
+	return rx, tx, partial, current.Version, current.Interfaces
 }
 
 func validateStoredNetworkCounters(version int64, raw string, rxBytes, txBytes uint64) (uint32, []protocol.NetworkInterfaceCounter, error) {
