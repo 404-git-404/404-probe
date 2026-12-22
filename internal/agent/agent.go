@@ -115,6 +115,8 @@ type Runner struct {
 	haBackfillSupported    atomic.Bool
 	hadAcceptedReport      atomic.Bool
 	backfillNeeded         atomic.Bool
+	metricsBackfillRetry   atomic.Bool
+	qualityBackfillRetry   atomic.Bool
 	backfillCursorFailures atomic.Int32
 	wallClock              wallClockTracker
 	metricsBufOnce         sync.Once
@@ -122,6 +124,10 @@ type Runner struct {
 	backfillMu             sync.Mutex
 	backfillCancel         context.CancelFunc
 	backfillWG             sync.WaitGroup
+	backfillRoundID        uint64
+	metricsPendingActive   bool
+	metricsPendingBucket   int64
+	metricsPendingFailures int
 	backfillBatchInterval  time.Duration
 	nowFunc                func() time.Time
 	claimOnce              sync.Once
@@ -369,9 +375,13 @@ func (r *Runner) run(ctx context.Context) error {
 			case <-time.After(delay):
 			}
 		case errors.Is(err, ErrAgentRevoked):
+			r.clearBackfillPending()
 			r.logger.Info("agent credential has been revoked; stopping")
 			return nil
 		default:
+			if terminalCredential(err) {
+				r.clearBackfillPending()
+			}
 			return err
 		}
 	}
@@ -396,6 +406,7 @@ func (r *Runner) runAuthenticated(ctx context.Context, sequence *uint64, failure
 			err = r.runWorkers(ctx, sequence, immediate)
 		}
 		if errors.Is(err, ErrAgentDisabled) {
+			r.clearBackfillPending()
 			r.resetReportTraffic()
 			r.logger.Info("agent has been disabled; pausing reports, jobs, and outbound discovery")
 			err = r.waitForReport(ctx, sequence, true)
@@ -685,19 +696,27 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		cursor, status, cursorErr := r.fetchMetricsBackfillCursor(ctx)
 		if cursorErr != nil {
 			if errors.Is(cursorErr, ErrAgentAuthInvalid) || authenticationFailure(ctx) != nil {
-				return false, authenticationFailure(ctx)
+				cause := authenticationFailure(ctx)
+				if cause == nil {
+					cause = cursorErr
+				}
+				if errors.Is(cause, ErrAgentRevoked) || terminalCredential(cause) {
+					r.clearBackfillPending()
+				}
+				return false, cause
 			}
 			if ctx.Err() != nil {
 				return false, nil
 			}
 			if errors.Is(cursorErr, ErrAgentRevoked) || errors.Is(cursorErr, ErrAgentDisabled) {
+				r.clearBackfillPending()
 				r.stopQuality("resource_authorization")
 				return false, cursorErr
 			}
 			if status >= 400 && status < 500 {
 				// Server no longer supports backfill (e.g. rolled back to v1.8.5).
 				r.haBackfillSupported.Store(false)
-				r.backfillCursorFailures.Store(0)
+				r.clearBackfillPending()
 			} else {
 				attempts := r.backfillCursorFailures.Add(1)
 				if attempts < maxBackfillCursorAttempts {
@@ -746,13 +765,20 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	}
 	if err != nil {
 		if errors.Is(err, ErrAgentAuthInvalid) || authenticationFailure(ctx) != nil {
-			return false, authenticationFailure(ctx)
+			cause := authenticationFailure(ctx)
+			if cause == nil {
+				cause = err
+			}
+			if errors.Is(cause, ErrAgentRevoked) || terminalCredential(cause) {
+				r.clearBackfillPending()
+			}
+			return false, cause
 		}
 		if ctx.Err() != nil {
 			return false, nil
 		}
 		if errors.Is(err, ErrAgentRevoked) || errors.Is(err, ErrAgentDisabled) {
-			r.backfillCursorFailures.Store(0)
+			r.clearBackfillPending()
 			r.stopQuality("resource_authorization")
 			return false, err
 		}
@@ -769,6 +795,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.backfillCursorFailures.Store(0)
 		if strings.Contains(response.Reason, "session") || strings.Contains(response.Reason, "epoch") {
 			r.haBackfillSupported.Store(false)
+			r.clearBackfillPending()
 			r.resetReportTraffic()
 			r.qualityStagedSupported.Store(false)
 			r.qualityV2Supported.Store(false)
@@ -860,6 +887,8 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	if needBackfill {
 		r.backfillNeeded.Store(false)
 		r.backfillCursorFailures.Store(0)
+		r.metricsBackfillRetry.Store(false)
+		r.qualityBackfillRetry.Store(false)
 		if response.Capabilities.HABackfillV190 {
 			var qualitySince int64
 			if preReportCursor != nil {
@@ -870,9 +899,21 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			} else if abandonedCursorErr != nil {
 				r.logger.Warn("abandoning metrics backfill after repeated cursor failures; resuming normal reports",
 					"attempts", maxBackfillCursorAttempts, "error", abandonedCursorErr)
+				r.resumeMetricsBackfill(ctx, measurement.CollectedAt)
 			}
 			r.triggerQualityBackfill(qualitySince)
+		} else {
+			r.clearBackfillPending()
 		}
+	} else if response.Capabilities.HABackfillV190 {
+		if r.metricsBackfillRetry.Swap(false) {
+			r.resumeMetricsBackfill(ctx, measurement.CollectedAt)
+		}
+		if r.qualityBackfillRetry.Swap(false) {
+			r.triggerQualityBackfillRetry()
+		}
+	} else {
+		r.clearBackfillPending()
 	}
 	r.logger.Debug("report accepted", "sequence", *sequence)
 	return true, nil

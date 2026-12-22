@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"sort"
 	"strconv"
 	"sync"
@@ -62,6 +63,7 @@ type qualityHTTPDone struct {
 	generation, auth uint64
 	replay           bool
 	replayCount      int
+	replayFlight     uint64
 }
 type qualitySchedule struct{ lanes map[string]*qualityLane }
 
@@ -212,11 +214,12 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 	var schedule qualitySchedule
 	var workers sync.WaitGroup
 	finished := make(chan qualitySampleDone, 6)
-	httpDone := make(chan qualityHTTPDone, 3)
+	httpDone := make(chan qualityHTTPDone, 8)
 	flights := map[*qualityLane]bool{}
 	var uploadCancel, fetchCancel, replayCancel context.CancelFunc
 	var replay []qualityRow
 	var nextReplay time.Time
+	var replayFlight, replayReset uint64
 	var auth uint64
 	auth = initialStop
 	defer func() {
@@ -291,7 +294,9 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			}
 			if replayCancel != nil {
 				replayCancel()
+				replayCancel = nil
 			}
+			replayFlight++
 			replay = nil
 			config = nil
 			schedule.reconcile(nil, now, random)
@@ -323,15 +328,17 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 		}
 		queue.expire(now)
 		if allowed && config != nil {
-			var triggerReplay bool
+			var triggerReplay, external bool
 			var replaySince int64
 			control.mu.Lock()
 			if control.backfillSerial != control.backfillConsumed {
 				control.backfillConsumed = control.backfillSerial
 				triggerReplay = r.haBackfillSupported.Load()
-				if control.backfillHasSince {
+				external = control.backfillExternal
+				if external && control.backfillHasSince {
 					replaySince = control.backfillSince
 				}
+				control.backfillExternal = false
 				control.backfillHasSince = false
 				control.backfillSince = 0
 			}
@@ -339,12 +346,50 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			if triggerReplay {
 				if replayCancel != nil {
 					replayCancel()
+					replayCancel = nil
 				}
-				replay = queue.snapshotRetainedSince(now, replaySince)
-				nextReplay = now
-				uploadFailures = 0
-				if nextUpload.After(now) {
-					nextUpload = now
+				replayFlight++
+				var cursorRows []qualityRow
+				if external {
+					cursorRows = queue.snapshotRetainedSince(now, replaySince)
+				}
+				control.mu.Lock()
+				if external && len(cursorRows) > 0 {
+					cursorMinSeq := qualitySeqInt(cursorRows[0].seq)
+					if !control.replayPendingActive {
+						control.replayPendingActive = true
+						control.replayPendingMinSeq = cursorMinSeq
+						control.replayPendingFailures = 0
+					} else if cursorMinSeq < control.replayPendingMinSeq {
+						control.replayPendingMinSeq = cursorMinSeq
+						control.replayPendingFailures = 0
+					}
+				}
+				pendingActive := control.replayPendingActive
+				pendingMinSeq := control.replayPendingMinSeq
+				replayReset = control.replayResetSerial
+				control.mu.Unlock()
+				if pendingActive {
+					replay = queue.snapshotRetainedFromSeq(now, pendingMinSeq)
+					if len(replay) == 0 {
+						control.mu.Lock()
+						if control.replayResetSerial == replayReset {
+							control.replayPendingActive = false
+							control.replayPendingMinSeq = 0
+							control.replayPendingFailures = 0
+						}
+						control.mu.Unlock()
+					} else {
+						nextReplay = now
+					}
+				} else {
+					replay = nil
+				}
+				if external {
+					uploadFailures = 0
+					if nextUpload.After(now) {
+						nextUpload = now
+					}
 				}
 			}
 		}
@@ -447,16 +492,24 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 					r.logger.Warn("quality backfill encode", "error", err)
 				}
 				replay = nil
+				control.mu.Lock()
+				if control.replayResetSerial == replayReset {
+					control.replayPendingActive = false
+					control.replayPendingMinSeq = 0
+					control.replayPendingFailures = 0
+				}
+				control.mu.Unlock()
 			} else {
 				replayCtx, cancel := context.WithCancel(withSkipBackfillTrigger(ctx))
 				replayCancel = cancel
 				frozenAuth := auth
+				flight := replayFlight
 				workers.Add(1)
 				go func() {
 					defer workers.Done()
 					var ack protocol.QualityBatchResponse
 					err := r.qualityHTTP(replayCtx, "/api/v1/agent/network-quality", u.body, protocol.QualityResponseLimit, &ack)
-					httpDone <- qualityHTTPDone{upload: &u, ack: ack, err: err, auth: frozenAuth, replay: true, replayCount: consumed}
+					httpDone <- qualityHTTPDone{upload: &u, ack: ack, err: err, auth: frozenAuth, replay: true, replayCount: consumed, replayFlight: flight}
 				}()
 			}
 		}
@@ -510,6 +563,9 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 			}
 		case done := <-httpDone:
 			if done.replay {
+				if done.replayFlight != replayFlight {
+					break
+				}
 				if replayCancel != nil {
 					replayCancel()
 					replayCancel = nil
@@ -518,9 +574,73 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 					replay = nil
 					break
 				}
-				if done.err != nil {
-					r.logger.Warn("quality backfill stopped", "error", done.err)
+				recordRetryableFailure := func(failureErr error) {
 					replay = nil
+					var abandoned bool
+					var attempts int
+					var failedSeq int64
+					control.mu.Lock()
+					if control.replayResetSerial == replayReset && control.replayPendingActive {
+						control.replayPendingFailures++
+						attempts = control.replayPendingFailures
+						failedSeq = control.replayPendingMinSeq
+						if attempts >= maxBackfillRetryAttempts {
+							control.replayPendingActive = false
+							control.replayPendingMinSeq = 0
+							control.replayPendingFailures = 0
+							abandoned = true
+						}
+					}
+					control.mu.Unlock()
+					if abandoned {
+						r.logger.Warn("abandoning quality backfill after repeated failures", "attempts", attempts, "min_seq", failedSeq, "error", failureErr)
+					} else if attempts > 0 {
+						r.logger.Warn("quality backfill batch failed; will retry after next report", "attempt", attempts, "min_seq", failedSeq, "error", failureErr)
+						r.markQualityBackfillRetry()
+					}
+				}
+				if done.err != nil {
+					replay = nil
+					if errors.Is(done.err, ErrAgentRevoked) || errors.Is(done.err, ErrAgentDeleted) ||
+						errors.Is(done.err, ErrAgentReattached) || errors.Is(done.err, ErrAgentDisabled) {
+						r.clearBackfillPending()
+						break
+					}
+					if cause := authenticationFailure(ctx); cause != nil {
+						if errors.Is(cause, ErrAgentRevoked) || terminalCredential(cause) {
+							r.clearBackfillPending()
+						}
+						// ErrAgentAuthInvalid (401): preserve pending start point for post-auth resume.
+						break
+					}
+					if errors.Is(done.err, ErrAgentAuthInvalid) {
+						break
+					}
+					var statusErr qualityHTTPStatusError
+					if errors.As(done.err, &statusErr) {
+						if statusErr.status == http.StatusUnauthorized {
+							break
+						}
+						if statusErr.code == "agent_disabled" {
+							r.clearBackfillPending()
+							break
+						}
+						if statusErr.status >= 400 && statusErr.status < 500 {
+							control.mu.Lock()
+							if control.replayResetSerial == replayReset {
+								control.replayPendingActive = false
+								control.replayPendingMinSeq = 0
+								control.replayPendingFailures = 0
+							}
+							control.mu.Unlock()
+							r.logger.Warn("quality backfill abandoned on client error", "status", statusErr.status, "error", done.err)
+							break
+						}
+					}
+					if ctx.Err() != nil {
+						break
+					}
+					recordRetryableFailure(done.err)
 					break
 				}
 				seqs := make([]string, len(done.upload.batch.Samples))
@@ -528,23 +648,41 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 					seqs[i] = s.Sequence
 				}
 				acks, err := qualityAckActions(done.ack.Results, seqs)
-				abort := err != nil || len(acks) != len(seqs)
-				if !abort {
+				retryableAck := err != nil || len(acks) != len(seqs)
+				if !retryableAck {
 					for _, status := range acks {
 						if !qualityAckTerminal(status) {
-							abort = true
+							retryableAck = true
 							break
 						}
 					}
 				}
-				if abort {
-					replay = nil
+				if retryableAck {
+					if err == nil {
+						err = errors.New("quality backfill non-terminal acknowledgement")
+					}
+					recordRetryableFailure(err)
 					break
 				}
 				if done.replayCount >= len(replay) {
 					replay = nil
+					control.mu.Lock()
+					if control.replayResetSerial == replayReset {
+						control.replayPendingActive = false
+						control.replayPendingMinSeq = 0
+						control.replayPendingFailures = 0
+					}
+					control.mu.Unlock()
 				} else {
 					replay = replay[done.replayCount:]
+					nextSeq := qualitySeqInt(replay[0].seq)
+					control.mu.Lock()
+					if control.replayResetSerial == replayReset {
+						control.replayPendingActive = true
+						control.replayPendingMinSeq = nextSeq
+						control.replayPendingFailures = 0
+					}
+					control.mu.Unlock()
 					nextReplay = clock().Add(r.backfillInterval())
 				}
 			} else if done.upload != nil {

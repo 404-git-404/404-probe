@@ -146,8 +146,32 @@ func (q *qualityQueue) append(sample protocol.QualitySample, now time.Time) erro
 	q.bytes += len(raw)
 	return nil
 }
+func qualitySeqInt(seq string) int64 {
+	n, err := strconv.ParseInt(seq, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 func (q *qualityQueue) snapshotRetained(now time.Time) []qualityRow {
 	return q.snapshotRetainedSince(now, 0)
+}
+func (q *qualityQueue) snapshotRetainedFromSeq(now time.Time, minSeq int64) []qualityRow {
+	q.expire(now)
+	if len(q.retained) == 0 {
+		return nil
+	}
+	if minSeq <= 0 {
+		return append([]qualityRow(nil), q.retained...)
+	}
+	var out []qualityRow
+	for _, r := range q.retained {
+		if qualitySeqInt(r.seq) >= minSeq {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 func (q *qualityQueue) snapshotRetainedSince(now time.Time, lastCollectedAt int64) []qualityRow {
 	q.expire(now)

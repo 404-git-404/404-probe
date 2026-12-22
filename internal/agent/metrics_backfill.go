@@ -22,6 +22,7 @@ const (
 	metricsBackfillMaxBytes      = 6 << 20
 	metricsBackfillBatchGap      = 2 * time.Second
 	maxBackfillCursorAttempts    = 3
+	maxBackfillRetryAttempts     = 5
 	wallClockRollbackToleranceMS = 1000
 )
 
@@ -283,20 +284,24 @@ func (b *metricsBackfillBuffer) calculateDeltaLocked(report protocol.Report) (ui
 }
 
 func (b *metricsBackfillBuffer) snapshot(cursorHasData bool, cursorBucket, beforeCollectedAt int64, now time.Time) (string, []protocol.MetricsBackfillSample) {
+	var minBucket int64
+	if cursorHasData {
+		minBucket = cursorBucket + 60000
+	}
+	return b.snapshotFromBucket(minBucket, beforeCollectedAt, now)
+}
+
+func (b *metricsBackfillBuffer) snapshotFromBucket(minBucket, beforeCollectedAt int64, now time.Time) (string, []protocol.MetricsBackfillSample) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.expireLocked(now)
 	if b.count == 0 {
 		return b.bootID, nil
 	}
-	minCollectedAt := int64(0)
-	if cursorHasData {
-		minCollectedAt = cursorBucket + 60000
-	}
 	out := make([]protocol.MetricsBackfillSample, 0, b.count)
 	for i := 0; i < b.count; i++ {
 		e := b.buf[(b.head+i)%len(b.buf)]
-		if cursorHasData && e.collectedAt < minCollectedAt {
+		if minBucket > 0 && e.collectedAt < minBucket {
 			continue
 		}
 		if beforeCollectedAt > 0 && e.collectedAt >= beforeCollectedAt {
@@ -382,6 +387,36 @@ func (r *Runner) markBackfillNeeded() {
 	if r.hadAcceptedReport.Load() {
 		r.backfillNeeded.Store(true)
 	}
+}
+
+func (r *Runner) markMetricsBackfillRetry() {
+	if r.hadAcceptedReport.Load() {
+		r.metricsBackfillRetry.Store(true)
+	}
+}
+
+func (r *Runner) markQualityBackfillRetry() {
+	if r.hadAcceptedReport.Load() {
+		r.qualityBackfillRetry.Store(true)
+	}
+}
+
+func (r *Runner) clearBackfillPending() {
+	r.backfillNeeded.Store(false)
+	r.metricsBackfillRetry.Store(false)
+	r.qualityBackfillRetry.Store(false)
+	r.backfillCursorFailures.Store(0)
+	r.backfillMu.Lock()
+	if r.backfillCancel != nil {
+		r.backfillCancel()
+		r.backfillCancel = nil
+	}
+	r.backfillRoundID++
+	r.metricsPendingActive = false
+	r.metricsPendingBucket = 0
+	r.metricsPendingFailures = 0
+	r.backfillMu.Unlock()
+	r.clearQualityBackfillPending()
 }
 
 type reportHTTPStatusError struct {
@@ -481,6 +516,16 @@ func (r *Runner) postMetricsBackfillBatch(ctx context.Context, payload protocol.
 		return protocol.MetricsBackfillResponse{}, resp.StatusCode, errors.New("backfill response is too large")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusLocked {
+			var envelope struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(limited, &envelope) == nil && envelope.Error.Code == "agent_disabled" {
+				return protocol.MetricsBackfillResponse{}, resp.StatusCode, ErrAgentDisabled
+			}
+		}
 		return protocol.MetricsBackfillResponse{}, resp.StatusCode, reportHTTPStatusError{
 			status: resp.StatusCode,
 			msg:    fmt.Sprintf("metrics backfill returned %s", resp.Status),
@@ -494,10 +539,25 @@ func (r *Runner) postMetricsBackfillBatch(ctx context.Context, payload protocol.
 }
 
 func (r *Runner) startMetricsBackfill(ctx context.Context, cursor protocol.MetricsBackfillCursorResponse, recoveryCollectedAt int64) {
+	var cursorStartBucket int64
+	if cursor.HasData {
+		cursorStartBucket = cursor.LatestBucket + 60000
+	}
 	r.backfillMu.Lock()
 	if r.backfillCancel != nil {
 		r.backfillCancel()
 	}
+	if !r.metricsPendingActive {
+		r.metricsPendingActive = true
+		r.metricsPendingBucket = cursorStartBucket
+		r.metricsPendingFailures = 0
+	} else if cursorStartBucket < r.metricsPendingBucket {
+		r.metricsPendingBucket = cursorStartBucket
+		r.metricsPendingFailures = 0
+	}
+	startBucket := r.metricsPendingBucket
+	r.backfillRoundID++
+	roundID := r.backfillRoundID
 	roundCtx, cancel := context.WithCancel(ctx)
 	r.backfillCancel = cancel
 	r.backfillWG.Add(1)
@@ -506,7 +566,31 @@ func (r *Runner) startMetricsBackfill(ctx context.Context, cursor protocol.Metri
 	go func() {
 		defer r.backfillWG.Done()
 		defer cancel()
-		r.runMetricsBackfillRound(roundCtx, cursor, recoveryCollectedAt)
+		r.runMetricsBackfillRound(roundCtx, roundID, startBucket, recoveryCollectedAt)
+	}()
+}
+
+func (r *Runner) resumeMetricsBackfill(ctx context.Context, recoveryCollectedAt int64) {
+	r.backfillMu.Lock()
+	if !r.metricsPendingActive {
+		r.backfillMu.Unlock()
+		return
+	}
+	if r.backfillCancel != nil {
+		r.backfillCancel()
+	}
+	startBucket := r.metricsPendingBucket
+	r.backfillRoundID++
+	roundID := r.backfillRoundID
+	roundCtx, cancel := context.WithCancel(ctx)
+	r.backfillCancel = cancel
+	r.backfillWG.Add(1)
+	r.backfillMu.Unlock()
+
+	go func() {
+		defer r.backfillWG.Done()
+		defer cancel()
+		r.runMetricsBackfillRound(roundCtx, roundID, startBucket, recoveryCollectedAt)
 	}()
 }
 
@@ -514,9 +598,20 @@ func (r *Runner) waitMetricsBackfill() {
 	r.backfillWG.Wait()
 }
 
-func (r *Runner) runMetricsBackfillRound(ctx context.Context, cursor protocol.MetricsBackfillCursorResponse, recoveryCollectedAt int64) {
-	bootID, samples := r.metricsBuffer().snapshot(cursor.HasData, cursor.LatestBucket, recoveryCollectedAt, r.currentTime())
+func (r *Runner) finishMetricsBackfillRound(roundID uint64) {
+	r.backfillMu.Lock()
+	if r.backfillRoundID == roundID {
+		r.metricsPendingActive = false
+		r.metricsPendingBucket = 0
+		r.metricsPendingFailures = 0
+	}
+	r.backfillMu.Unlock()
+}
+
+func (r *Runner) runMetricsBackfillRound(ctx context.Context, roundID uint64, startBucket, recoveryCollectedAt int64) {
+	bootID, samples := r.metricsBuffer().snapshotFromBucket(startBucket, recoveryCollectedAt, r.currentTime())
 	if len(samples) == 0 || bootID == "" {
+		r.finishMetricsBackfillRound(roundID)
 		return
 	}
 	gap := r.backfillInterval()
@@ -533,23 +628,90 @@ func (r *Runner) runMetricsBackfillRound(ctx context.Context, cursor protocol.Me
 		}
 		_, status, err := r.postMetricsBackfillBatch(ctx, req)
 		if err != nil {
-			if status == http.StatusNotFound {
-				r.haBackfillSupported.Store(false)
+			if errors.Is(err, ErrAgentRevoked) || errors.Is(err, ErrAgentDeleted) ||
+				errors.Is(err, ErrAgentReattached) || errors.Is(err, ErrAgentDisabled) {
+				r.clearBackfillPending()
+				return
 			}
-			if ctx.Err() == nil && r.logger != nil {
-				r.logger.Warn("metrics backfill stopped", "status", status, "error", err)
+			if cause := authenticationFailure(ctx); cause != nil {
+				if errors.Is(cause, ErrAgentRevoked) || terminalCredential(cause) {
+					r.clearBackfillPending()
+				}
+				// ErrAgentAuthInvalid (401): preserve pending start point for post-auth resume.
+				return
 			}
+			if errors.Is(err, ErrAgentAuthInvalid) || status == http.StatusUnauthorized {
+				return
+			}
+			if ctx.Err() != nil {
+				// Cancelled by a newer round or runner shutdown: preserve pending start point.
+				return
+			}
+			if status >= 400 && status < 500 {
+				if status == http.StatusNotFound {
+					r.haBackfillSupported.Store(false)
+				}
+				r.finishMetricsBackfillRound(roundID)
+				if r.logger != nil {
+					r.logger.Warn("metrics backfill abandoned on client error", "status", status, "error", err)
+				}
+				return
+			}
+			// Retryable failure (5xx / connection failure / timeout): preserve start point and retry up to 5 times.
+			r.backfillMu.Lock()
+			if r.backfillRoundID != roundID {
+				r.backfillMu.Unlock()
+				return
+			}
+			r.metricsPendingFailures++
+			attempts := r.metricsPendingFailures
+			failedBucket := r.metricsPendingBucket
+			abandoned := attempts >= maxBackfillRetryAttempts
+			if abandoned {
+				r.metricsPendingActive = false
+				r.metricsPendingBucket = 0
+				r.metricsPendingFailures = 0
+			}
+			r.backfillMu.Unlock()
+			if abandoned {
+				if r.logger != nil {
+					r.logger.Warn("abandoning metrics backfill after repeated failures",
+						"attempts", attempts, "min_bucket", failedBucket, "status", status, "error", err)
+				}
+				return
+			}
+			if r.logger != nil {
+				r.logger.Warn("metrics backfill batch failed; will retry after next report",
+					"attempt", attempts, "min_bucket", failedBucket, "status", status, "error", err)
+			}
+			r.markMetricsBackfillRetry()
 			return
 		}
+		if len(rest) == 0 {
+			r.finishMetricsBackfillRound(roundID)
+			return
+		}
+		// Advance pending start point to the first whole minute of the remaining batches
+		// so a boundary minute is never split across batches on resume.
+		lastBucket := (batch[len(batch)-1].CollectedAt / 60000) * 60000
+		nextBucket := (rest[0].CollectedAt / 60000) * 60000
+		if nextBucket <= lastBucket {
+			nextBucket = lastBucket + 60000
+		}
+		r.backfillMu.Lock()
+		if r.backfillRoundID == roundID {
+			r.metricsPendingActive = true
+			r.metricsPendingBucket = nextBucket
+			r.metricsPendingFailures = 0
+		}
+		r.backfillMu.Unlock()
 		samples = rest
-		if len(samples) > 0 {
-			timer := time.NewTimer(gap)
-			select {
-			case <-ctx.Done():
-				stopTimer(timer)
-				return
-			case <-timer.C:
-			}
+		timer := time.NewTimer(gap)
+		select {
+		case <-ctx.Done():
+			stopTimer(timer)
+			return
+		case <-timer.C:
 		}
 	}
 }
