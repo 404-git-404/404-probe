@@ -166,9 +166,9 @@ sudo 404-probe-install ha auto off
 
    ```sh
    sudo systemctl stop 404-probe-server
-   sudo rm -f /var/lib/404-probe/database.db-wal /var/lib/404-probe/database.db-shm
-   sudo cp /root/404-probe-fenced/任期/database.db* /var/lib/404-probe/
-   sudo chown 404-probe-server:404-probe-server /var/lib/404-probe/database.db*
+   sudo rm -f /var/lib/404-probe/404-probe.db-wal /var/lib/404-probe/404-probe.db-shm
+   sudo cp /root/404-probe-fenced/任期/404-probe.db* /var/lib/404-probe/
+   sudo chown 404-probe:404-probe /var/lib/404-probe/404-probe.db*
    sudo systemctl start 404-probe-server
    ```
 
