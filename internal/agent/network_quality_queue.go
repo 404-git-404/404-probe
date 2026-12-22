@@ -208,7 +208,7 @@ func (q *qualityQueue) wallClockUntrusted(now time.Time, lastCollectedAt int64) 
 		if nowMono && hasMonotonicClock(r.ackedAt) {
 			monoElapsed := now.Sub(r.ackedAt).Milliseconds()
 			wallElapsed := nowWall - r.ackedWall
-			if monoElapsed-wallElapsed > wallClockRollbackToleranceMS {
+			if monoElapsed-wallElapsed > wallClockRollbackToleranceMS || wallElapsed-monoElapsed > wallClockForwardJumpToleranceMS {
 				return true
 			}
 		}

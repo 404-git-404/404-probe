@@ -131,6 +131,7 @@ type Runner struct {
 	metricsPendingFailures int
 	backfillBatchInterval  time.Duration
 	nowFunc                func() time.Time
+	monoFunc               func() time.Duration
 	claimOnce              sync.Once
 	claimLanes             [claimLaneCount]claimLane
 	claimBaseTypes         atomic.Pointer[[]protocol.ProbeType]
@@ -628,12 +629,13 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	measurement.SessionID = r.sessionID
 	measurement.Sequence = *sequence
 	now := r.currentTime()
-	r.wallClock.observe(now)
+	mono, hasMono := r.currentMono()
+	r.wallClock.observeWithMono(now, hasMono, mono.Milliseconds())
 	measurement.CollectedAt = now.UnixMilli()
 	bufferedSample := measurement
 	bufferedSample.CPUStealPercent = rawSteal
 	bufferedSample.NetworkCounters = rawNetworkCounters
-	r.metricsBuffer().record(bufferedSample, now)
+	r.metricsBuffer().recordWithMono(bufferedSample, now, hasMono, mono)
 	// The public IP check is a Server-dispatched job now: nothing about it is measured or attached here.
 	measurement.PublicEgress = nil
 	r.prepareHardware(&measurement, hardwareCores)

@@ -219,7 +219,62 @@ func TestBackfillMinuteMetricsTotalsFollowNeighbours(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(15, 5000, 5000) // agent_state
-	check(16, 5030, 5060)
+	check(16, 5000, 5000) // capped at agent_state so totals never inflate or go backwards
+
+	// A future bucket within metricsBackfillMaxFuture (no next bucket) must also
+	// never push minute_metrics above agent_state.
+	if _, err := store.BackfillMinuteMetrics(ctx, id, backfillRequest(now, at(21, 900_000)), now); err != nil {
+		t.Fatal(err)
+	}
+	check(21, 5000, 5000)
+}
+
+func TestBackfillMinuteMetricsNoStateAndConcurrentSubmissions(t *testing.T) {
+	store, id, base := openBackfillTestStore(t)
+	ctx := t.Context()
+	now := base.Add(10 * time.Minute)
+
+	// Before any normal report exists (no agent_state row), backfilled deltas
+	// must not fabricate traffic above 0.
+	res, err := store.BackfillMinuteMetrics(ctx, id, backfillRequest(now,
+		protocol.MetricsBackfillMinute{Bucket: base.Add(time.Minute).UnixMilli(), Samples: 1, RXDelta: 500, TXDelta: 600},
+		protocol.MetricsBackfillMinute{Bucket: base.Add(2 * time.Minute).UnixMilli(), Samples: 1, RXDelta: 900_000, TXDelta: 800_000},
+	), now)
+	if err != nil || res.InsertedBuckets != 2 {
+		t.Fatalf("no-state backfill=%+v err=%v", res, err)
+	}
+	for _, m := range []int{1, 2} {
+		if got := readMinuteRow(t, store, id, base.Add(time.Duration(m)*time.Minute)); got.rx != 0 || got.tx != 0 {
+			t.Fatalf("no-state minute %d totals=(%d,%d) want (0,0)", m, got.rx, got.tx)
+		}
+	}
+
+	// Concurrent duplicate submissions must serialize cleanly with zero errors
+	// and insert each missing minute exactly once.
+	req := backfillRequest(now,
+		protocol.MetricsBackfillMinute{Bucket: base.Add(3 * time.Minute).UnixMilli(), Samples: 2, CPUSum: 40},
+		protocol.MetricsBackfillMinute{Bucket: base.Add(4 * time.Minute).UnixMilli(), Samples: 2, CPUSum: 60},
+	)
+	const workers = 8
+	errs := make(chan error, workers)
+	inserted := make(chan int, workers)
+	for range workers {
+		go func() {
+			r, err := store.BackfillMinuteMetrics(ctx, id, req, now)
+			errs <- err
+			inserted <- r.InsertedBuckets
+		}()
+	}
+	totalInserted := 0
+	for range workers {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent backfill error: %v", err)
+		}
+		totalInserted += <-inserted
+	}
+	if totalInserted != 2 {
+		t.Fatalf("concurrent totalInserted=%d want 2", totalInserted)
+	}
 }
 
 // Buckets arrive in the Agent's clock; the Server moves them by whole minutes.

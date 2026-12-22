@@ -1989,3 +1989,65 @@ func TestHABackfillQualityReplayKeepsStartPointAcrossOutageDuringWait(t *testing
 		})
 	}
 }
+
+// A mid-outage wall clock jump (forward or backward) must drop pre-jump minutes
+// instead of mixing old and new minutes or shifting pre-jump minutes into the
+// wrong Server buckets.
+func TestMetricsBackfillBufferDropsPreJumpMinutesOnClockStep(t *testing.T) {
+	base := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		jump time.Duration
+	}{
+		{"backward 5m", -5 * time.Minute},
+		{"forward 5m", 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &metricsBackfillBuffer{}
+			var tracker wallClockTracker
+			// 10 minutes before the jump (CPU=10, 100B per 10s).
+			var rx uint64
+			for i := range 60 {
+				mono := time.Duration(i) * 10 * time.Second
+				wall := base.Add(mono)
+				rx += 100
+				tracker.observeWithMono(wall, true, mono.Milliseconds())
+				buf.recordWithMono(protocol.Report{
+					BootID:      "boot",
+					CollectedAt: wall.UnixMilli(),
+					CPUPercent:  10,
+					RXBytes:     rx,
+				}, wall, true, mono)
+			}
+			// Jump the wall clock while monotonic keeps advancing by 10s; record 3 post-jump minutes (CPU=80).
+			for i := 60; i < 78; i++ {
+				mono := time.Duration(i) * 10 * time.Second
+				wall := base.Add(mono).Add(tc.jump)
+				rx += 100
+				tracker.observeWithMono(wall, true, mono.Milliseconds())
+				buf.recordWithMono(protocol.Report{
+					BootID:      "boot",
+					CollectedAt: wall.UnixMilli(),
+					CPUPercent:  80,
+					RXBytes:     rx,
+				}, wall, true, mono)
+			}
+			finalMono := 78 * 10 * time.Second
+			finalWall := base.Add(finalMono).Add(tc.jump)
+			if !tracker.untrustedWithMono(finalWall, true, finalMono.Milliseconds(), qualityRetainedAge) {
+				t.Fatalf("expected wall clock to be marked untrusted after %s jump", tc.jump)
+			}
+			got := buf.snapshot(0, finalWall)
+			if len(got) != 3 {
+				t.Fatalf("expected only the 3 post-jump minutes, got %d: %+v", len(got), got)
+			}
+			firstPostJump := base.Add(10*time.Minute + tc.jump).UnixMilli()
+			for idx, m := range got {
+				wantBucket := firstPostJump + int64(idx)*60000
+				if m.Bucket != wantBucket || m.Samples != 6 || math.Abs(m.CPUSum/float64(m.Samples)-80) > 1e-6 || m.RXDelta != 600 {
+					t.Fatalf("post-jump minute %d: %+v want bucket=%d samples=6 cpu=80 rx_delta=600", idx, m, wantBucket)
+				}
+			}
+		})
+	}
+}

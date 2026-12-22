@@ -24,18 +24,23 @@ const (
 	backfillLostReplyMargin = 10 * time.Minute
 	// 65 one-minute rows, the most one request carries: an hour of outage plus
 	// the minutes at both ends of it.
-	metricsBackfillMinutes       = protocol.MaxMetricsBackfillMinutes
-	maxBackfillRetryAttempts     = 5
-	wallClockRollbackToleranceMS = 1000
+	metricsBackfillMinutes          = protocol.MaxMetricsBackfillMinutes
+	maxBackfillRetryAttempts        = 5
+	wallClockRollbackToleranceMS    = 1000
+	wallClockForwardJumpToleranceMS = 15_000
 )
 
 type wallClockTracker struct {
-	mu          sync.Mutex
-	initialized bool
-	lastAt      time.Time
-	lastWallMS  int64
-	rollbackAt  time.Time
-	hasRollback bool
+	mu              sync.Mutex
+	initialized     bool
+	lastAt          time.Time
+	lastWallMS      int64
+	hasMono         bool
+	lastMonoMS      int64
+	rollbackAt      time.Time
+	rollbackHasMono bool
+	rollbackMonoMS  int64
+	hasRollback     bool
 }
 
 func hasMonotonicClock(t time.Time) bool {
@@ -43,33 +48,56 @@ func hasMonotonicClock(t time.Time) bool {
 }
 
 func (w *wallClockTracker) observe(now time.Time) {
+	w.observeWithMono(now, false, 0)
+}
+
+func (w *wallClockTracker) observeWithMono(now time.Time, hasMono bool, monoMS int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	wallMS := now.UnixMilli()
 	if w.initialized {
 		wallDelta := wallMS - w.lastWallMS
-		rolledBack := wallDelta < 0
-		if !rolledBack && hasMonotonicClock(now) && hasMonotonicClock(w.lastAt) {
-			monoDelta := now.Sub(w.lastAt).Milliseconds()
-			if monoDelta-wallDelta > wallClockRollbackToleranceMS {
-				rolledBack = true
+		jumped := wallDelta < 0
+		if !jumped {
+			var monoDelta int64
+			haveMonoDelta := false
+			if hasMono && w.hasMono {
+				monoDelta = monoMS - w.lastMonoMS
+				haveMonoDelta = true
+			} else if hasMonotonicClock(now) && hasMonotonicClock(w.lastAt) {
+				monoDelta = now.Sub(w.lastAt).Milliseconds()
+				haveMonoDelta = true
+			}
+			if haveMonoDelta && (monoDelta-wallDelta > wallClockRollbackToleranceMS || wallDelta-monoDelta > wallClockForwardJumpToleranceMS) {
+				jumped = true
 			}
 		}
-		if rolledBack {
+		if jumped {
 			w.rollbackAt = now
+			w.rollbackHasMono = hasMono
+			w.rollbackMonoMS = monoMS
 			w.hasRollback = true
 		}
 	}
 	w.initialized = true
 	w.lastAt = now
 	w.lastWallMS = wallMS
+	w.hasMono = hasMono
+	w.lastMonoMS = monoMS
 }
 
 func (w *wallClockTracker) untrusted(now time.Time, window time.Duration) bool {
+	return w.untrustedWithMono(now, false, 0, window)
+}
+
+func (w *wallClockTracker) untrustedWithMono(now time.Time, hasMono bool, monoMS int64, window time.Duration) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.hasRollback {
 		return false
+	}
+	if hasMono && w.rollbackHasMono {
+		return time.Duration(monoMS-w.rollbackMonoMS)*time.Millisecond < window
 	}
 	return now.Sub(w.rollbackAt) < window
 }
@@ -87,6 +115,8 @@ func (w *wallClockTracker) restoreRollback(at time.Time, ok bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.rollbackAt = at
+	w.rollbackHasMono = false
+	w.rollbackMonoMS = 0
 	w.hasRollback = true
 }
 
@@ -96,18 +126,26 @@ func (w *wallClockTracker) reset() {
 	w.initialized = false
 	w.lastAt = time.Time{}
 	w.lastWallMS = 0
+	w.hasMono = false
+	w.lastMonoMS = 0
 	w.rollbackAt = time.Time{}
+	w.rollbackHasMono = false
+	w.rollbackMonoMS = 0
 	w.hasRollback = false
 }
 
 // metricsBackfillBuffer keeps per-minute aggregates, never single samples, so
 // its size does not depend on the report interval.
 type metricsBackfillBuffer struct {
-	mu      sync.Mutex
-	minutes []protocol.MetricsBackfillMinute // ascending by Bucket
-	hasPrev bool
-	prevAt  time.Time
-	prev    protocol.TrafficSample
+	mu         sync.Mutex
+	minutes    []protocol.MetricsBackfillMinute // ascending by Bucket
+	hasPrev    bool
+	prevAt     time.Time
+	prevWallMS int64
+	hasPrevMon bool
+	prevMono   time.Duration
+	lastBucket int64
+	prev       protocol.TrafficSample
 }
 
 func minuteStart(ms int64) int64 { return ms / 60000 * 60000 }
@@ -125,6 +163,10 @@ func (b *metricsBackfillBuffer) trimLocked(current int64) {
 }
 
 func (b *metricsBackfillBuffer) record(report protocol.Report, now time.Time) {
+	b.recordWithMono(report, now, false, 0)
+}
+
+func (b *metricsBackfillBuffer) recordWithMono(report protocol.Report, now time.Time, hasMono bool, mono time.Duration) {
 	// A sample the Server would reject as a report must not get the whole
 	// backfill request rejected. The next sample's increment still covers it.
 	if !backfillableSample(report) {
@@ -134,6 +176,8 @@ func (b *metricsBackfillBuffer) record(report protocol.Report, now time.Time) {
 	defer b.mu.Unlock()
 
 	current := protocol.NewTrafficSample(report)
+	wallMS := now.UnixMilli()
+	bucket := minuteStart(report.CollectedAt)
 	var rxDelta, txDelta uint64
 	var rxRate, txRate float64
 	hasRate := false
@@ -142,13 +186,45 @@ func (b *metricsBackfillBuffer) record(report protocol.Report, now time.Time) {
 		rxDelta, txDelta, partial = protocol.TrafficDelta(b.prev, current)
 		// Like the Server, a partial increment has no rate. now carries the
 		// monotonic clock in production.
-		if dt := now.Sub(b.prevAt).Seconds(); !partial && dt > 0 {
+		var dt float64
+		if hasMono && b.hasPrevMon {
+			dt = (mono - b.prevMono).Seconds()
+		} else {
+			dt = now.Sub(b.prevAt).Seconds()
+		}
+		if !partial && dt > 0 {
 			rxRate, txRate, hasRate = float64(rxDelta)/dt, float64(txDelta)/dt, true
 		}
+		// If the wall clock stepped backward into an earlier minute or jumped
+		// materially relative to monotonic time, previously buffered minutes
+		// were bucketed under a different clock offset and must be dropped so
+		// they are neither mixed with post-jump samples nor shifted to the
+		// wrong minute on the Server.
+		wallDelta := wallMS - b.prevWallMS
+		jumped := bucket < b.lastBucket || -wallDelta > wallClockForwardJumpToleranceMS
+		if !jumped {
+			var monoDelta int64
+			haveMonoDelta := false
+			if hasMono && b.hasPrevMon {
+				monoDelta = (mono - b.prevMono).Milliseconds()
+				haveMonoDelta = true
+			} else if hasMonotonicClock(now) && hasMonotonicClock(b.prevAt) {
+				monoDelta = now.Sub(b.prevAt).Milliseconds()
+				haveMonoDelta = true
+			}
+			if haveMonoDelta {
+				step := wallDelta - monoDelta
+				if step > wallClockForwardJumpToleranceMS || step < -wallClockForwardJumpToleranceMS {
+					jumped = true
+				}
+			}
+		}
+		if jumped {
+			b.minutes = nil
+		}
 	}
-	b.hasPrev, b.prevAt, b.prev = true, now, current
+	b.hasPrev, b.prevAt, b.prevWallMS, b.hasPrevMon, b.prevMono, b.lastBucket, b.prev = true, now, wallMS, hasMono, mono, bucket, current
 
-	bucket := minuteStart(report.CollectedAt)
 	i, found := slices.BinarySearchFunc(b.minutes, bucket, func(m protocol.MetricsBackfillMinute, target int64) int {
 		return cmp.Compare(m.Bucket, target)
 	})
@@ -240,6 +316,13 @@ func (r *Runner) currentTime() time.Time {
 	return time.Now()
 }
 
+func (r *Runner) currentMono() (time.Duration, bool) {
+	if r.monoFunc != nil {
+		return r.monoFunc(), true
+	}
+	return 0, false
+}
+
 func (r *Runner) backfillInterval() time.Duration {
 	if r.backfillBatchInterval > 0 {
 		return r.backfillBatchInterval
@@ -321,7 +404,8 @@ func reportMayBeStored(err error) bool {
 // report that asked for it got no reply, the Server may have stored it and so
 // moved past the gap; the last confirmed report then bounds the start.
 func (r *Runner) backfillSince(now time.Time, replySince int64, replyLost bool, lastConfirmed int64) int64 {
-	if replySince <= 0 || r.wallClock.untrusted(now, qualityRetainedAge) {
+	mono, hasMono := r.currentMono()
+	if replySince <= 0 || r.wallClock.untrustedWithMono(now, hasMono, mono.Milliseconds(), qualityRetainedAge) {
 		return 0
 	}
 	since := replySince

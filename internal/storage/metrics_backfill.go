@@ -121,18 +121,23 @@ func readAdjacentMinuteTotalsTx(ctx context.Context, tx *sql.Tx, agentID string,
 // backfillTotal is the cumulative counter stored for an inserted bucket.
 // delta has been validated to fit in an int64.
 func backfillTotal(delta uint64, stateTotal int64, hasPrev bool, prevTotal int64, hasNext bool, nextTotal int64) int64 {
+	ceiling := max(0, stateTotal)
 	if !hasPrev {
 		if hasNext {
 			return nextTotal
 		}
-		return max(0, stateTotal)
+		return ceiling
 	}
 	total := int64(math.MaxInt64)
 	if int64(delta) <= total-prevTotal {
 		total = prevTotal + int64(delta)
 	}
-	if hasNext && total > nextTotal {
-		total = nextTotal
+	if hasNext {
+		if total > nextTotal {
+			total = nextTotal
+		}
+	} else if total > ceiling {
+		total = max(prevTotal, ceiling)
 	}
 	return total
 }
