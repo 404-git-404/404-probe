@@ -142,6 +142,7 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 		return nil, fmt.Errorf("initialize skin palette: %w", err)
 	}
 	a.deletionWake = make(chan struct{}, 1)
+	a.store.SetRebootRecoveryFloor(a.now())
 	a.store.SetServerMachineIDHash(storage.MachineIDHash("/etc/machine-id"))
 	a.updateServerLocalMatch(context.Background())
 	a.initializeUpdateCheck()

@@ -17,8 +17,12 @@ type DashboardRecord struct {
 	SystemUpdateRunning     bool
 	// RebootCapable is the current Agent session's reboot capability.
 	RebootCapable bool
-	// LastSystemUpdate is the latest panel system update with its reboot.
+	// LastSystemUpdate is the latest panel system update, if any.
 	LastSystemUpdate *SystemUpdateStatus
+	// RecentSystemUpdates holds up to 5 recent panel updates (newest first).
+	RecentSystemUpdates []SystemUpdateStatus
+	// LastReboot is the latest panel reboot record from agent_reboots, if any.
+	LastReboot *RebootStatus
 	AgentControls
 	SystemCheckIgnores             SystemCheckIgnores
 	SecurityBaseline               SecurityBaselineSummary
@@ -180,7 +184,11 @@ func (s *Store) ReadDashboardData(ctx context.Context, now time.Time, offlineTim
 	if err != nil {
 		return out, err
 	}
-	lastUpdates, err := latestSystemUpdates(ctx, tx, now)
+	allUpdates, err := recentSystemUpdates(ctx, tx, now)
+	if err != nil {
+		return out, err
+	}
+	lastReboots, err := latestRebootsTx(ctx, tx, now, s.rebootFloorMS(nowMS))
 	if err != nil {
 		return out, err
 	}
@@ -192,7 +200,12 @@ func (s *Store) ReadDashboardData(ctx context.Context, now time.Time, offlineTim
 		record.SystemCheckIgnores = ignores[agent.ID]
 		record.SecurityBaseline = baselines[agent.ID]
 		record.NetworkSlots = networkSlots[agent.ID]
-		record.LastSystemUpdate = lastUpdates[agent.ID]
+		record.RecentSystemUpdates = allUpdates[agent.ID]
+		if len(record.RecentSystemUpdates) > 0 {
+			copy := record.RecentSystemUpdates[0]
+			record.LastSystemUpdate = &copy
+		}
+		record.LastReboot = lastReboots[agent.ID]
 		record.Snapshot = AgentSnapshot{Agent: agent, StateStale: true, RemoteUninstall: record.RemoteUninstall}
 		record.CountrySource = "unknown"
 

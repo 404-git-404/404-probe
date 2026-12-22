@@ -14,7 +14,7 @@ import (
 const SystemUpdateTimeout = 35 * time.Minute
 
 const systemUpdateColumns = `operation_id,state,requested_at,started_at,finished_at,
-	COALESCE(upgraded_count,0),COALESCE(packages_json,'[]'),COALESCE(reboot_required,0),COALESCE(log_tail,''),error_code,` + rebootColumns
+	COALESCE(upgraded_count,0),COALESCE(packages_json,'[]'),COALESCE(reboot_required,0),COALESCE(log_tail,''),error_code`
 
 type SystemUpdateStatus struct {
 	protocol.SystemUpdateResult
@@ -65,10 +65,23 @@ func NextSystemUpdateAllowedAt(lastRequested int64, now time.Time) *int64 {
 	return nil
 }
 
+const packageCheckFutureSkew = 5 * time.Minute
+
 // A timestamped package check from the updater can arrive before the normal
-// root-export collector has exchanged its next snapshot.
-func newestPackageCheck(current, candidate *protocol.PackageCheck) *protocol.PackageCheck {
-	if candidate == nil || (current != nil && candidate.CheckedAt < current.CheckedAt) {
+// root-export collector has exchanged its next snapshot. If the stored check
+// timestamp is more than 5 minutes ahead of Server time (a prior host clock
+// jump), accept the incoming check.
+func newestPackageCheck(current, candidate *protocol.PackageCheck, now time.Time) *protocol.PackageCheck {
+	if candidate == nil {
+		return current
+	}
+	if current == nil {
+		return candidate
+	}
+	if current.CheckedAt > now.Add(packageCheckFutureSkew).UnixMilli() {
+		return candidate
+	}
+	if candidate.CheckedAt < current.CheckedAt {
 		return current
 	}
 	return candidate
@@ -120,11 +133,11 @@ func (s *Store) RequestSystemUpdate(ctx context.Context, id string, now time.Tim
 		return "", SystemUpdateConflict("not_available")
 	}
 	// A machine waiting for a panel reboot gets no new update first.
-	if err := expireRebootsTx(ctx, tx, now, id); err != nil {
+	if err := expireRebootsTx(ctx, tx, now, s.rebootFloorMS(now.UnixMilli()), id); err != nil {
 		return "", err
 	}
 	var rebooting bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_system_updates WHERE agent_id=? AND reboot_state IN ('requested','rebooting'))`, id).Scan(&rebooting); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_reboots WHERE agent_id=? AND state IN ('requested','rebooting'))`, id).Scan(&rebooting); err != nil {
 		return "", err
 	}
 	if rebooting {
@@ -209,7 +222,7 @@ func updateSystemUpdateReport(ctx context.Context, tx *sql.Tx, state *State, rep
 			}
 			if changed != 0 {
 				state.SystemUpdateChanged = true
-				state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, r.PackageCheck)
+				state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, r.PackageCheck, now)
 			}
 			// A stale or already committed result is safe for the Agent to forget.
 			state.SystemUpdateAck = r.OperationID
@@ -234,14 +247,12 @@ func updateSystemUpdateReport(ctx context.Context, tx *sql.Tx, state *State, rep
 func scanSystemUpdate(row dashboardScanner, prefix ...any) (SystemUpdateStatus, error) {
 	var update SystemUpdateStatus
 	var packages string
-	var reboot rebootScan
 	targets := append(prefix, &update.OperationID, &update.State, &update.RequestedAt, &update.StartedAt, &update.FinishedAt,
 		&update.UpgradedCount, &packages, &update.RebootRequired, &update.LogTail, &update.ErrorCode)
-	err := row.Scan(append(targets, reboot.targets()...)...)
+	err := row.Scan(targets...)
 	if err != nil {
 		return update, err
 	}
-	update.Reboot = reboot.status()
 	if err := json.Unmarshal([]byte(packages), &update.Packages); err != nil {
 		return update, err
 	}
@@ -265,9 +276,6 @@ func systemUpdateResultState(state string, code *string) string {
 
 func systemUpdateAt(update SystemUpdateStatus, now time.Time) SystemUpdateStatus {
 	update.State = systemUpdateResultState(update.State, update.ErrorCode)
-	if update.Reboot != nil {
-		update.Reboot = rebootAt(*update.Reboot, now)
-	}
 	deadline := update.RequestedAt + SystemUpdateTimeout.Milliseconds()
 	if update.Active() && now.UnixMilli() >= deadline {
 		timeout := "timeout"
@@ -290,40 +298,44 @@ func (s *Store) ReadSystemUpdateHistory(ctx context.Context, id string, now time
 	if err != nil {
 		return false, nil, err
 	}
-	defer rows.Close()
 	history := []SystemUpdateStatus{}
 	for rows.Next() {
 		update, err := scanSystemUpdate(rows)
 		if err != nil {
+			rows.Close()
 			return false, nil, err
 		}
 		history = append(history, systemUpdateAt(update, now))
 	}
-	return allowed, history, rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, nil, err
+	}
+	if err := attachHistoryRebootsTx(ctx, tx, id, history, now, s.rebootFloorMS(now.UnixMilli())); err != nil {
+		return false, nil, err
+	}
+	return allowed, history, nil
 }
 
 type systemUpdateQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func latestSystemUpdates(ctx context.Context, db systemUpdateQuerier, now time.Time) (map[string]*SystemUpdateStatus, error) {
-	rows, err := db.QueryContext(ctx, `SELECT agent_id,`+systemUpdateColumns+` FROM (
-		SELECT u.*,ROW_NUMBER() OVER (PARTITION BY u.agent_id ORDER BY u.requested_at DESC,u.id DESC) AS rank
+func recentSystemUpdates(ctx context.Context, db systemUpdateQuerier, now time.Time) (map[string][]SystemUpdateStatus, error) {
+	rows, err := db.QueryContext(ctx, `SELECT u.agent_id,`+systemUpdateColumns+`
 		FROM agent_system_updates u JOIN agents a ON a.id=u.agent_id WHERE a.revoked=0
-	) WHERE rank=1`)
+		ORDER BY u.agent_id,u.requested_at DESC,u.id DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	last := make(map[string]*SystemUpdateStatus)
+	byAgent := make(map[string][]SystemUpdateStatus)
 	for rows.Next() {
 		var id string
 		update, err := scanSystemUpdate(rows, &id)
 		if err != nil {
 			return nil, err
 		}
-		view := systemUpdateAt(update, now)
-		last[id] = &view
+		byAgent[id] = append(byAgent[id], systemUpdateAt(update, now))
 	}
-	return last, rows.Err()
+	return byAgent, rows.Err()
 }

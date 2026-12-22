@@ -8,12 +8,18 @@ import (
 	"404-probe/internal/protocol"
 )
 
+const (
+	diskStatusUnknown int32 = iota
+	diskStatusOK
+	diskStatusError
+)
+
 type reportIO struct {
 	benchInput   chan benchmarkInput
 	benchmark    atomic.Pointer[protocol.BenchmarkResult]
 	updateInput  chan systemUpdateInput
 	systemUpdate atomic.Pointer[systemUpdateSample]
-	diskFault    atomic.Bool
+	diskStatus   atomic.Int32
 	hardware     atomic.Pointer[hardwareSample]
 	diskStalls   atomic.Pointer[diskStallSample]
 }
@@ -67,8 +73,11 @@ func (r *Runner) runSystemUpdateIO(ctx context.Context, io *reportIO) {
 		case next := <-io.updateInput:
 			state.supported = next.supported
 			var sample protocol.Report
-			if io.diskFault.Load() {
+			switch io.diskStatus.Load() {
+			case diskStatusError:
 				sample.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{Status: protocol.DiskError}}
+			case diskStatusOK:
+				sample.HostHealth = &protocol.HostHealth{Disk: protocol.DiskHealth{Status: protocol.DiskOK}}
 			}
 			r.prepareSystemUpdateIO(&state, &sample)
 			io.systemUpdate.Store(&systemUpdateSample{sample.SystemUpdate, sample.SystemUpdateResult})

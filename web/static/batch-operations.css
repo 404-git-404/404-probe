@@ -305,6 +305,10 @@
   color: var(--color-danger-text);
 }
 
+.su-last-result[data-stale="true"] {
+  color: var(--color-text-muted);
+}
+
 .su-last-result[data-state="skipped"] {
   color: var(--color-text-muted);
 }
@@ -552,6 +556,10 @@
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
   color: var(--color-accent-text);
+}
+
+.su-last-text {
+  white-space: nowrap;
 }
 
 .su-last-text[data-tone="ok"] {

@@ -143,6 +143,7 @@ type Runner struct {
 	reportNetworkCounters        bool
 	reportHostHealth             bool
 	reportV180                   bool
+	reportSystemUpdateV190       bool
 	lifecycleSupported           atomic.Bool
 	uninstalling                 atomic.Pointer[uninstallAttempt]
 	reportReboot                 bool
@@ -639,6 +640,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			}
 		}
 	}
+	r.stripSystemUpdateV190(&measurement)
 	if !r.reportV180 {
 		if checks := measurement.SystemChecks; checks != nil {
 			checks.Packages.HeldBack, checks.Packages.HeldBackNames = 0, nil
@@ -756,6 +758,8 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	}
 	wasHardwareSupported := r.hardware.supported
 	wasSystemUpdateSupported := r.systemUpdates.supported
+	wasSystemUpdateV190 := r.reportSystemUpdateV190
+	r.reportSystemUpdateV190 = response.Capabilities.SystemUpdateV190
 	r.hardware.accepted(measurement.Hardware, response, time.Now())
 	r.observeBenchmark(ctx, measurement, response, time.Now())
 	r.observeSystemUpdate(measurement, response)
@@ -767,7 +771,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.lastSystemSample = systemSample
 		r.inventoryReports.accepted(measurement.SystemChecks, time.Now())
 	}
-	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported || wasSystemUpdateSupported != r.systemUpdates.supported {
+	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported || wasSystemUpdateSupported != r.systemUpdates.supported || wasSystemUpdateV190 != r.reportSystemUpdateV190 {
 		r.lastSystemSample = nil // Resend even if the collector's next sample is not ready yet.
 	}
 	r.managementAPISupported.Store(response.Capabilities.ManagementReport)

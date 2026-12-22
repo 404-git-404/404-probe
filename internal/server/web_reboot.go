@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"404-probe/internal/protocol"
@@ -19,18 +20,40 @@ func (a *App) rebootRequiredNow(record storage.AgentSnapshot, now time.Time) boo
 	return checks != nil && checks.RebootStatus == protocol.CheckOK && checks.RebootRequired
 }
 
+// isPVEHost identifies a Proxmox VE host from the v1.9.0 hypervisor field, or
+// from reboot-required kernel package names for v1.8.5 Agents that lack it.
+func isPVEHost(checks *protocol.SystemChecks) bool {
+	if checks == nil {
+		return false
+	}
+	if checks.Hypervisor == "pve" {
+		return true
+	}
+	for _, pkg := range checks.RebootPackages {
+		if strings.HasPrefix(pkg, "proxmox-kernel") || strings.HasPrefix(pkg, "pve-kernel") {
+			return true
+		}
+	}
+	return false
+}
+
 // applyRebootView fills the reboot part of a system update summary from the
-// latest panel system update. The button is shown only when every reboot
-// condition holds; reboot_blocked names the first unmet condition.
-func (a *App) applyRebootView(view *webSystemUpdateSummary, record storage.AgentSnapshot, serverLocal, capable bool, latest *storage.SystemUpdateStatus, now time.Time) {
-	required := a.rebootRequiredNow(record, now)
+// Agent's current system checks and latest agent_reboots row. The button is
+// shown whenever every reboot condition holds; reboot_blocked names the first
+// unmet condition.
+func (a *App) applyRebootView(view *webSystemUpdateSummary, record storage.AgentSnapshot, serverLocal, capable, updateRunning bool, latestReboot *storage.RebootStatus, now time.Time) {
+	checks := a.currentSystemChecks(record, now)
+	required := checks != nil && checks.RebootStatus == protocol.CheckOK && checks.RebootRequired
 	view.RebootRequired = required
-	if latest != nil && latest.Reboot != nil {
-		copy := *latest.Reboot
+	if isPVEHost(checks) {
+		view.Hypervisor = "pve"
+	}
+	if latestReboot != nil {
+		copy := *latestReboot
 		view.Reboot = &copy
 	}
 	blocked := storage.RebootBlocker(record.Online, record.Agent.DisabledAt != nil, serverLocal, view.Allowed,
-		view.Capability, capable, latest, required)
+		view.Capability, capable, updateRunning, latestReboot, required)
 	view.RebootAvailable = blocked == ""
 	view.RebootBlocked = string(blocked)
 }

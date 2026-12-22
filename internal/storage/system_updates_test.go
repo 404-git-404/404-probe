@@ -135,12 +135,16 @@ func TestSystemUpdateRestartPreservationAndDowngradeReset(t *testing.T) {
 		snap.State.SystemUpdate.Packages == nil || len(snap.State.SystemUpdate.Packages.Names) != 2 {
 		t.Fatalf("restart first packet lost state: %+v err=%v", snap.State, err)
 	}
-	// Restore version and capability, then downgrade to v1.6.1 (no SystemUpdate): capability resets to empty (unsupported).
+	// Restore version and capability, then downgrade to v1.6.1 (no SystemUpdate): capability resets to empty (unsupported),
+	// while package check history is kept rather than discarded on version changes.
 	send("v1.7.0", protocol.SystemUpdateAvailable, nil)
 	send("v1.6.1", "", nil)
 	snap, err = s.GetAgentSnapshot(ctx, id, now, time.Minute)
-	if err != nil || snap.State == nil || snap.State.SystemUpdate.Capability != "" || snap.State.SystemUpdate.Packages != nil {
+	if err != nil || snap.State == nil || snap.State.SystemUpdate.Capability != "" {
 		t.Fatalf("downgraded Agent retained system update capability: %+v err=%v", snap.State, err)
+	}
+	if snap.State.SystemUpdate.Packages == nil || len(snap.State.SystemUpdate.Packages.Names) != 2 {
+		t.Fatalf("version change discarded package check: %+v", snap.State.SystemUpdate)
 	}
 }
 
@@ -242,4 +246,135 @@ func TestSystemUpdateFailedReportRefreshAndRateLimitedResult(t *testing.T) {
 	if got, err := s.SystemUpdate(ctx, operation, now); err != nil || got.State != "skipped" {
 		t.Fatalf("rate limited operation: %+v %v", got, err)
 	}
+}
+
+func TestSystemUpdateRebootKeepsNewestPackagesAndFutureClockFallback(t *testing.T) {
+	s, id, _ := testStore(t, filepath.Join(t.TempDir(), "reboot-packages.db"))
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	if err := s.SetSystemUpdateAllowed(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	staleCheckedAt := now.Add(-10 * time.Minute).UnixMilli()
+	staleChecks := &protocol.SystemChecks{
+		Supported: true, DebianMajor: 13, RootStatus: protocol.CheckOK,
+		Packages: protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 3, Security: 1, Names: []string{"a", "b", "c"}, CheckedAt: staleCheckedAt},
+	}
+	var epoch uint64 = 1
+	var seq uint64
+	session, boot := "s1", "boot-1"
+	post := func(version, cap string, result *protocol.SystemUpdateResult, checks *protocol.SystemChecks) State {
+		t.Helper()
+		seq++
+		report := validReport(id, epoch, session, boot, seq, 100, 200)
+		report.AgentVersion = version
+		report.SystemUpdate = cap
+		report.SystemUpdateResult = result
+		report.SystemChecks = checks
+		state, accepted, reason, err := s.ProcessReport(ctx, id, report, now)
+		if err != nil || !accepted {
+			t.Fatalf("report epoch=%d seq=%d: accepted=%v reason=%q err=%v", epoch, seq, accepted, reason, err)
+		}
+		return state
+	}
+	// 1. Pre-update state: 3 pending packages.
+	post("v1.8.5", protocol.SystemUpdateAvailable, nil, staleChecks)
+	op, err := s.RequestSystemUpdate(ctx, id, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2. Update succeeds with 0 pending packages at t1 > staleCheckedAt.
+	now = now.Add(time.Minute)
+	start, finish := now.Add(-30*time.Second).UnixMilli(), now.UnixMilli()
+	post("v1.8.5", protocol.SystemUpdateAvailable, &protocol.SystemUpdateResult{
+		OperationID: op, State: "succeeded", StartedAt: &start, FinishedAt: &finish,
+		UpgradedCount: 3, Packages: []string{"a", "b", "c"},
+		PackageCheck: &protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 0, CheckedAt: finish},
+	}, nil)
+
+	// 3. Machine reboots: new epoch & bootID.
+	epoch, seq, session, boot = 2, 0, "s2", "boot-2"
+	now = now.Add(2 * time.Minute)
+	// First report after reboot omits AgentVersion and SystemUpdate (stored as "unknown").
+	first := post("", "", nil, nil)
+	if first.AgentVersion != "unknown" {
+		t.Fatalf("expected unknown version on first report, got %q", first.AgentVersion)
+	}
+	if first.SystemUpdate.Capability != protocol.SystemUpdateAvailable || first.SystemUpdate.Packages == nil || first.SystemUpdate.Packages.Upgradable != 0 {
+		t.Fatalf("first report after reboot lost state: %+v", first.SystemUpdate)
+	}
+
+	// Second report carries AgentVersion="v1.8.5", SystemUpdate="", before reportIO refreshes capability.
+	t.Run("empty_capability_after_unknown", func(t *testing.T) {
+		now = now.Add(5 * time.Second)
+		second := post("v1.8.5", "", nil, nil)
+		if second.SystemUpdate.Capability != protocol.SystemUpdateAvailable {
+			t.Errorf("second report (version restored from unknown, empty capability) dropped capability: %+v", second.SystemUpdate)
+		}
+		if second.SystemUpdate.Packages == nil || second.SystemUpdate.Packages.Upgradable != 0 {
+			t.Errorf("second report (version restored from unknown, empty capability) dropped packages: %+v", second.SystemUpdate)
+		}
+	})
+
+	// Simulate another reboot where second report immediately carries SystemUpdateAvailable + stale checks.json.
+	t.Run("stale_checks_after_unknown", func(t *testing.T) {
+		// Restore post-update 0-package state first so this subtest is independent.
+		now = now.Add(protocol.SystemUpdateCooldown + time.Second)
+		post("v1.8.5", protocol.SystemUpdateAvailable, nil, nil)
+		op2, err := s.RequestSystemUpdate(ctx, id, now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+		s2, f2 := now.Add(-10*time.Second).UnixMilli(), now.UnixMilli()
+		finish = f2
+		post("v1.8.5", protocol.SystemUpdateAvailable, &protocol.SystemUpdateResult{
+			OperationID: op2, State: "succeeded", StartedAt: &s2, FinishedAt: &f2,
+			PackageCheck: &protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 0, CheckedAt: f2},
+		}, nil)
+		epoch, seq, session, boot = 3, 0, "s3", "boot-3"
+		now = now.Add(2 * time.Minute)
+		post("", "", nil, nil)
+		now = now.Add(5 * time.Second)
+		third := post("v1.8.5", protocol.SystemUpdateAvailable, nil, staleChecks)
+		if third.SystemUpdate.Packages == nil || third.SystemUpdate.Packages.Upgradable != 0 || third.SystemUpdate.Packages.CheckedAt != finish {
+			t.Errorf("stale checks.json overwrote post-update 0 packages after reboot: %+v", third.SystemUpdate.Packages)
+		}
+	})
+
+	// 4. Newer check arrives -> updates normally.
+	t.Run("newer_check_updates", func(t *testing.T) {
+		now = now.Add(time.Minute)
+		newerAt := now.UnixMilli()
+		newerChecks := &protocol.SystemChecks{
+			Supported: true, DebianMajor: 13, RootStatus: protocol.CheckOK,
+			Packages: protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 1, Names: []string{"curl"}, CheckedAt: newerAt},
+		}
+		fourth := post("v1.8.5", protocol.SystemUpdateAvailable, nil, newerChecks)
+		if fourth.SystemUpdate.Packages == nil || fourth.SystemUpdate.Packages.Upgradable != 1 || fourth.SystemUpdate.Packages.CheckedAt != newerAt {
+			t.Errorf("newer package check did not replace stored check: %+v", fourth.SystemUpdate.Packages)
+		}
+	})
+
+	// 5. Stored CheckedAt more than 5 minutes in the future (clock jump) -> accept new check.
+	t.Run("future_clock_fallback", func(t *testing.T) {
+		now = now.Add(time.Minute)
+		futureAt := now.Add(10 * time.Minute).UnixMilli()
+		futureChecks := &protocol.SystemChecks{
+			Supported: true, DebianMajor: 13, RootStatus: protocol.CheckOK,
+			Packages: protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 7, CheckedAt: futureAt},
+		}
+		post("v1.8.5", protocol.SystemUpdateAvailable, nil, futureChecks)
+		now = now.Add(time.Minute) // still 9 minutes before futureAt (> 5m)
+		realAt := now.UnixMilli()
+		realChecks := &protocol.SystemChecks{
+			Supported: true, DebianMajor: 13, RootStatus: protocol.CheckOK,
+			Packages: protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: 2, CheckedAt: realAt},
+		}
+		fifth := post("v1.8.5", protocol.SystemUpdateAvailable, nil, realChecks)
+		if fifth.SystemUpdate.Packages == nil || fifth.SystemUpdate.Packages.Upgradable != 2 || fifth.SystemUpdate.Packages.CheckedAt != realAt {
+			t.Errorf("future clock CheckedAt was not overridden by current check: %+v", fifth.SystemUpdate.Packages)
+		}
+	})
 }

@@ -24,6 +24,7 @@ const rebootAgentDialog = document.querySelector('#reboot-agent-dialog');
 const rebootAgentForm = document.querySelector('#reboot-agent-form');
 const rebootAgentConfirm = document.querySelector('#reboot-agent-confirm');
 const rebootAgentError = document.querySelector('#reboot-agent-error');
+const rebootAgentPVEWarning = document.querySelector('#reboot-agent-pve-warning');
 let pendingRemoveAgentName = '';
 let removeAgentBusy = false;
 let rebootAgentBusy = false;
@@ -562,6 +563,12 @@ function clearRebootAgentDialog() {
     rebootAgentError.textContent = '';
     rebootAgentError.classList.add('hidden');
   }
+  if (rebootAgentPVEWarning) {
+    rebootAgentPVEWarning.classList.add('hidden');
+  }
+  if (rebootAgentConfirm) {
+    rebootAgentConfirm.style.minWidth = '';
+  }
   rebootAgentDoubleConfirm?.reset('重启');
 }
 
@@ -569,10 +576,14 @@ function openRebootAgentDialog(agent, trigger = null) {
   if (!agent || !rebootAgentDialog || !rebootShell) return;
   clearRebootAgentDialog();
   const deviceLabel = agent.name || '未命名 Agent';
+  const isPVE = Boolean(globalThis.SystemChecks?.isPVEHostAgent?.(agent));
   pendingRebootAgentID = agent.agent_id;
   pendingRebootAgentName = deviceLabel;
   rebootShell.heading('重启 ' + deviceLabel, '');
-  rebootAgentDoubleConfirm?.reset('重启');
+  if (rebootAgentPVEWarning) {
+    rebootAgentPVEWarning.classList.toggle('hidden', !isPVE);
+  }
+  rebootAgentDoubleConfirm?.reset(isPVE ? '重启宿主机' : '重启');
   if (rebootAgentConfirm) rebootAgentConfirm.disabled = false;
   rebootShell.open(trigger);
   document.querySelector('#reboot-agent-cancel')?.focus({preventScroll: true});

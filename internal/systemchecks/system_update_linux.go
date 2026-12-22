@@ -105,7 +105,7 @@ func RunSystemUpdate(ctx context.Context, local bool) error {
 	result.FinishedAt = &finished
 	result.RebootRequired = pathExists("/var/run/reboot-required")
 	if attempted {
-		check := readPackageCheck(ctx, "/var/lib/apt/lists", time.Now, runAPT, runCommand)
+		check := readPackageCheck(ctx, "/var/lib/apt/lists", "/var/log/apt", time.Now, runAPT, runCommand)
 		result.PackageCheck = &check
 	}
 	return writeSystemUpdateResult(root, result)

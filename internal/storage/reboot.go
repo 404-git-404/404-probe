@@ -4,13 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"404-probe/internal/auth"
 	"404-probe/internal/protocol"
 )
 
-// Reboot states stored on the system update row the reboot follows.
+// Reboot states stored in agent_reboots.
 const (
 	RebootRequested = "requested" // waiting for the Agent to acknowledge
 	RebootRebooting = "rebooting" // acknowledged, waiting for a new boot
@@ -34,16 +35,14 @@ type RebootConflict string
 func (c RebootConflict) Error() string { return string(c) }
 
 const (
-	RebootBlockedOffline         RebootConflict = "offline"
-	RebootBlockedPaused          RebootConflict = "paused"
-	RebootBlockedServerLocal     RebootConflict = "server_local"
-	RebootBlockedNotAllowed      RebootConflict = "not_allowed"
-	RebootBlockedUnavailable     RebootConflict = "not_available"
-	RebootBlockedUnsupported     RebootConflict = "unsupported"
-	RebootBlockedNoUpdate        RebootConflict = "no_reboot_update"
-	RebootBlockedAlreadyRebooted RebootConflict = "already_rebooted"
-	RebootBlockedBusy            RebootConflict = "busy"
-	RebootBlockedNotRequired     RebootConflict = "not_required"
+	RebootBlockedOffline     RebootConflict = "offline"
+	RebootBlockedPaused      RebootConflict = "paused"
+	RebootBlockedServerLocal RebootConflict = "server_local"
+	RebootBlockedNotAllowed  RebootConflict = "not_allowed"
+	RebootBlockedUnavailable RebootConflict = "not_available"
+	RebootBlockedUnsupported RebootConflict = "unsupported"
+	RebootBlockedBusy        RebootConflict = "busy"
+	RebootBlockedNotRequired RebootConflict = "not_required"
 )
 
 type RebootStatus struct {
@@ -57,30 +56,21 @@ type RebootStatus struct {
 
 func (r RebootStatus) Active() bool { return r.State == RebootRequested || r.State == RebootRebooting }
 
-// consumed reports whether this attempt reached the machine. A rejected or
-// unacknowledged attempt leaves the update's single reboot available.
-func (r RebootStatus) consumed() bool {
-	return r.State == RebootRebooting || r.State == RebootSucceeded || r.State == RebootTimeout
-}
+const agentRebootColumns = `operation_id,state,requested_at,acked_at,finished_at,error_code`
 
-const rebootColumns = `reboot_operation_id,reboot_state,COALESCE(reboot_requested_at,0),reboot_acked_at,reboot_finished_at,reboot_error_code`
-
-type rebootScan struct {
-	operation, state sql.NullString
+type rebootRowScan struct {
+	operation, state string
 	requested        int64
 	acked, finished  sql.NullInt64
 	errorCode        sql.NullString
 }
 
-func (r *rebootScan) targets() []any {
+func (r *rebootRowScan) targets() []any {
 	return []any{&r.operation, &r.state, &r.requested, &r.acked, &r.finished, &r.errorCode}
 }
 
-func (r rebootScan) status() *RebootStatus {
-	if !r.operation.Valid || !r.state.Valid {
-		return nil
-	}
-	status := RebootStatus{OperationID: r.operation.String, State: r.state.String, RequestedAt: r.requested}
+func (r rebootRowScan) status() RebootStatus {
+	status := RebootStatus{OperationID: r.operation, State: r.state, RequestedAt: r.requested}
 	if r.acked.Valid {
 		status.AckedAt = &r.acked.Int64
 	}
@@ -90,14 +80,34 @@ func (r rebootScan) status() *RebootStatus {
 	if r.errorCode.Valid {
 		status.ErrorCode = &r.errorCode.String
 	}
-	return &status
+	return status
+}
+
+// SetRebootRecoveryFloor records when this Server process started so downtime
+// (for instance when the Server runs inside a container on a rebooting PVE
+// host) does not count against an in-flight reboot's 10-minute recovery window.
+func (s *Store) SetRebootRecoveryFloor(at time.Time) {
+	if at.IsZero() {
+		s.rebootRecoveryFloor.Store(0)
+		return
+	}
+	s.rebootRecoveryFloor.Store(at.UnixMilli())
+}
+
+func (s *Store) rebootFloorMS(nowMS int64) int64 {
+	floor := s.rebootRecoveryFloor.Load()
+	if floor > 0 && floor <= nowMS {
+		return floor
+	}
+	return 0
 }
 
 // rebootAt applies the timeouts an expiry sweep has not written yet.
-func rebootAt(status RebootStatus, now time.Time) *RebootStatus {
+func rebootAt(status RebootStatus, now time.Time, floorMS int64) *RebootStatus {
+	nowMS := now.UnixMilli()
 	switch status.State {
 	case RebootRequested:
-		if deadline := status.RequestedAt + protocol.RebootAckTimeout.Milliseconds(); now.UnixMilli() >= deadline {
+		if deadline := status.RequestedAt + protocol.RebootAckTimeout.Milliseconds(); nowMS >= deadline {
 			code := RebootErrorNoResponse
 			status.State, status.FinishedAt, status.ErrorCode = RebootFailed, &deadline, &code
 		}
@@ -106,7 +116,10 @@ func rebootAt(status RebootStatus, now time.Time) *RebootStatus {
 		if status.AckedAt != nil {
 			start = *status.AckedAt
 		}
-		if deadline := start + protocol.RebootRecoveryTimeout.Milliseconds(); now.UnixMilli() >= deadline {
+		if floorMS > start && floorMS <= nowMS {
+			start = floorMS
+		}
+		if deadline := start + protocol.RebootRecoveryTimeout.Milliseconds(); nowMS >= deadline {
 			status.State, status.FinishedAt = RebootTimeout, &deadline
 		}
 	}
@@ -121,14 +134,18 @@ type RebootEligibility struct {
 }
 
 // RequestReboot checks every stored reboot condition in one transaction and
-// records the request on the latest panel system update.
+// inserts a new row into agent_reboots (retaining the latest 5 per Agent).
 func (s *Store) RequestReboot(ctx context.Context, id string, now time.Time, offlineTimeout time.Duration, eligibility RebootEligibility) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	if err := expireRebootsTx(ctx, tx, now, id); err != nil {
+	floorMS := s.rebootFloorMS(now.UnixMilli())
+	if err := expireRebootsTx(ctx, tx, now, floorMS, id); err != nil {
+		return "", err
+	}
+	if err := expireSystemUpdates(ctx, tx, now, id); err != nil {
 		return "", err
 	}
 	var revoked, paused, allowed, capable bool
@@ -145,8 +162,9 @@ func (s *Store) RequestReboot(ctx context.Context, id string, now time.Time, off
 	if err != nil {
 		return "", err
 	}
-	latest, update, err := latestSystemUpdateTx(ctx, tx, id, now)
-	if err != nil {
+	var updateActive, rebootActive bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_system_updates WHERE agent_id=? AND state IN ('requested','running')),
+		EXISTS(SELECT 1 FROM agent_reboots WHERE agent_id=? AND state IN ('requested','rebooting'))`, id, id).Scan(&updateActive, &rebootActive); err != nil {
 		return "", err
 	}
 	switch {
@@ -164,53 +182,32 @@ func (s *Store) RequestReboot(ctx context.Context, id string, now time.Time, off
 		return "", RebootBlockedUnavailable
 	case !capable:
 		return "", RebootBlockedUnsupported
-	}
-	if blocked := rebootUpdateBlocker(update); blocked != "" {
-		return "", blocked
-	}
-	if !eligibility.RebootRequired {
+	case updateActive || rebootActive:
+		return "", RebootBlockedBusy
+	case !eligibility.RebootRequired:
 		return "", RebootBlockedNotRequired
 	}
 	operation, err := auth.NewID()
 	if err != nil {
 		return "", err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE agent_system_updates SET reboot_operation_id=?,reboot_state=?,reboot_requested_at=?,
-		reboot_acked_at=NULL,reboot_finished_at=NULL,reboot_error_code=NULL,reboot_boot_id=?
-		WHERE id=? AND COALESCE(reboot_state,'') NOT IN ('requested','rebooting','succeeded','timeout')`,
-		operation, RebootRequested, now.UnixMilli(), bootID, latest)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_reboots(agent_id,operation_id,state,requested_at,boot_id) VALUES(?,?,?,?,?)`,
+		id, operation, RebootRequested, now.UnixMilli(), bootID); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return "", RebootBlockedBusy
+		}
 		return "", err
 	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		if err != nil {
-			return "", err
-		}
-		return "", RebootBlockedBusy
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_reboots WHERE agent_id=? AND id NOT IN
+		(SELECT id FROM agent_reboots WHERE agent_id=? ORDER BY requested_at DESC,id DESC LIMIT 5)`, id, id); err != nil {
+		return "", err
 	}
 	return operation, tx.Commit()
 }
 
-// rebootUpdateBlocker applies the update-related conditions: the latest panel
-// update succeeded and needs a reboot, and it has not been followed by one.
-func rebootUpdateBlocker(update *SystemUpdateStatus) RebootConflict {
-	switch {
-	case update == nil || update.State != "succeeded" || !update.RebootRequired:
-		if update != nil && update.Active() {
-			return RebootBlockedBusy
-		}
-		return RebootBlockedNoUpdate
-	case update.Reboot != nil && update.Reboot.Active():
-		return RebootBlockedBusy
-	case update.Reboot != nil && update.Reboot.consumed():
-		return RebootBlockedAlreadyRebooted
-	}
-	return ""
-}
-
 // RebootBlocker is the condition check used by views. It must match the
 // checks of RequestReboot.
-func RebootBlocker(online, paused, serverLocal, allowed bool, capability string, capable bool, update *SystemUpdateStatus, rebootRequired bool) RebootConflict {
+func RebootBlocker(online, paused, serverLocal, allowed bool, capability string, capable, updateActive bool, latestReboot *RebootStatus, rebootRequired bool) RebootConflict {
 	switch {
 	case paused:
 		return RebootBlockedPaused
@@ -224,40 +221,123 @@ func RebootBlocker(online, paused, serverLocal, allowed bool, capability string,
 		return RebootBlockedUnavailable
 	case !capable:
 		return RebootBlockedUnsupported
-	}
-	if blocked := rebootUpdateBlocker(update); blocked != "" {
-		return blocked
-	}
-	if !rebootRequired {
+	case updateActive || (latestReboot != nil && latestReboot.Active()):
+		return RebootBlockedBusy
+	case !rebootRequired:
 		return RebootBlockedNotRequired
 	}
 	return ""
 }
 
-func latestSystemUpdateTx(ctx context.Context, tx *sql.Tx, id string, now time.Time) (int64, *SystemUpdateStatus, error) {
-	var row int64
-	update, err := scanSystemUpdate(tx.QueryRowContext(ctx, `SELECT id,`+systemUpdateColumns+` FROM agent_system_updates
-		WHERE agent_id=? ORDER BY requested_at DESC,id DESC LIMIT 1`, id), &row)
+// LatestReboot returns the Agent's most recent panel reboot record, if any.
+func (s *Store) LatestReboot(ctx context.Context, id string, now time.Time) (*RebootStatus, error) {
+	var scan rebootRowScan
+	err := s.db.QueryRowContext(ctx, `SELECT `+agentRebootColumns+` FROM agent_reboots
+		WHERE agent_id=? ORDER BY requested_at DESC,id DESC LIMIT 1`, id).Scan(scan.targets()...)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	update = systemUpdateAt(update, now)
-	return row, &update, nil
+	return rebootAt(scan.status(), now, s.rebootFloorMS(now.UnixMilli())), nil
+}
+
+func latestRebootsTx(ctx context.Context, db systemUpdateQuerier, now time.Time, floorMS int64) (map[string]*RebootStatus, error) {
+	rows, err := db.QueryContext(ctx, `SELECT agent_id,`+agentRebootColumns+` FROM (
+		SELECT r.*,ROW_NUMBER() OVER (PARTITION BY r.agent_id ORDER BY r.requested_at DESC,r.id DESC) AS rank
+		FROM agent_reboots r JOIN agents a ON a.id=r.agent_id WHERE a.revoked=0
+	) WHERE rank=1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	last := make(map[string]*RebootStatus)
+	for rows.Next() {
+		var id string
+		var scan rebootRowScan
+		if err := rows.Scan(append([]any{&id}, scan.targets()...)...); err != nil {
+			return nil, err
+		}
+		last[id] = rebootAt(scan.status(), now, floorMS)
+	}
+	return last, rows.Err()
+}
+
+func attachHistoryRebootsTx(ctx context.Context, tx *sql.Tx, id string, history []SystemUpdateStatus, now time.Time, floorMS int64) error {
+	if len(history) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+agentRebootColumns+` FROM agent_reboots
+		WHERE agent_id=? ORDER BY requested_at DESC,id DESC LIMIT 5`, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var reboots []RebootStatus
+	for rows.Next() {
+		var scan rebootRowScan
+		if err := rows.Scan(scan.targets()...); err != nil {
+			return err
+		}
+		reboots = append(reboots, *rebootAt(scan.status(), now, floorMS))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(reboots) == 0 {
+		return nil
+	}
+	for i := range history {
+		u := &history[i]
+		if u.FinishedAt == nil || u.Active() {
+			continue
+		}
+		low := *u.FinishedAt
+		var succeeded, fallback *RebootStatus
+		for j := range reboots {
+			r := &reboots[j]
+			if r.RequestedAt < low {
+				continue
+			}
+			if i > 0 && r.RequestedAt >= history[i-1].RequestedAt {
+				continue
+			}
+			if r.State == RebootSucceeded && succeeded == nil {
+				copy := *r
+				succeeded = &copy
+			}
+			if fallback == nil {
+				copy := *r
+				fallback = &copy
+			}
+		}
+		if succeeded != nil {
+			u.Reboot = succeeded
+		} else if fallback != nil {
+			u.Reboot = fallback
+		}
+	}
+	return nil
 }
 
 // rebootReportTx completes a reboot when the Agent reports from a new boot and
 // hands a pending request to an Agent that can execute it. A timed-out reboot
-// is only completed late on the Agent's latest system update; older history
-// keeps its timeout.
+// is only completed late when it is the Agent's latest reboot and no newer
+// panel system update was requested after it.
 func rebootReportTx(ctx context.Context, tx *sql.Tx, state *State, report protocol.Report, now time.Time) error {
 	id := state.AgentID
 	if report.BootID != "" {
-		result, err := tx.ExecContext(ctx, `UPDATE agent_system_updates SET reboot_state=?,reboot_finished_at=?
-			WHERE agent_id=? AND reboot_boot_id<>? AND (reboot_state='rebooting' OR (reboot_state='timeout' AND id=(
-				SELECT latest.id FROM agent_system_updates latest WHERE latest.agent_id=? ORDER BY latest.requested_at DESC,latest.id DESC LIMIT 1)))`,
+		result, err := tx.ExecContext(ctx, `UPDATE agent_reboots SET state=?,finished_at=?
+			WHERE agent_id=? AND boot_id<>? AND (
+				state='rebooting' OR (
+					state='timeout' AND id=(
+						SELECT latest.id FROM agent_reboots latest WHERE latest.agent_id=? ORDER BY latest.requested_at DESC,latest.id DESC LIMIT 1
+					) AND NOT EXISTS(
+						SELECT 1 FROM agent_system_updates u WHERE u.agent_id=agent_reboots.agent_id AND u.requested_at>agent_reboots.requested_at
+					)
+				)
+			)`,
 			RebootSucceeded, now.UnixMilli(), id, report.BootID, id)
 		if err != nil {
 			return err
@@ -272,8 +352,8 @@ func rebootReportTx(ctx context.Context, tx *sql.Tx, state *State, report protoc
 		return nil
 	}
 	var request protocol.RebootRequest
-	err := tx.QueryRowContext(ctx, `SELECT reboot_operation_id FROM agent_system_updates
-		WHERE agent_id=? AND reboot_state='requested' AND reboot_requested_at>? ORDER BY reboot_requested_at DESC LIMIT 1`,
+	err := tx.QueryRowContext(ctx, `SELECT operation_id FROM agent_reboots
+		WHERE agent_id=? AND state='requested' AND requested_at>? ORDER BY requested_at DESC,id DESC LIMIT 1`,
 		id, now.Add(-protocol.RebootAckTimeout).UnixMilli()).Scan(&request.OperationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -305,8 +385,8 @@ func (s *Store) MarkRebootStatus(ctx context.Context, agentID, operationID strin
 		return ErrUnauthorized
 	}
 	var row int64
-	var current rebootScan
-	err = tx.QueryRowContext(ctx, `SELECT id,`+rebootColumns+` FROM agent_system_updates WHERE agent_id=? AND reboot_operation_id=?`,
+	var current rebootRowScan
+	err = tx.QueryRowContext(ctx, `SELECT id,`+agentRebootColumns+` FROM agent_reboots WHERE agent_id=? AND operation_id=?`,
 		agentID, operationID).Scan(append([]any{&row}, current.targets()...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRebootNotFound
@@ -314,19 +394,19 @@ func (s *Store) MarkRebootStatus(ctx context.Context, agentID, operationID strin
 	if err != nil {
 		return err
 	}
-	status := rebootAt(*current.status(), now)
+	status := rebootAt(current.status(), now, s.rebootFloorMS(now.UnixMilli()))
 	nowMS := now.UnixMilli()
 	switch {
 	case request.Status == protocol.RebootStatusRebooting && status.State == RebootRebooting:
 		return nil // repeated acknowledgement
 	case request.Status == protocol.RebootStatusRebooting && status.State == RebootRequested:
-		_, err = tx.ExecContext(ctx, `UPDATE agent_system_updates SET reboot_state=?,reboot_acked_at=? WHERE id=?`, RebootRebooting, nowMS, row)
+		_, err = tx.ExecContext(ctx, `UPDATE agent_reboots SET state=?,acked_at=? WHERE id=?`, RebootRebooting, nowMS, row)
 	case request.Status != protocol.RebootStatusRebooting && (status.State == RebootRequested || status.State == RebootRebooting):
 		state := RebootRejected
 		if request.Status == protocol.RebootStatusFailed {
 			state = RebootFailed
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE agent_system_updates SET reboot_state=?,reboot_finished_at=?,reboot_error_code=? WHERE id=?`,
+		_, err = tx.ExecContext(ctx, `UPDATE agent_reboots SET state=?,finished_at=?,error_code=? WHERE id=?`,
 			state, nowMS, request.ErrorCode, row)
 	case request.Status != protocol.RebootStatusRebooting && (status.State == RebootRejected || status.State == RebootFailed) &&
 		status.ErrorCode != nil && *status.ErrorCode == request.ErrorCode:
@@ -340,21 +420,21 @@ func (s *Store) MarkRebootStatus(ctx context.Context, agentID, operationID strin
 	return tx.Commit()
 }
 
-func expireRebootsTx(ctx context.Context, db systemUpdateExecer, now time.Time, id string) error {
+func expireRebootsTx(ctx context.Context, db systemUpdateExecer, now time.Time, floorMS int64, id string) error {
 	nowMS := now.UnixMilli()
 	ack, recovery := protocol.RebootAckTimeout.Milliseconds(), protocol.RebootRecoveryTimeout.Milliseconds()
 	filter, args := "", []any{}
 	if id != "" {
 		filter, args = " AND agent_id=?", []any{id}
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE agent_system_updates SET reboot_state=?,reboot_error_code=?,reboot_finished_at=reboot_requested_at+?
-		WHERE reboot_state='requested' AND reboot_requested_at<=?`+filter,
+	if _, err := db.ExecContext(ctx, `UPDATE agent_reboots SET state=?,error_code=?,finished_at=requested_at+?
+		WHERE state='requested' AND requested_at<=?`+filter,
 		append([]any{RebootFailed, RebootErrorNoResponse, ack, nowMS - ack}, args...)...); err != nil {
 		return err
 	}
-	_, err := db.ExecContext(ctx, `UPDATE agent_system_updates SET reboot_state=?,reboot_finished_at=COALESCE(reboot_acked_at,reboot_requested_at)+?
-		WHERE reboot_state='rebooting' AND COALESCE(reboot_acked_at,reboot_requested_at)<=?`+filter,
-		append([]any{RebootTimeout, recovery, nowMS - recovery}, args...)...)
+	_, err := db.ExecContext(ctx, `UPDATE agent_reboots SET state=?,finished_at=MAX(COALESCE(acked_at,requested_at),?)+?
+		WHERE state='rebooting' AND MAX(COALESCE(acked_at,requested_at),?)<=?`+filter,
+		append([]any{RebootTimeout, floorMS, recovery, floorMS, nowMS - recovery}, args...)...)
 	return err
 }
 
@@ -367,9 +447,10 @@ func (s *Store) ExpireReboots(ctx context.Context, now time.Time) ([]string, err
 	}
 	defer tx.Rollback()
 	nowMS := now.UnixMilli()
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT agent_id FROM agent_system_updates
-		WHERE reboot_state='requested' AND reboot_requested_at<=? OR reboot_state='rebooting' AND COALESCE(reboot_acked_at,reboot_requested_at)<=?`,
-		nowMS-protocol.RebootAckTimeout.Milliseconds(), nowMS-protocol.RebootRecoveryTimeout.Milliseconds())
+	floorMS := s.rebootFloorMS(nowMS)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT agent_id FROM agent_reboots
+		WHERE state='requested' AND requested_at<=? OR state='rebooting' AND MAX(COALESCE(acked_at,requested_at),?)<=?`,
+		nowMS-protocol.RebootAckTimeout.Milliseconds(), floorMS, nowMS-protocol.RebootRecoveryTimeout.Milliseconds())
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +469,7 @@ func (s *Store) ExpireReboots(ctx context.Context, now time.Time) ([]string, err
 	if len(changed) == 0 {
 		return nil, nil
 	}
-	if err := expireRebootsTx(ctx, tx, now, ""); err != nil {
+	if err := expireRebootsTx(ctx, tx, now, floorMS, ""); err != nil {
 		return nil, err
 	}
 	return changed, tx.Commit()

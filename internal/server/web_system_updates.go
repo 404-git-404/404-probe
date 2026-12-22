@@ -24,9 +24,11 @@ type webSystemUpdateSummary struct {
 	RebootRequired bool `json:"reboot_required"`
 	// RebootAvailable shows the "立即重启" button; RebootBlocked names the
 	// first unmet condition otherwise.
-	RebootAvailable bool                  `json:"reboot_available"`
-	RebootBlocked   string                `json:"reboot_blocked,omitempty"`
-	Reboot          *storage.RebootStatus `json:"reboot"`
+	RebootAvailable bool                        `json:"reboot_available"`
+	RebootBlocked   string                      `json:"reboot_blocked,omitempty"`
+	Reboot          *storage.RebootStatus       `json:"reboot"`
+	Hypervisor      string                      `json:"hypervisor,omitempty"`
+	LastHostUpdate  *protocol.HostPackageUpdate `json:"last_host_update,omitempty"`
 }
 
 type webSystemUpdateDetail struct {
@@ -37,7 +39,28 @@ type webSystemUpdateDetail struct {
 	History           []storage.SystemUpdateStatus `json:"history"`
 }
 
-func newWebSystemUpdate(state *storage.State, allowed, running bool, nextAllowedAt *int64) webSystemUpdateDetail {
+func filterHostUpdate(candidate *protocol.HostPackageUpdate, history []storage.SystemUpdateStatus) *protocol.HostPackageUpdate {
+	if candidate == nil {
+		return nil
+	}
+	if candidate.Source != protocol.HostUpdateAuto {
+		for _, u := range history {
+			if u.StartedAt == nil || u.FinishedAt == nil {
+				continue
+			}
+			// apt history End-Date has 1-second resolution.
+			startFloor := (*u.StartedAt / 1000) * 1000
+			endCeil := *u.FinishedAt + 999
+			if candidate.FinishedAt >= startFloor && candidate.FinishedAt <= endCeil {
+				return nil
+			}
+		}
+	}
+	copy := *candidate
+	return &copy
+}
+
+func newWebSystemUpdate(state *storage.State, allowed, running bool, nextAllowedAt *int64, history []storage.SystemUpdateStatus) webSystemUpdateDetail {
 	view := webSystemUpdateDetail{
 		webSystemUpdateSummary: webSystemUpdateSummary{Capability: protocol.SystemUpdateUnsupported, Allowed: allowed, Running: running,
 			HeldBackNames: []string{}, NextAllowedAt: nextAllowedAt},
@@ -48,6 +71,7 @@ func newWebSystemUpdate(state *storage.State, allowed, running bool, nextAllowed
 	}
 	view.Capability = state.SystemUpdate.Capability
 	if p := state.SystemUpdate.Packages; p != nil {
+		view.LastHostUpdate = filterHostUpdate(p.LastUpdate, history)
 		if p.ListsUpdatedAt != 0 {
 			view.ListsUpdatedAt = &p.ListsUpdatedAt
 		}
@@ -69,20 +93,22 @@ func (a *App) readWebSystemUpdate(ctx context.Context, record storage.AgentSnaps
 	if err != nil {
 		return webSystemUpdateDetail{}, err
 	}
+	latestReboot, err := a.store.LatestReboot(ctx, record.Agent.ID, now)
+	if err != nil {
+		return webSystemUpdateDetail{}, err
+	}
 	running := len(history) > 0 && history[0].Active()
 	var next *int64
-	var latest *storage.SystemUpdateStatus
 	if len(history) > 0 {
 		next = storage.NextSystemUpdateAllowedAt(history[0].RequestedAt, now)
-		latest = &history[0]
 	}
-	view := newWebSystemUpdate(record.State, allowed, running, next)
+	view := newWebSystemUpdate(record.State, allowed, running, next, history)
 	view.History = history
 	capabilities, err := a.store.GetAgentManagementCapabilities(ctx, record.Agent.ID)
 	if err != nil {
 		return webSystemUpdateDetail{}, err
 	}
-	a.applyRebootView(&view.webSystemUpdateSummary, record, serverLocal, capabilities.Reboot, latest, now)
+	a.applyRebootView(&view.webSystemUpdateSummary, record, serverLocal, capabilities.Reboot, running, latestReboot, now)
 	return view, nil
 }
 
@@ -175,11 +201,13 @@ func systemUpdateError(err error) (status int, code string) {
 }
 
 type webSystemUpdateListItem struct {
-	AgentID     string `json:"agent_id"`
-	Name        string `json:"name"`
-	ServerLocal bool   `json:"server_local"`
-	Online      bool   `json:"online"`
-	Paused      bool   `json:"paused"`
+	AgentID     string  `json:"agent_id"`
+	Name        string  `json:"name"`
+	ServerLocal bool    `json:"server_local"`
+	Online      bool    `json:"online"`
+	Paused      bool    `json:"paused"`
+	Uptime      *uint64 `json:"uptime,omitempty"`
+	LastSeen    *int64  `json:"last_seen,omitempty"`
 	webSystemUpdateSummary
 	Security          *int                        `json:"security"`
 	Packages          []string                    `json:"packages"`
@@ -202,15 +230,20 @@ func (a *App) handleWebSystemUpdates(w http.ResponseWriter, r *http.Request) {
 	items := []webSystemUpdateListItem{}
 	for _, row := range data.Records {
 		record := row.Snapshot
-		view := newWebSystemUpdate(record.State, row.SystemUpdateAllowed, row.SystemUpdateRunning, storage.NextSystemUpdateAllowedAt(row.LastSystemUpdateRequest, now))
+		view := newWebSystemUpdate(record.State, row.SystemUpdateAllowed, row.SystemUpdateRunning, storage.NextSystemUpdateAllowedAt(row.LastSystemUpdateRequest, now), row.RecentSystemUpdates)
 		if view.Capability == protocol.SystemUpdateUnsupported {
 			continue
 		}
 		id := record.Agent.ID
-		a.applyRebootView(&view.webSystemUpdateSummary, record, id == local, row.RebootCapable, row.LastSystemUpdate, now)
-		items = append(items, webSystemUpdateListItem{AgentID: id, Name: record.Agent.Name, ServerLocal: id == local,
+		a.applyRebootView(&view.webSystemUpdateSummary, record, id == local, row.RebootCapable, row.SystemUpdateRunning, row.LastReboot, now)
+		item := webSystemUpdateListItem{AgentID: id, Name: record.Agent.Name, ServerLocal: id == local,
 			Online: record.Online, Paused: record.Agent.DisabledAt != nil, webSystemUpdateSummary: view.webSystemUpdateSummary, Security: view.Security,
-			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated, Last: row.LastSystemUpdate})
+			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated, Last: row.LastSystemUpdate}
+		if record.State != nil {
+			uptime, lastSeen := record.State.Uptime, record.State.LastSeen
+			item.Uptime, item.LastSeen = &uptime, &lastSeen
+		}
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, items)
 }
