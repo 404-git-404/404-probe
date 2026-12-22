@@ -38,6 +38,10 @@ func (s *Setup) Leave(ctx context.Context) error {
 	var interrupted installation
 	if found, err := s.loadState(joinStateFile, &interrupted); err != nil {
 		return err
+	} else if found && interrupted.Done {
+		if err := removeDurably(s.work(joinStateFile)); err != nil {
+			return err
+		}
 	} else if found {
 		if err := s.joinUndo(context.WithoutCancel(ctx), &interrupted); err != nil {
 			return fmt.Errorf("清理没做完的加入失败：%w", err)
@@ -45,7 +49,14 @@ func (s *Setup) Leave(ctx context.Context) error {
 		s.Console.Printf("已清理没做完的加入")
 		return os.RemoveAll(s.work(joinStateFile))
 	}
-	if _, err := os.Stat(s.work(initStateFile)); err == nil {
+	var initialising initState
+	if found, err := s.loadState(initStateFile, &initialising); err != nil {
+		return err
+	} else if found && initialising.Switched {
+		if err := removeDurably(s.work(initStateFile)); err != nil {
+			return err
+		}
+	} else if found {
 		return errors.New("初始化还没做完，先运行 404-probe-install ha init（它会继续或恢复原状）")
 	}
 	var state leaveState

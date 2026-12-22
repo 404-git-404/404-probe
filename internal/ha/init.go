@@ -31,6 +31,8 @@ type initState struct {
 	Tunnel     bool   `json:"tunnel_enabled"`
 	LeaseSent  bool   `json:"lease_sent,omitempty"`
 	UndoNeeded bool   `json:"undo,omitempty"`
+	// Switched: the pair is running; only finishing touches are left.
+	Switched bool `json:"switched,omitempty"`
 }
 
 var (
@@ -64,18 +66,24 @@ func (s *Setup) Init(ctx context.Context, opts InitOptions) error {
 	} else {
 		s.Console.Printf("接着完成上次没做完的初始化")
 	}
-	if err := s.initSwitch(ctx, &state); err != nil {
-		s.Console.Printf("初始化没有完成：%v", err)
-		s.Console.Printf("正在恢复原来的单机状态")
-		if undoErr := s.initUndo(context.WithoutCancel(ctx), &state); undoErr != nil {
-			return fmt.Errorf("恢复没有完成：%w。请稍后重新运行 404-probe-install ha init", undoErr)
+	// A pair that already runs is never undone by a rerun.
+	if !state.Switched {
+		if err := s.initSwitch(ctx, &state); err != nil {
+			s.Console.Printf("初始化没有完成：%v", err)
+			s.Console.Printf("正在恢复原来的单机状态")
+			if undoErr := s.initUndo(context.WithoutCancel(ctx), &state); undoErr != nil {
+				return fmt.Errorf("恢复没有完成：%w。请稍后重新运行 404-probe-install ha init", undoErr)
+			}
+			return errors.New("已恢复为原来的单机。解决上面的问题后重新运行 404-probe-install ha init")
 		}
-		return errors.New("已恢复为原来的单机。解决上面的问题后重新运行 404-probe-install ha init")
 	}
 	if _, err := os.Stat(s.Paths.at(localAgentEnv)); err == nil {
 		if err := s.Helper(ctx, "internal-ha-local-agent"); err != nil {
 			s.Console.Printf("本机 Agent 还没有改为连公网地址，稍后运行 404-probe-install setup-local-agent")
 		}
+	}
+	if err := removeDurably(s.work(initStateFile)); err != nil {
+		return err
 	}
 	return s.initFinish(ctx)
 }
@@ -322,10 +330,8 @@ func (s *Setup) initSwitch(ctx context.Context, state *initState) error {
 	if err := s.saveState(installedFile, installation{Server: state.Server, Tunnel: state.Tunnel, Restore: state.Restore}); err != nil {
 		return err
 	}
-	if err := os.Remove(s.work(initStateFile)); err != nil {
-		return err
-	}
-	return syncDir(s.Paths.at(WorkDirectory))
+	state.Switched = true
+	return s.saveState(initStateFile, *state)
 }
 
 // initUndo restores the single machine. The lease is retired first, so that

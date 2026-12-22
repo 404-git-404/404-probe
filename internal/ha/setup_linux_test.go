@@ -83,6 +83,7 @@ type setupMachine struct {
 	printed []string
 	shown   []string
 	helpers []string
+	argv    []string
 }
 
 func newSetupWorld(t *testing.T) *setupWorld {
@@ -258,6 +259,7 @@ func (m *setupMachine) installServer() {
 func (m *setupMachine) helper(_ context.Context, args ...string) error {
 	m.world.tick()
 	m.helpers = append(m.helpers, args[0])
+	m.argv = append(m.argv, strings.Join(args, " "))
 	switch args[0] {
 	case "internal-standby-server":
 		m.installServer()
@@ -274,6 +276,7 @@ func (m *setupMachine) setup() *Setup {
 		Paths: Paths{m.root}, Units: m, Console: m, Version: "v1.9.0", Schema: 57,
 		Helper: m.helper,
 		Command: func(_ context.Context, name string, args ...string) (string, error) {
+			m.argv = append(m.argv, name+" "+strings.Join(args, " "))
 			if name == "sh" {
 				return "/usr/bin/cloudflared\n", nil
 			}
@@ -393,7 +396,8 @@ func (m *setupMachine) paired() string {
 
 func noSecrets(t *testing.T, m *setupMachine, secrets ...string) {
 	t.Helper()
-	text := strings.Join(m.printed, "\n")
+	// Command lines show up in ps.
+	text := strings.Join(m.printed, "\n") + "\n" + strings.Join(m.argv, "\n")
 	must(t, filepath.WalkDir(m.root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -851,5 +855,66 @@ func TestSetupJoinCode(t *testing.T) {
 				t.Fatal("error echoes the code")
 			}
 		}
+	}
+}
+
+// takeoverAfterConfirm moves the lease to the standby once the question that
+// precedes a leave has been answered.
+type takeoverAfterConfirm struct {
+	*setupMachine
+	t       *testing.T
+	standby *setupMachine
+}
+
+func (c *takeoverAfterConfirm) Ask(prompt string) (string, error) {
+	answer, err := c.setupMachine.Ask(prompt)
+	store := c.standby.store()
+	l, etag, readErr := store.Read(context.Background())
+	must(c.t, readErr)
+	must(c.t, store.transfer(context.Background(), l, etag, c.standby.node(c.t), nil, "takeover", time.Now()))
+	return answer, err
+}
+
+// A takeover that lands while either machine is leaving stops the leave.
+func TestSetupLeaveDuringTakeover(t *testing.T) {
+	ctx := context.Background()
+	for _, side := range []string{"primary", "standby"} {
+		w, primary, beta := joined(t)
+		m := map[string]*setupMachine{"primary": primary, "standby": beta}[side]
+		setup := m.setup()
+		setup.Console = &takeoverAfterConfirm{m, t, beta}
+		if err := setup.Leave(ctx); err == nil {
+			t.Fatalf("%s left although the lease had moved", side)
+		}
+		l := w.live()
+		if len(l) != 1 || l[0].Retired || l[0].Holder != beta.node(t) || l[0].Term != 2 {
+			t.Fatalf("%s: lease %+v", side, l)
+		}
+		if !m.exists(haConfigFile) || !m.unit(daemonUnitName).active {
+			t.Fatalf("%s: the pair was taken apart", side)
+		}
+		if side == "primary" && m.unit(serverUnitName).enabled {
+			t.Fatal("the former primary became a single machine")
+		}
+	}
+}
+
+// A handoff that is waiting when the primary leaves ends with the pair.
+func TestSetupLeaveWithHandoffWaiting(t *testing.T) {
+	ctx := context.Background()
+	w, primary, beta := joined(t)
+	request := handoff{To: beta.node(t), Term: 1, Nonce: "n", RequestedAt: time.Now().UTC()}
+	must(t, beta.store().write(ctx, "handoff", "", request))
+	must(t, primary.setup().Leave(ctx))
+	if reason := primary.single(); reason != "" || len(w.live()) != 0 {
+		t.Fatalf("primary: %s", reason)
+	}
+	var left handoff
+	if _, err := beta.store().read(ctx, "handoff", &left); err == nil {
+		t.Fatal("the handoff request outlived the pair")
+	}
+	must(t, beta.setup().Leave(ctx))
+	if reason := beta.removed(); reason != "" {
+		t.Fatalf("standby after primary: %s", reason)
 	}
 }

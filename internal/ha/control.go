@@ -290,6 +290,9 @@ func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
 		if err == nil && next.Holder == d.Config.Node && next.Term == l.Term+1 && next.Released != nil {
 			return ControlResponse{Text: "已收到交出租约，正在封口并安装副本"}, nil
 		}
+		if err == nil && next.Retired {
+			return ControlResponse{}, ErrRetired
+		}
 		if err == nil && next.Term != l.Term {
 			return ControlResponse{}, errors.New("租约已改变，计划交接未完成")
 		}

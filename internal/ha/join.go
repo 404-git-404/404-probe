@@ -42,6 +42,7 @@ type installation struct {
 	Tunnel  bool `json:"tunnel_enabled,omitempty"`
 	Restore bool `json:"restore_enabled,omitempty"`
 	// Set on a standby: what join created.
+	Done          bool `json:"done,omitempty"`
 	CreatedTunnel bool `json:"created_tunnel,omitempty"`
 	// Set on a standby whose own cloudflared service join took over.
 	Standby bool `json:"standby,omitempty"`
@@ -53,6 +54,8 @@ func (s *Setup) Join(ctx context.Context, opts JoinOptions) error {
 	var interrupted installation
 	if found, err := s.loadState(joinStateFile, &interrupted); err != nil {
 		return err
+	} else if found && interrupted.Done {
+		return s.joinFinish(ctx)
 	} else if found {
 		s.Console.Printf("清理上次没做完的加入")
 		if err := s.joinUndo(context.WithoutCancel(ctx), &interrupted); err != nil {
@@ -122,14 +125,23 @@ func (s *Setup) Join(ctx context.Context, opts JoinOptions) error {
 		}
 		return errors.New("已撤销。主机和租约没有改动，解决上面的问题后重新运行 ha join")
 	}
-	if err := os.Remove(s.work(joinStateFile)); err != nil {
+	state.Done = true
+	if err := s.saveState(joinStateFile, state); err != nil {
 		return err
 	}
+	return s.joinFinish(ctx)
+}
+
+// joinFinish runs once the standby is registered; a rerun only repeats this.
+func (s *Setup) joinFinish(ctx context.Context) error {
 	if status, err := s.Ask(ctx, s.Paths.at(RuntimeDirectory), ControlRequest{Action: "status"}); err == nil {
 		s.Console.Printf("%s", status.Text)
 	}
 	if err := s.Helper(ctx, "internal-ha-local-agent"); err != nil {
 		s.Console.Printf("本机 Agent 没有接好，不影响主备。稍后运行 404-probe-install setup-local-agent")
+	}
+	if err := removeDurably(s.work(joinStateFile)); err != nil {
+		return err
 	}
 	s.Console.Printf("这台机器现在是备机。用 404-probe-install ha status 查看同步情况；自动切换在面板或主机上用 ha auto on 打开")
 	return nil
