@@ -60,6 +60,10 @@ type setupWorld struct {
 	steps  int
 	killAt int
 	quiet  bool // the daemon's own writes do not count as command steps
+	// idle: nothing has been written for an hour; ahead is how many segments
+	// the primary reports beyond the standby's copy.
+	idle  bool
+	ahead uint64
 }
 
 func (w *setupWorld) tick() {
@@ -221,12 +225,18 @@ func (m *setupMachine) daemon(ctx context.Context) {
 			return
 		}
 		m.unit(serverUnitName).active, m.unit(tunnelUnitName).active = true, true
-		must(t, writeLocalJSON(m.at(RuntimeDirectory+"/primary.json"), PrimaryState{Sync: Status{Generation: "20260101T000000Z-abcd"}}))
+		must(t, writeLocalJSON(m.at(RuntimeDirectory+"/primary.json"), PrimaryState{Sync: Status{Generation: "20260101T000000Z-abcd", PendingBytes: 430620}}))
 	default:
 		head, _, err := readHead(ctx, store.settings)
 		must(t, err)
 		must(t, os.MkdirAll(m.at(WorkDirectory+"/replica"), 0700))
-		must(t, writeLocalJSON(m.at(WorkDirectory+"/replica/progress.json"), progress{Head: head, At: time.Now()}))
+		at := time.Now()
+		if m.world.idle {
+			at = at.Add(-time.Hour)
+			must(t, putJSON(ctx, store.settings, "nodes/"+l.Holder, nil, nodeState{Role: "primary", Updated: time.Now(),
+				Generation: head.Generation, Sequence: m.world.ahead}))
+		}
+		must(t, writeLocalJSON(m.at(WorkDirectory+"/replica/progress.json"), progress{Head: head, At: at}))
 	}
 }
 
@@ -580,6 +590,25 @@ func TestSetupInitDeclined(t *testing.T) {
 	}
 	if reason := primary.single(); reason != "" || len(w.leases()) != 0 {
 		t.Fatal(reason, w.leases())
+	}
+}
+
+// A panel that no Agent reports to publishes no segments after its base.
+func TestSetupJoinIdlePrimary(t *testing.T) {
+	limit := joinSyncLimit
+	joinSyncLimit = 3 * time.Second
+	t.Cleanup(func() { joinSyncLimit = limit })
+	w, _, code := pair(t)
+	w.idle, w.ahead = true, 1
+	behind := w.standby(code)
+	if err := behind.join(context.Background()); err == nil {
+		t.Fatal("joined with an old copy that is behind the primary")
+	}
+	w.ahead = 0
+	beta := w.standby(code)
+	must(t, beta.join(context.Background()))
+	if reason := beta.paired(); reason != "" {
+		t.Fatal(reason)
 	}
 }
 

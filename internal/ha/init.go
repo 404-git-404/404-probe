@@ -445,9 +445,10 @@ func (s *Setup) initFinish(ctx context.Context) error {
 	s.Console.Printf("面板已经以主备模式运行。正在上传第一份完整数据")
 	runtime := s.Paths.at(RuntimeDirectory)
 	err := s.waitFor(ctx, initBaseLimit, "仍在上传", func() bool {
+		// A generation exists once its base and head are in R2. Pending bytes
+		// are not waited for: a panel that Agents report to always has some.
 		var state PrimaryState
-		return readLocalJSON(filepath.Join(runtime, "primary.json"), &state) == nil &&
-			state.Sync.Generation != "" && state.Sync.PendingBytes == 0
+		return readLocalJSON(filepath.Join(runtime, "primary.json"), &state) == nil && state.Sync.Generation != ""
 	})
 	if err != nil {
 		s.Console.Printf("第一份数据还没有传完，主机会继续在后台上传。传完后运行 404-probe-install ha join-code 取接入码")

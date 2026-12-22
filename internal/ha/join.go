@@ -280,12 +280,31 @@ func (s *Setup) joinInstall(ctx context.Context, config Config, code joinCode, c
 		return fmt.Errorf("主备守护进程启动失败（journalctl -u 404-probe-ha）：%w", err)
 	}
 
+	// The config on disk names the identity file, which reading R2 needs.
+	saved, err := s.loadConfig()
+	if err != nil {
+		return err
+	}
+	store, err := s.OpenStore(saved)
+	if err != nil {
+		return err
+	}
 	s.Console.Printf("正在从 R2 下载数据")
 	progressPath := s.work("replica/progress.json")
 	err = s.waitFor(ctx, joinSyncLimit, "仍在下载和追赶", func() bool {
 		var local progress
-		return readLocalJSON(progressPath, &local) == nil && local.Head.Generation != "" && !local.Rebuild &&
-			local.Applying == 0 && time.Since(local.At) < 2*time.Minute
+		if readLocalJSON(progressPath, &local) != nil || local.Head.Generation == "" || local.Rebuild || local.Applying != 0 {
+			return false
+		}
+		if time.Since(local.At) < 2*time.Minute {
+			return true
+		}
+		// A panel with nothing to write publishes no segments, so the copy's
+		// time stops moving. The primary's report says where it has got to.
+		var primary nodeState
+		_, err := getJSON(ctx, store.settings, "nodes/"+code.Primary, &primary)
+		return err == nil && primary.Generation == local.Head.Generation && primary.Sequence == local.Sequence &&
+			time.Since(primary.Updated) < 2*time.Minute
 	})
 	if err != nil {
 		return errors.New("副本没有在限定时间内追上主机（404-probe-install ha status 和 journalctl -u 404-probe-ha 查看原因）")
