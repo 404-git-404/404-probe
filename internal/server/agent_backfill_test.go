@@ -26,74 +26,66 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 	base := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
 	a.now = func() time.Time { return base.Add(10 * time.Minute) }
 
-	// Cursor before any report omits last_collected_at and latest_bucket.
-	emptyCursorReq := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillCursorPath, nil)
-	emptyCursorReq.Header.Set("Authorization", "Bearer "+token)
-	emptyCursorW := httptest.NewRecorder()
-	a.Handler().ServeHTTP(emptyCursorW, emptyCursorReq)
-	if emptyCursorW.Code != http.StatusOK || strings.Contains(emptyCursorW.Body.String(), "last_collected_at") {
-		t.Fatalf("empty cursor=%d body=%s", emptyCursorW.Code, emptyCursorW.Body.String())
-	}
-
-	// Seed an initial report at 15:00:10.
-	report := reportFor(id, 1)
-	report.CollectedAt = base.Add(10 * time.Second).UnixMilli()
-	report.BootID = "boot-1"
-	report.RXBytes = 1000
-	report.TXBytes = 2000
-	a.now = func() time.Time { return base.Add(10 * time.Second) }
-	if w := postWithHeaders(t, a, token, "/api/v1/report", report, map[string]string{protocol.TrafficOfferHeader: "1"}); w.Code != http.StatusOK {
-		t.Fatalf("initial report: %d %s", w.Code, w.Body.String())
-	} else {
-		resp := decodeReportResponse(t, w)
-		if !resp.Capabilities.HABackfillV190 || !resp.Capabilities.TrafficV185 {
-			t.Fatalf("expected ha_backfill_v190 and traffic_v185: %+v", resp.Capabilities)
+	header := map[string]string{protocol.TrafficOfferHeader: "1", protocol.BackfillHeader: "1"}
+	send := func(sequence uint64, at time.Time, headers map[string]string) (protocol.ReportResponse, string) {
+		t.Helper()
+		a.now = func() time.Time { return at }
+		report := reportFor(id, sequence)
+		report.CollectedAt = at.UnixMilli()
+		report.BootID = "boot-1"
+		report.RXBytes = 1000 * sequence
+		report.TXBytes = 2000 * sequence
+		w := postWithHeaders(t, a, token, "/api/v1/report", report, headers)
+		if w.Code != http.StatusOK {
+			t.Fatalf("report %d: %d %s", sequence, w.Code, w.Body.String())
 		}
+		return decodeReportResponse(t, w), w.Body.String()
 	}
 
-	// Cursor GET before recovery report returns 15:00:00 and last_collected_at 15:00:10.
-	a.now = func() time.Time { return base.Add(8*time.Minute + 10*time.Second) }
+	// No earlier record: nothing to say, even when asked.
+	response, body := send(1, base.Add(10*time.Second), header)
+	if !response.Capabilities.HABackfillV190 || !response.Capabilities.TrafficV185 {
+		t.Fatalf("expected ha_backfill_v190 and traffic_v185: %+v", response.Capabilities)
+	}
+	if strings.Contains(body, "backfill_since") {
+		t.Fatalf("first report: %s", body)
+	}
+	// Not asked: the reply keeps its old shape.
+	if _, body = send(2, base.Add(20*time.Second), map[string]string{protocol.TrafficOfferHeader: "1"}); strings.Contains(body, "backfill_since") {
+		t.Fatalf("unasked report: %s", body)
+	}
+	// Asked: the collected_at this report replaced.
+	response, _ = send(3, base.Add(8*time.Minute+10*time.Second), header)
+	if response.BackfillSince != base.Add(20*time.Second).UnixMilli() {
+		t.Fatalf("backfill_since=%d want %d", response.BackfillSince, base.Add(20*time.Second).UnixMilli())
+	}
 	a.httpTraffic.reset(a.now())
 
-	cursorReq := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillCursorPath, nil)
-	cursorReq.Header.Set("Authorization", "Bearer "+token)
-	cursorW := httptest.NewRecorder()
-	a.Handler().ServeHTTP(cursorW, cursorReq)
-	if cursorW.Code != http.StatusOK {
-		t.Fatalf("cursor status=%d body=%s", cursorW.Code, cursorW.Body.String())
+	// The cursor request is gone.
+	for _, path := range []string{protocol.MetricsBackfillPath + "/cursor"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		a.Handler().ServeHTTP(w, req)
+		if w.Code == http.StatusOK {
+			t.Fatalf("GET %s=%d", path, w.Code)
+		}
 	}
-	var cursor protocol.MetricsBackfillCursorResponse
-	if err := json.Unmarshal(cursorW.Body.Bytes(), &cursor); err != nil {
-		t.Fatal(err)
-	}
-	if !cursor.HasData || cursor.LatestBucket != base.UnixMilli() || cursor.LastCollectedAt != report.CollectedAt {
-		t.Fatalf("cursor=%+v want has_data=true latest_bucket=%d last_collected_at=%d", cursor, base.UnixMilli(), report.CollectedAt)
-	}
-
-	// Wrong methods must return 405.
-	badMethod := httptest.NewRequest(http.MethodPost, protocol.MetricsBackfillCursorPath, nil)
+	badMethod := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillPath, nil)
 	badMethodW := httptest.NewRecorder()
 	a.Handler().ServeHTTP(badMethodW, badMethod)
 	if badMethodW.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("cursor POST=%d want 405", badMethodW.Code)
-	}
-	badMethod2 := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillPath, nil)
-	badMethod2W := httptest.NewRecorder()
-	a.Handler().ServeHTTP(badMethod2W, badMethod2)
-	if badMethod2W.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("backfill GET=%d want 405", badMethod2W.Code)
+		t.Fatalf("backfill GET=%d want 405", badMethodW.Code)
 	}
 
-	// Send gzipped backfill batch for missing minutes 15:01 and 15:02.
-	rxRate := 100.0
-	txRate := 200.0
+	// Send the missing minutes 15:01 and 15:02, gzipped.
 	payload := protocol.MetricsBackfillRequest{
-		Epoch:     report.Epoch,
-		SessionID: report.SessionID,
-		BootID:    report.BootID,
-		Samples: []protocol.MetricsBackfillSample{
-			{CollectedAt: base.Add(1*time.Minute + 10*time.Second).UnixMilli(), CPUPercent: 15, RAMPercent: 40, SwapPercent: 5, DiskPercent: 20, Load1: 0.5, Load5: 0.4, Load15: 0.3, RXRate: &rxRate, TXRate: &txRate, RXBytes: 2000, TXBytes: 4000},
-			{CollectedAt: base.Add(2*time.Minute + 10*time.Second).UnixMilli(), CPUPercent: 25, RAMPercent: 45, SwapPercent: 5, DiskPercent: 20, Load1: 0.6, Load5: 0.5, Load15: 0.4, RXRate: &rxRate, TXRate: &txRate, RXBytes: 3000, TXBytes: 6000},
+		Epoch:     1,
+		SessionID: reportFor(id, 1).SessionID,
+		AgentNow:  a.now().UnixMilli(),
+		Minutes: []protocol.MetricsBackfillMinute{
+			{Bucket: base.Add(time.Minute).UnixMilli(), Samples: 1, CPUSum: 15, RAMSum: 40, RXRateSum: 100, TXRateSum: 200, RateSamples: 1, RXDelta: 500, TXDelta: 1000},
+			{Bucket: base.Add(2 * time.Minute).UnixMilli(), Samples: 2, CPUSum: 50, RAMSum: 90, RXDelta: 500, TXDelta: 1000},
 		},
 	}
 	plain, err := json.Marshal(payload)
@@ -109,7 +101,7 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if !resp.Accepted || resp.InsertedBuckets != 2 || resp.InsertedSamples != 2 {
+	if resp != (protocol.MetricsBackfillResponse{Accepted: true, InsertedBuckets: 2, InsertedSamples: 3}) {
 		t.Fatalf("backfill resp=%+v", resp)
 	}
 
@@ -124,11 +116,8 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 	if err := json.Unmarshal(page.Body.Bytes(), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	var seenCursor, seenBackfill bool
+	var seenBackfill bool
 	for _, row := range snapshot.Rows {
-		if row.Route == "GET "+protocol.MetricsBackfillCursorPath && row.Client == "remote_agent" {
-			seenCursor = row.Requests == 1 && row.Status2xx == 1
-		}
 		if row.Route == "POST "+protocol.MetricsBackfillPath && row.Client == "remote_agent" {
 			seenBackfill = row.Requests == 1 && row.Status2xx == 1 &&
 				row.RequestWireBytes == uint64(len(zipped)) &&
@@ -136,8 +125,8 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 				row.ResponseBodyBytes == uint64(w.Body.Len())
 		}
 	}
-	if !seenCursor || !seenBackfill {
-		t.Fatalf("missing traffic debug entries: cursor=%v backfill=%v rows=%+v", seenCursor, seenBackfill, snapshot.Rows)
+	if !seenBackfill {
+		t.Fatalf("missing traffic debug entry: rows=%+v", snapshot.Rows)
 	}
 
 	// Verify gzip limits, bad CRC, unsupported encoding, unknown JSON fields, and auth-before-gzip.
@@ -150,11 +139,11 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 		wire   []byte
 		want   int
 	}{
-		{"over 1MiB decoded", token, "gzip", trafficGzip(t, bytes.Repeat([]byte(" "), protocol.MaxMetricsBackfillBytes+1)), http.StatusRequestEntityTooLarge},
+		{"over 256KiB decoded", token, "gzip", trafficGzip(t, bytes.Repeat([]byte(" "), protocol.MaxMetricsBackfillBytes+1)), http.StatusRequestEntityTooLarge},
 		{"corrupt gzip", token, "gzip", []byte("not-gzip"), http.StatusBadRequest},
 		{"bad crc", token, "gzip", badCRC, http.StatusBadRequest},
 		{"unsupported encoding", token, "br", plain, http.StatusUnsupportedMediaType},
-		{"unknown field", token, "", []byte(`{"epoch":1,"session_id":"s","boot_id":"b","extra":1,"samples":[]}`), http.StatusBadRequest},
+		{"unknown field", token, "", []byte(`{"epoch":1,"session_id":"s","agent_now":1,"extra":1,"minutes":[]}`), http.StatusBadRequest},
 		{"unauth before encoding", "bad-token", "br", plain, http.StatusUnauthorized},
 		{"unauth before oversize gzip", "bad-token", "gzip", trafficGzip(t, bytes.Repeat([]byte(" "), protocol.MaxMetricsBackfillBytes+1)), http.StatusUnauthorized},
 	} {
@@ -165,6 +154,26 @@ func TestAgentMetricsBackfillEndpointsAuthGzipAndTrafficMeter(t *testing.T) {
 			}
 		})
 	}
+}
+
+// postRecovery sends the report that asks for backfill_since.
+func postRecovery(t *testing.T, app *App, token, id string, sequence uint64, at time.Time) int64 {
+	t.Helper()
+	app.now = func() time.Time { return at }
+	r := userReport(id, sequence)
+	r.CollectedAt = at.UnixMilli()
+	w := postWithHeaders(t, app, token, "/api/v1/report", r, map[string]string{
+		protocol.TrafficOfferHeader:     "1",
+		protocol.BackfillHeader:         "1",
+		protocol.QualityVersionHeader:   "2",
+		protocol.QualitySemanticsHeader: protocol.QualityStagedSemantics,
+		protocol.QualityTargetsHeader:   protocol.QualityTargetsUserV1,
+		protocol.QualityObjectsHeader:   "1",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("recovery report: %d %s", w.Code, w.Body.String())
+	}
+	return decodeReportResponse(t, w).BackfillSince
 }
 
 func TestHABackfillV185AgentCompatibilityWithNewServer(t *testing.T) {
@@ -221,7 +230,12 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 
 	var failMode atomic.Bool
 	reportFailed := make(chan struct{}, 1)
+	recovered := make(chan int64, 1)
+	var reports atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/backfill/cursor") {
+			t.Error("the Agent asked for a cursor")
+		}
 		if failMode.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			if r.URL.Path == "/api/v1/report" {
@@ -232,7 +246,29 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 			}
 			return
 		}
-		a.Handler().ServeHTTP(w, r)
+		if r.URL.Path != "/api/v1/report" {
+			a.Handler().ServeHTTP(w, r)
+			return
+		}
+		asked := r.Header.Get(protocol.BackfillHeader) == "1"
+		reply := httptest.NewRecorder()
+		a.Handler().ServeHTTP(reply, r)
+		for name, values := range reply.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(reply.Code)
+		_, _ = w.Write(reply.Body.Bytes())
+		reports.Add(1)
+		if asked && reply.Code == http.StatusOK {
+			var response protocol.ReportResponse
+			if err := json.Unmarshal(reply.Body.Bytes(), &response); err != nil {
+				t.Error(err)
+			}
+			select {
+			case recovered <- response.BackfillSince:
+			default:
+			}
+		}
 	}))
 	defer ts.Close()
 
@@ -291,18 +327,18 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 		}
 	}()
 
-	// Wait for first report to commit at base.
+	// Two replies, so the Agent has certainly learned the capability.
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		_, ok, err := s.LatestMinuteMetricBucket(t.Context(), id)
-		if err == nil && ok {
-			break
-		}
+	for time.Now().Before(deadline) && reports.Load() < 2 {
 		time.Sleep(20 * time.Millisecond)
 	}
-	firstBucket, ok, err := s.LatestMinuteMetricBucket(t.Context(), id)
-	if err != nil || !ok {
-		t.Fatalf("initial report never committed: ok=%v err=%v", ok, err)
+	if reports.Load() < 2 {
+		t.Fatal("initial reports never committed")
+	}
+	select {
+	case since := <-recovered:
+		t.Fatalf("asked for backfill_since without a failure: %d", since)
+	default:
 	}
 
 	// Simulate brief outage so Agent marks backfillNeeded, then recover.
@@ -315,27 +351,22 @@ func TestHABackfillEndToEndNewAgentWithNewServer(t *testing.T) {
 	clockMS.Store(time.Now().UnixMilli())
 	failMode.Store(false)
 
-	// The meter updates after the handler returns, which can outlive the client reading the response.
-	key := trafficKey{"GET " + protocol.MetricsBackfillCursorPath, "remote_agent"}
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		a.httpTraffic.mu.Lock()
-		observed := a.httpTraffic.rows[key].Status2xx > 0
-		a.httpTraffic.mu.Unlock()
-		if observed {
-			return
+	select {
+	case since := <-recovered:
+		if since < base.UnixMilli() || since > time.Now().UnixMilli() {
+			t.Fatalf("backfill_since=%d", since)
 		}
-		time.Sleep(20 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no report asked for backfill_since after the outage")
 	}
-	t.Fatalf("expected a successful cursor request recorded after the outage, firstBucket=%d", firstBucket)
 }
 
 func TestHABackfillQualityStandbySnapshot3MinRollback(t *testing.T) {
 	// Simulates switching Server to a 3-minute-old database snapshot:
 	// - Primary and Standby share 12 minutes of history (00:00..12:00, 24 quality samples).
 	// - Primary receives 3 more minutes (12:00..15:00, 6 more quality samples) while Standby stays at 12:00.
-	// - On failover at 15:00, Standby cursor returns last_collected_at = 12:00.
-	// - Replaying retained quality samples acked after (last_collected_at - 2m = 10:00) sends only
+	// - On failover at 15:00, the Standby reply carries backfill_since = 12:00.
+	// - Replaying retained quality samples acked after (backfill_since - 2m = 10:00) sends only
 	//   10:00..15:00 (10 samples: 4 overlap deduplicated + 6 missing committed) and skips 00:00..10:00.
 	base := time.Now().Truncate(time.Minute).Add(-20 * time.Minute)
 	tmpDir := t.TempDir()
@@ -463,27 +494,15 @@ func TestHABackfillQualityStandbySnapshot3MinRollback(t *testing.T) {
 	now = base.Add(15*time.Minute + 5*time.Second)
 	standbyApp.now = func() time.Time { return now }
 
-	// Fetch cursor BEFORE recovery report: must return last_collected_at == T=12:00!
-	cursorReq := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillCursorPath, nil)
-	cursorReq.Header.Set("Authorization", "Bearer "+token)
-	cursorW := httptest.NewRecorder()
-	standbyApp.Handler().ServeHTTP(cursorW, cursorReq)
-	if cursorW.Code != http.StatusOK {
-		t.Fatalf("standby cursor=%d %s", cursorW.Code, cursorW.Body.String())
-	}
-	var cursor protocol.MetricsBackfillCursorResponse
-	if err := json.Unmarshal(cursorW.Body.Bytes(), &cursor); err != nil {
-		t.Fatal(err)
-	}
-	if cursor.LastCollectedAt != snapshotCollectedAt {
-		t.Fatalf("standby cursor last_collected_at=%d want %d", cursor.LastCollectedAt, snapshotCollectedAt)
+	// The recovery report's reply names the collected_at it replaced: T=12:00.
+	since := postRecovery(t, standbyApp, token, id, reportSeq, now)
+	reportSeq++
+	if since != snapshotCollectedAt {
+		t.Fatalf("standby backfill_since=%d want %d", since, snapshotCollectedAt)
 	}
 
-	// Recovery normal report at T=15:05.
-	postReport(standbyApp, now)
-
-	// Replay ONLY retained samples with ackedWall > cursor.LastCollectedAt - 2m (10:00).
-	cutoff := cursor.LastCollectedAt - int64(2*time.Minute/time.Millisecond)
+	// Replay ONLY retained samples with ackedWall > backfill_since - 2m (10:00).
+	cutoff := since - int64(2*time.Minute/time.Millisecond)
 	var replaySamples []protocol.QualitySample
 	for _, r := range retained {
 		if r.ackedWall > cutoff {
@@ -641,25 +660,14 @@ func TestHABackfillQualityStandbySnapshotMidReplayDisconnectRealStore(t *testing
 	now = base.Add(10*time.Minute + 5*time.Second)
 	standbyApp.now = func() time.Time { return now }
 
-	// Fetch cursor BEFORE recovery report -> last_collected_at == 07:00.
-	cursorReq := httptest.NewRequest(http.MethodGet, protocol.MetricsBackfillCursorPath, nil)
-	cursorReq.Header.Set("Authorization", "Bearer "+token)
-	cursorW := httptest.NewRecorder()
-	standbyApp.Handler().ServeHTTP(cursorW, cursorReq)
-	if cursorW.Code != http.StatusOK {
-		t.Fatalf("standby cursor=%d %s", cursorW.Code, cursorW.Body.String())
+	since := postRecovery(t, standbyApp, token, id, reportSeq, now)
+	reportSeq++
+	if since != snapAt.UnixMilli() {
+		t.Fatalf("backfill_since=%d want %d", since, snapAt.UnixMilli())
 	}
-	var cursor protocol.MetricsBackfillCursorResponse
-	if err := json.Unmarshal(cursorW.Body.Bytes(), &cursor); err != nil {
-		t.Fatal(err)
-	}
-	if cursor.LastCollectedAt != snapAt.UnixMilli() {
-		t.Fatalf("cursor last_collected_at=%d want %d", cursor.LastCollectedAt, snapAt.UnixMilli())
-	}
-	postReport(standbyApp, now)
 
 	// Build replay window (ackedWall > 05:00) = 80 samples -> Batch 1 (64) + Batch 2 (16).
-	cutoff := cursor.LastCollectedAt - int64(2*time.Minute/time.Millisecond)
+	cutoff := since - int64(2*time.Minute/time.Millisecond)
 	var window []protocol.QualitySample
 	for i, s := range retained {
 		if retainedAckWall[i] > cutoff {

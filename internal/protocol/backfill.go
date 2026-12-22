@@ -6,90 +6,105 @@ import (
 )
 
 const (
-	MetricsBackfillCursorPath   = "/api/v1/agent/metrics/backfill/cursor"
-	MetricsBackfillPath         = "/api/v1/agent/metrics/backfill"
-	MaxMetricsBackfillBytes     = 1 << 20
-	MaxMetricsBackfillBatch     = 60
-	MaxMetricsBackfillRespBytes = 16 << 10
+	// BackfillHeader marks a normal report from an Agent that has to backfill.
+	// The reply then carries backfill_since. The Agent sends nothing extra
+	// before the report.
+	BackfillHeader      = "X-404-Probe-Backfill"
+	MetricsBackfillPath = "/api/v1/agent/metrics/backfill"
+
+	MaxMetricsBackfillBytes         = 256 << 10
+	MaxMetricsBackfillMinutes       = 65
+	MaxMetricsBackfillMinuteSamples = 6000
+	MaxMetricsBackfillRespBytes     = 16 << 10
+
+	maxBackfillPercent = 100.01
+	// Far beyond any real clock, small enough that shifting a bucket by the
+	// clock difference cannot overflow.
+	maxBackfillTimestamp = int64(1) << 50
 )
 
-type MetricsBackfillCursorResponse struct {
-	HasData         bool  `json:"has_data"`
-	LatestBucket    int64 `json:"latest_bucket,omitempty"`
-	LastCollectedAt int64 `json:"last_collected_at,omitempty"`
-	ServerNow       int64 `json:"server_now"`
-}
-
-type MetricsBackfillSample struct {
-	CollectedAt     int64    `json:"collected_at"`
-	CPUPercent      float64  `json:"cpu_percent"`
-	CPUStealPercent *float64 `json:"cpu_steal_percent,omitempty"`
-	RAMPercent      float64  `json:"ram_percent"`
-	SwapPercent     float64  `json:"swap_percent"`
-	DiskPercent     float64  `json:"disk_percent"`
-	Load1           float64  `json:"load1"`
-	Load5           float64  `json:"load5"`
-	Load15          float64  `json:"load15"`
-	RXRate          *float64 `json:"rx_rate,omitempty"`
-	TXRate          *float64 `json:"tx_rate,omitempty"`
-	RXBytes         uint64   `json:"rx_bytes"`
-	TXBytes         uint64   `json:"tx_bytes"`
+// MetricsBackfillMinute is one whole minute aggregated by the Agent. It matches
+// a minute_metrics row, except that traffic is the increment inside the minute.
+type MetricsBackfillMinute struct {
+	Bucket       int64   `json:"bucket"`
+	Samples      int     `json:"samples"`
+	CPUSum       float64 `json:"cpu_sum"`
+	RAMSum       float64 `json:"ram_sum"`
+	SwapSum      float64 `json:"swap_sum"`
+	DiskSum      float64 `json:"disk_sum"`
+	Load1Sum     float64 `json:"load1_sum"`
+	Load5Sum     float64 `json:"load5_sum"`
+	Load15Sum    float64 `json:"load15_sum"`
+	RXRateSum    float64 `json:"rx_rate_sum"`
+	TXRateSum    float64 `json:"tx_rate_sum"`
+	RateSamples  int     `json:"rate_samples"`
+	StealSum     float64 `json:"steal_sum"`
+	StealSamples int     `json:"steal_samples"`
+	RXDelta      uint64  `json:"rx_delta"`
+	TXDelta      uint64  `json:"tx_delta"`
 }
 
 type MetricsBackfillRequest struct {
-	Epoch     uint64                  `json:"epoch"`
-	SessionID string                  `json:"session_id"`
-	BootID    string                  `json:"boot_id"`
-	Samples   []MetricsBackfillSample `json:"samples"`
+	Epoch     uint64 `json:"epoch"`
+	SessionID string `json:"session_id"`
+	// AgentNow is the Agent's clock at send time. Buckets use the Agent's clock;
+	// the Server shifts them by the difference in whole minutes.
+	AgentNow int64                   `json:"agent_now"`
+	Minutes  []MetricsBackfillMinute `json:"minutes"`
 }
 
 type MetricsBackfillResponse struct {
 	Accepted        bool `json:"accepted"`
 	InsertedBuckets int  `json:"inserted_buckets"`
 	InsertedSamples int  `json:"inserted_samples"`
-	SkippedExisting int  `json:"skipped_existing"`
-	RejectedWindow  int  `json:"rejected_window"`
+	SkippedBuckets  int  `json:"skipped_buckets"`
+	RejectedBuckets int  `json:"rejected_buckets"`
 }
 
 func (r MetricsBackfillRequest) Validate() error {
 	if r.Epoch == 0 || r.Epoch > math.MaxInt64 {
 		return errors.New("epoch is invalid")
 	}
-	if !validID(r.SessionID, 128) || !validID(r.BootID, 256) {
-		return errors.New("session_id and boot_id are required and must be reasonably sized")
+	if !validID(r.SessionID, 128) {
+		return errors.New("session_id is required and must be reasonably sized")
 	}
-	if len(r.Samples) == 0 || len(r.Samples) > MaxMetricsBackfillBatch {
-		return errors.New("samples count must be between 1 and 60")
+	if r.AgentNow <= 0 || r.AgentNow > maxBackfillTimestamp {
+		return errors.New("agent_now is invalid")
 	}
-	const maxInt64 = uint64(math.MaxInt64)
-	for i, s := range r.Samples {
-		if s.CollectedAt <= 0 {
-			return errors.New("collected_at is invalid")
+	if len(r.Minutes) == 0 || len(r.Minutes) > MaxMetricsBackfillMinutes {
+		return errors.New("minutes count must be between 1 and 65")
+	}
+	for i, m := range r.Minutes {
+		if m.Bucket <= 0 || m.Bucket > maxBackfillTimestamp || m.Bucket%60000 != 0 {
+			return errors.New("bucket must be the start of a minute")
 		}
-		if i > 0 && s.CollectedAt < r.Samples[i-1].CollectedAt {
-			return errors.New("samples must be ordered from oldest to newest")
+		if i > 0 && m.Bucket <= r.Minutes[i-1].Bucket {
+			return errors.New("minutes must be unique and ordered from oldest to newest")
 		}
-		for _, v := range []float64{s.CPUPercent, s.RAMPercent, s.SwapPercent, s.DiskPercent} {
-			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100.01 {
-				return errors.New("percent values must be finite and between 0 and 100")
+		if m.Samples < 1 || m.Samples > MaxMetricsBackfillMinuteSamples {
+			return errors.New("samples must be between 1 and 6000")
+		}
+		if m.RateSamples < 0 || m.RateSamples > m.Samples || m.StealSamples < 0 || m.StealSamples > m.Samples {
+			return errors.New("rate_samples and steal_samples cannot exceed samples")
+		}
+		for _, v := range []float64{m.CPUSum, m.RAMSum, m.SwapSum, m.DiskSum} {
+			if !validSum(v) || v > float64(m.Samples)*maxBackfillPercent {
+				return errors.New("percent sums must be finite and within the sample count")
 			}
 		}
-		if s.CPUStealPercent != nil && (math.IsNaN(*s.CPUStealPercent) || math.IsInf(*s.CPUStealPercent, 0) || *s.CPUStealPercent < 0 || *s.CPUStealPercent > 100.01) {
-			return errors.New("optional percent values must be finite and between 0 and 100")
+		if !validSum(m.StealSum) || m.StealSum > float64(m.StealSamples)*maxBackfillPercent {
+			return errors.New("steal_sum must be finite and within the sample count")
 		}
-		for _, v := range []float64{s.Load1, s.Load5, s.Load15} {
-			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-				return errors.New("load values must be finite and non-negative")
+		for _, v := range []float64{m.Load1Sum, m.Load5Sum, m.Load15Sum, m.RXRateSum, m.TXRateSum} {
+			if !validSum(v) {
+				return errors.New("load and rate sums must be finite and non-negative")
 			}
 		}
-		for _, rate := range []*float64{s.RXRate, s.TXRate} {
-			if rate != nil && (math.IsNaN(*rate) || math.IsInf(*rate, 0) || *rate < 0) {
-				return errors.New("network rates must be finite and non-negative")
-			}
-		}
-		if s.RXBytes > maxInt64 || s.TXBytes > maxInt64 {
-			return errors.New("traffic counter exceeds SQLite integer range")
+		if m.RXDelta > math.MaxInt64 || m.TXDelta > math.MaxInt64 {
+			return errors.New("traffic delta exceeds SQLite integer range")
 		}
 	}
 	return nil
 }
+
+func validSum(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }

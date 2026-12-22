@@ -10,34 +10,6 @@ import (
 	"404-probe/internal/storage"
 )
 
-func requireGet(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Allow", http.MethodGet)
-	writeJobError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method must be GET")
-}
-
-func (a *App) handleAgentMetricsBackfillCursor(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	agentID, ok := a.authenticateJobRequest(w, r, "metrics backfill cursor")
-	if !ok {
-		return
-	}
-	if r.URL.EscapedPath() != protocol.MetricsBackfillCursorPath || r.URL.RawQuery != "" {
-		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid metrics backfill cursor path")
-		return
-	}
-	cursor, err := a.store.MetricsBackfillCursor(r.Context(), agentID)
-	if err != nil {
-		a.writeMetricsBackfillError(w, agentID, "metrics backfill cursor", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, protocol.MetricsBackfillCursorResponse{
-		HasData:         cursor.HasData,
-		LatestBucket:    cursor.LatestBucket,
-		LastCollectedAt: cursor.LastCollectedAt,
-		ServerNow:       a.now().UnixMilli(),
-	})
-}
-
 func (a *App) handleAgentMetricsBackfill(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	agentID, ok := a.authenticateJobRequest(w, r, "metrics backfill")

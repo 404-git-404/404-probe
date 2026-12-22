@@ -188,7 +188,7 @@ func TestPostParsesReportResponse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			response, err := runner.post(context.Background(), protocol.Report{})
+			response, err := runner.post(context.Background(), protocol.Report{}, false)
 			if (err != nil) != tt.wantError {
 				t.Fatalf("response=%+v err=%v wantError=%t", response, err, tt.wantError)
 			}
@@ -434,7 +434,7 @@ func TestPostClassifiesOnlyExplicitLifecycleSignals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = runner.post(context.Background(), protocol.Report{})
+			_, err = runner.post(context.Background(), protocol.Report{}, false)
 			if errors.Is(err, ErrAgentRevoked) != tt.wantRevoked || errors.Is(err, ErrAgentDisabled) != tt.wantDisabled {
 				t.Fatalf("error=%v want revoked=%t disabled=%t", err, tt.wantRevoked, tt.wantDisabled)
 			}

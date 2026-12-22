@@ -57,7 +57,7 @@ func TestOutboundGraphNegotiationAppliesToNextUpload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			step.Store(int32(i))
 			if tc.status != 0 {
-				_, _ = runner.post(t.Context(), protocol.Report{})
+				_, _ = runner.post(t.Context(), protocol.Report{}, false)
 			}
 			for _, snapshot := range []protocol.OutboundSnapshot{
 				{Available: true, Graph: &protocol.OutboundGraph{Nodes: []protocol.OutboundNode{}}},

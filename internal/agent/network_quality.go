@@ -521,7 +521,7 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 				}
 				control.mu.Unlock()
 			} else {
-				replayCtx, cancel := context.WithCancel(withSkipBackfillTrigger(ctx))
+				replayCtx, cancel := context.WithCancel(withBackfillRequest(ctx))
 				replayCancel = cancel
 				frozenAuth := auth
 				flight := replayFlight
@@ -626,31 +626,22 @@ func (r *Runner) runQualityWorker(ctx context.Context) {
 				}
 				if done.err != nil {
 					replay = nil
-					if errors.Is(done.err, ErrAgentRevoked) || errors.Is(done.err, ErrAgentDeleted) ||
-						errors.Is(done.err, ErrAgentReattached) || errors.Is(done.err, ErrAgentDisabled) {
-						r.clearBackfillPending()
-						break
-					}
 					if cause := authenticationFailure(ctx); cause != nil {
+						// A normal request found the credential invalid. After re-authentication
+						// the start point is still there, unless the credential is gone for good.
 						if errors.Is(cause, ErrAgentRevoked) || terminalCredential(cause) {
 							r.clearBackfillPending()
 						}
-						// ErrAgentAuthInvalid (401): preserve pending start point for post-auth resume.
-						break
-					}
-					if errors.Is(done.err, ErrAgentAuthInvalid) {
 						break
 					}
 					var statusErr qualityHTTPStatusError
 					if errors.As(done.err, &statusErr) {
-						if statusErr.status == http.StatusUnauthorized {
-							break
-						}
 						if statusErr.code == "agent_disabled" {
 							r.clearBackfillPending()
 							break
 						}
-						if statusErr.status >= 400 && statusErr.status < 500 {
+						// A 401 on the replay itself only fails the round.
+						if statusErr.status >= 400 && statusErr.status < 500 && statusErr.status != http.StatusUnauthorized {
 							control.mu.Lock()
 							if control.replayResetSerial == replayReset {
 								control.replayPendingActive = false

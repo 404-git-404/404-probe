@@ -20,7 +20,7 @@ var ErrAgentDeleted = errors.New("Agent has been deleted")
 var ErrAgentReattached = errors.New("Agent has been replaced by reattachment")
 
 type agentAuthenticationKey struct{}
-type skipBackfillTriggerKey struct{}
+type backfillRequestKey struct{}
 
 type agentAuthentication struct {
 	ctx       context.Context
@@ -28,8 +28,11 @@ type agentAuthentication struct {
 	onFailure func()
 }
 
-func withSkipBackfillTrigger(ctx context.Context) context.Context {
-	return context.WithValue(ctx, skipBackfillTriggerKey{}, true)
+// withBackfillRequest marks a backfill upload or replay. It is an extra: its
+// failures neither ask for another backfill nor decide anything about the
+// credential.
+func withBackfillRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backfillRequestKey{}, true)
 }
 
 // One cancellation scope per authentication attempt. This leaves the shared
@@ -58,19 +61,17 @@ func doAgentServerRequest(client *http.Client, request *http.Request) (*http.Res
 	}
 	request.Header.Set(protocol.AgentVersionHeader, agentServerVersion)
 	response, err := client.Do(request)
-	if state != nil && state.onFailure != nil && state.ctx.Err() == nil {
-		skip, _ := request.Context().Value(skipBackfillTriggerKey{}).(bool)
-		if !skip {
-			if err != nil {
-				if !errors.Is(request.Context().Err(), context.Canceled) {
-					state.onFailure()
-				}
-			} else if response.StatusCode >= 500 && response.StatusCode <= 599 {
+	backfill, _ := request.Context().Value(backfillRequestKey{}).(bool)
+	if state != nil && state.onFailure != nil && state.ctx.Err() == nil && !backfill {
+		if err != nil {
+			if !errors.Is(request.Context().Err(), context.Canceled) {
 				state.onFailure()
 			}
+		} else if response.StatusCode >= 500 && response.StatusCode <= 599 {
+			state.onFailure()
 		}
 	}
-	if err != nil || state == nil || response.StatusCode != http.StatusUnauthorized {
+	if err != nil || state == nil || backfill || response.StatusCode != http.StatusUnauthorized {
 		return response, err
 	}
 	// The original request context/client timeout bounds a real response body.

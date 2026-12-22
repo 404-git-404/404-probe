@@ -58,40 +58,77 @@ func makeBackfillTestReport(agentID string, seq uint64, at time.Time, rx, tx uin
 	}
 }
 
-func TestLatestMinuteMetricBucket(t *testing.T) {
+// agentBackfill aggregates reports into minutes the way the Agent does, counting
+// traffic from previous on.
+func agentBackfill(previous protocol.Report, reports ...protocol.Report) []protocol.MetricsBackfillMinute {
+	var out []protocol.MetricsBackfillMinute
+	last := protocol.NewTrafficSample(previous)
+	for _, r := range reports {
+		bucket := r.CollectedAt / 60000 * 60000
+		if len(out) == 0 || out[len(out)-1].Bucket != bucket {
+			out = append(out, protocol.MetricsBackfillMinute{Bucket: bucket})
+		}
+		m := &out[len(out)-1]
+		current := protocol.NewTrafficSample(r)
+		rx, tx, _ := protocol.TrafficDelta(last, current)
+		last = current
+		m.Samples++
+		m.CPUSum += r.CPUPercent
+		m.RAMSum += r.RAMPercent
+		m.SwapSum += r.SwapPercent
+		m.DiskSum += r.DiskPercent
+		m.Load1Sum += r.Load1
+		m.Load5Sum += r.Load5
+		m.Load15Sum += r.Load15
+		if r.CPUStealPercent != nil {
+			m.StealSum += *r.CPUStealPercent
+			m.StealSamples++
+		}
+		m.RXDelta += rx
+		m.TXDelta += tx
+	}
+	return out
+}
+
+func backfillRequest(now time.Time, minutes ...protocol.MetricsBackfillMinute) protocol.MetricsBackfillRequest {
+	return protocol.MetricsBackfillRequest{Epoch: 1, SessionID: "session-1", AgentNow: now.UnixMilli(), Minutes: minutes}
+}
+
+func saveBackfillReport(t *testing.T, s *Store, r protocol.Report, at time.Time) State {
+	t.Helper()
+	state, accepted, reason, err := s.ProcessReport(t.Context(), r.AgentID, r, at)
+	if err != nil || !accepted {
+		t.Fatalf("report %d: accepted=%v reason=%s err=%v", r.Sequence, accepted, reason, err)
+	}
+	return state
+}
+
+type minuteRow struct {
+	samples, rateSamples, stealSamples int
+	cpu, rxRate, steal                 float64
+	rx, tx                             int64
+}
+
+func readMinuteRow(t *testing.T, s *Store, id string, at time.Time) minuteRow {
+	t.Helper()
+	var m minuteRow
+	if err := s.db.QueryRowContext(t.Context(), `SELECT samples,cpu_sum,rate_samples,rx_rate_sum,steal_samples,steal_sum,rx_total,tx_total FROM minute_metrics WHERE agent_id=? AND bucket=?`,
+		id, at.UnixMilli()).Scan(&m.samples, &m.cpu, &m.rateSamples, &m.rxRate, &m.stealSamples, &m.steal, &m.rx, &m.tx); err != nil {
+		t.Fatalf("minute %s: %v", at.Format("15:04"), err)
+	}
+	return m
+}
+
+func TestProcessReportReturnsReplacedCollectedAt(t *testing.T) {
 	store, id, base := openBackfillTestStore(t)
-	ctx := t.Context()
-
-	cursor, err := store.MetricsBackfillCursor(ctx, id)
-	if err != nil || cursor.HasData || cursor.LatestBucket != 0 || cursor.LastCollectedAt != 0 {
-		t.Fatalf("empty cursor: %+v err=%v", cursor, err)
+	first := saveBackfillReport(t, store, makeBackfillTestReport(id, 1, base, 1000, 1000, 10), base)
+	if first.PreviousCollectedAt != 0 {
+		t.Fatalf("first report replaced %d", first.PreviousCollectedAt)
 	}
-
-	r1 := makeBackfillTestReport(id, 1, base.Add(10*time.Second), 1000, 2000, 10)
-	if _, accepted, _, err := store.ProcessReport(ctx, id, r1, base.Add(10*time.Second)); err != nil || !accepted {
-		t.Fatalf("r1: accepted=%v err=%v", accepted, err)
-	}
-	r2At := base.Add(2*time.Minute + 5*time.Second)
-	r2 := makeBackfillTestReport(id, 2, r2At, 2000, 4000, 20)
-	if _, accepted, _, err := store.ProcessReport(ctx, id, r2, r2At); err != nil || !accepted {
-		t.Fatalf("r2: accepted=%v err=%v", accepted, err)
-	}
-
-	cursor, err = store.MetricsBackfillCursor(ctx, id)
-	if err != nil || !cursor.HasData || cursor.LatestBucket != base.Add(2*time.Minute).UnixMilli() || cursor.LastCollectedAt != r2At.UnixMilli() {
-		t.Fatalf("cursor=%+v err=%v want bucket=%d collected=%d", cursor, err, base.Add(2*time.Minute).UnixMilli(), r2At.UnixMilli())
-	}
-
-	bucket, hasData, err := store.LatestMinuteMetricBucket(ctx, id)
-	if err != nil || !hasData || bucket != base.Add(2*time.Minute).UnixMilli() {
-		t.Fatalf("wrapper cursor=%d hasData=%v err=%v want=%d", bucket, hasData, err, base.Add(2*time.Minute).UnixMilli())
-	}
-
-	if _, err := store.DisableAgent(ctx, id, base.Add(3*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.MetricsBackfillCursor(ctx, id); !errors.Is(err, ErrAgentDisabled) {
-		t.Fatalf("disabled cursor err=%v want ErrAgentDisabled", err)
+	// The Agent's clock, not the receive time.
+	second := saveBackfillReport(t, store, makeBackfillTestReport(id, 2, base.Add(10*time.Second), 2000, 2000, 10), base.Add(5*time.Minute))
+	if second.PreviousCollectedAt != base.UnixMilli() {
+		t.Fatalf("previous collected_at=%d want %d", second.PreviousCollectedAt, base.UnixMilli())
 	}
 }
 
@@ -100,88 +137,120 @@ func TestBackfillMinuteMetricsWholeMinuteSkipWindowAndIdempotency(t *testing.T) 
 	ctx := t.Context()
 
 	// Normal reports at 15:00:10 and 15:08:10 leave 15:01..15:07 missing.
-	r1 := makeBackfillTestReport(id, 1, base.Add(10*time.Second), 5_000_000, 1_000_000, 10)
-	if _, accepted, _, err := store.ProcessReport(ctx, id, r1, base.Add(10*time.Second)); err != nil || !accepted {
-		t.Fatalf("r1 failed: %v", err)
-	}
-	r2 := makeBackfillTestReport(id, 2, base.Add(8*time.Minute+10*time.Second), 5_800_000, 1_800_000, 50)
-	if _, accepted, _, err := store.ProcessReport(ctx, id, r2, base.Add(8*time.Minute+10*time.Second)); err != nil || !accepted {
-		t.Fatalf("r2 failed: %v", err)
-	}
+	saveBackfillReport(t, store, makeBackfillTestReport(id, 1, base.Add(10*time.Second), 5_000_000, 1_000_000, 10), base.Add(10*time.Second))
+	saveBackfillReport(t, store, makeBackfillTestReport(id, 2, base.Add(8*time.Minute+10*time.Second), 5_800_000, 1_800_000, 50), base.Add(8*time.Minute+10*time.Second))
 
 	now := base.Add(8*time.Minute + 15*time.Second)
-	steal2 := 2.0
-	steal4 := 4.0
-	rxRate := 1000.0
-	txRate := 500.0
-	req := protocol.MetricsBackfillRequest{
-		Epoch:     1,
-		SessionID: "session-1",
-		BootID:    "boot-1",
-		Samples: []protocol.MetricsBackfillSample{
-			// Too old (> 65 min before now) -> rejected_window
-			{CollectedAt: now.Add(-66 * time.Minute).UnixMilli(), CPUPercent: 99, RAMPercent: 10, SwapPercent: 1, DiskPercent: 10, RXBytes: 1, TXBytes: 1},
-			// Existing bucket 15:00 -> skipped_existing
-			{CollectedAt: base.Add(20 * time.Second).UnixMilli(), CPUPercent: 99, RAMPercent: 99, SwapPercent: 99, DiskPercent: 99, RXBytes: 5_010_000, TXBytes: 1_010_000},
-			// Missing bucket 15:01 (2 samples, one with steal+rate, one without rate)
-			{CollectedAt: base.Add(1*time.Minute + 10*time.Second).UnixMilli(), CPUPercent: 20, CPUStealPercent: &steal2, RAMPercent: 40, SwapPercent: 10, DiskPercent: 30, Load1: 1, Load5: 2, Load15: 3, RXRate: &rxRate, TXRate: &txRate, RXBytes: 5_100_000, TXBytes: 1_100_000},
-			{CollectedAt: base.Add(1*time.Minute + 20*time.Second).UnixMilli(), CPUPercent: 40, CPUStealPercent: &steal4, RAMPercent: 60, SwapPercent: 20, DiskPercent: 40, Load1: 3, Load5: 4, Load15: 5, RXBytes: 5_150_000, TXBytes: 1_150_000},
-			// Existing bucket 15:08 -> skipped_existing
-			{CollectedAt: base.Add(8*time.Minute + 5*time.Second).UnixMilli(), CPUPercent: 99, RAMPercent: 99, SwapPercent: 99, DiskPercent: 99, RXBytes: 5_790_000, TXBytes: 1_790_000},
-			// Too far in future (> 2 min after now) -> rejected_window
-			{CollectedAt: now.Add(3 * time.Minute).UnixMilli(), CPUPercent: 99, RAMPercent: 10, SwapPercent: 1, DiskPercent: 10, RXBytes: 6_000_000, TXBytes: 2_000_000},
-		},
+	minute := func(at time.Time) protocol.MetricsBackfillMinute {
+		return protocol.MetricsBackfillMinute{Bucket: at.UnixMilli(), Samples: 1, CPUSum: 99}
 	}
-
+	req := backfillRequest(now,
+		minute(base.Add(-58*time.Minute)), // 66 minutes old
+		minute(base),                      // exists
+		protocol.MetricsBackfillMinute{Bucket: base.Add(time.Minute).UnixMilli(), Samples: 2, CPUSum: 60,
+			RXRateSum: 1000, TXRateSum: 500, RateSamples: 1, StealSum: 6, StealSamples: 2, RXDelta: 150_000, TXDelta: 140_000},
+		minute(base.Add(8*time.Minute)),  // exists
+		minute(base.Add(11*time.Minute)), // more than 2 minutes ahead
+	)
 	res, err := store.BackfillMinuteMetrics(ctx, id, req, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Accepted || res.InsertedBuckets != 1 || res.InsertedSamples != 2 || res.SkippedExisting != 2 || res.RejectedWindow != 2 {
-		t.Fatalf("unexpected response: %+v", res)
+	if res != (protocol.MetricsBackfillResponse{Accepted: true, InsertedBuckets: 1, InsertedSamples: 2, SkippedBuckets: 2, RejectedBuckets: 2}) {
+		t.Fatalf("response=%+v", res)
+	}
+	if got := readMinuteRow(t, store, id, base); got.samples != 1 || got.cpu != 10 {
+		t.Fatalf("existing bucket mutated: %+v", got)
+	}
+	want := minuteRow{samples: 2, rateSamples: 1, stealSamples: 2, cpu: 60, rxRate: 1000, steal: 6, rx: 150_000, tx: 140_000}
+	if got := readMinuteRow(t, store, id, base.Add(time.Minute)); got != want {
+		t.Fatalf("inserted bucket=%+v want %+v", got, want)
 	}
 
-	// Verify existing 15:00 bucket was NOT touched.
-	var samples int
-	var cpuSum float64
-	if err := store.db.QueryRowContext(ctx, `SELECT samples,cpu_sum FROM minute_metrics WHERE agent_id=? AND bucket=?`, id, base.UnixMilli()).Scan(&samples, &cpuSum); err != nil {
-		t.Fatal(err)
-	}
-	if samples != 1 || cpuSum != 10 {
-		t.Fatalf("existing bucket mutated: samples=%d cpuSum=%v", samples, cpuSum)
+	res, err = store.BackfillMinuteMetrics(ctx, id, req, now)
+	if err != nil || res != (protocol.MetricsBackfillResponse{Accepted: true, SkippedBuckets: 3, RejectedBuckets: 2}) {
+		t.Fatalf("resend=%+v err=%v", res, err)
 	}
 
-	// Verify inserted 15:01 bucket averages, steal, rate_samples, rx_total, tx_total.
-	var rateSamples, stealSamples int
-	var stealSum, rxRateSum, txRateSum float64
-	var rxTotal, txTotal int64
-	if err := store.db.QueryRowContext(ctx, `SELECT samples,cpu_sum,rate_samples,rx_rate_sum,tx_rate_sum,steal_samples,steal_sum,rx_total,tx_total FROM minute_metrics WHERE agent_id=? AND bucket=?`,
-		id, base.Add(time.Minute).UnixMilli()).Scan(&samples, &cpuSum, &rateSamples, &rxRateSum, &txRateSum, &stealSamples, &stealSum, &rxTotal, &txTotal); err != nil {
-		t.Fatal(err)
-	}
-	if samples != 2 || cpuSum != 60 || rateSamples != 1 || rxRateSum != 1000 || txRateSum != 500 || stealSamples != 2 || stealSum != 6 {
-		t.Fatalf("inserted bucket mismatch: samples=%d cpu=%v rateSamples=%d stealSamples=%d stealSum=%v", samples, cpuSum, rateSamples, stealSamples, stealSum)
-	}
-	// r1 started with rx_total=0 at raw=5_000_000; r2 has rx_total=800_000 at raw=5_800_000.
-	// At raw=5_150_000, anchored rx_total must be 150_000 and tx_total 150_000!
-	if rxTotal != 150_000 || txTotal != 150_000 {
-		t.Fatalf("anchored totals=(%d,%d) want (150000,150000)", rxTotal, txTotal)
-	}
-
-	// Resending the same batch must be 100% idempotent.
-	res2, err := store.BackfillMinuteMetrics(ctx, id, req, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res2.Accepted || res2.InsertedBuckets != 0 || res2.InsertedSamples != 0 || res2.SkippedExisting != 4 || res2.RejectedWindow != 2 {
-		t.Fatalf("second backfill not idempotent: %+v", res2)
-	}
-
-	// Stale session or epoch must be rejected.
 	stale := req
 	stale.SessionID = "old-session"
 	if _, err := store.BackfillMinuteMetrics(ctx, id, stale, now); !errors.Is(err, ErrMetricsBackfillStaleSession) {
-		t.Fatalf("stale session err=%v want ErrMetricsBackfillStaleSession", err)
+		t.Fatalf("stale session err=%v", err)
+	}
+	if _, err := store.DisableAgent(ctx, id, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BackfillMinuteMetrics(ctx, id, req, now); !errors.Is(err, ErrAgentDisabled) {
+		t.Fatalf("disabled err=%v", err)
+	}
+}
+
+// rx_total is the bucket before plus the increment, never past the bucket after;
+// without a bucket before it takes the one after, and without either the state's.
+func TestBackfillMinuteMetricsTotalsFollowNeighbours(t *testing.T) {
+	store, id, base := openBackfillTestStore(t)
+	ctx := t.Context()
+	saveBackfillReport(t, store, makeBackfillTestReport(id, 1, base.Add(10*time.Minute), 1000, 2000, 10), base.Add(10*time.Minute))
+	saveBackfillReport(t, store, makeBackfillTestReport(id, 2, base.Add(20*time.Minute), 6000, 7000, 10), base.Add(20*time.Minute))
+	now := base.Add(20*time.Minute + 5*time.Second)
+	at := func(m int, delta uint64) protocol.MetricsBackfillMinute {
+		return protocol.MetricsBackfillMinute{Bucket: base.Add(time.Duration(m) * time.Minute).UnixMilli(), Samples: 1, RXDelta: delta, TXDelta: delta * 2}
+	}
+	check := func(m int, rx, tx int64) {
+		t.Helper()
+		if got := readMinuteRow(t, store, id, base.Add(time.Duration(m)*time.Minute)); got.rx != rx || got.tx != tx {
+			t.Fatalf("minute %d totals=(%d,%d) want (%d,%d)", m, got.rx, got.tx, rx, tx)
+		}
+	}
+	// Bucket 10 holds (0,0) and bucket 20 holds (5000,5000).
+	if _, err := store.BackfillMinuteMetrics(ctx, id, backfillRequest(now, at(8, 70), at(11, 100), at(12, 300), at(13, 90_000), at(14, 1)), now); err != nil {
+		t.Fatal(err)
+	}
+	check(8, 0, 0)
+	check(11, 100, 200)
+	check(12, 400, 800)
+	check(13, 5000, 5000)
+	check(14, 5000, 5000)
+
+	if _, err := store.db.ExecContext(ctx, `DELETE FROM minute_metrics WHERE agent_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BackfillMinuteMetrics(ctx, id, backfillRequest(now, at(15, 70), at(16, 30)), now); err != nil {
+		t.Fatal(err)
+	}
+	check(15, 5000, 5000) // agent_state
+	check(16, 5030, 5060)
+}
+
+// Buckets arrive in the Agent's clock; the Server moves them by whole minutes.
+func TestBackfillMinuteMetricsCorrectsAgentClock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		skew time.Duration
+	}{
+		{"fast 5m", 5 * time.Minute},
+		{"slow 5m", -5 * time.Minute},
+		{"fast 5m and 20s", 5*time.Minute + 20*time.Second},
+		{"slow 25s", -25 * time.Second},
+		{"two hours fast", 2 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, id, base := openBackfillTestStore(t)
+			saveBackfillReport(t, store, makeBackfillTestReport(id, 1, base.Add(tc.skew), 1000, 1000, 10), base)
+			saveBackfillReport(t, store, makeBackfillTestReport(id, 2, base.Add(3*time.Minute+tc.skew), 2000, 2000, 10), base.Add(3*time.Minute))
+			now := base.Add(3*time.Minute + time.Second)
+			shift := tc.skew.Round(time.Minute)
+			req := backfillRequest(now.Add(tc.skew),
+				protocol.MetricsBackfillMinute{Bucket: base.Add(time.Minute + shift).UnixMilli(), Samples: 6, CPUSum: 60},
+				protocol.MetricsBackfillMinute{Bucket: base.Add(2*time.Minute + shift).UnixMilli(), Samples: 6, CPUSum: 120})
+			res, err := store.BackfillMinuteMetrics(t.Context(), id, req, now)
+			if err != nil || res.InsertedBuckets != 2 {
+				t.Fatalf("response=%+v err=%v", res, err)
+			}
+			if a, b := readMinuteRow(t, store, id, base.Add(time.Minute)), readMinuteRow(t, store, id, base.Add(2*time.Minute)); a.cpu != 60 || b.cpu != 120 {
+				t.Fatalf("shifted buckets=%+v %+v", a, b)
+			}
+		})
 	}
 }
 
@@ -220,7 +289,8 @@ func TestBackfillMinuteMetricsTrafficUsageAndNoLiveStateMutation(t *testing.T) {
 	}
 
 	var seq uint64
-	var gapSamples []protocol.MetricsBackfillSample
+	var gapReports []protocol.Report
+	var beforeGap protocol.Report
 	// Run 25 minutes:
 	// - Minutes 0..14: both stores receive reports.
 	// - Minute 10: manual traffic reset on both stores.
@@ -241,23 +311,11 @@ func TestBackfillMinuteMetricsTrafficUsageAndNoLiveStateMutation(t *testing.T) {
 			if _, accepted, _, err := failover.ProcessReport(ctx, id, rep, at); err != nil || !accepted {
 				t.Fatalf("failover m=%d: %v", m, err)
 			}
+			if m == 14 {
+				beforeGap = rep
+			}
 		} else {
-			rxRate := 1_000_000.0 / 60.0
-			txRate := 500_000.0 / 60.0
-			gapSamples = append(gapSamples, protocol.MetricsBackfillSample{
-				CollectedAt: at.UnixMilli(),
-				CPUPercent:  rep.CPUPercent,
-				RAMPercent:  rep.RAMPercent,
-				SwapPercent: rep.SwapPercent,
-				DiskPercent: rep.DiskPercent,
-				Load1:       rep.Load1,
-				Load5:       rep.Load5,
-				Load15:      rep.Load15,
-				RXRate:      &rxRate,
-				TXRate:      &txRate,
-				RXBytes:     rx,
-				TXBytes:     tx,
-			})
+			gapReports = append(gapReports, rep)
 		}
 		if m == 10 {
 			reqID := "0123456789abcdef0123456789abcdef"
@@ -291,16 +349,11 @@ func TestBackfillMinuteMetricsTrafficUsageAndNoLiveStateMutation(t *testing.T) {
 	}
 
 	// Execute backfill on failover store.
-	res, err := failover.BackfillMinuteMetrics(ctx, id, protocol.MetricsBackfillRequest{
-		Epoch:     1,
-		SessionID: "session-1",
-		BootID:    "boot-1",
-		Samples:   gapSamples,
-	}, now)
+	res, err := failover.BackfillMinuteMetrics(ctx, id, backfillRequest(now, agentBackfill(beforeGap, gapReports...)...), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Accepted || res.InsertedBuckets != 8 || res.InsertedSamples != 8 || res.SkippedExisting != 0 || res.RejectedWindow != 0 {
+	if res != (protocol.MetricsBackfillResponse{Accepted: true, InsertedBuckets: 8, InsertedSamples: 8}) {
 		t.Fatalf("backfill result: %+v", res)
 	}
 
@@ -380,47 +433,48 @@ func TestBackfillMinuteMetricsTrafficUsageAndNoLiveStateMutation(t *testing.T) {
 	}
 }
 
-func TestBackfillMinuteMetricsClampsAcrossInterfaceChurn(t *testing.T) {
-	store, id, base := openBackfillTestStore(t)
-	ctx := t.Context()
-
-	r1 := makeBackfillTestReport(id, 1, base.Add(10*time.Second), 5_000_000, 1_000_000, 10)
-	r1.NetworkCounters = &protocol.NetworkCounterSet{Version: 1, Interfaces: []protocol.NetworkInterfaceCounter{{Name: "eth0", RXBytes: 5_000_000, TXBytes: 1_000_000}}}
-	if _, accepted, _, err := store.ProcessReport(ctx, id, r1, base.Add(10*time.Second)); err != nil || !accepted {
-		t.Fatal(err)
+// An interface that appears and disappears inside the gap must leave the same
+// 24h usage as reports that never stopped.
+func TestBackfill24hUsageAcrossInterfaceChurn(t *testing.T) {
+	failover, failID, base := openBackfillTestStore(t)
+	continuous, continuousID, _ := openBackfillTestStore(t)
+	report := func(id string, seq uint64, at time.Time, eth0, eth1 uint64) protocol.Report {
+		r := makeBackfillTestReport(id, seq, at, eth0+eth1, eth0+eth1, 10)
+		r.NetworkCounters = &protocol.NetworkCounterSet{Version: 1,
+			Interfaces: []protocol.NetworkInterfaceCounter{{Name: "eth0", RXBytes: eth0, TXBytes: eth0}}}
+		if eth1 > 0 {
+			r.NetworkCounters.Interfaces = append(r.NetworkCounters.Interfaces,
+				protocol.NetworkInterfaceCounter{Name: "eth1", RXBytes: eth1, TXBytes: eth1})
+		}
+		return r
 	}
-	// New interface docker0 appears with 50M raw bytes; server excludes docker0's pre-existing bytes from rx_total.
-	r2 := makeBackfillTestReport(id, 2, base.Add(5*time.Minute+10*time.Second), 55_500_000, 11_500_000, 15)
-	r2.NetworkCounters = &protocol.NetworkCounterSet{Version: 1, Interfaces: []protocol.NetworkInterfaceCounter{
-		{Name: "docker0", RXBytes: 50_000_000, TXBytes: 10_000_000},
-		{Name: "eth0", RXBytes: 5_500_000, TXBytes: 1_500_000},
-	}}
-	if _, accepted, _, err := store.ProcessReport(ctx, id, r2, base.Add(5*time.Minute+10*time.Second)); err != nil || !accepted {
-		t.Fatal(err)
-	}
+	before := base.Add(10 * time.Second)
+	added := base.Add(2*time.Minute + 10*time.Second)
+	removed := base.Add(3*time.Minute + 10*time.Second)
+	after := base.Add(5*time.Minute + 10*time.Second)
+	saveBackfillReport(t, continuous, report(continuousID, 1, before, 1000, 0), before)
+	saveBackfillReport(t, continuous, report(continuousID, 2, added, 1200, 1_000_000), added)
+	saveBackfillReport(t, continuous, report(continuousID, 3, removed, 1500, 0), removed)
+	saveBackfillReport(t, continuous, report(continuousID, 4, after, 1600, 0), after)
+	saveBackfillReport(t, failover, report(failID, 1, before, 1000, 0), before)
+	saveBackfillReport(t, failover, report(failID, 4, after, 1600, 0), after)
 
-	now := base.Add(5*time.Minute + 15*time.Second)
-	res, err := store.BackfillMinuteMetrics(ctx, id, protocol.MetricsBackfillRequest{
-		Epoch:     1,
-		SessionID: "session-1",
-		BootID:    "boot-1",
-		Samples: []protocol.MetricsBackfillSample{
-			{CollectedAt: base.Add(2*time.Minute + 10*time.Second).UnixMilli(), CPUPercent: 12, RAMPercent: 40, SwapPercent: 10, DiskPercent: 30, RXBytes: 5_200_000, TXBytes: 1_200_000},
-		},
-	}, now)
-	if err != nil || res.InsertedBuckets != 1 {
+	minutes := agentBackfill(report(failID, 1, before, 1000, 0), report(failID, 2, added, 1200, 1_000_000), report(failID, 3, removed, 1500, 0))
+	res, err := failover.BackfillMinuteMetrics(t.Context(), failID, backfillRequest(after, minutes...), after)
+	if err != nil || res.InsertedBuckets != 2 {
 		t.Fatalf("backfill=%+v err=%v", res, err)
 	}
-	points, err := store.History(ctx, id, base)
-	if err != nil || len(points) != 3 {
-		t.Fatalf("points=%d err=%v", len(points), err)
-	}
-	if points[1].RXTotal < points[0].RXTotal || points[1].RXTotal > points[2].RXTotal ||
-		points[1].TXTotal < points[0].TXTotal || points[1].TXTotal > points[2].TXTotal {
-		t.Fatalf("non-monotonic totals after interface churn: %+v", points)
-	}
-	if _, ok, err := store.GetUsage24h(ctx, id, now); err != nil || !ok {
-		t.Fatalf("Usage24h broken after interface churn: ok=%v err=%v", ok, err)
+	// The window starts inside the filled gap.
+	for _, offset := range []time.Duration{2 * time.Minute, 3 * time.Minute} {
+		window := base.Add(24*time.Hour + offset)
+		want, ok, err := continuous.GetUsage24h(t.Context(), continuousID, window)
+		if err != nil || !ok || want.RX == 0 {
+			t.Fatalf("continuous usage: %+v %v %v", want, ok, err)
+		}
+		got, ok, err := failover.GetUsage24h(t.Context(), failID, window)
+		if err != nil || !ok || got != want {
+			t.Fatalf("24h usage from %s: %+v %v %v; continuous: %+v", offset, got, ok, err, want)
+		}
 	}
 }
 
