@@ -118,8 +118,8 @@ create_service_user() { step; }
 prepare_directories() { step || return 1; mkdir -p "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}"; }
 validate_owned_tree() { return 0; }
 write_version_program() {
-  printf '#!/bin/bash\ncase "$1 ${2:-}" in\n"version --json") printf %s ;;\n"version ") echo %s ;;\n"ha role") cat %q ;;\n"ha confirm-standby") exit $(cat %q) ;;\n"ha leave") : >%q ;;\nesac\n' \
-    "'{\"version\":\"$2\",\"dirty\":false}\\n'" "$2" "${scratch}/role" "${scratch}/confirm" "${scratch}/left" >"$1"
+  printf '#!/bin/bash\ncase "$1 ${2:-}" in\n"version --json") printf %s ;;\n"version ") echo %s ;;\n"ha role") cat %q ;;\n"ha confirm-standby") exit $(cat %q) ;;\n"ha leave") : >%q ;;\n"ha join") : >%q ;;\nesac\n' \
+    "'{\"version\":\"$2\",\"dirty\":false}\\n'" "$2" "${scratch}/role" "${scratch}/confirm" "${scratch}/left" "${scratch}/joined" >"$1"
   command chmod 0755 "$1"
 }
 
@@ -252,6 +252,7 @@ pass "the Server is not removed where a database exists"
 # --- Standby upgrade ----------------------------------------------------------
 target_version() { printf v1.9.1; }
 download_server_upgrade_candidate() { step || return 1; write_version_program "${SERVER_UPGRADE_CANDIDATE}" "$1"; }
+installer_helper_renderer="$(declare -f render_local_helper)"
 render_local_helper() { printf '#!/bin/bash\n# helper v1.9.1\n'; }
 acquire_server_operation_lock() { return 0; }
 upgrade_standby() {
@@ -347,9 +348,21 @@ reset_tree
 mkdir -p "${CONFIG_DIRECTORY}/ha" "$(dirname "${SERVER_BINARY}")"
 : >"${HA_CONFIG_FILE}"
 command rm -f -- "${temporary}/left"
-download_binary() { write_version_program "$2" v1.9.0; }
-ha_write_helper() { : >"$1"; }
+download_binary() {
+  write_version_program "$2" v1.9.0
+  # The setup program refuses to run without a complete helper next to it.
+  sed -i '2i [[ -x "${PROBE_404_HA_HELPER}" ]] && grep -q "^internal_standby_server" "${PROBE_404_HA_HELPER}" && bash -n "${PROBE_404_HA_HELPER}" || exit 9' "$2"
+}
+eval "${installer_helper_renderer}"
 ha_command leave >"${temporary}/attempt.log" 2>&1 || fail "leave without a program: $(cat "${temporary}/attempt.log")"
 [[ -e "${temporary}/left" ]] || fail "leave did not run"
 [[ -z "$(command find "$(dirname "${SERVER_BINARY}")" -name '.404-probe-ha.*')" ]] || fail "temporary program left"
 pass "leave can finish after the Server program is already gone"
+
+reset_tree
+mkdir -p "$(dirname "${SERVER_BINARY}")"
+command rm -f -- "${temporary}/joined"
+ha_command join >"${temporary}/attempt.log" 2>&1 || fail "join on an empty machine: $(cat "${temporary}/attempt.log")"
+[[ -e "${temporary}/joined" && ! -e "${SERVER_BINARY}" ]] || fail "join did not run from a temporary program"
+[[ -z "$(command find "$(dirname "${SERVER_BINARY}")" -name '.404-probe-ha.*')" ]] || fail "temporary program left"
+pass "join runs on a machine that has no Server program"

@@ -2636,6 +2636,9 @@ internal_remove_standby_server() {
 
 # Runs a HA command with a freshly downloaded program that is removed afterwards,
 # for a machine that has no Server, or only part of one after an interruption.
+# The installed helper replaces this with a copy of itself.
+ha_write_helper() { render_local_helper >"$1" && chmod 0755 -- "$1"; }
+
 ha_with_download() (
   temporary="$(mktemp -d "${SERVER_BINARY%/*}/.404-probe-ha.XXXXXXXX")" || die "could not create a temporary directory"
   trap 'rm -rf -- "${temporary}"' EXIT
