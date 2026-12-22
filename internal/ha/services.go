@@ -27,7 +27,7 @@ type Services interface {
 
 type Systemd struct{}
 
-var unitName = regexp.MustCompile(`^[a-zA-Z0-9_.@-]+\.service$`)
+var unitName = regexp.MustCompile(`^[a-zA-Z0-9_.@-]+\.(service|path)$`)
 
 func (Systemd) State(ctx context.Context, unit string) (ServiceState, error) {
 	if !unitName.MatchString(unit) {

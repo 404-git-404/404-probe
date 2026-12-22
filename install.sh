@@ -348,6 +348,9 @@ Usage:
   404-probe-install oneclick-token <name> [--output <absolute-path>]
                                     test machines: one-click registration token into a root-only file
   404-probe-install database verify
+  404-probe-install ha init         turn this Server into the first node of a primary/standby pair
+  404-probe-install ha join         join a machine without a Server as the standby
+  404-probe-install ha join-code|status|takeover [--force]|auto on|off|leave|forget-standby
   404-probe-install backup-now
   404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]
     --r2-config PATH reads R2 connection settings from a private JSON file for --from-r2 only.
@@ -1386,6 +1389,8 @@ render_local_helper() {
     validate_local_agent_account validate_local_agent_directory validate_installed_binary prepare_local_agent_binary \
     setup_local_agent setup_root_collector uninstall_root_collector uninstall_local_agent \
     disk_media_cleanup_supported remove_disk_media_leftovers
+  declare -f validate_service_user create_service_user prepare_directories install_server_restore_units \
+    render_server_unit internal_standby_server internal_remove_standby_server ha_join ha_command
   declare -p REPOSITORY DEFAULT_VERSION LOCAL_AGENT_USER LOCAL_AGENT_BINARY LOCAL_AGENT_CONFIG LOCAL_AGENT_STATE \
     LOCAL_AGENT_UNIT LOCAL_ROOT_STATE ROOT_COLLECTOR_STATE DOWNLOAD_CONNECT_TIMEOUT_SECONDS \
     DOWNLOAD_STALL_SECONDS DOWNLOAD_SPEED_LIMIT DOWNLOAD_RETRY_MAX_SECONDS DOWNLOAD_RETRIES
@@ -1397,6 +1402,7 @@ readonly SERVER_BINARY="/usr/local/bin/404-probe-server"
 readonly AGENT_BINARY="/usr/local/bin/404-probe-agent"
 readonly SERVER_DATABASE="/var/lib/404-probe/404-probe.db"
 readonly SERVER_UNIT="/etc/systemd/system/404-probe-server.service"
+readonly INSTALL_HELPER="/usr/local/sbin/404-probe-install"
 readonly AGENT_UNIT="/etc/systemd/system/404-probe-agent.service"
 readonly AGENT_UPDATER_UNIT="/etc/systemd/system/404-probe-agent-updater.service"
 readonly AGENT_UPDATER_STATE="/var/lib/404-probe-updater"
@@ -1425,6 +1431,7 @@ readonly SERVICE_USER="404-probe"
 readonly ENROLLMENT_PREFIX="404p1_"
 
 die() { printf '404-probe helper: %s\n' "$*" >&2; exit 1; }
+ha_write_helper() { install -m 0755 -- "$0" "$1"; }
 server_residue_exists() {
   # An update-check cache left by an older uninstall does not indicate an installation.
   openrc_role_residue server && return 0
@@ -1439,6 +1446,7 @@ server_residue_exists() {
 }
 usage() {
   printf 'Usage: 404-probe-install enroll <name> | oneclick-token <name> [--output /absolute/path] | domains [list|add|remove|disable] | web-password reset | selector-order <sing-box-config.json> | setup-security | setup-local-agent | setup-root-collector | uninstall <server|agent|local-agent> [--confirm-delete-data] | recover-agent-removal\n'
+  printf '       404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave|forget-standby\n'
   printf '       404-probe-install backup-now\n'
   printf '       404-probe-install database verify [--timeout DURATION]\n'
   printf '       404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]\n'
@@ -2012,6 +2020,9 @@ case "${1:-}" in
   oneclick-token) shift; oneclick_token "$@" ;;
   domains) shift; domains "$@" ;;
   web-password) shift; reset_web_password "$@" ;;
+  ha) shift; ha_command "$@" ;;
+  internal-standby-server) shift; internal_standby_server "$@" ;;
+  internal-remove-standby-server) shift; internal_remove_standby_server "$@" ;;
   backup-now)
     [[ $# -eq 1 ]] || die "usage: 404-probe-install backup-now"
     exec runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" database backup-now --db "${SERVER_DATABASE}" --config "${CONFIG_DIRECTORY}"
@@ -2334,8 +2345,99 @@ EOF
   chmod 0644 "${temporary}/404-probe-server-restore.path" "${temporary}/404-probe-server-restore.service" || return 1
   mv -fT -- "${temporary}/404-probe-server-restore.service" "${unit_dir}/404-probe-server-restore.service" || return 1
   mv -fT -- "${temporary}/404-probe-server-restore.path" "${unit_dir}/404-probe-server-restore.path" || return 1
-  systemctl daemon-reload && systemctl enable --now 404-probe-server-restore.path
+  systemctl daemon-reload || return 1
+  [[ "${1:-}" == --disabled ]] || systemctl enable --now 404-probe-server-restore.path
 )
+
+render_server_unit() {
+  local listen="$1" insecure_option="$2"
+  cat <<EOF
+[Unit]
+Description=404-probe Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+Group=${SERVICE_USER}
+EnvironmentFile=${CONFIG_DIRECTORY}/server.env
+UMask=0077
+ExecStart=${SERVER_BINARY} serve --listen ${listen} --db ${SERVER_DATABASE} --offline-timeout 30s --control-token-file ${CONFIG_DIRECTORY}/control.token --web-password-hash-file ${CONFIG_DIRECTORY}/web-password.hash --web-public-origin \${PROBE_404_WEB_PUBLIC_ORIGIN}${insecure_option}
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=${STATE_DIRECTORY}
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# The standby's Server is installed but stays stopped; only the HA daemon starts it.
+internal_standby_server() {
+  [[ $# -eq 3 && "$1" =~ ^127\.0\.0\.1:[0-9]+$ && "$2" =~ ^https://[A-Za-z0-9._:-]+$ && -f "$3" ]] \
+    || die "usage: 404-probe-install internal-standby-server LISTEN ORIGIN BINARY"
+  [[ ! -e "${SERVER_UNIT}" && ! -e "${SERVER_DATABASE}" && ! -e "${CONFIG_DIRECTORY}/server.env" ]] \
+    || die "a Server installation or its data already exists"
+  create_service_user
+  prepare_directories
+  [[ "$3" -ef "${SERVER_BINARY}" ]] || install -m 0755 -- "$3" "${SERVER_BINARY}"
+  [[ "$0" -ef "${INSTALL_HELPER}" ]] || install -m 0755 -- "$0" "${INSTALL_HELPER}"
+  write_private_file "${CONFIG_DIRECTORY}/server.env" "PROBE_404_WEB_PUBLIC_ORIGIN=$2"
+  render_server_unit "$1" "" >"${SERVER_UNIT}"
+  chmod 0644 "${SERVER_UNIT}"
+  install_server_restore_units --disabled || die "could not install the Server restore helper"
+}
+
+# Removes the standby's program and shared secrets. Data directories stay.
+internal_remove_standby_server() {
+  [[ $# -eq 0 ]] || die "usage: 404-probe-install internal-remove-standby-server"
+  [[ ! -e "${SERVER_DATABASE}" ]] || die "a Server database exists; the Server was not removed"
+  local unit_dir="${SERVER_UNIT%/*}"
+  if [[ -e "${unit_dir}/404-probe-server-restore.path" ]]; then
+    systemctl disable --now 404-probe-server-restore.path || die "could not disable the Server restore watcher"
+  fi
+  rm -f -- "${unit_dir}/404-probe-server-restore.path" "${unit_dir}/404-probe-server-restore.service" "${SERVER_UNIT}" \
+    "${CONFIG_DIRECTORY}/server.env" "${CONFIG_DIRECTORY}/control.token" "${CONFIG_DIRECTORY}/web-password.hash" "${SERVER_BINARY}"
+  systemctl daemon-reload
+}
+
+# A machine without a Server joins with a copy of it that is removed afterwards.
+ha_join() (
+  [[ "${INSTALL_INIT:-systemd}" == systemd ]] || die "主备模式只支持使用 systemd 的 Debian"
+  if [[ -x "${SERVER_BINARY}" ]]; then exec "${SERVER_BINARY}" ha join "$@"; fi
+  temporary="$(mktemp -d "${SERVER_BINARY%/*}/.404-probe-join.XXXXXXXX")" || die "could not create a temporary directory"
+  trap 'rm -rf -- "${temporary}"' EXIT
+  download_binary server "${temporary}/404-probe-server"
+  ha_write_helper "${temporary}/helper"
+  PROBE_404_HA_HELPER="${temporary}/helper" "${temporary}/404-probe-server" ha join "$@"
+)
+
+ha_write_helper() {
+  render_local_helper >"$1" && chmod 0755 "$1"
+}
+
+ha_command() {
+  case "${1:-}" in
+    join) shift; ha_join "$@" ;;
+    init|join-code|status|takeover|auto|leave|forget-standby)
+      [[ -x "${SERVER_BINARY}" ]] || die "这台机器没有安装 Server；加入主备请用 404-probe-install ha join"
+      exec "${SERVER_BINARY}" ha "$@"
+      ;;
+    *) die "usage: 404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave|forget-standby" ;;
+  esac
+}
 
 install_server() {
   ! agent_residue_exists \
@@ -2408,37 +2510,7 @@ install_server() {
   else
   track_install_path "${SERVER_UNIT}"
   INSTALL_TRANSACTION_UNIT="404-probe-server.service"
-  cat >"${SERVER_UNIT}" <<EOF
-[Unit]
-Description=404-probe Server
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${SERVICE_USER}
-Group=${SERVICE_USER}
-EnvironmentFile=${CONFIG_DIRECTORY}/server.env
-UMask=0077
-ExecStart=${SERVER_BINARY} serve --listen 127.0.0.1:8080 --db ${SERVER_DATABASE} --offline-timeout 30s --control-token-file ${CONFIG_DIRECTORY}/control.token --web-password-hash-file ${CONFIG_DIRECTORY}/web-password.hash --web-public-origin \${PROBE_404_WEB_PUBLIC_ORIGIN}${insecure_option}
-Restart=on-failure
-RestartSec=5s
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=${STATE_DIRECTORY}
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  render_server_unit 127.0.0.1:8080 "${insecure_option}" >"${SERVER_UNIT}"
   chmod 0644 "${SERVER_UNIT}"
   systemctl daemon-reload
   systemctl enable --now 404-probe-server.service
@@ -4462,6 +4534,10 @@ main() {
     setup-local-agent)
       shift
       setup_local_agent "$@"
+      ;;
+    ha)
+      shift
+      ha_command "$@"
       ;;
     setup-root-collector)
       shift

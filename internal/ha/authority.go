@@ -29,6 +29,7 @@ type mutation struct {
 	desired  *bool
 	request  handoff
 	pos      *Position
+	forget   string // the standby to remove
 	accepted *atomic.Bool
 	result   chan error
 }
@@ -518,6 +519,9 @@ func (a *Authority) applyMutation(ctx context.Context, request mutation) error {
 			return err
 		}
 	}
+	if request.forget != "" {
+		return a.applyForget(ctx, request.forget)
+	}
 	if request.pos == nil {
 		return a.renew(request.ctx)
 	}
@@ -536,6 +540,36 @@ func (a *Authority) applyMutation(ctx context.Context, request mutation) error {
 		return ErrFenced
 	}
 	return err
+}
+
+// applyForget clears the standby slot with the next renewal, which also turns
+// automatic takeover off.
+func (a *Authority) applyForget(ctx context.Context, standby string) error {
+	a.etag = ""
+	if err := a.refresh(ctx); err != nil {
+		return ErrLeaseOffline
+	}
+	if a.Lease().Standby != standby {
+		return ErrStandbyGone
+	}
+	now, err := a.now()
+	a.mu.Lock()
+	if err != nil || a.last.elapsed(now) > settingsOfflineLimit || !a.serving || a.fenced {
+		a.mu.Unlock()
+		return ErrLeaseOffline
+	}
+	a.lease.Standby = ""
+	a.mu.Unlock()
+	err = a.renew(ctx)
+	if err != nil && !errors.Is(err, ErrFenced) {
+		return errors.New("结果还没确认，请用 ha status 核对后重试")
+	}
+	return err
+}
+
+// Forget removes a standby; only the Server on duty may write that.
+func (a *Authority) Forget(ctx context.Context, standby string) error {
+	return a.submit(mutation{ctx: ctx, forget: standby})
 }
 
 var ErrPending = errors.New("等待 R2 确认，会自动完成")

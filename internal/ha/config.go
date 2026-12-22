@@ -140,3 +140,12 @@ func Keygen(path string) (string, error) {
 	}
 	return key.Recipient().String(), nil
 }
+
+// recipientsOf derives the public key that goes with a cluster key.
+func recipientsOf(identity string) ([]string, error) {
+	key, err := age.ParseX25519Identity(identity)
+	if err != nil {
+		return nil, err
+	}
+	return []string{key.Recipient().String()}, nil
+}

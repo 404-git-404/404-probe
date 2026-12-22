@@ -93,7 +93,7 @@ func (s *simulatedR2) Delete(ctx context.Context, key, etag string) error {
 	if err != nil {
 		return err
 	}
-	if h.Get("ETag") != etag {
+	if etag != "" && h.Get("ETag") != etag {
 		return backup.ErrObjectPrecondition
 	}
 	delete(s.items, key)

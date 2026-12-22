@@ -30,6 +30,7 @@ type ControlRequest struct {
 	Action string `json:"action"`
 	Auto   bool   `json:"auto,omitempty"`
 	Token  string `json:"token,omitempty"`
+	Node   string `json:"node,omitempty"`
 }
 
 type ControlResponse struct {
@@ -150,7 +151,11 @@ func listenControl(ctx context.Context, path string, uid int, allowPeer func(int
 
 func (a *Authority) ListenSettings(ctx context.Context) error {
 	return listenControl(ctx, filepath.Join(a.runtime, "server.sock"), -1, func(uid int) bool { return uid == controlPeerUID }, func(ctx context.Context, request ControlRequest) (ControlResponse, error) {
-		if request.Action != "auto" {
+		switch request.Action {
+		case "auto":
+		case "forget":
+			return ControlResponse{Text: "已移除备机"}, a.Forget(ctx, request.Node)
+		default:
 			return ControlResponse{}, errors.New("未知主备控制命令")
 		}
 		err := a.SetAuto(ctx, request.Auto)
@@ -192,7 +197,7 @@ func (d *Daemon) command(ctx context.Context, request ControlRequest) (ControlRe
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		return ControlResponse{Text: d.status(ctx)}, nil
-	case "auto":
+	case "auto", "forget":
 		l, _, err := d.leases.Read(ctx)
 		if err != nil {
 			return ControlResponse{}, ErrLeaseOffline

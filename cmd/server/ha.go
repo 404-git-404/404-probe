@@ -19,7 +19,7 @@ import (
 )
 
 func haCommand(args []string, output io.Writer) error {
-	const usage = "用法 404-probe-server ha run --ha-config <路径> | status | takeover [--force] | auto on|off | keygen | standby"
+	const usage = "用法 404-probe-server ha init | join | join-code | status | takeover [--force] | auto on|off | leave | forget-standby | run | keygen | standby"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -54,6 +54,8 @@ func haCommand(args []string, output io.Writer) error {
 		return d.Run(ctx)
 	case "status", "takeover", "auto":
 		return haControlCommand(args, os.Stdin, output)
+	case "init", "join", "join-code", "leave", "forget-standby":
+		return haSetupCommand(args, output)
 	case "keygen":
 		path := flags.String("out", "", "new age identity file")
 		if err := flags.Parse(args[1:]); err != nil {
