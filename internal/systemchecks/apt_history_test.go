@@ -179,3 +179,67 @@ func TestDetectHypervisor(t *testing.T) {
 		t.Fatalf("inside container: got %q, want empty", got)
 	}
 }
+
+func TestAptHistoryMergesUnattendedSteps(t *testing.T) {
+	loc := time.UTC
+	stanza := func(start, end, command string, lines ...string) string {
+		return "Start-Date: 2026-12-21  " + start + "\nCommandline: " + command + "\n" +
+			strings.Join(lines, "\n") + "\nEnd-Date: 2026-12-21  " + end + "\n\n"
+	}
+	const auto, manual = "/usr/bin/unattended-upgrade", "apt-get upgrade -y"
+	upgrade := func(names ...string) string {
+		var entries []string
+		for _, name := range names {
+			entries = append(entries, name+":amd64 (1.0-1, 1.0-2)")
+		}
+		return "Upgrade: " + strings.Join(entries, ", ")
+	}
+	cases := []struct {
+		name   string
+		log    string
+		end    string
+		count  int
+		source string
+		failed bool
+	}{
+		{"steps_of_one_run", stanza("06:00:00", "06:00:10", auto, upgrade("a")) +
+			stanza("06:00:11", "06:00:20", auto, upgrade("b", "c")) +
+			stanza("06:00:21", "06:00:30", auto, upgrade("d")), "06:00:30", 4, protocol.HostUpdateAuto, false},
+		{"same_package_counted_once", stanza("06:00:00", "06:00:10", auto, upgrade("a", "b")) +
+			stanza("06:00:11", "06:00:20", auto, upgrade("b")), "06:00:20", 2, protocol.HostUpdateAuto, false},
+		{"error_in_an_earlier_step", stanza("06:00:00", "06:00:10", auto, upgrade("a"), "Error: dpkg returned an error code (1)") +
+			stanza("06:00:11", "06:00:20", auto, upgrade("b")), "06:00:20", 2, protocol.HostUpdateAuto, true},
+		{"exactly_ten_minutes", stanza("06:00:00", "06:00:10", auto, upgrade("a")) +
+			stanza("06:10:10", "06:10:20", auto, upgrade("b")), "06:10:20", 2, protocol.HostUpdateAuto, false},
+		{"over_ten_minutes", stanza("06:00:00", "06:00:10", auto, upgrade("a")) +
+			stanza("06:10:11", "06:10:20", auto, upgrade("b")), "06:10:20", 1, protocol.HostUpdateAuto, false},
+		{"remove_and_install_do_not_break", stanza("06:00:00", "06:00:10", auto, upgrade("a")) +
+			stanza("06:08:00", "06:08:10", auto, "Remove: old:amd64 (1)") +
+			stanza("06:16:00", "06:16:10", auto, "Install: new:amd64 (1)") +
+			stanza("06:24:00", "06:24:10", auto, upgrade("b")) +
+			stanza("06:24:11", "06:24:20", auto, "Remove: older:amd64 (1)"), "06:24:10", 2, protocol.HostUpdateAuto, false},
+		{"manual_record_breaks_the_run", stanza("06:00:00", "06:00:10", auto, upgrade("a")) +
+			stanza("06:00:11", "06:00:12", "apt install jq", "Install: jq:amd64 (1)") +
+			stanza("06:00:13", "06:00:20", auto, upgrade("b")), "06:00:20", 1, protocol.HostUpdateAuto, false},
+		{"manual_is_never_merged", stanza("06:00:00", "06:00:10", manual, upgrade("a")) +
+			stanza("06:00:11", "06:00:20", manual, upgrade("b")), "06:00:20", 1, protocol.HostUpdateManual, false},
+		{"auto_before_manual_is_not_merged", stanza("06:00:00", "06:00:10", auto, upgrade("a")) +
+			stanza("06:00:11", "06:00:20", manual, upgrade("b")), "06:00:20", 1, protocol.HostUpdateManual, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "history.log"), []byte(c.log), 0644); err != nil {
+				t.Fatal(err)
+			}
+			end, err := time.ParseInLocation("2006-01-02 15:04:05", "2026-12-21 "+c.end, loc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := protocol.HostPackageUpdate{FinishedAt: end.UnixMilli(), UpgradedCount: c.count, Source: c.source, Failed: c.failed}
+			if got := ReadLastAptHistoryUpdate(dir, loc); got == nil || *got != want {
+				t.Fatalf("got = %+v, want %+v", got, want)
+			}
+		})
+	}
+}

@@ -504,3 +504,44 @@ func TestRebootRecoveryGraceAcrossServerDowntime(t *testing.T) {
 		t.Fatalf("after 10m post-restart: %+v %v", got, err)
 	}
 }
+
+// A record without a boot ID cannot prove that the machine restarted.
+func TestRebootWithoutStoredBootIDNeverSucceeds(t *testing.T) {
+	s, id, _ := testStore(t, filepath.Join(t.TempDir(), "empty-boot.db"))
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_reboots(agent_id,operation_id,state,requested_at,acked_at,boot_id)
+		VALUES(?,?,'rebooting',?,?,'')`, id, "cccccccccccccccccccccccccccccccc", now.UnixMilli(), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	report := validReport(id, 1, "s1", "boot-1", 1, 100, 200)
+	state, accepted, reason, err := s.ProcessReport(ctx, id, report, now)
+	if err != nil || !accepted {
+		t.Fatal(accepted, reason, err)
+	}
+	if got, err := s.LatestReboot(ctx, id, now); err != nil || got == nil || got.State != RebootRebooting || state.RebootChanged {
+		t.Fatalf("record without a boot ID = %+v, changed=%v, err=%v", got, state.RebootChanged, err)
+	}
+}
+
+// The update's finish time comes from the machine clock, the reboot request time from the Server clock.
+func TestRebootShownInHistoryWhenMachineClockIsAhead(t *testing.T) {
+	s, id, _ := testStore(t, filepath.Join(t.TempDir(), "ahead-history.db"))
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_system_updates(agent_id,operation_id,state,requested_at,started_at,finished_at,reboot_required)
+		VALUES(?,?,'succeeded',?,?,?,1)`, id, "11111111111111111111111111111111",
+		now.Add(-time.Minute).UnixMilli(), now.Add(3*time.Minute).UnixMilli(), now.Add(4*time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_reboots(agent_id,operation_id,state,requested_at,finished_at,boot_id)
+		VALUES(?,?,'succeeded',?,?,'boot-0')`, id, "dddddddddddddddddddddddddddddddd", now.UnixMilli(), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	_, history, err := s.ReadSystemUpdateHistory(ctx, id, now)
+	if err != nil || len(history) != 1 || history[0].Reboot == nil || history[0].Reboot.State != RebootSucceeded {
+		t.Fatalf("history = %+v, err = %v", history, err)
+	}
+}

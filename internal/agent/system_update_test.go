@@ -171,4 +171,3 @@ func TestSystemUpdateV190CapabilityGating(t *testing.T) {
 		t.Fatalf("v1.9.0 Server should receive v1.9.0 fields: checks=%+v result=%+v", m2.SystemChecks, m2.SystemUpdateResult.PackageCheck)
 	}
 }
-

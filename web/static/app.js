@@ -25,6 +25,7 @@ const rebootAgentForm = document.querySelector('#reboot-agent-form');
 const rebootAgentConfirm = document.querySelector('#reboot-agent-confirm');
 const rebootAgentError = document.querySelector('#reboot-agent-error');
 const rebootAgentPVEWarning = document.querySelector('#reboot-agent-pve-warning');
+const rebootAgentDesc = document.querySelector('#reboot-agent-desc');
 let pendingRemoveAgentName = '';
 let removeAgentBusy = false;
 let rebootAgentBusy = false;
@@ -582,6 +583,11 @@ function openRebootAgentDialog(agent, trigger = null) {
   rebootShell.heading('重启 ' + deviceLabel, '');
   if (rebootAgentPVEWarning) {
     rebootAgentPVEWarning.classList.toggle('hidden', !isPVE);
+  }
+  if (rebootAgentDesc) {
+    rebootAgentDesc.textContent = isPVE
+      ? '宿主机会马上重启，恢复时间比普通机器长'
+      : '机器会马上重启，通常 1–3 分钟恢复';
   }
   rebootAgentDoubleConfirm?.reset(isPVE ? '重启宿主机' : '重启');
   if (rebootAgentConfirm) rebootAgentConfirm.disabled = false;

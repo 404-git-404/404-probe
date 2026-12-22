@@ -378,3 +378,28 @@ func TestSystemUpdateRebootKeepsNewestPackagesAndFutureClockFallback(t *testing.
 		}
 	})
 }
+
+func TestNewestPackageCheckWithAheadMachineClock(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration, upgradable int) *protocol.PackageCheck {
+		return &protocol.PackageCheck{Status: protocol.CheckOK, Upgradable: upgradable, CheckedAt: now.Add(d).UnixMilli()}
+	}
+	unstamped := &protocol.PackageCheck{Status: protocol.CheckError}
+	cases := []struct {
+		name               string
+		current, candidate *protocol.PackageCheck
+		want               int
+	}{
+		// A machine that stays ahead: the stale checks.json must not replace the newer update result.
+		{"still_ahead_stale_root_check", at(30*time.Minute, 0), at(25*time.Minute, 3), 0},
+		{"still_ahead_newer_check", at(30*time.Minute, 0), at(31*time.Minute, 4), 4},
+		{"clock_corrected", at(30*time.Minute, 7), at(0, 2), 2},
+		{"clock_partly_corrected", at(48*time.Hour, 7), at(10*time.Minute, 2), 2},
+		{"error_sample_without_time", at(30*time.Minute, 5), unstamped, 5},
+	}
+	for _, c := range cases {
+		if got := newestPackageCheck(c.current, c.candidate, now); got.Upgradable != c.want {
+			t.Errorf("%s: upgradable = %d, want %d", c.name, got.Upgradable, c.want)
+		}
+	}
+}

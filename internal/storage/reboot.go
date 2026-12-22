@@ -293,7 +293,10 @@ func attachHistoryRebootsTx(ctx context.Context, tx *sql.Tx, id string, history 
 		if u.FinishedAt == nil || u.Active() {
 			continue
 		}
-		low := *u.FinishedAt
+		// A reboot cannot be requested while the update runs, so the update's
+		// request time bounds the window. Both are Server times; finished_at
+		// comes from the machine clock.
+		low := u.RequestedAt
 		var succeeded, fallback *RebootStatus
 		for j := range reboots {
 			r := &reboots[j]
@@ -329,7 +332,7 @@ func rebootReportTx(ctx context.Context, tx *sql.Tx, state *State, report protoc
 	id := state.AgentID
 	if report.BootID != "" {
 		result, err := tx.ExecContext(ctx, `UPDATE agent_reboots SET state=?,finished_at=?
-			WHERE agent_id=? AND boot_id<>? AND (
+			WHERE agent_id=? AND boot_id<>'' AND boot_id<>? AND (
 				state='rebooting' OR (
 					state='timeout' AND id=(
 						SELECT latest.id FROM agent_reboots latest WHERE latest.agent_id=? ORDER BY latest.requested_at DESC,latest.id DESC LIMIT 1

@@ -68,9 +68,11 @@ func NextSystemUpdateAllowedAt(lastRequested int64, now time.Time) *int64 {
 const packageCheckFutureSkew = 5 * time.Minute
 
 // A timestamped package check from the updater can arrive before the normal
-// root-export collector has exchanged its next snapshot. If the stored check
-// timestamp is more than 5 minutes ahead of Server time (a prior host clock
-// jump), accept the incoming check.
+// root-export collector has exchanged its next snapshot. A stored check more
+// than 5 minutes ahead of Server time means the machine clock was wrong: a
+// timestamped check that is no longer ahead, or lies far before the stored one,
+// replaces it. While the clock stays ahead, checks keep their own order so that
+// a stale root export cannot replace a finished update.
 func newestPackageCheck(current, candidate *protocol.PackageCheck, now time.Time) *protocol.PackageCheck {
 	if candidate == nil {
 		return current
@@ -78,7 +80,9 @@ func newestPackageCheck(current, candidate *protocol.PackageCheck, now time.Time
 	if current == nil {
 		return candidate
 	}
-	if current.CheckedAt > now.Add(packageCheckFutureSkew).UnixMilli() {
+	limit := now.Add(packageCheckFutureSkew).UnixMilli()
+	if current.CheckedAt > limit && candidate.CheckedAt > 0 &&
+		(candidate.CheckedAt <= limit || current.CheckedAt-candidate.CheckedAt > time.Hour.Milliseconds()) {
 		return candidate
 	}
 	if candidate.CheckedAt < current.CheckedAt {
@@ -321,9 +325,17 @@ type systemUpdateQuerier interface {
 }
 
 func recentSystemUpdates(ctx context.Context, db systemUpdateQuerier, now time.Time) (map[string][]SystemUpdateStatus, error) {
-	rows, err := db.QueryContext(ctx, `SELECT u.agent_id,`+systemUpdateColumns+`
-		FROM agent_system_updates u JOIN agents a ON a.id=u.agent_id WHERE a.revoked=0
-		ORDER BY u.agent_id,u.requested_at DESC,u.id DESC`)
+	// Only the newest record is shown in full; older ones bound the apt history
+	// matching, so their package lists and logs (up to 64 KiB) stay unread.
+	rows, err := db.QueryContext(ctx, `SELECT agent_id,`+systemUpdateColumns+` FROM (
+		SELECT agent_id,id,operation_id,state,requested_at,started_at,finished_at,upgraded_count,
+			CASE WHEN rank=1 THEN packages_json END AS packages_json,reboot_required,
+			CASE WHEN rank=1 THEN log_tail END AS log_tail,error_code
+		FROM (
+			SELECT u.*,ROW_NUMBER() OVER (PARTITION BY u.agent_id ORDER BY u.requested_at DESC,u.id DESC) AS rank
+			FROM agent_system_updates u JOIN agents a ON a.id=u.agent_id WHERE a.revoked=0
+		)
+	) ORDER BY agent_id,requested_at DESC,id DESC`)
 	if err != nil {
 		return nil, err
 	}

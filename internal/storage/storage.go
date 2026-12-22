@@ -45,16 +45,16 @@ type Store struct {
 	deletePlan          atomic.Pointer[[]deletionTable]
 	serverMachineID     atomic.Pointer[string]
 	rebootRecoveryFloor atomic.Int64
-	dashboardSlots     dashboardSlotCache
-	db                 *sql.DB
-	networkStatusDB    *sql.DB
-	databasePath       string
-	releaseWriter      func() error
-	checkpointHook     atomic.Pointer[func(context.Context) (WALHealth, error)]
-	qualityBudgetMu    sync.Mutex
-	qualityBudgetCache qualityBudget
-	qualityBudgetAt    time.Time
-	qualityDiskObserve func() (qualityDisk, error)
+	dashboardSlots      dashboardSlotCache
+	db                  *sql.DB
+	networkStatusDB     *sql.DB
+	databasePath        string
+	releaseWriter       func() error
+	checkpointHook      atomic.Pointer[func(context.Context) (WALHealth, error)]
+	qualityBudgetMu     sync.Mutex
+	qualityBudgetCache  qualityBudget
+	qualityBudgetAt     time.Time
+	qualityDiskObserve  func() (qualityDisk, error)
 }
 
 type DatabaseVerification struct {

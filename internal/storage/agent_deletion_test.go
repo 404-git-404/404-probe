@@ -74,6 +74,7 @@ func TestDeleteOfflineAgentErasesHistory(t *testing.T) {
 		`INSERT INTO agent_benchmarks(agent_id,run_id,measured_at,payload_json) VALUES(?1,'run',1,'{}')`,
 		`INSERT INTO agent_benchmark_requests(agent_id,nonce,requested_at) VALUES(?1,'nonce',1)`,
 		`INSERT INTO agent_system_updates(agent_id,operation_id,state,requested_at) VALUES(?1,'operation','requested',1)`,
+		`INSERT INTO agent_reboots(agent_id,operation_id,state,requested_at) VALUES(?1,'operation','succeeded',1)`,
 		`INSERT INTO agent_system_check_ignores VALUES(?1,'dns','127.0.0.53',1)`,
 		`INSERT INTO agent_traffic_baselines VALUES(?1,1,1,1,?1)`,
 		`INSERT INTO agent_traffic_reset_requests VALUES(?1,?1,1,1,1)`,

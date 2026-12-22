@@ -18,9 +18,10 @@ const (
 	aptHistoryTailLimit         = 1 << 20  // 1 MiB after decompression
 	aptHistoryGzipMaxCompressed = 32 << 20 // 32 MiB compressed file cap
 	aptHistoryGzipMaxExpanded   = 64 << 20 // 64 MiB streaming decompression cap
+	aptRunMaxGap                = 10 * time.Minute
 )
 
-// ReadLastAptHistoryUpdate reads the latest completed Upgrade stanza from
+// ReadLastAptHistoryUpdate reads the latest completed upgrade run from
 // <logDir>/history.log, falling back to <logDir>/history.log.1.gz when no
 // suitable Upgrade record is found in the current log. Any read, decompression,
 // or parse failure returns nil without affecting other checks.
@@ -129,35 +130,14 @@ func parseAptHistory(data []byte, truncated bool, loc *time.Location) *protocol.
 		}
 		text = text[idx+2:]
 	}
-	var latest *protocol.HostPackageUpdate
-	var hasStart, hasEnd, hasUpgrade, hasError bool
-	var endMS int64
-	var upgradeCount int
-	var commandline string
-
+	var records []aptRecord
+	var current aptRecord
 	flush := func() {
-		defer func() {
-			hasStart, hasEnd, hasUpgrade, hasError = false, false, false, false
-			endMS, upgradeCount, commandline = 0, 0, ""
-		}()
-		if !hasStart || !hasEnd || !hasUpgrade || upgradeCount <= 0 {
-			return
+		if current.start > 0 && current.end > 0 {
+			records = append(records, current)
 		}
-		source := protocol.HostUpdateManual
-		if strings.Contains(strings.ToLower(commandline), "unattended-upgrade") {
-			source = protocol.HostUpdateAuto
-		}
-		candidate := protocol.HostPackageUpdate{
-			FinishedAt:    endMS,
-			UpgradedCount: upgradeCount,
-			Source:        source,
-			Failed:        hasError,
-		}
-		if candidate.Validate() == nil {
-			latest = &candidate
-		}
+		current = aptRecord{}
 	}
-
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -171,27 +151,66 @@ func parseAptHistory(data []byte, truncated bool, loc *time.Location) *protocol.
 		value = strings.TrimSpace(value)
 		switch key {
 		case "Start-Date":
-			if _, valid := parseAptHistoryTime(value, loc); valid {
-				hasStart = true
-			}
+			current.start, _ = parseAptHistoryTime(value, loc)
 		case "End-Date":
-			if ms, valid := parseAptHistoryTime(value, loc); valid {
-				hasEnd = true
-				endMS = ms
-			}
+			current.end, _ = parseAptHistoryTime(value, loc)
 		case "Commandline":
-			commandline = value
+			current.auto = strings.Contains(strings.ToLower(value), "unattended-upgrade")
 		case "Upgrade":
-			if n, valid := countAptUpgradePackages(value); valid && n > 0 {
-				hasUpgrade = true
-				upgradeCount = n
-			}
+			current.upgraded, _ = aptUpgradePackages(value)
 		case "Error":
-			hasError = true
+			current.failed = true
 		}
 	}
 	flush()
-	return latest
+	for i := len(records) - 1; i >= 0; i-- {
+		if len(records[i].upgraded) == 0 {
+			continue
+		}
+		if update := aptRun(records[:i+1]); update.Validate() == nil {
+			return &update
+		}
+	}
+	return nil
+}
+
+// aptRecord is one completed history.log stanza.
+type aptRecord struct {
+	start, end   int64
+	auto, failed bool
+	upgraded     []string
+}
+
+// aptRun describes the run that ends with the last record. unattended-upgrades
+// installs in small steps and logs each one, so earlier automatic records that
+// ended shortly before the next one started belong to the same run. Manual runs
+// are never merged.
+func aptRun(records []aptRecord) protocol.HostPackageUpdate {
+	last := records[len(records)-1]
+	update := protocol.HostPackageUpdate{FinishedAt: last.end, Source: protocol.HostUpdateManual, Failed: last.failed}
+	names := make(map[string]struct{}, len(last.upgraded))
+	for _, name := range last.upgraded {
+		names[name] = struct{}{}
+	}
+	if last.auto {
+		update.Source = protocol.HostUpdateAuto
+		next := last
+		for i := len(records) - 2; i >= 0; i-- {
+			previous := records[i]
+			gap := time.Duration(next.start-previous.end) * time.Millisecond
+			// Local log times step back by an hour when daylight saving ends.
+			if !previous.auto || gap > aptRunMaxGap || gap < -time.Hour {
+				break
+			}
+			for _, name := range previous.upgraded {
+				names[name] = struct{}{}
+			}
+			update.Failed = update.Failed || previous.failed
+			next = previous
+		}
+	}
+	update.UpgradedCount = len(names)
+	return update
 }
 
 func parseAptHistoryTime(value string, loc *time.Location) (int64, bool) {
@@ -210,39 +229,41 @@ func parseAptHistoryTime(value string, loc *time.Location) (int64, bool) {
 	return ms, true
 }
 
-func countAptUpgradePackages(value string) (int, bool) {
-	depth, count := 0, 0
-	hasToken := false
+// aptUpgradePackages returns the package of each "name:arch (old, new)" entry.
+func aptUpgradePackages(value string) ([]string, bool) {
+	var names []string
+	depth, from := 0, 0
+	add := func(entry string) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return
+		}
+		if name, _, _ := strings.Cut(entry, " "); name != "" {
+			entry = name
+		}
+		names = append(names, entry)
+	}
 	for i := 0; i < len(value); i++ {
 		switch value[i] {
 		case '(':
 			depth++
-			hasToken = true
 		case ')':
 			if depth == 0 {
-				return 0, false
+				return nil, false
 			}
 			depth--
-			hasToken = true
 		case ',':
 			if depth == 0 {
-				if hasToken {
-					count++
-					hasToken = false
-				}
+				add(value[from:i])
+				from = i + 1
 			}
-		case ' ', '\t', '\r', '\n':
-		default:
-			hasToken = true
 		}
 	}
 	if depth != 0 {
-		return 0, false
+		return nil, false
 	}
-	if hasToken {
-		count++
-	}
-	return count, true
+	add(value[from:])
+	return names, true
 }
 
 // detectHypervisor reports "pve" when the Proxmox VE host binary exists and
