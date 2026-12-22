@@ -2616,6 +2616,16 @@ internal_remove_standby_server() {
   fi
   rm -f -- "${unit_dir}/404-probe-server-restore.path" "${unit_dir}/404-probe-server-restore.service" "${SERVER_UNIT}" \
     "${CONFIG_DIRECTORY}/server.env" "${CONFIG_DIRECTORY}/control.token" "${CONFIG_DIRECTORY}/web-password.hash" "${SERVER_BINARY}"
+  # Left behind, these would make the next install look like an upgrade. Database
+  # backups from upgrades made while this machine was primary are kept.
+  rm -rf -- "${SERVER_UPGRADE_DIRECTORY}/ha-previous" "${SERVER_UPGRADE_LOCK_DIRECTORY}"
+  if [[ -d "${SERVER_UPGRADE_DIRECTORY}" ]] && ! rmdir -- "${SERVER_UPGRADE_DIRECTORY}" 2>/dev/null; then
+    local kept
+    kept="/var/lib/404-probe-ha/upgrade-backup.$(date +%s)"
+    install -d -m 0700 -o root -g root /var/lib/404-probe-ha
+    mv -- "${SERVER_UPGRADE_DIRECTORY}" "${kept}" || die "could not move the old upgrade backups aside"
+    printf '以前升级时留下的数据库备份挪到了 %s\n' "${kept}"
+  fi
   systemctl daemon-reload
 }
 
