@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -41,14 +42,19 @@ import (
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		slog.Error("server command failed", "error", err)
-		os.Exit(1)
+		os.Exit(haExitStatus(err))
 	}
 }
 
-func run(args []string) error {
+func run(args []string) (err error) {
 	if len(args) == 0 {
 		return usageError()
 	}
+	defer func() {
+		if args[0] != "serve" && errors.Is(err, storage.ErrDatabaseWriterBusy) {
+			err = fmt.Errorf("主备模式下请在面板里操作: %w", err)
+		}
+	}()
 	switch args[0] {
 	case "licenses":
 		if len(args) != 1 {
@@ -87,7 +93,7 @@ func run(args []string) error {
 }
 
 func usageError() error {
-	return errors.New("usage: 404-probe-server licenses | version [--json] | release verify [flags] | database <verify|migrate-copy|migrate-protected> --db path | web-domain <list|add|remove|disable> --db path [--json] [suffix] | web-credential adopt --db path --hash-file path | serve [flags] | ha <keygen|standby> [flags] | agent add <name> [--db path] | agent list [--db path] | agent revoke <id> [--db path] | probe <run|get|list> [flags] | schedule <add|list|enable|disable|delete> [flags] | remote <agent|schedule|probe> <list|get> [flags] | web password-hash")
+	return errors.New("usage: 404-probe-server licenses | version [--json] | release verify [flags] | database <verify|migrate-copy|migrate-protected> --db path | web-domain <list|add|remove|disable> --db path [--json] [suffix] | web-credential adopt --db path --hash-file path | serve [flags] | ha <run|status|takeover|auto|keygen|standby> [flags] | agent add <name> [--db path] | agent list [--db path] | agent revoke <id> [--db path] | probe <run|get|list> [flags] | schedule <add|list|enable|disable|delete> [flags] | remote <agent|schedule|probe> <list|get> [flags] | web password-hash")
 }
 
 type webDomainCommandResult struct {
@@ -400,13 +406,23 @@ func serve(args []string) error {
 			return err
 		}
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	var config ha.Config
+	var authority *ha.Authority
 	if *haConfigPath != "" {
 		var err error
 		config, err = ha.LoadConfig(*haConfigPath)
 		if err != nil {
 			return err
 		}
+		authority, err = ha.StartAuthority(ctx, config, *dbPath, ha.RuntimeDirectory, buildinfo.Current().Version, storage.SupportedSchemaVersion())
+		if err != nil {
+			return err
+		}
+		defer authority.Close()
+		config.Term = authority.Lease().Term
+		appOptions = append(appOptions, appserver.WithHAAuthority(authority))
 	}
 	store, err := openStoreMode(*dbPath, *haConfigPath != "")
 	if err != nil {
@@ -451,7 +467,7 @@ func serve(args []string) error {
 		}
 	}
 	if *haConfigPath != "" {
-		primary, err := ha.StartPrimary(context.Background(), config, store, buildinfo.Current().Version, configPaths, slog.Default())
+		primary, err := ha.StartPrimary(ctx, config, store, buildinfo.Current().Version, configPaths, slog.Default(), authority)
 		if err != nil {
 			return err
 		}
@@ -461,6 +477,11 @@ func serve(args []string) error {
 			}
 		}()
 		appOptions = append(appOptions, appserver.WithHAStatus(primary.Status))
+		authority.SetSyncStatus(primary.Status)
+		if err := authority.ListenSettings(ctx); err != nil {
+			return err
+		}
+		go authority.RunHandoffs(ctx, primary, func(ctx context.Context) error { return ha.StopTunnel(ctx, ha.RuntimeDirectory) })
 	}
 	app, err := appserver.NewApp(store, *offline, slog.Default(), appOptions...)
 	if err != nil {
@@ -488,13 +509,35 @@ func serve(args []string) error {
 		<-schedulerDone
 		<-backupDone
 	}()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	errCh := make(chan error, 1)
-	go func() {
-		slog.Info("server listening", "address", *listen, "database", *dbPath)
-		errCh <- httpServer.ListenAndServe()
-	}()
+	var fenced <-chan struct{}
+	if authority != nil {
+		fenced = authority.Done()
+		base := httpServer.Handler
+		httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !authority.Serving() {
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			base.ServeHTTP(w, r)
+		})
+		listener, err := net.Listen("tcp", *listen)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		if err := authority.MarkServing(); err != nil {
+			return err
+		}
+		if err := ha.NotifySystemd("READY=1"); err != nil {
+			return err
+		}
+		go func() { errCh <- httpServer.Serve(listener) }()
+	} else {
+		go func() { errCh <- httpServer.ListenAndServe() }()
+	}
+	slog.Info("server listening", "address", *listen, "database", *dbPath)
 	select {
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -502,8 +545,18 @@ func serve(args []string) error {
 		}
 		return err
 	case <-ctx.Done():
+		if authority != nil {
+			_ = authority.PauseServing()
+		}
 		app.Shutdown()
 		return shutdownHTTPServer(httpServer, 10*time.Second)
+	case <-fenced:
+		_ = time.AfterFunc(10*time.Second, func() { os.Exit(ha.ExitFenced) })
+		_ = authority.PauseServing()
+		app.Shutdown()
+		_ = shutdownHTTPServer(httpServer, 9*time.Second)
+		stop()
+		return ha.ErrFenced
 	}
 }
 

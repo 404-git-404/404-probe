@@ -1,10 +1,12 @@
 package ha
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,14 +27,25 @@ type Config struct {
 	R2           backup.R2Config `json:"r2"`
 	Recipients   []string        `json:"recipients"`
 	IdentityFile string          `json:"identity_file"`
+	ServerUnit   string          `json:"server_unit,omitempty"`
+	TunnelUnit   string          `json:"cloudflared_unit,omitempty"`
+	PublicOrigin string          `json:"public_origin,omitempty"`
 }
 
 type settings struct {
 	Config
-	objects    *backup.ObjectStore
+	objects    objectStore
 	recipients []age.Recipient
 	identity   age.Identity
 	binding    string
+}
+
+type objectStore interface {
+	Get(context.Context, string) (io.ReadCloser, http.Header, error)
+	Head(context.Context, string) (http.Header, error)
+	Put(context.Context, string, http.Header, io.Reader, int64, string) error
+	Delete(context.Context, string, string) error
+	List(context.Context, string) ([]backup.ListedObject, error)
 }
 
 func LoadConfig(path string) (Config, error) {

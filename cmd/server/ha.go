@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -9,19 +10,50 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/ha"
 )
 
 func haCommand(args []string, output io.Writer) error {
-	const usage = "usage: 404-probe-server ha keygen --out <path> | ha standby --ha-config <path> --replica-dir <dir>"
+	const usage = "用法 404-probe-server ha run --ha-config <路径> | status | takeover [--force] | auto on|off | keygen | standby"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet("ha "+args[0], flag.ContinueOnError)
 	switch args[0] {
+	case "run":
+		path := flags.String("ha-config", "", "主备配置路径")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *path == "" || flags.NArg() != 0 {
+			return errors.New(usage)
+		}
+		if os.Geteuid() != 0 {
+			return errors.New("主备守护进程需要 root")
+		}
+		config, err := ha.LoadConfig(*path)
+		if err != nil {
+			return err
+		}
+		uid, install, retire, err := haInstaller(installedDatabase, installedConfig, ha.WorkDirectory)
+		if err != nil {
+			return err
+		}
+		d, err := ha.NewDaemon(ha.DaemonOptions{Config: config, Version: buildinfo.Current().Version, Database: installedDatabase,
+			OwnerUID: uid, Install: install, Retire: retire})
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return d.Run(ctx)
+	case "status", "takeover", "auto":
+		return haControlCommand(args, os.Stdin, output)
 	case "keygen":
 		path := flags.String("out", "", "new age identity file")
 		if err := flags.Parse(args[1:]); err != nil {
@@ -54,5 +86,74 @@ func haCommand(args []string, output io.Writer) error {
 		return ha.RunStandby(ctx, config, *dir, buildinfo.Current().Version, slog.Default())
 	default:
 		return errors.New(usage)
+	}
+}
+
+func haControlCommand(args []string, input io.Reader, output io.Writer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+	defer cancel()
+	request := ha.ControlRequest{Action: args[0]}
+	switch args[0] {
+	case "status":
+		if len(args) != 1 {
+			return errors.New("用法 404-probe-server ha status")
+		}
+	case "auto":
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			return errors.New("用法 404-probe-server ha auto on|off")
+		}
+		request.Auto = args[1] == "on"
+	case "takeover":
+		if len(args) > 2 || len(args) == 2 && args[1] != "--force" {
+			return errors.New("用法 404-probe-server ha takeover [--force]")
+		}
+		if len(args) == 2 {
+			_, _ = fmt.Fprintln(output, "正在观察租约是否保持不变（两分钟）")
+			prepared, err := ha.Control(ctx, ha.RuntimeDirectory, ha.ControlRequest{Action: "force-prepare"})
+			if err != nil {
+				return err
+			}
+			reader := bufio.NewReader(io.LimitReader(input, 4096))
+			_, _ = fmt.Fprintf(output, "请确认 %s 已关机，或已停止 cloudflared，否则会两台同时运行。请输入对方节点名。\n", prepared.Peer)
+			name, err := reader.ReadString('\n')
+			if err != nil || strings.TrimSpace(name) != prepared.Peer {
+				return errors.New("节点名不符，已取消强制接管")
+			}
+			if prepared.Lag != 0 {
+				if prepared.Lag < 0 {
+					_, _ = fmt.Fprintln(output, "副本落后时间未知。输入 yes 确认继续。")
+				} else {
+					_, _ = fmt.Fprintf(output, "副本落后 %d 秒。输入 yes 确认继续。\n", prepared.Lag)
+				}
+				confirmation, err := reader.ReadString('\n')
+				if err != nil || strings.TrimSpace(confirmation) != "yes" {
+					return errors.New("已取消强制接管")
+				}
+			}
+			request.Action, request.Token = "force", prepared.Token
+		}
+	}
+	reply, err := ha.Control(ctx, ha.RuntimeDirectory, request)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(output, reply.Text)
+	return err
+}
+
+func haExitStatus(err error) int {
+	switch {
+	case errors.Is(err, ha.ErrNotHolder):
+		return ha.ExitNotHolder
+	case errors.Is(err, ha.ErrLeaseOffline):
+		return ha.ExitOffline
+	case errors.Is(err, ha.ErrFenced):
+		return ha.ExitFenced
+	case errors.Is(err, ha.ErrDatabaseTerm):
+		return ha.ExitWrongTerm
+	default:
+		return 1
 	}
 }

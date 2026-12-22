@@ -125,6 +125,12 @@
     const dataEl = get('ha-data');
     const autoCheckbox = get('ha-auto-failover');
     const autoSavedEl = get('ha-auto-saved');
+    const autoPendingEl = doc.createElement('p');
+    autoPendingEl.className = 'settings-note';
+    autoPendingEl.setAttribute('role', 'status');
+    autoPendingEl.textContent = '等待 R2 确认，会自动完成';
+    autoPendingEl.hidden = true;
+    autoSavedEl?.parentElement?.insertAdjacentElement('afterend', autoPendingEl);
     const autoErrorEl = get('ha-auto-error');
     const takeoverNoteEl = get('ha-takeover-note');
     const eventsBlockEl = get('ha-events-block');
@@ -348,6 +354,7 @@
         errorEl.hidden = true;
       }
       if (!view || view.enabled !== true) {
+        autoPendingEl.hidden = true;
         if (disabledBox) disabledBox.hidden = false;
         if (enabledBox) enabledBox.hidden = true;
         return;
@@ -363,6 +370,8 @@
         autoCheckbox.checked = Boolean(view.auto_failover);
         autoCheckbox.disabled = false;
       }
+      autoPendingEl.hidden = view.auto_failover_pending !== true;
+      if (!autoPendingEl.hidden && autoSavedEl) autoSavedEl.hidden = true;
       renderTakeover(view);
       renderEvents(view);
     }
@@ -423,7 +432,7 @@
       }
       try {
         await session();
-        const view = await request(settingsPath, 'PUT', {auto_failover: desired});
+        const view = await request(settingsPath, 'PUT', {auto_failover: desired}, 60000);
         if (closed || expected !== operation) return;
         saving = false;
         autoCheckbox.disabled = false;
@@ -433,7 +442,7 @@
           state = {...state, auto_failover: desired};
           autoCheckbox.checked = desired;
         }
-        if (autoSavedEl) {
+        if (autoSavedEl && view?.auto_failover_pending !== true) {
           autoSavedEl.hidden = false;
           savedTimer = win.setTimeout(() => {
             savedTimer = null;
@@ -444,7 +453,8 @@
         if (closed || expected !== operation) return;
         saving = false;
         autoCheckbox.disabled = false;
-        autoCheckbox.checked = !desired;
+        autoCheckbox.checked = Boolean(state?.auto_failover ?? !desired);
+        autoPendingEl.hidden = state?.auto_failover_pending !== true;
         if (autoErrorEl) {
           autoErrorEl.textContent = error?.status === 403
             ? FORBIDDEN_SAVE
@@ -500,6 +510,7 @@
         doc.removeEventListener('dashboard:page', onPage);
         doc.removeEventListener('visibilitychange', onVisibility);
         win.removeEventListener('pagehide', onPageHide);
+        autoPendingEl.remove();
       },
     };
   }

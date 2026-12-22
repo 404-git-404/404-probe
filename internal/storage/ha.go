@@ -27,12 +27,15 @@ func OpenHA(ctx context.Context, path string) (*Store, error) {
 
 func (s *Store) HAPath() string { return s.databasePath }
 
+func LockHADataDirectory(path string) (func() error, error) { return lockDatabaseWriter(path, true) }
+
 func (s *Store) SetHACheckpoint(hook func(context.Context) (WALHealth, error)) {
 	s.checkpointHook.Store(&hook)
 }
 
 // WithWALWriter reserves the only write connection. Do not call Store methods
-// that acquire this connection, or perform network I/O, inside fn.
+// that acquire this connection inside fn. HA handoff deliberately holds it
+// across the final bounded upload after closing its request gate.
 func (s *Store) WithWALWriter(ctx context.Context, fn func(*sql.Conn) error) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {

@@ -32,6 +32,12 @@ type fakeObject struct {
 	headers http.Header
 }
 
+type delayedPut struct {
+	key       string
+	condition http.Header
+	object    fakeObject
+}
+
 type fakeR2 struct {
 	mu          sync.Mutex
 	objects     map[string]fakeObject
@@ -40,6 +46,37 @@ type fakeR2 struct {
 	loseReply   bool
 	dropGetKey  string
 	failBasePut bool
+	delayPutKey string
+	delayed     *delayedPut
+}
+
+func (r *fakeR2) delayNextPut(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.delayPutKey = key
+}
+
+func (r *fakeR2) finishDelayedPut(t *testing.T) int {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.delayed == nil {
+		t.Fatal("no delayed PUT was captured")
+	}
+	put := r.delayed
+	r.delayed = nil
+	current, exists := r.objects[put.key]
+	if failsPrecondition(put.condition, current, exists) {
+		return http.StatusPreconditionFailed
+	}
+	r.puts[put.key]++
+	r.objects[put.key] = put.object
+	return http.StatusOK
+}
+
+func failsPrecondition(headers http.Header, current fakeObject, exists bool) bool {
+	return headers.Get("If-None-Match") == "*" && exists ||
+		headers.Get("If-Match") != "" && (!exists || headers.Get("If-Match") != current.etag)
 }
 
 func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -69,8 +106,7 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	current, exists := r.objects[key]
-	if (req.Header.Get("If-None-Match") == "*" && exists) ||
-		(req.Header.Get("If-Match") != "" && (!exists || req.Header.Get("If-Match") != current.etag)) {
+	if failsPrecondition(req.Header, current, exists) {
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	}
@@ -83,6 +119,9 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		w.Header().Set("ETag", current.etag)
 		w.Header().Set(contentSHAHeader, current.headers.Get(contentSHAHeader))
+		if term := current.headers.Get(sealHeader); term != "" {
+			w.Header().Set(sealHeader, term)
+		}
 		if req.Method == http.MethodGet {
 			if r.dropGetKey == key && len(current.data) > 4 {
 				r.dropGetKey = ""
@@ -112,8 +151,15 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		object := fakeObject{data, `"` + digest(data) + `"`, req.Header.Clone()}
+		if key == r.delayPutKey {
+			r.delayPutKey = ""
+			r.delayed = &delayedPut{key, req.Header.Clone(), object}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		r.puts[key]++
-		r.objects[key] = fakeObject{data, `"` + digest(data) + `"`, req.Header.Clone()}
+		r.objects[key] = object
 		if r.loseReply && strings.Contains(key, "/seg/") {
 			r.loseReply = false
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -679,15 +725,15 @@ func TestOldGenerationCleaningAndConfigBundle(t *testing.T) {
 	env := filepath.Join(f.dir, "server.env")
 	must(t, os.WriteFile(env, []byte("PROBE_404_WEB_PUBLIC_ORIGIN=https://unit.invalid\nUNRELATED=hidden\n"), 0600))
 	p.paths = map[string]string{backup.EnvironmentName: env, "ha.agekey": f.primary.IdentityFile}
-	sum, err := p.uploadConfig(f.ctx, "")
-	must(t, err)
-	_, err = p.uploadConfig(f.ctx, sum)
-	must(t, err)
-	if f.r2.puts["test/config"] != 1 {
+	key := "test/" + configKey(p.Term)
+	prior := f.r2.puts[key]
+	must(t, p.uploadConfig(f.ctx))
+	must(t, p.uploadConfig(f.ctx))
+	if f.r2.puts[key] != prior+1 {
 		t.Fatal("unchanged config was rewritten")
 	}
 	must(t, s.fetchConfig(f.ctx))
-	raw, err := os.ReadFile(filepath.Join(s.dir, "config.json"))
+	raw, err := os.ReadFile(filepath.Join(s.dir, fmt.Sprintf("config-%d.json", p.Term)))
 	must(t, err)
 	var bundle configPackage
 	must(t, json.Unmarshal(raw, &bundle))
@@ -695,9 +741,8 @@ func TestOldGenerationCleaningAndConfigBundle(t *testing.T) {
 		t.Fatal("unexpected configuration package contents")
 	}
 	must(t, os.WriteFile(env, []byte("PROBE_404_WEB_PUBLIC_ORIGIN=https://changed.invalid\n"), 0600))
-	_, err = p.uploadConfig(f.ctx, sum)
-	must(t, err)
-	if f.r2.puts["test/config"] != 2 {
+	must(t, p.uploadConfig(f.ctx))
+	if f.r2.puts[key] != prior+2 {
 		t.Fatal("changed config was not uploaded")
 	}
 }
@@ -743,7 +788,7 @@ func TestStandbyRejectsBadSegment(t *testing.T) {
 				})
 				must(t, err)
 				defer obj.remove()
-				must(t, obj.upload(f.ctx, p.settings, key, true))
+				must(t, obj.create(f.ctx, p.settings, key))
 			}
 			before, err := os.ReadFile(s.database())
 			must(t, err)

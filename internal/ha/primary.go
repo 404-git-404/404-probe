@@ -24,12 +24,14 @@ const (
 )
 
 type Status struct {
-	Enabled      bool      `json:"enabled"`
-	Generation   string    `json:"gen"`
-	Uploaded     uint64    `json:"uploaded_seq"`
-	PendingBytes int64     `json:"pending_bytes"`
-	LastError    string    `json:"last_error"`
-	LastBase     time.Time `json:"last_base_at"`
+	Enabled       bool      `json:"enabled"`
+	Generation    string    `json:"gen"`
+	Uploaded      uint64    `json:"uploaded_seq"`
+	PendingBytes  int64     `json:"pending_bytes"`
+	LastError     string    `json:"last_error"`
+	LastBase      time.Time `json:"last_base_at"`
+	Rotating      bool      `json:"rotating"`
+	UploadedToday int64     `json:"uploaded_today_bytes"`
 }
 
 type Primary struct {
@@ -51,18 +53,33 @@ type Primary struct {
 	metaErr    error
 	repairGen  string
 
-	// Only the publisher goroutine changes checkedHead.
-	checkedHead bool
-	cancel      context.CancelFunc
-	workers     sync.WaitGroup
+	// Only the publisher goroutine changes these head fields.
+	checkedHead       bool
+	confirmationNonce string
+	cancel            context.CancelFunc
+	workers           sync.WaitGroup
+
+	configMu        sync.Mutex // serializes configuration writes by both workers
+	confirmedConfig string
+
+	publishMu     sync.Mutex
+	publishState  sync.Mutex
+	publishCancel context.CancelFunc
+	publishPaused bool
+	rotating      bool
+	uploadUsage   dailyUpload
+	fence         func()
 }
 
 // StartPrimary attaches replication before the Server starts accepting work.
 // Close waits for the workers and captures the last WAL before the Store closes.
-func StartPrimary(ctx context.Context, config Config, store *storage.Store, version string, paths map[string]string, logger *slog.Logger) (*Primary, error) {
+func StartPrimary(ctx context.Context, config Config, store *storage.Store, version string, paths map[string]string, logger *slog.Logger, authority ...*Authority) (*Primary, error) {
 	p, err := newPrimary(ctx, config, store, version, paths, logger)
 	if err != nil {
 		return nil, err
+	}
+	if len(authority) > 0 {
+		p.fence = authority[0].Fence
 	}
 	run, cancel := context.WithCancel(ctx)
 	p.cancel = cancel
@@ -85,7 +102,11 @@ func StartPrimary(ctx context.Context, config Config, store *storage.Store, vers
 		ticker := time.NewTicker(syncInterval)
 		defer ticker.Stop()
 		for run.Err() == nil {
-			err := p.publish(run)
+			err := p.runPublish(run)
+			if errors.Is(err, ErrFenced) && p.fence != nil {
+				p.fence()
+				return
+			}
 			p.notePublish(err)
 			select {
 			case <-run.Done():
@@ -99,6 +120,26 @@ func StartPrimary(ctx context.Context, config Config, store *storage.Store, vers
 		p.metadataLoop(run)
 	}()
 	return p, nil
+}
+
+func (p *Primary) runPublish(ctx context.Context) error {
+	p.publishMu.Lock()
+	defer p.publishMu.Unlock()
+	p.publishState.Lock()
+	if p.publishPaused {
+		p.publishState.Unlock()
+		return nil
+	}
+	work, cancel := context.WithCancel(ctx)
+	p.publishCancel = cancel
+	p.publishState.Unlock()
+	defer func() {
+		cancel()
+		p.publishState.Lock()
+		p.publishCancel = nil
+		p.publishState.Unlock()
+	}()
+	return p.publish(work)
 }
 
 func newPrimary(ctx context.Context, config Config, store *storage.Store, version string, paths map[string]string, logger *slog.Logger) (*Primary, error) {
@@ -122,6 +163,7 @@ func newPrimary(ctx context.Context, config Config, store *storage.Store, versio
 			return storage.CheckHAWorkingSpace(store.StateDirectory(), diskReserve, needed)
 		},
 	}
+	_ = readLocalJSON(filepath.Join(dir, "upload-usage.json"), &p.uploadUsage)
 	store.SetHACheckpoint(p.checkpoint)
 	return p, nil
 }
@@ -130,8 +172,29 @@ func (p *Primary) Status() Status {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	state := p.journal.state
-	return Status{true, state.Head.Generation, state.Sequence, state.Bytes,
-		errorText(errors.Join(p.localErr, p.publishErr, p.metaErr)), state.Head.Published}
+	uploaded := p.uploadUsage.Bytes
+	if p.uploadUsage.Day != p.now().Format(time.DateOnly) {
+		uploaded = 0
+	}
+	return Status{Enabled: true, Generation: state.Head.Generation, Uploaded: state.Sequence, PendingBytes: state.Bytes,
+		LastError: errorText(errors.Join(p.localErr, p.publishErr, p.metaErr)), LastBase: state.Head.Published,
+		Rotating: p.rotating, UploadedToday: uploaded}
+}
+
+type dailyUpload struct {
+	Day   string `json:"day"`
+	Bytes int64  `json:"bytes"`
+}
+
+func (p *Primary) addUploaded(n int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	day := p.now().Format(time.DateOnly)
+	if p.uploadUsage.Day != day {
+		p.uploadUsage = dailyUpload{Day: day}
+	}
+	p.uploadUsage.Bytes += n
+	_ = writeJSON(filepath.Join(p.journal.dir, "upload-usage.json"), p.uploadUsage)
 }
 
 func (p *Primary) notePublish(err error) {

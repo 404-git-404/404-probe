@@ -67,6 +67,8 @@ type Head struct {
 	Format     int        `json:"format"`
 	Generation string     `json:"gen"`
 	Term       uint64     `json:"term"`
+	Nonce      string     `json:"nonce,omitempty"`
+	SealedTerm uint64     `json:"sealed_term,omitempty"`
 	Base       bool       `json:"base,omitempty"`
 	FromGen    string     `json:"from_gen,omitempty"`
 	FromSeq    uint64     `json:"from_seq,omitempty"`
@@ -82,6 +84,7 @@ type Head struct {
 func (h Head) valid() bool {
 	return h.Format == formatVersion && generationName.MatchString(h.Generation) &&
 		h.Term != 0 && h.Schema > 0 && !h.Created.IsZero() && !h.Published.IsZero() &&
+		(h.SealedTerm == 0 || h.SealedTerm > h.Term) &&
 		validPageSize(h.PageSize) && h.BaseSize > 0 && h.BaseSize <= baseLimit &&
 		h.BaseSize%int64(h.PageSize) == 0 && validDigest.MatchString(h.BaseSHA) &&
 		((h.Base && h.FromGen == "" && h.FromSeq == 0) ||
@@ -104,6 +107,8 @@ func baseKey(gen string) string { return "gen/" + gen + "/base" }
 func segmentKey(gen string, seq uint64) string {
 	return fmt.Sprintf("gen/%s/seg/%016d", gen, seq)
 }
+
+func configKey(term uint64) string { return fmt.Sprintf("config/%d", term) }
 
 func putJSON(ctx context.Context, s settings, key string, headers http.Header, value any) error {
 	data, err := json.Marshal(value)
@@ -188,16 +193,9 @@ func (o stagedObject) remove() {
 	_ = os.Remove(o.Name())
 }
 
-func (o stagedObject) upload(ctx context.Context, s settings, key string, immutable bool) error {
-	headers := http.Header{http.CanonicalHeaderKey(contentSHAHeader): {o.plainSHA}}
-	if immutable {
-		headers.Set("If-None-Match", "*")
-	}
-	if _, err := o.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	err := s.objects.Put(ctx, key, headers, o.File, o.size, o.wireSHA)
-	if errors.Is(err, backup.ErrObjectPrecondition) && immutable {
+func (o stagedObject) create(ctx context.Context, s settings, key string) error {
+	err := o.put(ctx, s, key, http.Header{"If-None-Match": {"*"}})
+	if errors.Is(err, backup.ErrObjectPrecondition) {
 		// The service may have stored the object before the response was lost.
 		existing, headErr := s.objects.Head(ctx, key)
 		if headErr != nil {
@@ -210,12 +208,27 @@ func (o stagedObject) upload(ctx context.Context, s settings, key string, immuta
 	return err
 }
 
+func (o stagedObject) put(ctx context.Context, s settings, key string, headers http.Header) error {
+	headers.Set(contentSHAHeader, o.plainSHA)
+	if _, err := o.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return s.objects.Put(ctx, key, headers, o.File, o.size, o.wireSHA)
+}
+
 func decryptObject(ctx context.Context, s settings, key string, read func(io.Reader) error) error {
-	in, _, err := s.objects.Get(ctx, key)
+	return readEncryptedObject(ctx, s, key, 0, read)
+}
+
+func readEncryptedObject(ctx context.Context, s settings, key string, expectedSeal uint64, read func(io.Reader) error) error {
+	in, metadata, err := s.objects.Get(ctx, key)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	if sealTerm(metadata) != expectedSeal {
+		return errSegmentSealed
+	}
 	src := &bodyReader{Context: ctx, r: in}
 	encrypted, err := age.Decrypt(src, s.identity)
 	if err != nil {

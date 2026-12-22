@@ -1,0 +1,10 @@
+[Unit]
+BindsTo=@SERVER_UNIT@
+After=@SERVER_UNIT@
+ConditionPathExists=/run/404-probe-ha/serving
+
+[Service]
+ExecCondition=/usr/bin/test -e /run/404-probe-ha/serving
+TimeoutStopSec=10
+KillMode=control-group
+SendSIGKILL=yes

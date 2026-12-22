@@ -185,6 +185,10 @@ func (p *Primary) snapshot(ctx context.Context) (result snapshot, resultErr erro
 }
 
 func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair bool) (resultErr error) {
+	p.mu.Lock()
+	p.rotating = true
+	p.mu.Unlock()
+	defer func() { p.mu.Lock(); p.rotating = false; p.mu.Unlock() }()
 	copy, err := p.snapshot(ctx)
 	if err != nil {
 		return err
@@ -235,7 +239,14 @@ func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair
 		return err
 	}
 	defer object.remove()
-	if err := object.upload(ctx, p.settings, baseKey(gen), true); err != nil {
+	if err := object.create(ctx, p.settings, baseKey(gen)); err != nil {
+		return err
+	}
+	p.addUploaded(object.size)
+	configCtx, stop := context.WithTimeout(ctx, operationTimeout)
+	err = p.uploadConfig(configCtx)
+	stop()
+	if err != nil {
 		return err
 	}
 	head.BaseSHA = object.plainSHA
@@ -260,7 +271,13 @@ func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair
 	} else {
 		headers.Set("If-Match", etag)
 	}
+	// Do not reuse a nonce from before this attempt to publish another head.
+	p.confirmationNonce = ""
+	p.checkedHead = false
 	if err := putJSON(ctx, p.settings, "head", headers, head); err != nil {
+		if remote, _, readErr := readHead(ctx, p.settings); readErr == nil && max(remote.Term, remote.SealedTerm) > p.Term {
+			return ErrFenced
+		}
 		return err
 	}
 	p.mu.Lock()

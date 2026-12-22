@@ -43,7 +43,7 @@ func lockDatabaseWriter(path string, exclusive bool) (func() error, error) {
 	if err != nil {
 		dir.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, errors.New("database directory already has an incompatible Server writer")
+			return nil, ErrDatabaseWriterBusy
 		}
 		if !exclusive {
 			return func() error { return nil }, nil

@@ -2,10 +2,12 @@ package ha
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"time"
@@ -14,6 +16,7 @@ import (
 )
 
 var errJournalChanged = errors.New("HA shadow journal changed during upload")
+var errHeadChanged = errors.New("R2 HA head changed before confirmation")
 
 func (p *Primary) publish(ctx context.Context) error {
 	p.mu.Lock()
@@ -23,13 +26,10 @@ func (p *Primary) publish(ctx context.Context) error {
 	p.mu.Unlock()
 	if local.Broken || !p.checkedHead || repair || p.now().Sub(local.Head.Published) >= baseInterval {
 		headCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-		remote, etag, err := readHead(headCtx, p.settings)
+		remote, etag, err := p.readPublishHead(headCtx)
 		cancel()
 		if err != nil && !errors.Is(err, backup.ErrObjectMissing) {
 			return err
-		}
-		if remote.Term > p.Term {
-			return errors.New("R2 head has a newer HA term")
 		}
 		same := remote.Generation == local.Head.Generation && remote.Term == local.Head.Term &&
 			remote.BaseSHA == local.Head.BaseSHA && remote.PageSize == local.Head.PageSize && remote.Schema == p.schema
@@ -52,6 +52,34 @@ func (p *Primary) publish(ctx context.Context) error {
 		p.checkedHead = true
 	}
 	return p.uploadSegment(ctx, local.Next)
+}
+
+func (p *Primary) readPublishHead(ctx context.Context) (Head, string, error) {
+	remote, etag, err := readHead(ctx, p.settings)
+	if err != nil {
+		return Head{}, "", err
+	}
+	if remote.Term > p.Term || remote.SealedTerm > p.Term {
+		return Head{}, "", ErrFenced
+	}
+	if p.checkedHead || p.confirmationNonce != "" && remote.Nonce == p.confirmationNonce {
+		return remote, etag, nil
+	}
+	// A GET cannot invalidate a rotation PUT that timed out or was sent by
+	// an earlier process. Use a fresh object version before uploading segments.
+	remote.Nonce = rand.Text()
+	p.confirmationNonce = remote.Nonce
+	if err := putJSON(ctx, p.settings, "head", http.Header{"If-Match": {etag}}, remote); err != nil {
+		return Head{}, "", err
+	}
+	confirmed, etag, err := readHead(ctx, p.settings)
+	if err != nil {
+		return Head{}, "", err
+	}
+	if confirmed.Nonce != p.confirmationNonce || confirmed.SealedTerm > p.Term || confirmed.Term > p.Term {
+		return Head{}, "", errHeadChanged
+	}
+	return confirmed, etag, nil
 }
 
 const (
@@ -183,12 +211,20 @@ func (p *Primary) uploadSegment(ctx context.Context, cut uint64) error {
 	defer object.remove()
 	uploadCtx, cancel := context.WithTimeout(ctx, baseTimeout)
 	defer cancel()
-	if err := object.upload(uploadCtx, p.settings, segmentKey(header.Generation, header.Sequence), true); err != nil {
+	if err := object.create(uploadCtx, p.settings, segmentKey(header.Generation, header.Sequence)); err != nil {
 		if errors.Is(err, backup.ErrObjectPrecondition) {
+			meta, checkErr := p.objects.Head(uploadCtx, segmentKey(header.Generation, header.Sequence))
+			if checkErr == nil && sealTerm(meta) > p.Term {
+				return ErrFenced
+			}
+			if head, _, checkErr := readHead(uploadCtx, p.settings); checkErr == nil && max(head.Term, head.SealedTerm) > p.Term {
+				return ErrFenced
+			}
 			return errors.Join(err, p.breakIfCurrent(job.epoch))
 		}
 		return err
 	}
+	p.addUploaded(object.size)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	j := &p.journal

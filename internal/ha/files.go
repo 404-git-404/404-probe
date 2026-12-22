@@ -43,6 +43,10 @@ func writeJSON(path string, value any) error {
 }
 
 func replaceFile(path string, data []byte) error {
+	return replaceFileMode(path, data, 0600)
+}
+
+func replaceFileMode(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".write-*")
 	if err != nil {
@@ -50,7 +54,7 @@ func replaceFile(path string, data []byte) error {
 	}
 	defer os.Remove(f.Name())
 	_, writeErr := f.Write(data)
-	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+	if err := errors.Join(writeErr, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	if err := os.Rename(f.Name(), path); err != nil {

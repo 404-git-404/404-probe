@@ -1,0 +1,16 @@
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=@SERVER_BINARY@ ha run --ha-config @HA_CONFIG@
+User=root
+UMask=0077
+Restart=always
+RestartSec=3
+WatchdogSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -218,7 +218,7 @@ func (s *standby) step(ctx context.Context) (bool, error) {
 		if err == nil {
 			return true, s.clearRecovered(local.Head, local.Sequence+1)
 		}
-		if !errors.Is(err, backup.ErrObjectMissing) {
+		if !errors.Is(err, backup.ErrObjectMissing) && !errors.Is(err, errSegmentSealed) {
 			return false, classifyReplicaObject(local.Head, local.Sequence+1, err)
 		}
 		if err := s.refreshHead(ctx, local); err != nil {
@@ -266,6 +266,9 @@ func (s *standby) refreshHead(ctx context.Context, local progress) error {
 	}
 	if head.Generation == local.Head.Generation && (head.Term != local.Head.Term || head.BaseSHA != local.Head.BaseSHA) {
 		return errors.New("HA head changed in place")
+	}
+	if head.FromGen == local.Head.Generation && head.FromGen != "" && head.FromSeq < local.Sequence {
+		return errors.New("HA head starts before the applied replica position")
 	}
 	s.head, s.headAt = head, time.Now()
 	return nil
@@ -503,22 +506,34 @@ func (s *standby) metadataLoop(ctx context.Context) {
 }
 
 func (s *standby) fetchConfig(ctx context.Context) error {
-	var raw []byte
-	err := decryptObject(ctx, s.settings, "config", func(in io.Reader) error {
-		var err error
-		raw, err = readLimited(in, configLimit)
-		return err
-	})
+	head, _, err := readHead(ctx, s.settings)
 	if errors.Is(err, backup.ErrObjectMissing) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	return s.fetchTermConfig(ctx, configKey(head.Term), head.Term, 0)
+}
+
+func replicaConfigPath(dir string, term uint64) string {
+	return filepath.Join(dir, fmt.Sprintf("config-%d.json", term))
+}
+
+func (s *standby) fetchTermConfig(ctx context.Context, key string, term, seal uint64) error {
+	var raw []byte
+	err := readEncryptedObject(ctx, s.settings, key, seal, func(in io.Reader) error {
+		var err error
+		raw, err = readLimited(in, configLimit)
+		return err
+	})
+	if err != nil {
+		return err
+	}
 	if err := validateConfigPackage(raw); err != nil {
 		return err
 	}
-	path := filepath.Join(s.dir, "config.json")
+	path := replicaConfigPath(s.dir, term)
 	if prior, err := readLimitedFile(path, configLimit); err == nil && digest(prior) == digest(raw) {
 		return nil
 	}

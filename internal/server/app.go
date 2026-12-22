@@ -27,6 +27,7 @@ import (
 
 type App struct {
 	haStatus                      func() ha.Status
+	haAuthority                   *ha.Authority
 	batches                       batchQueue
 	batchUpgradeTimeout           time.Duration
 	batchSystemUpdateTimeout      time.Duration
@@ -155,6 +156,7 @@ func (a *App) Handler() http.Handler { return a.handler }
 
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
+	a.haRoutes(mux)
 	a.qualityRoutes(mux)
 	mux.HandleFunc("POST /api/v1/report", a.handleReport)
 	mux.HandleFunc("POST "+protocol.MetricsBackfillPath, a.handleAgentMetricsBackfill)
