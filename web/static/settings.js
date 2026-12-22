@@ -1283,6 +1283,14 @@
   });
   window.addEventListener('pagehide', () => { systemUpdatesSettings?.close(); clockSettings?.close(); });
   ProbeBackupSettings.attach({request, session: () => sessionReady || readSession(), page: dashboardUI.page, backupAvailable: dashboardUI.backupAvailable});
+  globalThis.ProbeHASettings?.attach({
+    request,
+    session: async () => {
+      if (sessionReady) await sessionReady;
+      if (!csrf) await readSession();
+    },
+    page: dashboardUI.page,
+  });
   const section = dashboardUI.page();
   if (section !== 'devices' && section !== 'network' && section !== 'outbounds' && !section.startsWith('outbounds/')) initialize(section);
 })();

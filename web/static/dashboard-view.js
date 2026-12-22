@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const M = root.DashboardModel;
-  const settings = ['update', 'system-updates', 'password', 'targets', 'regions', 'backup', 'clock', 'appearance', 'about'];
+  const settings = ['update', 'system-updates', 'password', 'targets', 'regions', 'backup', 'ha', 'clock', 'appearance', 'about'];
 
   function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),onSwitched=()=>{}}={}){
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
@@ -272,6 +272,10 @@
     get('panel-backup-failure').addEventListener('click',event=>{
       if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey) return;
       event.preventDefault();navigate('backup',{closeMobile:true});onchange();
+    });
+    get('panel-ha-alert')?.addEventListener('click',event=>{
+      if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey) return;
+      event.preventDefault();navigate('ha',{closeMobile:true});onchange();
     });
 
     function layout(){
