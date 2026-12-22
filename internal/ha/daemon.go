@@ -748,7 +748,9 @@ func (d *Daemon) status(ctx context.Context) string {
 		result += "\n状态 " + d.reason
 	}
 	var local progress
-	if err := readLocalJSON(filepath.Join(d.replica, "progress.json"), &local); err == nil {
+	// The machine on duty keeps the progress of the copy it was promoted from;
+	// only a standby is behind anything.
+	if err := readLocalJSON(filepath.Join(d.replica, "progress.json"), &local); err == nil && l.Holder != d.Config.Node {
 		result += fmt.Sprintf("\n副本 %s/%d，落后 %d 秒", local.Head.Generation, local.Sequence, lagSeconds(time.Now(), local.At))
 	}
 	if events, _, err := d.leases.events(ctx); err == nil {
