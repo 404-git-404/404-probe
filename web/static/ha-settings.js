@@ -4,9 +4,15 @@
   const PAGE_POLL_MS = 30000;
   const ALERT_POLL_MS = 60000;
   const SAVED_BADGE_MS = 2000;
+  const RELEASE_TAG = /^v\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$/;
   const TAKEOVER_NORMAL_NOTE = '在要接管的机器上运行。计划内切换数据不丢，中断约 1 分钟。';
   const FORBIDDEN_SAVE = '保存被拒绝（CSRF 校验失败或页面已过期），请刷新后重试。';
   const GENERIC_SAVE = '保存失败，请重试。';
+
+  function formatJoinCommand(version) {
+    const tag = typeof version === 'string' && RELEASE_TAG.test(version) ? version : 'vX.Y.Z';
+    return `curl -fsSL https://github.com/404-git-404/404-probe/releases/download/${tag}/install.sh | sudo PROBE_404_VERSION=${tag} bash -s -- ha join`;
+  }
 
   function parseTimestamp(value) {
     if (!value) return NaN;
@@ -105,12 +111,14 @@
     request,
     session,
     page,
+    version,
     doc = document,
     win = window,
     now = () => Date.now(),
   }) {
     const path = '/api/v1/web/ha';
     const settingsPath = '/api/v1/web/ha/settings';
+    const versionPath = '/api/v1/web/version';
     const get = id => doc.getElementById(id);
     const menuButton = doc.querySelector('[data-settings="ha"]');
     const panelAlert = get('panel-ha-alert');
@@ -118,6 +126,8 @@
     const errorEl = get('ha-error');
     const disabledBox = get('ha-disabled');
     const enabledBox = get('ha-enabled');
+    const cmdJoinEl = get('ha-cmd-join');
+    const cmdStandbyJoinEl = get('ha-cmd-standby-join');
     const bannerEl = get('ha-banner');
     const activeEl = get('ha-active');
     const standbyInfoEl = get('ha-standby-info');
@@ -144,6 +154,40 @@
     let pollTimer = null;
     let savedTimer = null;
     let closed = false;
+    let knownVersion = typeof version === 'function' ? (version() || '') : (typeof version === 'string' ? version : '');
+    let versionFetched = false;
+
+    function renderJoinCommands() {
+      const command = formatJoinCommand(knownVersion);
+      if (cmdJoinEl) cmdJoinEl.textContent = command;
+      if (cmdStandbyJoinEl) cmdStandbyJoinEl.textContent = command;
+    }
+
+    async function ensureVersion() {
+      if (typeof version === 'function') {
+        const current = version();
+        if (current) {
+          knownVersion = current;
+          renderJoinCommands();
+          return;
+        }
+      }
+      if (knownVersion && RELEASE_TAG.test(knownVersion)) {
+        renderJoinCommands();
+        return;
+      }
+      if (versionFetched || closed || (!cmdJoinEl && !cmdStandbyJoinEl)) return;
+      versionFetched = true;
+      try {
+        const view = await request(versionPath);
+        if (!closed && typeof view?.version === 'string' && view.version) {
+          knownVersion = view.version;
+          renderJoinCommands();
+        }
+      } catch {
+        versionFetched = false;
+      }
+    }
 
     const span = (cls, text) => {
       const node = doc.createElement('span');
@@ -347,6 +391,7 @@
 
     function render(view) {
       state = view;
+      renderJoinCommands();
       renderPanelAlert(view);
       if (loadingEl) loadingEl.hidden = true;
       if (errorEl) {
@@ -471,6 +516,7 @@
     const onPage = event => {
       if (closed || unsupported) return;
       if (event.detail === 'ha') {
+        void ensureVersion();
         if (state) render(state);
         void refresh();
       } else {
@@ -481,6 +527,14 @@
           autoErrorEl.hidden = true;
         }
         scheduleNextPoll();
+      }
+    };
+
+    const onVersion = event => {
+      if (closed) return;
+      if (typeof event?.detail === 'string' && event.detail) {
+        knownVersion = event.detail;
+        renderJoinCommands();
       }
     };
 
@@ -497,9 +551,12 @@
     };
 
     doc.addEventListener('dashboard:page', onPage);
+    doc.addEventListener('dashboard:version', onVersion);
     doc.addEventListener('visibilitychange', onVisibility);
     win.addEventListener('pagehide', onPageHide);
 
+    renderJoinCommands();
+    if (page() === 'ha') void ensureVersion();
     void refresh();
 
     return {
@@ -508,6 +565,7 @@
       close: () => {
         onPageHide();
         doc.removeEventListener('dashboard:page', onPage);
+        doc.removeEventListener('dashboard:version', onVersion);
         doc.removeEventListener('visibilitychange', onVisibility);
         win.removeEventListener('pagehide', onPageHide);
         autoPendingEl.remove();
@@ -517,6 +575,7 @@
 
   const api = {
     attach,
+    formatJoinCommand,
     formatLocalTime,
     formatRelativeAge,
     formatUploadedBytes,

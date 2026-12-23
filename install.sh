@@ -1183,10 +1183,12 @@ local_agent_address() {
   (verify_agent_authentication "${url}" "${token}") || die "本机 Agent 用现在的身份连不上 ${url}，没有改动"
   previous="$(cat -- "${envfile}")"
   stage="$(mktemp "${LOCAL_AGENT_CONFIG}/.agent-env.XXXXXXXX")"
-  { grep -v -e '^PROBE_404_SERVER=' -e '^PROBE_404_HA_AGENT=' "${envfile}"
-    printf 'PROBE_404_SERVER=%s\nPROBE_404_HA_AGENT=1\n' "${url}"; } >"${stage}"
-  chmod 0600 "${stage}"
-  mv -fT -- "${stage}" "${envfile}"
+  if ! { grep -v -e '^PROBE_404_SERVER=' -e '^PROBE_404_HA_AGENT=' "${envfile}"
+    printf 'PROBE_404_SERVER=%s\nPROBE_404_HA_AGENT=1\n' "${url}"; } >"${stage}" \
+    || ! chmod 0600 "${stage}" || ! mv -fT -- "${stage}" "${envfile}"; then
+    rm -f -- "${stage}"
+    die "无法更新本机 Agent 配置"
+  fi
   if ! { systemctl restart "${LOCAL_AGENT_UNIT##*/}" && systemctl is-active --quiet "${LOCAL_AGENT_UNIT##*/}"; }; then
     printf '%s\n' "${previous}" >"${envfile}"
     systemctl restart "${LOCAL_AGENT_UNIT##*/}" || true
@@ -1227,7 +1229,7 @@ local_agent_program() {
 start_ha_local_agent() {
   local url="$1" id="$2" token="$3" country="$4" stage unit_stage
   stage="$(mktemp "${LOCAL_AGENT_CONFIG}/.agent-env.XXXXXXXX")" || return 1
-  cat >"${stage}" <<EOF || return 1
+  if ! cat >"${stage}" <<EOF || ! chmod 0600 "${stage}" || ! mv -fT -- "${stage}" "${LOCAL_AGENT_CONFIG}/agent.env"; then
 PROBE_404_AGENT_ID=${id}
 PROBE_404_TOKEN=${token}
 PROBE_404_SERVER=${url}
@@ -1240,10 +1242,15 @@ PROBE_404_SECURITY_EXPORT=${LOCAL_AGENT_STATE}/security-export
 PROBE_404_SELECTOR_ORDER=${LOCAL_AGENT_CONFIG}/selector-order.json
 PROBE_404_UPDATER_SOCKET=/run/404-probe-local-agent/updater-disabled.sock
 EOF
-  chmod 0600 "${stage}" && mv -fT -- "${stage}" "${LOCAL_AGENT_CONFIG}/agent.env" || return 1
+    rm -f -- "${stage}"
+    return 1
+  fi
   unit_stage="$(mktemp "${LOCAL_AGENT_UNIT}.XXXXXXXX")" || return 1
-  render_local_agent_unit >"${unit_stage}" && chmod 0644 "${unit_stage}" \
-    && mv -fT -- "${unit_stage}" "${LOCAL_AGENT_UNIT}" || return 1
+  if ! render_local_agent_unit >"${unit_stage}" || ! chmod 0644 "${unit_stage}" \
+    || ! mv -fT -- "${unit_stage}" "${LOCAL_AGENT_UNIT}"; then
+    rm -f -- "${unit_stage}"
+    return 1
+  fi
   systemctl daemon-reload && systemctl enable "${LOCAL_AGENT_UNIT##*/}" && systemctl restart "${LOCAL_AGENT_UNIT##*/}" \
     && systemctl is-active --quiet "${LOCAL_AGENT_UNIT##*/}"
 }
@@ -2530,7 +2537,7 @@ install_server_restore_units() (
   local unit_dir="${SERVER_UNIT%/*}" temporary
   temporary="$(mktemp -d "${unit_dir}/.404-probe-restore.XXXXXXXX")" || return 1
   trap 'rm -rf -- "${temporary}"' EXIT
-  cat >"${temporary}/404-probe-server-restore.path" <<EOF
+  cat >"${temporary}/404-probe-server-restore.path" <<EOF || return 1
 [Unit]
 Description=Watch for a verified 404-probe Server restore
 
@@ -2540,7 +2547,7 @@ PathExists=${STATE_DIRECTORY}/restore-staging/request.json
 [Install]
 WantedBy=multi-user.target
 EOF
-  cat >"${temporary}/404-probe-server-restore.service" <<EOF
+  cat >"${temporary}/404-probe-server-restore.service" <<EOF || return 1
 [Unit]
 Description=Apply a verified 404-probe Server restore
 
@@ -4536,15 +4543,16 @@ upgrade_ha_server() (
 
   finish_ha_upgrade() {
     local status=$?
+    set +e
     trap - EXIT HUP INT TERM
     if (( finished == 0 )); then
       systemctl stop 404-probe-ha.service || true
       # A node that took over has a database the old program may not read.
       if [[ ! -e "${SERVER_DATABASE}" ]]; then
-        cp -a -- "${previous}/server" "${SERVER_BINARY}.restore" && mv -fT -- "${SERVER_BINARY}.restore" "${SERVER_BINARY}"
-        [[ ! -e "${previous}/helper" ]] || { cp -a -- "${previous}/helper" "${INSTALL_HELPER}.restore" && mv -fT -- "${INSTALL_HELPER}.restore" "${INSTALL_HELPER}"; }
+        { cp -a -- "${previous}/server" "${SERVER_BINARY}.restore" && mv -fT -- "${SERVER_BINARY}.restore" "${SERVER_BINARY}"; } || rm -f -- "${SERVER_BINARY}.restore"
+        [[ ! -e "${previous}/helper" ]] || { cp -a -- "${previous}/helper" "${INSTALL_HELPER}.restore" && mv -fT -- "${INSTALL_HELPER}.restore" "${INSTALL_HELPER}"; } || rm -f -- "${INSTALL_HELPER}.restore"
         if [[ -e "${previous}/local-agent" ]]; then
-          cp -a -- "${previous}/local-agent" "${LOCAL_AGENT_BINARY}.restore" && mv -fT -- "${LOCAL_AGENT_BINARY}.restore" "${LOCAL_AGENT_BINARY}"
+          { cp -a -- "${previous}/local-agent" "${LOCAL_AGENT_BINARY}.restore" && mv -fT -- "${LOCAL_AGENT_BINARY}.restore" "${LOCAL_AGENT_BINARY}"; } || rm -f -- "${LOCAL_AGENT_BINARY}.restore"
           systemctl restart "${LOCAL_AGENT_UNIT##*/}" || true
         fi
         printf '升级没有完成，已换回旧程序。\n' >&2

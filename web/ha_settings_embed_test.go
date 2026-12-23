@@ -64,7 +64,10 @@ func TestHASettingsUIAndPanelAlertAreEmbedded(t *testing.T) {
 		`id="ha-events-block"`,
 		`id="ha-events"`,
 		`404-probe-install ha init`,
-		`404-probe-install ha join`,
+		`bash -s -- ha join`,
+		`id="ha-cmd-join"`,
+		`id="ha-cmd-standby-join"`,
+		`docs/ha.md`,
 		`404-probe-install ha takeover`,
 	} {
 		if !strings.Contains(html, required) {

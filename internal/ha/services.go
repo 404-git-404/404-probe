@@ -16,6 +16,7 @@ import (
 type ServiceState struct {
 	Active     bool
 	Stopped    bool
+	Failed     bool
 	ExitStatus string
 }
 
@@ -48,7 +49,7 @@ func (Systemd) State(ctx context.Context, unit string) (ServiceState, error) {
 		return ServiceState{}, fmt.Errorf("systemd 单元不存在 %s", unit)
 	}
 	active := properties["ActiveState"]
-	state := ServiceState{Active: active == "active", ExitStatus: properties["ExecMainStatus"]}
+	state := ServiceState{Active: active == "active", Failed: active == "failed", ExitStatus: properties["ExecMainStatus"]}
 	if active != "inactive" && active != "failed" {
 		return state, nil
 	}
@@ -119,4 +120,19 @@ func (s Systemd) Stop(ctx context.Context, unit string) error {
 		return nil
 	}
 	return errors.Join(err, checkErr, fmt.Errorf("单元未完全停止 %s", unit))
+}
+
+func (Systemd) ResetFailed(ctx context.Context, units ...string) error {
+	if len(units) == 0 {
+		return nil
+	}
+	args := make([]string, 0, len(units)+2)
+	args = append(args, "reset-failed", "--")
+	for _, unit := range units {
+		if !unitName.MatchString(unit) {
+			return errors.New("无效的 systemd 单元名")
+		}
+		args = append(args, unit)
+	}
+	return exec.CommandContext(ctx, "systemctl", args...).Run()
 }

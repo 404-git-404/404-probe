@@ -54,9 +54,9 @@ secret_key=Secret Access Key
 prefix=404-probe-ha
 ```
 
-确认后面板和 Agent 上报会停几十秒，然后这台进入主备模式，并等第一份完整数据传到 R2。最后显示一段**接入码**。
+确认后面板和 Agent 上报会停几十秒，然后这台进入主备模式，并等第一份完整数据传到 R2。最后显示一段**加入码**。
 
-接入码里有 R2 密钥、数据解密私钥和 Tunnel token，拿到它等于拿到全部数据。只粘贴到备机，不要发到聊天或存进文件。需要再看一次：
+加入码里有 R2 密钥、数据解密私钥和 Tunnel token，拿到它等于拿到全部数据。只粘贴到备机，不要发到聊天或存进文件。需要再看一次：
 
 ```sh
 sudo 404-probe-install ha join-code
@@ -72,7 +72,7 @@ sudo 404-probe-install ha join-code
 curl -fsSL https://github.com/404-git-404/404-probe/releases/download/vX.Y.Z/install.sh | sudo PROBE_404_VERSION=vX.Y.Z bash -s -- ha join
 ```
 
-粘贴接入码（不回显），起一个和当班机不同的名字，等它追平数据。面板「设置 → 主备」里能看到备机后，就加入好了。
+粘贴加入码（不回显），起一个和当班机不同的名字，等它追平数据。面板「设置 → 主备」里能看到备机后，就加入好了。
 
 两台上的本机 Agent 会改为连面板的公网地址，这样谁当班都收得到。备机上原来的普通 Agent 会转成本机 Agent；原来没装 Agent 的，最后可以粘贴面板「添加 Agent」生成的一次性令牌来接入，回车跳过，以后运行 `sudo 404-probe-install setup-local-agent` 补装。
 
@@ -167,12 +167,12 @@ sudo 404-probe-install ha auto off
    ```sh
    sudo systemctl stop 404-probe-server
    sudo rm -f /var/lib/404-probe/404-probe.db-wal /var/lib/404-probe/404-probe.db-shm
-   sudo cp /root/404-probe-fenced/任期/404-probe.db* /var/lib/404-probe/
+   sudo cp -a /root/404-probe-fenced/任期/404-probe.db* /var/lib/404-probe/
    sudo chown 404-probe:404-probe /var/lib/404-probe/404-probe.db*
    sudo systemctl start 404-probe-server
    ```
 
-4. 启动 cloudflared（`sudo systemctl enable --now cloudflared`），打开面板确认。之后把失败那台 `ha leave`，问题解决后再重新开通。
+4. 启动 cloudflared（`sudo systemctl enable --now cloudflared`），打开面板确认。之后在失败那台运行 `sudo 404-probe-install ha leave`（输入 `local` 清理主备配置）并运行 `sudo 404-probe-install uninstall server --confirm-delete-data` 清掉迁移失败的 Server 与库，问题解决后再重新开通。
 
 ## 退出
 

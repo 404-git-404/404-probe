@@ -1291,6 +1291,7 @@
       if (!csrf) await readSession();
     },
     page: dashboardUI.page,
+    version: dashboardUI.version,
   });
   const section = dashboardUI.page();
   if (section !== 'devices' && section !== 'network' && section !== 'outbounds' && !section.startsWith('outbounds/')) initialize(section);

@@ -1,5 +1,5 @@
-.settings-content{display:grid;gap:.9rem;min-width:0;max-width:54rem}
-.settings-content section{background:var(--color-card);border:1px solid var(--color-line);border-radius:.75rem;padding:1.2rem 1.35rem;scroll-margin-top:1rem}
+.settings-content{display:grid;grid-template-columns:minmax(0,1fr);gap:.9rem;min-width:0;max-width:54rem}
+.settings-content section{min-width:0;background:var(--color-card);border:1px solid var(--color-line);border-radius:.75rem;padding:1.2rem 1.35rem;scroll-margin-top:1rem}
 .settings-content h1,.settings-content h2{font-size:1.15rem;margin:0 0 .7rem;color:var(--color-text)}
 .settings-content p{margin:.55rem 0;line-height:1.5}
 .settings-content p:empty,.settings-content [hidden]{display:none}
@@ -176,8 +176,13 @@ body dialog.nt-dialog>form{margin:0;padding:0}
 .ha-block h3{font-size:1rem;margin:0 0 .5rem;color:var(--color-text)}
 .ha-block .cmd-box{max-width:34rem;margin-top:.45rem}
 .ha-check-row{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
-.ha-steps{margin:.3rem 0 0;padding-left:1.2rem;display:grid;gap:.85rem;max-width:36rem}
+.ha-steps{margin:.3rem 0 0;padding-left:1.2rem;display:grid;grid-template-columns:minmax(0,1fr);gap:.85rem;max-width:44rem;box-sizing:border-box}
+.ha-steps li{min-width:0}
 .ha-steps li p{margin:.1rem 0 .4rem}
+.ha-steps .cmd-box{width:100%;max-width:100%;min-width:0}
+.ha-doc-note{margin:.65rem 0 0}
+.ha-doc-note a{color:var(--color-accent);text-decoration:none}
+.ha-doc-note a:hover,.ha-doc-note a:focus-visible{text-decoration:underline}
 .ha-events{display:grid;gap:.3rem;max-width:40rem;margin:.2rem 0 0;padding:0;list-style:none}
 .ha-events li{display:grid;grid-template-columns:8.2rem minmax(0,1fr) auto;gap:.8rem;padding:.42rem .6rem;border:1px solid var(--color-line);border-radius:.45rem;background:var(--color-surface-module);font-size:.86rem;font-variant-numeric:tabular-nums}
 .ha-events li span{min-width:0;overflow-wrap:anywhere}

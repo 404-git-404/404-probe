@@ -36,8 +36,8 @@ type joinCode struct {
 }
 
 var (
-	errJoinCodeDamaged = errors.New("接入码不完整或有错，请在主机上运行 404-probe-install ha join-code，整行复制")
-	errJoinCodeFormat  = errors.New("这不是本版本认识的接入码，请让两台机器使用相同版本")
+	errJoinCodeDamaged = errors.New("加入码不完整或有错，请在主机上运行 404-probe-install ha join-code，整行复制")
+	errJoinCodeFormat  = errors.New("这不是本版本认识的加入码，请让两台机器使用相同版本")
 )
 
 func (c joinCode) valid() bool {
@@ -65,7 +65,7 @@ func (c joinCode) encode() (string, error) {
 	body := base64.RawURLEncoding.EncodeToString(packed.Bytes())
 	line := joinCodePrefix + body + "." + digest([]byte(body))[:12]
 	if len(line) > joinCodeLimit {
-		return "", errors.New("接入码过长，请缩短 R2 前缀")
+		return "", errors.New("加入码过长，请缩短 R2 前缀")
 	}
 	return line, nil
 }

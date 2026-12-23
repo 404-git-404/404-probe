@@ -451,7 +451,7 @@ func (s *Setup) initFinish(ctx context.Context) error {
 		return readLocalJSON(filepath.Join(runtime, "primary.json"), &state) == nil && state.Sync.Generation != ""
 	})
 	if err != nil {
-		s.Console.Printf("第一份数据还没有传完，主机会继续在后台上传。传完后运行 404-probe-install ha join-code 取接入码")
+		s.Console.Printf("第一份数据还没有传完，主机会继续在后台上传。传完后运行 404-probe-install ha join-code 取加入码")
 		return nil
 	}
 	return s.JoinCode(ctx)
@@ -499,7 +499,7 @@ func (s *Setup) JoinCode(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.Console.Printf("在备机上运行 ha join 并粘贴下面这一行。接入码相当于密码，不要发给别人，用完清屏。")
+	s.Console.Printf("在备机上运行 ha join 并粘贴下面这一行。加入码相当于密码，不要发给别人，用完清屏。")
 	return s.Console.ShowSecret(code)
 }
 

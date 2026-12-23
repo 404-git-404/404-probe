@@ -279,9 +279,10 @@
           <ol class="ha-steps">
             <li><p>在这台 Server 上运行，记下输出的加入码：</p>
               <div class="cmd-box"><code id="ha-cmd-init" data-root="true">404-probe-install ha init</code><button type="button" data-copy-target="ha-cmd-init">复制</button></div></li>
-            <li><p>在备机上装好同版本的 Server 和同一条 Tunnel 的 cloudflared，然后运行，粘贴加入码：</p>
-              <div class="cmd-box"><code id="ha-cmd-join" data-root="true">404-probe-install ha join</code><button type="button" data-copy-target="ha-cmd-join">复制</button></div></li>
+            <li><p>在备机上先装好 cloudflared 程序（不用装 Server），然后运行，粘贴加入码：</p>
+              <div class="cmd-box"><code id="ha-cmd-join" data-root="true">curl -fsSL https://github.com/404-git-404/404-probe/releases/download/vX.Y.Z/install.sh | sudo PROBE_404_VERSION=vX.Y.Z bash -s -- ha join</code><button type="button" data-copy-target="ha-cmd-join">复制</button></div></li>
           </ol>
+          <p class="settings-note ha-doc-note">cloudflared 安装方法见 <a href="https://github.com/404-git-404/404-probe/blob/main/docs/ha.md" target="_blank" rel="noopener noreferrer">docs/ha.md ↗</a>。</p>
         </div>
         <div id="ha-enabled" hidden>
           <div id="ha-banner" class="alert-banner" role="status" hidden></div>
@@ -289,7 +290,7 @@
             <dt>当班</dt>
             <dd id="ha-active"></dd>
             <dt>备机</dt>
-            <dd id="ha-standby"><div id="ha-standby-info" class="ha-standby-info"></div><div id="ha-standby-join" class="cmd-box ha-join-cmd" hidden><code id="ha-cmd-standby-join" data-root="true">404-probe-install ha join</code><button type="button" data-copy-target="ha-cmd-standby-join">复制</button></div></dd>
+            <dd id="ha-standby"><div id="ha-standby-info" class="ha-standby-info"></div><div id="ha-standby-join" class="cmd-box ha-join-cmd" hidden><code id="ha-cmd-standby-join" data-root="true">curl -fsSL https://github.com/404-git-404/404-probe/releases/download/vX.Y.Z/install.sh | sudo PROBE_404_VERSION=vX.Y.Z bash -s -- ha join</code><button type="button" data-copy-target="ha-cmd-standby-join">复制</button></div></dd>
             <dt>数据</dt>
             <dd id="ha-data"></dd>
           </dl>

@@ -202,6 +202,9 @@ func (d *Daemon) command(ctx context.Context, request ControlRequest) (ControlRe
 			return ControlResponse{}, ErrLeaseOffline
 		}
 		if l.Holder != d.Config.Node {
+			if request.Action == "forget" {
+				return ControlResponse{}, errors.New("请在当班机移除备机")
+			}
 			return ControlResponse{}, errors.New("请在当班机或面板修改自动切换")
 		}
 		allowServer := func(uid int) bool {

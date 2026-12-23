@@ -455,8 +455,12 @@
       return model;
     }
 
-    let versionReadAt=0,versionBusy=false,closed=false,backupAvailable=false;
+    let versionReadAt=0,versionBusy=false,closed=false,backupAvailable=false,serverVersion='';
     function updateVersion(view){
+      if(typeof view?.version==='string'&&view.version&&view.version!==serverVersion){
+        serverVersion=view.version;
+        doc.dispatchEvent(new CustomEvent('dashboard:version',{detail:serverVersion}));
+      }
       if(view?.backup_available&&!backupAvailable){
         backupAvailable=true;
         doc.dispatchEvent(new Event('dashboard:backup-available'));
@@ -479,7 +483,7 @@
     }
     return {
       preferences, page:()=>page, effectiveView:()=>p.viewMode==='list'&&phone.matches?'cards':p.viewMode,
-      update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,
+      update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
       openNetwork(id){setNetworkExpanded(true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
       openOutbounds(id){setOutboundsExpanded(true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
       openSettings(section){if(!settings.includes(section))return;drawer('settings').open=true;navigate(section,{closeMobile:true});onchange();},

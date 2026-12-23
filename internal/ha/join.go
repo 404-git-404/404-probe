@@ -73,7 +73,7 @@ func (s *Setup) Join(ctx context.Context, opts JoinOptions) error {
 			return errors.New("这台机器上已经有单机 Server（或它的数据），备机需要装在没有 Server 的机器上")
 		}
 	}
-	line, err := s.Console.Secret("粘贴主机给出的接入码后回车（输入不显示）：")
+	line, err := s.Console.Secret("粘贴主机给出的加入码后回车（输入不显示）：")
 	if err != nil {
 		return err
 	}
@@ -165,11 +165,11 @@ func (s *Setup) joinCheck(ctx context.Context, config Config, code joinCode, nam
 	l, _, err := store.Read(ctx)
 	switch {
 	case errors.Is(err, backup.ErrObjectMissing):
-		return errors.New("R2 上没有这套主备，接入码可能过期了")
+		return errors.New("R2 上没有这套主备，加入码可能过期了")
 	case err != nil:
 		return errors.New("现在读不到 R2，请检查网络后重试")
 	case l.Retired:
-		return errors.New("这套主备已经解除，接入码作废了")
+		return errors.New("这套主备已经解除，加入码作废了")
 	case l.Standby != "":
 		return fmt.Errorf("已经有一台备机（%s）。要换备机：在那台运行 ha leave，或在当班机运行 ha forget-standby", ShortName(l.Standby))
 	case name == ShortName(l.Holder):

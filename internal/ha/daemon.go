@@ -184,12 +184,20 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer ticker.Stop()
 	defer func() { d.mu.Lock(); defer d.mu.Unlock(); d.stopReplica() }()
 	_ = notifySystemdFunc("READY=1")
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	var watchWG sync.WaitGroup
+	watchWG.Add(1)
+	defer func() {
+		cancelWatch()
+		watchWG.Wait()
+	}()
 	go func() {
+		defer watchWG.Done()
 		watch := time.NewTicker(daemonWatchdogTick)
 		defer watch.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-watchCtx.Done():
 				return
 			case <-watch.C:
 				if d.watchdogHealthy() {
@@ -389,6 +397,9 @@ func (d *Daemon) ownStoppedPrimary(ctx context.Context) (Lease, ownerRecord, err
 		if err != nil {
 			return l, record, ErrLeaseOffline
 		}
+		if l.Holder != d.Config.Node || l.Retired {
+			return l, record, errTryAgain
+		}
 	}
 	if !record.owns(l) {
 		return l, record, d.block(record)
@@ -459,6 +470,7 @@ func (d *Daemon) healthyRunningPrimary(ctx context.Context, now moment) bool {
 }
 
 func (d *Daemon) stopUnitPair(ctx context.Context) error {
+	var failed []string
 	for _, unit := range []string{d.tunnel, d.server} {
 		d.beat()
 		state, err := d.Services.State(ctx, unit)
@@ -466,8 +478,27 @@ func (d *Daemon) stopUnitPair(ctx context.Context) error {
 			if err := d.Services.Stop(ctx, unit); err != nil {
 				return err
 			}
+			state, err = d.Services.State(ctx, unit)
+			if err != nil {
+				return err
+			}
+			if !state.Stopped {
+				return fmt.Errorf("单元未完全停止 %s", unit)
+			}
+		}
+		if state.Failed {
+			failed = append(failed, unit)
 		}
 		d.beat()
+	}
+	if len(failed) > 0 {
+		if resetter, ok := d.Services.(interface {
+			ResetFailed(context.Context, ...string) error
+		}); ok {
+			d.beat()
+			_ = resetter.ResetFailed(ctx, failed...)
+			d.beat()
+		}
 	}
 	return nil
 }

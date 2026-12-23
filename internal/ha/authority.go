@@ -61,10 +61,11 @@ type Authority struct {
 	started   time.Time
 	dashboard atomic.Pointer[DashboardCache]
 
-	ownerMu   sync.Mutex // guards owner; never held while checking deadlines
-	owner     ownerRecord
-	records   ownerFile
-	agentSeen atomic.Int64
+	ownerMu        sync.Mutex // guards owner; never held while checking deadlines
+	owner          ownerRecord
+	records        ownerFile
+	agentSeen      atomic.Int64
+	agentSeenReady atomic.Bool
 
 	markerMu sync.Mutex
 	etag     string // mutation loop only, after startup
@@ -184,6 +185,7 @@ func (a *Authority) WatchDatabase(ctx context.Context, latest func(context.Conte
 		return err
 	}
 	a.agentSeen.Store(seen)
+	a.agentSeenReady.Store(true)
 	a.workers.Go(func() {
 		ticker := time.NewTicker(renewEvery)
 		defer ticker.Stop()
@@ -199,7 +201,7 @@ func (a *Authority) WatchDatabase(ctx context.Context, latest func(context.Conte
 			if ctx.Err() != nil {
 				return
 			}
-			if err == nil && seen > a.agentSeen.Load() {
+			if err == nil {
 				a.agentSeen.Store(seen)
 			}
 		}
@@ -375,18 +377,18 @@ func (a *Authority) refresh(ctx context.Context) error {
 		a.Fence()
 		return errors.Join(ErrFenced, ErrRetired)
 	}
+	if l.Holder != previous.Holder || l.Term != previous.Term {
+		a.Fence()
+		return ErrFenced
+	}
 	a.ownerMu.Lock()
 	mine := l.OwnerToken == "" || a.owner.owns(l)
 	a.ownerMu.Unlock()
 	if l.Holder == a.store.Node && !mine {
-		// Another copy of this installation wrote the lease.
+		// Another copy of this installation wrote the lease in this term.
 		err := a.block(blockedDuplicate)
 		a.Fence()
 		return errors.Join(ErrFenced, err)
-	}
-	if l.Holder != previous.Holder || l.Term != previous.Term {
-		a.Fence()
-		return ErrFenced
 	}
 	a.etag = etag
 	a.mu.Lock()
@@ -397,6 +399,10 @@ func (a *Authority) refresh(ctx context.Context) error {
 }
 
 func (a *Authority) renew(ctx context.Context) error {
+	return a.renewForgetting(ctx, "")
+}
+
+func (a *Authority) renewForgetting(ctx context.Context, forget string) error {
 	for attempts := 0; attempts < 2; attempts++ {
 		if a.etag == "" {
 			if err := a.refresh(ctx); err != nil {
@@ -408,6 +414,16 @@ func (a *Authority) renew(ctx context.Context) error {
 		a.mu.RUnlock()
 		if fenced || l.Counter == math.MaxUint64 {
 			return ErrFenced
+		}
+		if forget != "" {
+			switch l.Standby {
+			case "":
+				return nil
+			case forget:
+				l.Standby = ""
+			default:
+				return ErrStandbyGone
+			}
 		}
 		if l.Standby == "" && desired {
 			// Nothing can take over, so turn the switch off. The self fence
@@ -455,7 +471,9 @@ func (a *Authority) token(l Lease, etag string) (string, error) {
 		return "", errors.Join(ErrFenced, a.owner.blockedError())
 	}
 	token := a.owner.next(l, etag, l.Term)
-	a.owner.AgentSeen = max(a.owner.AgentSeen, a.agentSeen.Load())
+	if a.agentSeenReady.Load() {
+		a.owner.AgentSeen = a.agentSeen.Load()
+	}
 	return token, a.records.save(a.owner)
 }
 
@@ -558,10 +576,9 @@ func (a *Authority) applyForget(ctx context.Context, standby string) error {
 		a.mu.Unlock()
 		return ErrLeaseOffline
 	}
-	a.lease.Standby = ""
 	a.mu.Unlock()
-	err = a.renew(ctx)
-	if err != nil && !errors.Is(err, ErrFenced) {
+	err = a.renewForgetting(ctx, standby)
+	if err != nil && !errors.Is(err, ErrFenced) && !errors.Is(err, ErrStandbyGone) {
 		return errors.New("结果还没确认，请用 ha status 核对后重试")
 	}
 	return err
