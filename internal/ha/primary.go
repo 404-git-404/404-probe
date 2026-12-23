@@ -26,12 +26,12 @@ var (
 	operationTimeout = 30 * time.Second
 	baseTimeout      = 30 * time.Minute
 	// A copy and a first upload get longer for a large database.
-	copyTimeout  = 3 * time.Minute
-	copyCeiling  = time.Hour
+	copyTimeout   = 3 * time.Minute
+	copyCeiling   = time.Hour
 	uploadCeiling = 3 * time.Hour
 	// A failed rotation of a generation that is still followed waits this long;
 	// without one there is nothing to upload, so it is retried sooner.
-	rotateRetry   = 30 * time.Minute
+	rotateRetry  = 30 * time.Minute
 	rebuildRetry = []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
 )
 
@@ -62,18 +62,18 @@ type Primary struct {
 	space   func(int64) error
 	db      string
 
-	mu         sync.Mutex // protects the journal, checkpoint exclusion and status
-	copying    context.CancelFunc
+	mu      sync.Mutex // protects the journal, checkpoint exclusion and status
+	copying context.CancelFunc
 	// The rotation that failed, and when each kind may be tried again.
 	baseErr         error
 	rotateAt        time.Time
 	rebuildAt       time.Time
 	rebuildFailures int
 	brokenSince     time.Time
-	localErr   error
-	publishErr error
-	metaErr    error
-	repairGen  string
+	localErr        error
+	publishErr      error
+	metaErr         error
+	repairGen       string
 
 	// Only the publisher goroutine changes these head fields.
 	checkedHead       bool
