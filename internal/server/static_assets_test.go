@@ -192,10 +192,11 @@ func TestStaticAssetsHTTPStandardConditions(t *testing.T) {
 			}
 			cache := "private, no-cache"
 			if strings.HasPrefix(path, "/assets/") {
-				cache = "private, max-age=31536000, immutable"
+				cache = "public, max-age=31536000, immutable"
 			}
-			if strings.HasSuffix(path, ".css") {
-				cache = "private, no-cache"
+			// Nothing may stand between a shared cache and a hashed asset.
+			if get.Header().Get("Set-Cookie") != "" || get.Header().Get("Vary") != "" {
+				t.Fatalf("headers that stop caching: %v", get.Header())
 			}
 			if get.Header().Get("Cache-Control") != cache || get.Header().Get("Pragma") != "" {
 				t.Fatal("wrong success cache policy")
@@ -286,8 +287,9 @@ func TestStaticAssetsAuthenticationAndNoStoreBoundaries(t *testing.T) {
 			}
 		})
 	}
-	if w := webRequest(app, "GET", path, nil, cookie); w.Code != 200 || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
-		t.Fatal("valid session blocked")
+	if w := webRequest(app, "GET", path, nil, cookie); w.Code != 200 || w.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		w.Header().Get("Pragma") != "" || w.Header().Get("Set-Cookie") != "" || w.Header().Get("Vary") != "" {
+		t.Fatalf("authenticated asset: %d %v", w.Code, w.Header())
 	}
 	for _, path := range []string{"/api/v1/web/session", "/api/v1/web/agents", "/api/v1/web/events"} {
 		if w := webRequest(app, "GET", path, nil, cookie); w.Header().Get("Cache-Control") != "no-store" {

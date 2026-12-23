@@ -165,14 +165,16 @@ func (a *staticAssets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	asset, ok := a.pages[path]
 	cache := "no-store"
 	if !ok {
+		// The path changes with the content, so a shared cache may keep it.
 		asset, ok = a.immutable[path]
-		cache = "private, max-age=31536000, immutable"
+		cache = "public, max-age=31536000, immutable"
 	}
 	if !ok && !strings.HasPrefix(path, "/assets/") {
 		asset, ok = a.legacy[path]
 		cache = "private, no-cache"
 	}
-	if strings.HasSuffix(asset.name, ".css") {
+	// A fixed address keeps CSS revalidated at the origin.
+	if strings.HasSuffix(asset.name, ".css") && !strings.HasPrefix(path, "/assets/") {
 		cache = "private, no-cache"
 	}
 	if !ok {
