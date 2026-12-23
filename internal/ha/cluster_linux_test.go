@@ -35,6 +35,9 @@ func (s *simulatedR2) Head(ctx context.Context, key string) (http.Header, error)
 	if s.fault == "offline" {
 		return nil, context.DeadlineExceeded
 	}
+	if s.fault == "denied" {
+		return nil, backup.ErrObjectDenied
+	}
 	o, ok := s.items[key]
 	if !ok {
 		return nil, backup.ErrObjectMissing

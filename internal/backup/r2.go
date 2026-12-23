@@ -170,6 +170,8 @@ func (e r2Error) Error() string {
 	}
 }
 
+func (e r2Error) Is(target error) bool { return target == ErrObjectDenied && (e == 401 || e == 403) }
+
 func signR2(r *http.Request, credentials Credentials, now time.Time, digest, region string) {
 	stamp := now.UTC().Format("20060102T150405Z")
 	day := stamp[:8]

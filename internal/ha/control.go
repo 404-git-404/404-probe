@@ -199,7 +199,7 @@ func (d *Daemon) command(ctx context.Context, request ControlRequest) (ControlRe
 	case "auto", "forget":
 		l, _, err := d.leases.Read(ctx)
 		if err != nil {
-			return ControlResponse{}, ErrLeaseOffline
+			return ControlResponse{}, offline(err)
 		}
 		if l.Holder != d.Config.Node {
 			if request.Action == "forget" {
@@ -230,7 +230,7 @@ func (d *Daemon) register(ctx context.Context) (ControlResponse, error) {
 	defer d.mu.Unlock()
 	l, _, err := d.leases.Read(ctx)
 	if err != nil {
-		return ControlResponse{}, ErrLeaseOffline
+		return ControlResponse{}, offline(err)
 	}
 	if l.Retired {
 		return ControlResponse{}, ErrRetired
@@ -257,7 +257,7 @@ func (d *Daemon) register(ctx context.Context) (ControlResponse, error) {
 func (d *Daemon) manual(ctx context.Context) (ControlResponse, error) {
 	l, _, err := d.leases.Read(ctx)
 	if err != nil {
-		return ControlResponse{}, err
+		return ControlResponse{}, offline(err)
 	}
 	if err := d.mayTakeOver(l); err != nil {
 		return ControlResponse{}, err
@@ -355,7 +355,7 @@ func pause(ctx context.Context, d time.Duration) bool {
 func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 	l, tag, err := d.leases.Read(ctx)
 	if err != nil {
-		return ControlResponse{}, err
+		return ControlResponse{}, offline(err)
 	}
 	if l.Retired {
 		return ControlResponse{}, ErrRetired
@@ -367,7 +367,9 @@ func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 		if err := d.mayTakeOver(l); err != nil {
 			return ControlResponse{}, err
 		}
-		if l.AutoFailover {
+		// With the switch on, a person only decides when the copy is too old
+		// for the standby to take over by itself.
+		if l.AutoFailover && !d.declinedAsStale(ctx, l) {
 			return ControlResponse{}, errors.New("自动切换开着，不需要强制接管；要强制请先在当班机关闭它")
 		}
 	}
@@ -391,8 +393,8 @@ func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 			break
 		}
 	}
-	if publicServing(ctx, d.origin) {
-		return ControlResponse{}, errors.New("旧主机仍在线，请使用不带 --force 的命令")
+	if err := d.addressFree(ctx); err != nil {
+		return ControlResponse{}, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -411,7 +413,11 @@ func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 		return ControlResponse{}, err
 	}
 	d.forceToken, d.forceETag = rand.Text(), tag
-	return ControlResponse{Peer: l.Holder, Reclaim: reclaim, Token: d.forceToken, Lag: d.replicaLag(ctx, l, s.local)}, nil
+	lag := int64(-1)
+	if lost, known := d.lostData(ctx, l, s.local); known {
+		lag = int64((lost + time.Second - 1) / time.Second)
+	}
+	return ControlResponse{Peer: l.Holder, Reclaim: reclaim, Token: d.forceToken, Lag: lag}, nil
 }
 
 func (d *Daemon) replicaLag(ctx context.Context, l Lease, local progress) int64 {
@@ -434,8 +440,8 @@ func (d *Daemon) force(ctx context.Context, token string) (ControlResponse, erro
 	if err != nil || etag != d.forceETag {
 		return ControlResponse{}, errors.New("租约已改变，强制接管取消")
 	}
-	if publicServing(ctx, d.origin) {
-		return ControlResponse{}, errors.New("旧主机仍在线，请使用不带 --force 的命令")
+	if err := d.addressFree(ctx); err != nil {
+		return ControlResponse{}, err
 	}
 	d.stopReplica()
 	if l.Holder == d.Config.Node {
@@ -457,6 +463,34 @@ func (d *Daemon) force(ctx context.Context, token string) (ControlResponse, erro
 		return ControlResponse{}, err
 	}
 	return ControlResponse{Text: "已取得租约，正在封口并安装副本"}, nil
+}
+
+// addressFree refuses a forced takeover while anything serves the address.
+func (d *Daemon) addressFree(ctx context.Context) error {
+	switch term, alone := probePublic(ctx, d.origin); {
+	case term > 0:
+		return errors.New("旧主机仍在线，请使用不带 --force 的命令")
+	case alone:
+		return ErrAlone
+	}
+	return nil
+}
+
+// declinedAsStale reports whether the standby has waited as long as an automatic
+// takeover would and held back only because its copy is too old.
+func (d *Daemon) declinedAsStale(ctx context.Context, l Lease) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now, err := d.now()
+	if err != nil || !d.canAutoClaim(now) {
+		return false
+	}
+	local, err := readReplicaProgress(d.replica)
+	if err != nil {
+		return false
+	}
+	lost, known := d.lostData(ctx, l, local)
+	return known && lost >= staleDataLimit
 }
 
 func validateOrigin(value string) error {

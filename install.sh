@@ -352,6 +352,8 @@ Usage:
   404-probe-install ha init         turn this Server into the first node of a primary/standby pair
   404-probe-install ha join         join a machine without a Server as the standby
   404-probe-install ha join-code|status|takeover [--force]|auto on|off|leave|forget-standby
+  404-probe-install ha r2-key       replace this machine's R2 access key
+  404-probe-install ha leave --r2-lost   return the last primary to single mode when R2 is gone
   404-probe-install backup-now
   404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]
     --r2-config PATH reads R2 connection settings from a private JSON file for --from-r2 only.
@@ -1655,7 +1657,7 @@ server_residue_exists() {
 }
 usage() {
   printf 'Usage: 404-probe-install enroll <name> | oneclick-token <name> [--output /absolute/path] | domains [list|add|remove|disable] | web-password reset | selector-order <sing-box-config.json> | setup-security | setup-local-agent | setup-root-collector | uninstall <server|agent|local-agent> [--confirm-delete-data] | recover-agent-removal\n'
-  printf '       404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave|forget-standby\n'
+  printf '       404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave [--r2-lost]|r2-key|forget-standby\n'
   printf '       404-probe-install backup-now\n'
   printf '       404-probe-install database verify [--timeout DURATION]\n'
   printf '       404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]\n'
@@ -2200,6 +2202,21 @@ setup_security() {
   printf '404-probe local security audit is enabled.\n'
 }
 
+ha_restart_for_password() {
+  printf '正在重启 Server 让新密码生效，面板会停几秒。\n'
+  # The daemon may act while the unit is down, so the result is what counts.
+  systemctl restart 404-probe-server.service || true
+  local try
+  for ((try = 0; try < ${HA_RESTART_WAIT_SECONDS:-90}; try++)); do
+    if systemctl is-active --quiet 404-probe-server.service && systemctl is-active --quiet cloudflared.service; then
+      printf '新密码已经生效，所有网页登录已退出。一分钟内同步到备机。\n'
+      return
+    fi
+    sleep 1
+  done
+  die "密码文件已换好，但面板还没有恢复。用 404-probe-install ha status 查看原因；Server 启动后新密码生效"
+}
+
 reset_web_password() (
   set +ax
   [[ $# -eq 1 && "$1" == reset ]] || die "usage: 404-probe-install web-password reset"
@@ -2219,11 +2236,12 @@ reset_web_password() (
   hash="$(obtain_web_password_hash)" || die "Web password setup failed"
   write_private_file "${hash_file}" "${hash}" || die "could not replace the Web password hash file"
   unset hash
+  # The running HA Server owns the database, so it reads the new file at start.
+  if ha_mode; then ha_restart_for_password; return; fi
   if ! runuser -u "${SERVICE_USER}" -- "${SERVER_BINARY}" web-credential adopt --db "${SERVER_DATABASE}" --hash-file "${hash_file}"; then
     die "password file replaced, but the running Server could not adopt it; restart 404-probe-server.service to apply it"
   fi
   printf 'Web administrator password reset. All existing Web sessions have been signed out.\n'
-  ! ha_mode || printf '新密码会在一分钟内同步到备机。\n'
 )
 
 reject_deferred_command_on_host "${1:-}"
@@ -2660,7 +2678,7 @@ ha_join() {
 ha_command() {
   case "${1:-}" in
     join) shift; ha_join "$@" ;;
-    init|join-code|status|takeover|auto|leave|forget-standby)
+    init|join-code|status|takeover|auto|leave|r2-key|forget-standby)
       # A standby that was leaving may already have lost its program.
       if [[ "$1" == leave && ! -x "${SERVER_BINARY}" ]] && { [[ -e "${HA_CONFIG_FILE}" || -e /var/lib/404-probe-ha/leave.json ]]; }; then
         ha_with_download "$@"
@@ -2669,7 +2687,7 @@ ha_command() {
       [[ -x "${SERVER_BINARY}" ]] || die "这台机器没有安装 Server；加入主备请用 404-probe-install ha join"
       exec "${SERVER_BINARY}" ha "$@"
       ;;
-    *) die "usage: 404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave|forget-standby" ;;
+    *) die "usage: 404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave [--r2-lost]|r2-key|forget-standby" ;;
   esac
 }
 

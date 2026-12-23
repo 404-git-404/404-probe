@@ -48,6 +48,8 @@ type fakeR2 struct {
 	failBasePut bool
 	delayPutKey string
 	delayed     *delayedPut
+	denied      bool   // the key is rejected
+	loseKey     string // this write is stored but answered with an error
 }
 
 func (r *fakeR2) delayNextPut(key string) {
@@ -84,6 +86,10 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	defer r.mu.Unlock()
 	if r.offline {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if r.denied {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	key := strings.TrimPrefix(req.URL.Path, "/test-bucket/")
@@ -160,6 +166,11 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		r.puts[key]++
 		r.objects[key] = object
+		if key == r.loseKey {
+			r.loseKey = ""
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if r.loseReply && strings.Contains(key, "/seg/") {
 			r.loseReply = false
 			w.WriteHeader(http.StatusServiceUnavailable)

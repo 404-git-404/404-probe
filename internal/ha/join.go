@@ -167,7 +167,7 @@ func (s *Setup) joinCheck(ctx context.Context, config Config, code joinCode, nam
 	case errors.Is(err, backup.ErrObjectMissing):
 		return errors.New("R2 上没有这套主备，加入码可能过期了")
 	case err != nil:
-		return errors.New("现在读不到 R2，请检查网络后重试")
+		return unreadable(err, "现在读不到 R2，请检查网络后重试")
 	case l.Retired:
 		return errors.New("这套主备已经解除，加入码作废了")
 	case l.Standby != "":
@@ -177,7 +177,7 @@ func (s *Setup) joinCheck(ctx context.Context, config Config, code joinCode, nam
 	}
 	meta, err := store.objects.Head(ctx, "lease")
 	if err != nil {
-		return errors.New("现在读不到 R2，请稍后重试")
+		return unreadable(err, "现在读不到 R2，请稍后重试")
 	}
 	if remote, err := http.ParseTime(meta.Get("Date")); err == nil {
 		if skew := time.Since(remote); skew > clockSkewLimit || skew < -clockSkewLimit {
@@ -345,7 +345,7 @@ func (s *Setup) joinUndo(ctx context.Context, state *installation) error {
 		defer cancel()
 		outcome, err := store.Revoke(revoke)
 		if err != nil {
-			return errors.New("连不上 R2，无法确认没有登记成备机")
+			return unreadable(err, "连不上 R2，无法确认没有登记成备机")
 		}
 		if outcome == MemberHolder {
 			return errors.New("这台机器已经成为当班机，不能撤销。请用 404-probe-install ha status 查看")
@@ -391,6 +391,9 @@ func (s *Setup) removeStandbyFiles(ctx context.Context, record installation) err
 	if err := s.removeUnits(ctx); err != nil {
 		return err
 	}
+	if err := s.removeSyncState(); err != nil {
+		return err
+	}
 	if !record.CreatedTunnel && record.Tunnel {
 		if err := s.Units.SetEnabled(ctx, tunnelUnitName, true); err != nil {
 			return err
@@ -408,7 +411,7 @@ func (s *Setup) removeStandbyFiles(ctx context.Context, record installation) err
 	if err := os.RemoveAll(s.Paths.at(haConfigDir)); err != nil {
 		return err
 	}
-	for _, name := range []string{"replica", "member", "promotion.json", "install.json", installedFile, joinStateFile} {
+	for _, name := range []string{"replica", "member", "promotion.json", "install.json", membershipFile, installedFile, joinStateFile} {
 		if err := os.RemoveAll(s.work(name)); err != nil {
 			return err
 		}

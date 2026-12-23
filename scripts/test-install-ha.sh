@@ -344,6 +344,37 @@ for command_line in "reset_web_password reset" "enroll box" "oneclick_token box"
 done
 pass "installed helper commands say what to do in HA mode"
 
+# On the machine on duty the running Server owns the database, so a new
+# password takes effect by restarting it.
+hash_file="${CONFIG_DIRECTORY}/web-password.hash"
+for outcome in serving down; do
+  mkdir -p "${CONFIG_DIRECTORY}" "$(dirname "${SERVER_BINARY}")"
+  printf old-hash >"${hash_file}"
+  : >"${temporary}/calls"
+  command rm -f -- "${temporary}/restarted"
+  status=0
+  CALLS="${temporary}/calls" OUTCOME="${outcome}" RESTARTED="${temporary}/restarted" HA_RESTART_WAIT_SECONDS=2 \
+    command bash -c 'source <(sed "/^reject_deferred_command_on_host \"\${1:-}\"\$/,\$d" "$1")
+      stat() { case "${*: -1}" in "${SERVER_BINARY}") echo root:root:755 ;; "${CONFIG_DIRECTORY}") echo "root:${SERVICE_USER}:750" ;; *) echo root:root:700 ;; esac; }
+      runuser() { [[ "$4" == test ]] || { printf "runuser %s\n" "$*" >>"${CALLS}"; return 1; }; }
+      acquire_server_operation_lock() { :; }
+      obtain_web_password_hash() { printf new-hash; }
+      write_private_file() { printf "%s" "$2" >"$1"; }
+      systemctl() {
+        if [[ "$1" == restart ]]; then printf "restart %s\n" "$2" >>"${CALLS}"; : >"${RESTARTED}"; return 0; fi
+        [[ "${OUTCOME}" == serving || ! -e "${RESTARTED}" ]] || return 3
+      }
+      reset_web_password reset' _ "${helper}" >"${temporary}/attempt.log" 2>&1 || status=$?
+  [[ "$(cat "${temporary}/calls")" == 'restart 404-probe-server.service' && "$(cat "${hash_file}")" == new-hash ]] \
+    || fail "password reset (${outcome}): $(cat "${temporary}/calls" "${temporary}/attempt.log")"
+  if [[ "${outcome}" == serving ]]; then
+    ((status == 0)) && grep -q '新密码已经生效' "${temporary}/attempt.log" || fail "password reset: $(cat "${temporary}/attempt.log")"
+  else
+    ((status != 0)) && grep -q '面板还没有恢复' "${temporary}/attempt.log" || fail "password reset with the panel down: $(cat "${temporary}/attempt.log")"
+  fi
+done
+pass "a password reset on the machine on duty restarts the Server and waits for it"
+
 reset_tree
 mkdir -p "${CONFIG_DIRECTORY}/ha" "$(dirname "${SERVER_BINARY}")"
 : >"${HA_CONFIG_FILE}"

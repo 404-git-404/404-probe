@@ -62,13 +62,16 @@ func (s *Store) ObserveWAL(health WALHealth) (WALHealth, error) {
 	return s.walHealthSizes(health, nil)
 }
 
+// ErrHADiskSpace means that replication would eat into the reserved free space.
+var ErrHADiskSpace = errors.New("insufficient disk space for HA replication")
+
 func CheckHAWorkingSpace(path string, reserve, needed int64) error {
 	free, _, err := qualityFilesystem(path)
 	if err != nil {
 		return err
 	}
 	if free < reserve || needed > free-reserve {
-		return errors.New("insufficient disk space for HA replication")
+		return ErrHADiskSpace
 	}
 	return nil
 }

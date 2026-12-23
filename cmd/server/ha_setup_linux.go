@@ -21,11 +21,15 @@ func haSetupCommand(args []string, output io.Writer) error {
 	name := args[0]
 	flags := flag.NewFlagSet("ha "+name, flag.ContinueOnError)
 	var nodeName, r2File string
+	var r2Lost bool
 	if name == "init" || name == "join" {
 		flags.StringVar(&nodeName, "name", "", "这台机器的名字")
 	}
 	if name == "init" {
 		flags.StringVar(&r2File, "r2-file", "", "保存 R2 信息的 0600 文件")
+	}
+	if name == "leave" {
+		flags.BoolVar(&r2Lost, "r2-lost", false, "R2 永久读不到时，把最后的当班机恢复成单机")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -85,7 +89,10 @@ func haSetupCommand(args []string, output io.Writer) error {
 	case "join-code":
 		return setup.JoinCode(ctx)
 	case "leave":
+		setup.R2Lost = r2Lost
 		return setup.Leave(ctx)
+	case "r2-key":
+		return setup.R2Key(ctx)
 	case "role":
 		role, err := setup.Role(ctx)
 		if err == nil {

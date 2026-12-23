@@ -49,6 +49,11 @@ type standby struct {
 	headAt     time.Time
 	statusWake chan struct{}
 	started    time.Time
+	log        *slog.Logger
+	// The position at which the next segment did not exist yet, and when.
+	caughtAt  time.Time
+	caughtGen string
+	caughtSeq uint64
 }
 
 func RunStandby(ctx context.Context, config Config, dir, version string, logger *slog.Logger) error {
@@ -61,6 +66,7 @@ func RunStandby(ctx context.Context, config Config, dir, version string, logger 
 		return err
 	}
 	defer unlock()
+	s.log = logger
 	if err := s.load(); err != nil {
 		return err
 	}
@@ -76,9 +82,8 @@ func RunStandby(ctx context.Context, config Config, dir, version string, logger 
 	}()
 	for ctx.Err() == nil {
 		wasRepeated := s.fault.needsBase()
-		stepCtx, stop := context.WithTimeout(ctx, baseTimeout)
-		advanced, err := s.step(stepCtx)
-		stop()
+		// Each transfer inside a step has its own limit.
+		advanced, err := s.step(ctx)
 		if err != nil && ctx.Err() == nil {
 			var fault *badReplicaObject
 			if errors.As(err, &fault) {
@@ -124,7 +129,7 @@ func newStandby(config Config, dir, version string) (*standby, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	return &standby{settings: s, dir: dir, version: version, statusWake: make(chan struct{}, 1), started: time.Now()}, nil
+	return &standby{settings: s, dir: dir, version: version, statusWake: make(chan struct{}, 1), started: time.Now(), log: slog.Default()}, nil
 }
 
 func (s *standby) progressPath() string { return filepath.Join(s.dir, "progress.json") }
@@ -215,7 +220,9 @@ func (s *standby) step(ctx context.Context) (bool, error) {
 		(local.Applying != 0 || head.Generation == local.Head.Generation ||
 			(head.FromGen == local.Head.Generation && local.Sequence < head.FromSeq))
 	if canReplay {
-		err := s.replay(ctx, local)
+		replayCtx, stop := context.WithTimeout(ctx, baseTimeout)
+		err := s.replay(replayCtx, local)
+		stop()
 		if err == nil {
 			return true, s.clearRecovered(local.Head, local.Sequence+1)
 		}
@@ -227,6 +234,9 @@ func (s *standby) step(ctx context.Context) (bool, error) {
 		}
 		head = s.head
 		if head.Generation == local.Head.Generation && local.Applying == 0 {
+			s.mu.Lock()
+			s.caughtAt, s.caughtGen, s.caughtSeq = time.Now(), local.Head.Generation, local.Sequence
+			s.mu.Unlock()
 			return false, nil
 		}
 	}
@@ -234,12 +244,23 @@ func (s *standby) step(ctx context.Context) (bool, error) {
 	if !local.Rebuild && local.Applying == 0 && !head.Base &&
 		head.FromGen == local.Head.Generation && head.FromSeq == local.Sequence &&
 		head.Term == local.Head.Term && head.PageSize == local.Head.PageSize && head.BaseSize == local.Size {
-		if err := s.save(next); err != nil {
+		// The new base is exactly what this copy should hold by now, so damage
+		// on disk shows here and is replaced.
+		sum, err := fileSHA(ctx, s.database())
+		if err != nil {
 			return false, err
 		}
-		return true, s.clearRecovered(head, 0)
+		if sum == head.BaseSHA {
+			if err := s.save(next); err != nil {
+				return false, err
+			}
+			return true, s.clearRecovered(head, 0)
+		}
+		s.log.Warn("HA standby: the copy differs from the new base and is downloaded again", "generation", head.Generation)
 	}
-	if err := s.downloadBase(ctx, next); err != nil {
+	download, stop := context.WithTimeout(ctx, transferLimit(next.Size))
+	defer stop()
+	if err := s.downloadBase(download, next); err != nil {
 		if errors.Is(err, backup.ErrObjectMissing) {
 			// Head only references a fully published base. Unlike the next
 			// segment, an absent base is a broken object reference.
@@ -248,6 +269,19 @@ func (s *standby) step(ctx context.Context) (bool, error) {
 		return false, classifyReplicaObject(head, 0, err)
 	}
 	return true, s.clearRecovered(head, 0)
+}
+
+func fileSHA(ctx context.Context, path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, contextReader{ctx, file}); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (s *standby) refreshHead(ctx context.Context, local progress) error {
@@ -468,11 +502,18 @@ func (s *standby) apply(ctx context.Context, pages io.Reader, header segmentHead
 func (s *standby) report(ctx context.Context) error {
 	s.mu.Lock()
 	local, fault, err := s.local, s.fault, errors.Join(s.lastErr, s.metaErr)
+	// Nothing newer exists to apply: however old the copy's time is, it is not behind.
+	caughtUp := s.lastErr == nil && time.Since(s.caughtAt) < statusInterval &&
+		s.caughtGen == local.Head.Generation && s.caughtSeq == local.Sequence
 	s.mu.Unlock()
 	now := time.Now().UTC()
+	lag := lagSeconds(now, local.At)
+	if caughtUp && lag > 0 {
+		lag = 0
+	}
 	state := nodeState{
 		Role: "standby", Version: s.version, Schema: local.Head.Schema, Term: local.Head.Term,
-		Generation: local.Head.Generation, Sequence: local.Sequence, LagSeconds: lagSeconds(now, local.At),
+		Generation: local.Head.Generation, Sequence: local.Sequence, LagSeconds: lag,
 		LastError: errorText(err), Updated: now, Generated: local.At,
 	}
 	if fault.needsBase() {

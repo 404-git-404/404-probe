@@ -22,7 +22,7 @@ var (
 	daemonWatchdogTick      = 10 * time.Second
 	daemonBeatLimit         = 45 * time.Second
 	daemonServerStartBudget = 16 * time.Minute
-	daemonInstallBudget     = baseTimeout + 10*time.Minute
+	daemonInstallBudget     = uploadCeiling + 10*time.Minute
 	daemonRetireBudget      = 5 * time.Minute
 	notifySystemdFunc       = NotifySystemd
 )
@@ -75,11 +75,36 @@ type Daemon struct {
 	reason     string
 	forceToken string
 	forceETag  string
+	// A standby that could not read the lease watches it again for a while
+	// before taking over, so that a primary coming back from the same outage
+	// is not replaced.
+	lostRead  bool
+	recovered time.Duration
+	watched   bool // recovered is set
+	// remembered is the membership last written to disk.
+	remembered membership
 
 	loopRef   time.Time
 	lastBeat  atomic.Int64
 	busyUntil atomic.Int64
 }
+
+// membership is what this machine last saw of the pair, for when R2 is gone.
+type membership struct {
+	Holder  string `json:"holder"`
+	Standby string `json:"standby,omitempty"`
+	Term    uint64 `json:"term"`
+}
+
+const membershipFile = "last-lease.json"
+
+var (
+	// recoveryWatch is the extra observation after R2 could not be read.
+	recoveryWatch = time.Minute
+	// A copy this much older than the primary's last renewal is not promoted
+	// without a person deciding.
+	staleDataLimit = 30 * time.Minute
+)
 
 type observation struct {
 	term  uint64
@@ -248,12 +273,18 @@ func (d *Daemon) step(ctx context.Context) error {
 	l, etag, err := d.leases.Read(ctx)
 	d.beat()
 	previous := d.last
-	if err == nil {
+	if err != nil {
+		d.lostRead = true
+	} else {
 		after, clockErr := d.now()
 		if clockErr != nil {
 			return clockErr
 		}
 		d.observe(l, etag, after)
+		if d.lostRead {
+			d.lostRead, d.watched, d.recovered = false, true, after.boot
+		}
+		d.remember(l)
 	}
 	if blocked := record.blockedError(); blocked != nil {
 		d.stopReplica()
@@ -267,7 +298,7 @@ func (d *Daemon) step(ctx context.Context) error {
 		if d.localLeaseExpired(before) || (d.last.Holder == "" && !d.healthyRunningPrimary(ctx, before)) {
 			_ = d.stopUnitPair(ctx)
 		}
-		return ErrLeaseOffline
+		return offline(err)
 	}
 	if l.Retired {
 		d.stopReplica()
@@ -320,11 +351,21 @@ func (d *Daemon) step(ctx context.Context) error {
 		return nil
 	}
 	if !d.canAutoClaim(before) {
+		if d.watched && before.boot-d.recovered < recoveryWatch && before.boot-d.firstSeen >= staleLease {
+			return errors.New("R2 刚恢复，再观察一分钟")
+		}
 		return errors.New("等待租约 ETag 保持不变满五分钟")
 	}
+	if local, err := readReplicaProgress(d.replica); err == nil {
+		if lost, known := d.lostData(ctx, l, local); known && lost >= staleDataLimit {
+			return fmt.Errorf("备机数据落后 %d 分钟，没有自动接管。确认要用这份数据时运行 404-probe-install ha takeover --force（会丢掉这段时间的改动和记录）", int(lost/time.Minute))
+		}
+	}
 	d.beat()
-	if publicServing(ctx, d.origin) {
+	if term, alone := probePublic(ctx, d.origin); term > 0 {
 		return errOldOnline
+	} else if alone {
+		return ErrAlone
 	}
 	d.beat()
 	d.stopReplica()
@@ -333,6 +374,33 @@ func (d *Daemon) step(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (d *Daemon) remember(l Lease) {
+	now := membership{l.Holder, l.Standby, l.Term}
+	if now == d.remembered {
+		return
+	}
+	if writeLocalJSON(filepath.Join(d.Work, membershipFile), now) == nil {
+		d.remembered = now
+	}
+}
+
+// lostData is how much of the old primary's data a copy does not have: the time
+// from the copy's own to the primary's last renewal. A primary with nothing new
+// to write is not behind, which its own last report shows.
+func (d *Daemon) lostData(ctx context.Context, l Lease, local progress) (time.Duration, bool) {
+	if local.At.IsZero() || local.Head.Generation == "" {
+		return 0, false
+	}
+	at := local.At
+	var report nodeState
+	if _, err := d.leases.read(ctx, "nodes/"+l.Holder, &report); err == nil && report.Role == "primary" && !report.Broken &&
+		report.Term == l.Term && local.Head.Term == l.Term && report.Generation == local.Head.Generation &&
+		local.Sequence >= report.Sequence && report.PendingBytes == 0 && report.Updated.After(at) {
+		at = report.Updated
+	}
+	return max(0, l.RenewedAt.Sub(at)), true
 }
 
 // member remembers that this node has been part of the pair, so that losing
@@ -377,7 +445,7 @@ func (d *Daemon) ownStoppedPrimary(ctx context.Context) (Lease, ownerRecord, err
 	l, etag, err := d.leases.Read(ctx)
 	if err != nil {
 		d.watching = nil
-		return l, ownerRecord{}, ErrLeaseOffline
+		return l, ownerRecord{}, offline(err)
 	}
 	if l.Holder != d.Config.Node || l.Retired {
 		return l, ownerRecord{}, errTryAgain
@@ -395,7 +463,7 @@ func (d *Daemon) ownStoppedPrimary(ctx context.Context) (Lease, ownerRecord, err
 		}
 		l, _, err = d.leases.Read(ctx)
 		if err != nil {
-			return l, record, ErrLeaseOffline
+			return l, record, offline(err)
 		}
 		if l.Holder != d.Config.Node || l.Retired {
 			return l, record, errTryAgain
@@ -438,7 +506,8 @@ func (d *Daemon) block(record ownerRecord) error {
 }
 
 func (d *Daemon) canAutoClaim(now moment) bool {
-	return d.last.AutoFailover && d.lastETag != "" && now.boot-d.firstSeen >= staleLease
+	return d.last.AutoFailover && d.lastETag != "" && now.boot-d.firstSeen >= staleLease &&
+		(!d.watched || now.boot-d.recovered >= recoveryWatch)
 }
 
 func (d *Daemon) localLeaseExpired(now moment) bool {
@@ -631,11 +700,19 @@ func (d *Daemon) primary(ctx context.Context, l, previous Lease, now moment) err
 		// A planned handoff stopped the other connector before transferring.
 		planned := l.Released != nil && !record.Served
 		d.beat()
-		if !planned && publicServing(ctx, d.origin) {
-			if !record.Served && p.Term == l.Term && (p.Kind == "auto" || p.Kind == "force") {
+		if !planned {
+			switch term, alone := probePublic(ctx, d.origin); {
+			case term == l.Term:
+				// Only the same term means another copy of this installation.
+				if !record.Served && p.Term == l.Term && (p.Kind == "auto" || p.Kind == "force") {
+					return errOldOnline
+				}
+				return d.block(record)
+			case term > 0:
 				return errOldOnline
+			case alone:
+				return ErrAlone
 			}
-			return d.block(record)
 		}
 		d.beat()
 		d.nextStart = time.Now().Add(serverRetryDelay)
@@ -658,8 +735,14 @@ func (d *Daemon) primary(ctx context.Context, l, previous Lease, now moment) err
 	}
 	if !state.Active {
 		d.beat()
-		if p.Term == l.Term && p.Kind != "manual" && publicServing(ctx, d.origin) {
-			return errOldOnline
+		// A planned handoff stopped the other connector before transferring.
+		if p.Term != l.Term || p.Kind != "manual" {
+			switch term, alone := probePublic(ctx, d.origin); {
+			case alone:
+				return ErrAlone
+			case term > 0 && p.Term == l.Term:
+				return errOldOnline
+			}
 		}
 		d.beat()
 		if err := d.Services.Start(ctx, d.tunnel); err != nil {
@@ -751,6 +834,9 @@ func (d *Daemon) install(ctx context.Context, l Lease) error {
 func (d *Daemon) status(ctx context.Context) string {
 	l := d.last
 	if l.Holder == "" {
+		if d.reason != "" {
+			return "租约不可用：" + d.reason
+		}
 		return "租约不可用"
 	}
 	role := "备机"
@@ -777,6 +863,10 @@ func (d *Daemon) status(ctx context.Context) string {
 		displayName(d.Config.Node, l), role, displayName(l.Holder, l), displayName(standby, l), l.Term, auto)
 	if d.reason != "" {
 		result += "\n状态 " + d.reason
+	}
+	var primary PrimaryState
+	if l.Holder == d.Config.Node && readLocalJSON(filepath.Join(d.Runtime, "primary.json"), &primary) == nil && primary.Sync.BaseError != "" {
+		result += "\n状态 " + primary.Sync.BaseError
 	}
 	var local progress
 	// The machine on duty keeps the progress of the copy it was promoted from;

@@ -291,7 +291,7 @@ func (s *Setup) initSwitch(ctx context.Context, state *initState) error {
 			return errors.Join(errors.New("无法在 R2 上建立租约"), createErr, err)
 		}
 	} else if err != nil {
-		return fmt.Errorf("读不到 R2 租约：%w", err)
+		return fmt.Errorf("读不到 R2 租约：%w", offline(err))
 	}
 	if l.Home != state.Node || l.Retired {
 		return errors.New("R2 这个位置上已经有别的主备数据")
@@ -410,8 +410,11 @@ func (s *Setup) restoreSingle(ctx context.Context, server, tunnel, restore bool)
 	if err := os.RemoveAll(s.Paths.at(haConfigDir)); err != nil {
 		return err
 	}
-	for _, name := range []string{"member", "promotion.json", "install.json"} {
+	for _, name := range []string{"member", "promotion.json", "install.json", membershipFile} {
 		_ = os.Remove(s.work(name))
+	}
+	if err := s.removeSyncState(); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(s.work("replica")); err != nil {
 		return err
@@ -441,10 +444,27 @@ func (s *Setup) restoreSingle(ctx context.Context, server, tunnel, restore bool)
 	return nil
 }
 
+// removeSyncState deletes what replication kept next to the database: up to
+// 1 GiB of unsent changes, and the handoffs already seen.
+func (s *Setup) removeSyncState() error {
+	dir := filepath.Dir(s.Paths.at(serverDatabase))
+	for _, name := range []string{"ha-pending", "ha-handoff-seen.json"} {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Setup) initFinish(ctx context.Context) error {
 	s.Console.Printf("面板已经以主备模式运行。正在上传第一份完整数据")
 	runtime := s.Paths.at(RuntimeDirectory)
-	err := s.waitFor(ctx, initBaseLimit, "仍在上传", func() bool {
+	// A large database is given as long as its first copy and upload may take.
+	limit := initBaseLimit
+	if info, err := os.Stat(s.Paths.at(serverDatabase)); err == nil {
+		limit += time.Duration(info.Size()/1_000_000) * time.Second
+	}
+	err := s.waitFor(ctx, limit, "仍在上传", func() bool {
 		// A generation exists once its base and head are in R2. Pending bytes
 		// are not waited for: a panel that Agents report to always has some.
 		var state PrimaryState
@@ -473,7 +493,7 @@ func (s *Setup) JoinCode(ctx context.Context) error {
 	}
 	l, _, err := store.Read(ctx)
 	if err != nil {
-		return errors.New("现在连不上 R2，稍后再试")
+		return unreadable(err, "现在连不上 R2，稍后再试")
 	}
 	if l.Retired {
 		return ErrRetired
@@ -542,6 +562,9 @@ func (s *LeaseStore) checkConditionalWrites(ctx context.Context) error {
 	defer cancel()
 	key := "check-" + strings.ToLower(rand.Text()[:8])
 	if err := s.write(ctx, key, "", "one"); err != nil {
+		if errors.Is(err, backup.ErrObjectDenied) {
+			return ErrR2Denied
+		}
 		return errors.New("写不进去，请检查账户 ID、桶名和密钥的读写权限")
 	}
 	var value string

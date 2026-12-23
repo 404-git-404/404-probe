@@ -37,7 +37,32 @@ var (
 	ErrColdStart    = errors.New("机器重启过，需要主备守护进程先确认；请启动 404-probe-ha.service")
 	ErrNoStandby    = errors.New("还没有备机")
 	ErrStandbyGone  = errors.New("备机已经变了，交接取消")
+	// ErrAlone keeps a primary from joining a Server that is not part of a pair.
+	ErrAlone = errors.New("公网地址上已有一台单机 Server 在服务")
+	// ErrR2Denied is an outage with a different remedy: the key is wrong.
+	ErrR2Denied error = r2Denied{}
 )
+
+type r2Denied struct{}
+
+func (r2Denied) Error() string        { return "R2 密钥无效或没有权限" }
+func (r2Denied) Is(target error) bool { return target == ErrLeaseOffline }
+
+// offline names why R2 could not be used.
+func offline(err error) error {
+	if errors.Is(err, backup.ErrObjectDenied) || errors.Is(err, ErrR2Denied) {
+		return ErrR2Denied
+	}
+	return ErrLeaseOffline
+}
+
+// unreadable is offline with the message that fits where R2 was needed.
+func unreadable(err error, message string) error {
+	if errors.Is(err, backup.ErrObjectDenied) {
+		return ErrR2Denied
+	}
+	return errors.New(message)
+}
 
 type Position struct {
 	Gen     string    `json:"gen"`
@@ -231,7 +256,7 @@ func (s *LeaseStore) member(ctx context.Context, change func(*Lease) (bool, stri
 			}
 		}
 		if !pause(ctx, leaseRetry) {
-			return "", errors.Join(ErrLeaseOffline, err)
+			return "", errors.Join(offline(err), err)
 		}
 	}
 }
@@ -257,7 +282,7 @@ func (s *LeaseStore) Retire(ctx context.Context, owns func(Lease) bool) (string,
 			}
 		}
 		if !pause(ctx, leaseRetry) {
-			return "", errors.Join(ErrLeaseOffline, err)
+			return "", errors.Join(offline(err), err)
 		}
 	}
 }

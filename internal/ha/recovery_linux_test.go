@@ -125,6 +125,7 @@ func TestHeadPublicationWaitsForItsTermConfig(t *testing.T) {
 	if code := f.r2.finishDelayedPut(t); code != http.StatusOK {
 		t.Fatalf("delayed configuration PUT: %d", code)
 	}
+	retryNow(p)
 	must(t, p.publish(f.ctx))
 	head, _, err = readHead(f.ctx, p.settings)
 	must(t, err)
@@ -388,6 +389,7 @@ func TestAbortedBrokenRotateClearsTracking(t *testing.T) {
 		t.Fatalf("poll accumulated %d pending bytes while stream is broken", p.Status().PendingBytes)
 	}
 	// Once R2 recovers, rotate succeeds and standby matches.
+	retryNow(p)
 	must(t, p.publish(f.ctx))
 	_, err := store.CheckpointWAL(f.ctx)
 	must(t, err)
@@ -395,4 +397,11 @@ func TestAbortedBrokenRotateClearsTracking(t *testing.T) {
 	s := f.standby("replica")
 	f.drain(s)
 	f.compare(s.database())
+}
+
+// retryNow lets a failed rotation be tried again without waiting.
+func retryNow(p *Primary) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rotateAt, p.rebuildAt = time.Time{}, time.Time{}
 }

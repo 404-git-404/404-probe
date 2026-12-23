@@ -102,3 +102,20 @@ test('503 restores the last observed choice and displays the R2 message', async 
   assert.equal(p.error.textContent,'现在连不上 R2，暂时不能修改');
   p.widget.close();
 });
+
+test('the active machine shows why the copy is not kept up to date', async () => {
+  const active = new Element();
+  active.replaceChildren = (...nodes) => { active.nodes = nodes; };
+  const doc = {
+    getElementById: id => id === 'ha-active' ? active : null, querySelector: () => null,
+    createElement: () => new Element(), addEventListener() {}, removeEventListener() {},
+  };
+  const win = {setTimeout() { return 1; }, clearTimeout() {}, addEventListener() {}, removeEventListener() {}};
+  const view = {enabled: true, active: {node: 'a', problem: '更换底库失败：磁盘空间不足'}};
+  const widget = attach({doc, win, page: () => '', version: async () => ({version: ''}), session: async () => {}, request: async () => view});
+  widget.render(view);
+  assert.deepEqual(active.nodes.filter(n => n.className === 'ha-warn').map(n => n.textContent), [view.active.problem]);
+  widget.render({enabled: true, active: {node: 'a'}});
+  assert.equal(active.nodes.filter(n => n.className === 'ha-warn').length, 0);
+  widget.close();
+});

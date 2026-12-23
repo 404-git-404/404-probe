@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
+	"404-probe/internal/backup"
 	"404-probe/internal/storage"
 )
 
@@ -22,6 +25,14 @@ var (
 	pollInterval     = time.Second
 	operationTimeout = 30 * time.Second
 	baseTimeout      = 30 * time.Minute
+	// A copy and a first upload get longer for a large database.
+	copyTimeout  = 3 * time.Minute
+	copyCeiling  = time.Hour
+	uploadCeiling = 3 * time.Hour
+	// A failed rotation of a generation that is still followed waits this long;
+	// without one there is nothing to upload, so it is retried sooner.
+	rotateRetry   = 30 * time.Minute
+	rebuildRetry = []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute}
 )
 
 type Status struct {
@@ -33,6 +44,10 @@ type Status struct {
 	LastBase      time.Time `json:"last_base_at"`
 	Rotating      bool      `json:"rotating"`
 	UploadedToday int64     `json:"uploaded_today_bytes"`
+	// BaseError says why the last rotation failed, in words for the operator.
+	BaseError string `json:"base_error,omitempty"`
+	// Stalled is since when data has been waiting to reach R2.
+	Stalled *time.Time `json:"stalled_since,omitempty"`
 }
 
 type Primary struct {
@@ -49,6 +64,12 @@ type Primary struct {
 
 	mu         sync.Mutex // protects the journal, checkpoint exclusion and status
 	copying    context.CancelFunc
+	// The rotation that failed, and when each kind may be tried again.
+	baseErr         error
+	rotateAt        time.Time
+	rebuildAt       time.Time
+	rebuildFailures int
+	brokenSince     time.Time
 	localErr   error
 	publishErr error
 	metaErr    error
@@ -206,7 +227,70 @@ func (p *Primary) Status() Status {
 	}
 	return Status{Enabled: true, Generation: state.Head.Generation, Uploaded: state.Sequence, PendingBytes: state.Bytes,
 		LastError: errorText(errors.Join(p.localErr, p.publishErr, p.metaErr)), LastBase: state.Head.Published,
-		Rotating: p.rotating, UploadedToday: uploaded}
+		Rotating: p.rotating, UploadedToday: uploaded, BaseError: baseFailure(p.baseErr), Stalled: p.stalled()}
+}
+
+// stalled reports since when the oldest unsent data has been waiting. Called
+// under p.mu.
+func (p *Primary) stalled() *time.Time {
+	state := p.journal.state
+	if state.Broken {
+		if p.brokenSince.IsZero() {
+			p.brokenSince = p.now()
+		}
+		return when(p.brokenSince.UTC())
+	}
+	p.brokenSince = time.Time{}
+	if state.Ack >= state.Next {
+		return nil
+	}
+	info, err := os.Stat(p.journal.chunkPath(state.Ack + 1))
+	if err != nil {
+		return nil
+	}
+	return when(info.ModTime().UTC())
+}
+
+// noteRotation keeps the outcome of a rotation and schedules the next attempt.
+func (p *Primary) noteRotation(rebuild bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case err == nil:
+		p.baseErr, p.rotateAt, p.rebuildAt, p.rebuildFailures = nil, time.Time{}, time.Time{}, 0
+		return
+	case errors.Is(err, ErrFenced):
+		return
+	case rebuild:
+		p.rebuildAt = p.now().Add(rebuildRetry[min(p.rebuildFailures, len(rebuildRetry)-1)])
+		p.rebuildFailures++
+	default:
+		p.rotateAt = p.now().Add(rotateRetry)
+	}
+	p.baseErr = err
+	p.log.Warn("HA base rotation", "error", err)
+}
+
+// baseFailure names the cause of a failed rotation for ha status and the panel.
+func baseFailure(err error) string {
+	var reason string
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, backup.ErrObjectDenied):
+		return ErrR2Denied.Error()
+	case errors.Is(err, storage.ErrHADiskSpace), errors.Is(err, syscall.ENOSPC):
+		reason = "磁盘空间不足"
+	case errors.Is(err, errCopyTimeout):
+		reason = "复制数据库超时"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "上传超时"
+	case errors.Is(err, context.Canceled):
+		reason = "复制期间写入太多或磁盘空间不足"
+	default:
+		reason = "原因见 journalctl -u 404-probe-server"
+	}
+	return "更换底库失败：" + reason
 }
 
 type dailyUpload struct {
@@ -363,6 +447,9 @@ func (p *Primary) doCheckpoint(ctx context.Context) (health storage.WALHealth, e
 func errorText(err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, backup.ErrObjectDenied) {
+		return ErrR2Denied.Error()
 	}
 	return fmt.Sprintf("%.512s", err.Error())
 }

@@ -15,6 +15,18 @@ import (
 
 const generationTime = "20060102T150405Z"
 
+var errCopyTimeout = errors.New("HA database copy timed out")
+
+// copyLimit allows 5 MB/s for the local copy.
+func copyLimit(size int64) time.Duration {
+	return min(max(copyTimeout, time.Duration(size/5_000_000)*time.Second), copyCeiling)
+}
+
+// transferLimit allows 1 MB/s for a base that nothing can stand in for.
+func transferLimit(size int64) time.Duration {
+	return min(max(baseTimeout, time.Duration(size/1_000_000)*time.Second), uploadCeiling)
+}
+
 func nextGeneration(now time.Time, previous string) (string, error) {
 	now = now.UTC().Truncate(time.Second)
 	if generationName.MatchString(previous) {
@@ -48,8 +60,17 @@ type snapshot struct {
 // copy. New commits can append to the WAL once the writer is released.
 // This preserves even page 1's exact bytes (SQLite's backup API can rewrite it).
 func (p *Primary) snapshot(ctx context.Context) (result snapshot, resultErr error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	info, err := os.Stat(p.db)
+	if err != nil {
+		return result, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, copyLimit(info.Size()))
 	defer cancel()
+	defer func() {
+		if resultErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			resultErr = errors.Join(errCopyTimeout, resultErr)
+		}
+	}()
 	var view walView
 	defer func() { view.close() }()
 	var offsets map[uint32]int64
@@ -62,7 +83,7 @@ func (p *Primary) snapshot(ctx context.Context) (result snapshot, resultErr erro
 			p.mu.Unlock()
 		}
 	}()
-	err := p.store.WithWALWriter(ctx, func(writer *sql.Conn) error {
+	err = p.store.WithWALWriter(ctx, func(writer *sql.Conn) error {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		j := &p.journal
@@ -133,7 +154,7 @@ func (p *Primary) snapshot(ctx context.Context) (result snapshot, resultErr erro
 		return result, err
 	}
 	defer main.Close()
-	info, err := main.Stat()
+	info, err = main.Stat()
 	if err != nil {
 		return result, err
 	}
@@ -199,6 +220,13 @@ func (p *Primary) rotate(ctx context.Context, previous Head, etag string, repair
 			_ = p.breakIfCurrent(copy.epoch)
 		}
 	}()
+	// The old generation, while it lasts, bounds how long segments may wait.
+	limit := baseTimeout
+	if copy.broken || etag == "" {
+		limit = transferLimit(copy.size)
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	gen, err := nextGeneration(p.now(), previous.Generation)
 	if err != nil {
 		return err

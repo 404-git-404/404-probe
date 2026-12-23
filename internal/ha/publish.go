@@ -27,7 +27,27 @@ func (p *Primary) publish(ctx context.Context) error {
 	repair := p.repairGen != "" && p.repairGen == local.Head.Generation &&
 		(local.Head.RepairAt == nil || p.now().Sub(*local.Head.RepairAt) >= time.Hour)
 	p.mu.Unlock()
-	if local.Broken || !p.checkedHead || repair || p.now().Sub(local.Head.Published) >= baseInterval {
+	// A generation that can still be followed keeps receiving segments while a
+	// failed rotation waits. Without one there is nothing to upload.
+	mayRotate := func(broken bool) bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if broken {
+			return !p.now().Before(p.rebuildAt)
+		}
+		return (repair || p.now().Sub(local.Head.Published) >= baseInterval) && !p.now().Before(p.rotateAt)
+	}
+	failed := func() error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.baseErr
+	}
+	if local.Broken && !mayRotate(true) {
+		return failed()
+	}
+	// A head write whose outcome is unknown leaves checkedHead unset, so it is
+	// settled here before another segment goes to the old generation.
+	if !p.checkedHead || mayRotate(local.Broken) {
 		headCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 		remote, etag, err := p.readPublishHead(headCtx)
 		cancel()
@@ -49,11 +69,17 @@ func (p *Primary) publish(ctx context.Context) error {
 			local.Broken = true
 		}
 		repair = repair && same && (remote.RepairAt == nil || p.now().Sub(*remote.RepairAt) >= time.Hour)
-		if local.Broken || repair || p.now().Sub(local.Head.Published) >= baseInterval {
+		if mayRotate(local.Broken) {
 			p.checkedHead = false
-			baseCtx, cancel := context.WithTimeout(ctx, baseTimeout)
-			defer cancel()
-			return p.rotate(baseCtx, remote, etag, repair)
+			err := p.rotate(ctx, remote, etag, repair)
+			// Cancelled from outside means paused for a handoff or shutdown.
+			if ctx.Err() == nil {
+				p.noteRotation(local.Broken, err)
+			}
+			return err
+		}
+		if local.Broken {
+			return failed()
 		}
 		p.checkedHead = true
 	}
@@ -152,7 +178,15 @@ func (p *Primary) prepareSegment(cut uint64) (job segmentWork, resultErr error) 
 		job.chunks = append(job.chunks, f)
 	}
 	if state.Attempt.Cut == 0 {
-		state.Attempt = uploadAttempt{state.Ack + uint64(len(job.chunks)), p.now().UTC()}
+		created := p.now().UTC()
+		// A segment that leaves a backlog behind is only as new as its last
+		// change, not as new as this upload.
+		if through := state.Ack + uint64(len(job.chunks)); through < j.state.Next {
+			if info, err := os.Stat(j.chunkPath(through)); err == nil && info.ModTime().Before(created) {
+				created = info.ModTime().UTC()
+			}
+		}
+		state.Attempt = uploadAttempt{state.Ack + uint64(len(job.chunks)), created}
 		if err := j.save(state); err != nil {
 			return job, err
 		}

@@ -12,6 +12,8 @@ type Dashboard struct {
 	Active  struct {
 		Node  string    `json:"node"`
 		Since time.Time `json:"since"`
+		// Problem is what keeps the copy from being kept up to date.
+		Problem string `json:"problem,omitempty"`
 	} `json:"active"`
 	Standby *DashboardStandby `json:"standby"`
 	Data    struct {
@@ -39,6 +41,9 @@ func when(t time.Time) *time.Time {
 	}
 	return &t
 }
+
+// A standby reports every minute and the panel reads that as often.
+const reportGrace = 2 * time.Minute
 
 type DashboardCache struct {
 	standby string
@@ -77,6 +82,10 @@ func (a *Authority) Dashboard() Dashboard {
 		AutoFailover: state.Auto, Pending: state.Pending, Events: []Event{}}
 	view.Active.Node, view.Active.Since = displayName(l.Holder, l), a.started
 	view.Data.LastBaseAt, view.Data.UploadedTodayBytes = when(state.Sync.LastBase), state.Sync.UploadedToday
+	view.Active.Problem = state.Sync.BaseError
+	if a.denied.Load() {
+		view.Active.Problem = ErrR2Denied.Error()
+	}
 	if cache := a.dashboard.Load(); cache != nil {
 		for _, event := range cache.events {
 			if event.To == l.Holder {
@@ -112,12 +121,27 @@ func dashboardStandby(name string, peer nodeState, lease Lease, sync Status, now
 		return s
 	}
 	s.VersionMismatch = peer.Version != "" && peer.Version != lease.Version
-	s.LagSeconds = lagSeconds(now, peer.Generated)
+	// The standby works out its own lag when it reports. Only a report that
+	// has stopped coming adds to it.
+	s.LagSeconds = peer.LagSeconds
 	s.LastSyncAt = when(peer.Generated)
-	if peer.Role == "standby" && !peer.NeedsBase && peer.Term == lease.Term && peer.Generation == sync.Generation &&
-		peer.Sequence == sync.Uploaded && sync.PendingBytes == 0 && sync.Generation != "" {
-		s.LagSeconds = 0
+	if s.LagSeconds == 0 {
 		s.LastSyncAt = when(peer.Updated)
+	}
+	if peer.Generated.IsZero() {
+		s.LagSeconds = -1
+	}
+	if s.LagSeconds >= 0 {
+		if silent := now.Sub(peer.Updated) - reportGrace; silent > 0 {
+			s.LagSeconds += int64(silent / time.Second)
+		}
+		// Data that cannot leave the primary is behind too, although the
+		// standby has applied everything it was given.
+		if sync.Stalled != nil {
+			if waiting := now.Sub(*sync.Stalled); waiting > reportGrace {
+				s.LagSeconds = max(s.LagSeconds, int64(waiting/time.Second))
+			}
+		}
 	}
 	switch {
 	case now.Sub(peer.Updated) >= staleLease:

@@ -31,7 +31,7 @@
 **R2**
 
 1. Cloudflare 面板 → R2 → 创建一个存储桶。可以和每日备份用同一个桶，但前缀不能重叠。
-2. R2 → 管理 API 令牌 → 创建令牌，权限选「对象读和写」，只指定这个桶。
+2. R2 → 管理 API 令牌 → 创建令牌，权限选「对象读和写」，只指定这个桶。**有效期（TTL）选永久**：令牌到期后两台都读不到租约，开着自动切换时面板会停。
 3. 记下账户 ID、Access Key ID、Secret Access Key（后两个只显示一次）。
 
 两台的程序版本必须完全一样。
@@ -102,7 +102,7 @@ sudo 404-probe-install ha takeover
 sudo 404-probe-install ha takeover --force
 ```
 
-`--force` 只在自动切换关着时使用（开着时备机会自己接手；要强制就先在当班机上关掉它）。它要观察两分钟确认当班机没有动静，公网地址仍能访问时拒绝。运行前**先确认旧当班机已经关机或停掉了 cloudflared**，否则可能两台同时运行。备机落后的那一小段数据会丢，命令会先告诉你落后多少秒。
+`--force` 只在自动切换关着时使用（开着时备机会自己接手；要强制就先在当班机上关掉它）。唯一的例外是下面说的「备机数据落后，没有自动接管」。它要观察两分钟确认当班机没有动静，公网地址仍能访问时拒绝。运行前**先确认旧当班机已经关机或停掉了 cloudflared**，否则可能两台同时运行。备机落后的那一段数据会丢，命令会先告诉你大约会丢多久的改动和记录。
 
 ## 自动切换
 
@@ -121,7 +121,31 @@ sudo 404-probe-install ha auto off
 
 所以开着自动切换时，R2 故障超过 4 分钟面板会先停。没有备机时自动切换会自己关闭。
 
+R2 整体故障恢复后，备机会再观察一分钟，健康的当班机继续当班。
+
+备机的数据比当班机最后一次续约早 30 分钟以上时（例如当班机长时间传不上数据），备机**不会自动接管**，`ha status` 显示「备机数据落后 N 分钟，没有自动接管」。能救回当班机就先救它；确认要用备机上这份旧数据时，在备机上运行 `ha takeover --force`。当班机只是没有新数据可写不算落后。
+
 当班机重启时要先读到 R2 上的租约才会启动面板；R2 故障期间不要重启当班机。
+
+## R2 密钥和故障
+
+`ha status` 和面板显示「R2 密钥无效或没有权限」说明令牌过期、被撤销或权限不对，和断网不是一回事。
+
+**换密钥**：在 Cloudflare 新建一个令牌（同一个账户、同一个桶），然后**两台各运行一次**，按提示输入新的 Access Key ID 和 Secret（不回显）：
+
+```sh
+sudo 404-probe-install ha r2-key
+```
+
+它先确认新密钥能读到这套主备的租约、能写入，验证不过什么都不改。通过后重启主备服务，当班机的面板会停几秒。先换当班机，再换备机。旧的加入码里是旧密钥，作废；需要时用 `ha join-code` 重新生成。旧令牌等两台都换好再删。
+
+**R2 永久读不到**（账户停用、桶删了）：只能把**最后的当班机**恢复成单机。先把另一台关机或卸载，然后在当班机上运行：
+
+```sh
+sudo 404-probe-install ha leave --r2-lost
+```
+
+它会确认一分钟内一直读不到 R2、本机记录是最后的当班机，暂停本机 cloudflared 后确认公网地址上没有别的连接器（Cloudflare 返回 530），再让你输入另一台的节点名。任何一项不符就恢复原样。它不改 R2 上的租约：另一台以后开机时先运行 `ha leave`；那台也读不到 R2 时运行 `sudo systemctl disable --now 404-probe-ha`。
 
 ## 升级
 
@@ -149,14 +173,26 @@ sudo 404-probe-install ha auto off
    sudo systemctl stop 404-probe-server
    ```
 
-2. 在**原当班机**上先另存一份旧数据库，再退出主备：
+2. 仍在**迁移失败的新当班机**上退出主备。**要在原当班机恢复服务之前做完**：
+
+   ```sh
+   sudo 404-probe-install ha leave
+   ```
+
+   它会等约两分钟，确认本机起不来后提示「只清理本机」，输入 `local`。然后清掉迁移失败的 Server 与库：
+
+   ```sh
+   sudo 404-probe-install uninstall server --confirm-delete-data
+   ```
+
+3. 在**原当班机**上先另存一份旧数据库，再退出主备：
 
    ```sh
    sudo cp -a /var/lib/404-probe-ha/fenced /root/404-probe-fenced
    sudo 404-probe-install ha leave
    ```
 
-3. 在原当班机上用**旧版本**全新安装单机 Server（公网地址填原来的）：
+4. 在原当班机上用**旧版本**全新安装单机 Server（公网地址填原来的）：
 
    ```sh
    curl -fsSL https://github.com/404-git-404/404-probe/releases/download/vX.Y.Z/install.sh | sudo PROBE_404_VERSION=vX.Y.Z bash
@@ -172,7 +208,7 @@ sudo 404-probe-install ha auto off
    sudo systemctl start 404-probe-server
    ```
 
-4. 启动 cloudflared（`sudo systemctl enable --now cloudflared`），打开面板确认。之后在失败那台运行 `sudo 404-probe-install ha leave`（输入 `local` 清理主备配置）并运行 `sudo 404-probe-install uninstall server --confirm-delete-data` 清掉迁移失败的 Server 与库，问题解决后再重新开通。
+5. 启动 cloudflared（`sudo systemctl enable --now cloudflared`），打开面板确认。问题解决后再重新开通。
 
 ## 退出
 
@@ -184,7 +220,7 @@ sudo 404-probe-install ha leave
 
 然后在备机上也运行 `ha leave`，它会删掉副本和 Server 程序，保留本机 Agent。只让备机退出时，直接在备机上运行。两台都退出时先哪台都可以。
 
-当班机上 `ha leave` 只有在它确实正在当班时才会解除整套主备。不能确认时它会说明原因，只清理本机（要输入 `local` 确认），面板和 cloudflared 保持停止，数据库保留。
+当班机上 `ha leave` 只有在它确实正在当班时才会解除整套主备。不能确认时它会说明原因，只清理本机（要输入 `local` 确认），面板和 cloudflared 保持停止，数据库保留。公网地址上已经有一台单机 Server 在服务时（例如别处已经退回单机），它直接走「只清理本机」，不会在这台启动任何东西。
 
 ## 换一台新备机
 
@@ -201,7 +237,7 @@ sudo 404-probe-install ha forget-standby
 
 | 操作 | 做法 |
 | --- | --- |
-| 改面板密码 | 只能在当班机上 `404-probe-install web-password reset`，一分钟内同步到备机 |
+| 改面板密码 | 在面板里改，或在当班机运行 `sudo 404-probe-install web-password reset`（会重启 Server，面板停几秒）。一分钟内同步到备机 |
 | 添加设备、管理域名 | 在面板里做 |
 | 卸载 | 先 `ha leave` |
 | 恢复备份 | 先 `ha leave`，恢复后重新开通 |
@@ -235,6 +271,9 @@ sudo 404-probe-install ha forget-standby
 | 备机「落后」一直很大 | 看备机日志；检查备机网络和磁盘 |
 | `ha join` 说版本不一致 | 用当班机的版本号重新运行 join 命令 |
 | 提示「另一份相同的安装」 | 有两台一样的机器。关掉多余的，在它上面 `ha leave` |
+| 提示「公网地址上已有一台单机 Server 在服务」 | 这台不会启动面板。想保留那台单机：在这台 `ha leave`。想用这台：先停掉那台的 cloudflared，这台会自己恢复 |
+| 提示「R2 密钥无效或没有权限」 | 见上面「R2 密钥和故障」 |
+| 当班机状态里有「更换底库失败」 | 按后面的原因处理（多半是磁盘空间）。期间增量照常同步，半小时后自动再试 |
 | 命令中途断了 | 重新运行同一条命令，它会接着做或撤销 |
 
 ## 已知限制

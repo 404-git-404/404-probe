@@ -296,6 +296,8 @@
       const sinceText = formatLocalTime(view.active?.since);
       if (sinceText) subParts.push(`自 ${sinceText}`);
       if (subParts.length) nodes.push(span('ha-sub', subParts.join(' · ')));
+      // Why the copy is not being kept up to date, when something is wrong.
+      if (view.active?.problem) nodes.push(span('ha-warn', String(view.active.problem)));
       activeEl.replaceChildren(...nodes);
     }
 

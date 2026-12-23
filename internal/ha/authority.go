@@ -66,6 +66,8 @@ type Authority struct {
 	records        ownerFile
 	agentSeen      atomic.Int64
 	agentSeenReady atomic.Bool
+	latest         func(context.Context) (int64, error) // set before agentSeenReady
+	denied         atomic.Bool                          // R2 refused the last renewal
 
 	markerMu sync.Mutex
 	etag     string // mutation loop only, after startup
@@ -87,7 +89,7 @@ func StartAuthority(ctx context.Context, config Config, database, runtime, versi
 	}
 	l, etag, err := objects.Read(ctx)
 	if err != nil {
-		return nil, ErrLeaseOffline
+		return nil, offline(err)
 	}
 	if l.Retired {
 		return nil, ErrRetired
@@ -115,7 +117,7 @@ func startAuthority(ctx context.Context, objects *LeaseStore, l Lease, etag, dat
 		case errors.Is(err, ErrFenced):
 			return nil, ErrNotHolder
 		}
-		return nil, ErrLeaseOffline
+		return nil, offline(err)
 	}
 	_ = writeLocalJSON(filepath.Join(a.runtime, "primary.json"), a.state())
 	ctx, a.cancel = context.WithCancel(ctx)
@@ -185,6 +187,7 @@ func (a *Authority) WatchDatabase(ctx context.Context, latest func(context.Conte
 		return err
 	}
 	a.agentSeen.Store(seen)
+	a.latest = latest
 	a.agentSeenReady.Store(true)
 	a.workers.Go(func() {
 		ticker := time.NewTicker(renewEvery)
@@ -207,6 +210,32 @@ func (a *Authority) WatchDatabase(ctx context.Context, latest func(context.Conte
 		}
 	})
 	return nil
+}
+
+// sampleAgentSeen refreshes the newest report time just before it is recorded,
+// so that a deleted device or a corrected clock is not remembered. The single
+// database connection may be busy; then the cached value stands.
+func (a *Authority) sampleAgentSeen(ctx context.Context) {
+	if !a.agentSeenReady.Load() {
+		return
+	}
+	query, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if seen, err := a.latest(query); err == nil {
+		a.agentSeen.Store(seen)
+	}
+}
+
+// SaveAgentSeen records the newest report time while the database is still
+// open, for a Server that is about to stop.
+func (a *Authority) SaveAgentSeen() {
+	a.sampleAgentSeen(context.Background())
+	a.ownerMu.Lock()
+	defer a.ownerMu.Unlock()
+	if a.agentSeenReady.Load() && a.owner.Blocked == "" {
+		a.owner.AgentSeen = a.agentSeen.Load()
+		_ = a.records.save(a.owner)
+	}
 }
 
 // Fresh reports whether a recent renewal still authorizes publishing to R2.
@@ -399,7 +428,9 @@ func (a *Authority) refresh(ctx context.Context) error {
 }
 
 func (a *Authority) renew(ctx context.Context) error {
-	return a.renewForgetting(ctx, "")
+	err := a.renewForgetting(ctx, "")
+	a.denied.Store(errors.Is(err, backup.ErrObjectDenied))
+	return err
 }
 
 func (a *Authority) renewForgetting(ctx context.Context, forget string) error {
@@ -433,6 +464,7 @@ func (a *Authority) renewForgetting(ctx context.Context, forget string) error {
 			a.desired = false
 			a.mu.Unlock()
 		}
+		a.sampleAgentSeen(ctx)
 		sent, err := a.now()
 		if err != nil {
 			return err
@@ -512,7 +544,7 @@ func (a *Authority) applyMutation(ctx context.Context, request mutation) error {
 		if *request.desired && a.Lease().Standby == "" {
 			a.etag = ""
 			if err := a.refresh(ctx); err != nil {
-				return ErrLeaseOffline
+				return offline(err)
 			}
 			if a.Lease().Standby == "" {
 				return ErrNoStandby
@@ -565,7 +597,7 @@ func (a *Authority) applyMutation(ctx context.Context, request mutation) error {
 func (a *Authority) applyForget(ctx context.Context, standby string) error {
 	a.etag = ""
 	if err := a.refresh(ctx); err != nil {
-		return ErrLeaseOffline
+		return offline(err)
 	}
 	if a.Lease().Standby != standby {
 		return ErrStandbyGone

@@ -3,7 +3,6 @@ package ha
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -51,6 +50,22 @@ func publicServing(ctx context.Context, origin string) bool {
 	return false
 }
 
+// probePublic asks the public address who serves it: the highest term a pair
+// answers with, and whether a single Server, which has no ping, answers.
+func probePublic(ctx context.Context, origin string) (term uint64, alone bool) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for range 3 {
+		answered, reached, _ := publicTerm(ctx, origin)
+		if reached && answered > 0 {
+			term = max(term, answered)
+		} else if reached && publicAlone(ctx, origin) {
+			alone = true
+		}
+	}
+	return term, alone
+}
+
 // publicAlone reports whether the address is answered by a Server that is not
 // part of a pair, which has no ping of its own.
 func publicAlone(ctx context.Context, origin string) bool {
@@ -91,7 +106,7 @@ func WatchCutover(ctx context.Context, config Config) (*Cutover, error) {
 	}
 	l, _, err := leases.Read(ctx)
 	if err != nil {
-		return nil, errors.New("现在读不到 R2，稍后再试")
+		return nil, unreadable(err, "现在读不到 R2，稍后再试")
 	}
 	return watchTerm(ctx, config.PublicOrigin, l.Term, time.Second/2), nil
 }

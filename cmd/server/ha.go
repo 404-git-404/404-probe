@@ -19,7 +19,7 @@ import (
 )
 
 func haCommand(args []string, output io.Writer) error {
-	const usage = "用法 404-probe-server ha init | join | join-code | status | takeover [--force] | auto on|off | leave | forget-standby | run | keygen | standby"
+	const usage = "用法 404-probe-server ha init | join | join-code | status | takeover [--force] | auto on|off | leave [--r2-lost] | r2-key | forget-standby | run | keygen | standby"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -54,7 +54,7 @@ func haCommand(args []string, output io.Writer) error {
 		return d.Run(ctx)
 	case "status", "takeover", "auto":
 		return haControlCommand(args, os.Stdin, output)
-	case "init", "join", "join-code", "leave", "forget-standby", "role", "confirm-standby":
+	case "init", "join", "join-code", "leave", "r2-key", "forget-standby", "role", "confirm-standby":
 		return haSetupCommand(args, output)
 	case "keygen":
 		path := flags.String("out", "", "new age identity file")
@@ -94,7 +94,7 @@ func haCommand(args []string, output io.Writer) error {
 func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Minute) // a forced takeover may download a whole base
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Hour) // a forced takeover may download a whole base
 	defer cancel()
 	request := ha.ControlRequest{Action: args[0]}
 	switch args[0] {
@@ -132,7 +132,7 @@ func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 				if prepared.Lag < 0 {
 					_, _ = fmt.Fprintln(output, "副本落后时间未知。输入 yes 确认继续。")
 				} else {
-					_, _ = fmt.Fprintf(output, "副本落后 %d 秒。输入 yes 确认继续。\n", prepared.Lag)
+					_, _ = fmt.Fprintf(output, "接管后会丢掉旧主机最后约 %s的改动和记录。输入 yes 确认继续。\n", spanText(prepared.Lag))
 				}
 				confirmation, err := reader.ReadString('\n')
 				if err != nil || strings.TrimSpace(confirmation) != "yes" {
@@ -175,6 +175,13 @@ func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 	}
 	_, err = fmt.Fprintf(output, "切换完成，中断 %d 秒\n", int(away.Round(time.Second)/time.Second))
 	return err
+}
+
+func spanText(seconds int64) string {
+	if seconds < 120 {
+		return fmt.Sprintf("%d 秒", seconds)
+	}
+	return fmt.Sprintf("%d 分钟", (seconds+59)/60)
 }
 
 func haExitStatus(err error) int {

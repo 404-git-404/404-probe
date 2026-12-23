@@ -23,6 +23,8 @@ const (
 type leaveState struct {
 	Stage  string       `json:"stage"`
 	Record installation `json:"installation"`
+	// R2Lost leaves R2 untouched, also on a rerun.
+	R2Lost bool `json:"r2_lost,omitempty"`
 }
 
 var (
@@ -72,7 +74,7 @@ func (s *Setup) Leave(ctx context.Context) error {
 		s.Console.Printf("接着完成上次没做完的退出")
 		switch state.Stage {
 		case leaveRestore:
-			return s.leaveRestore(context.WithoutCancel(ctx), state.Record, nil)
+			return s.leaveRestore(context.WithoutCancel(ctx), state, nil)
 		case leaveRemove:
 			return s.leaveLocal(context.WithoutCancel(ctx), state.Record)
 		}
@@ -96,18 +98,21 @@ func (s *Setup) Leave(ctx context.Context) error {
 	if owner.Blocked != "" {
 		return s.leaveCopy(ctx, record, "这台机器被判定为另一份相同的安装（或数据比记录旧）")
 	}
+	if s.R2Lost {
+		return s.leaveWithoutR2(ctx, config, store, record)
+	}
 	l, _, err := store.Read(ctx)
 	switch {
 	case errors.Is(err, backup.ErrObjectMissing):
 		return s.leaveCopy(ctx, record, "R2 上已经没有这套主备的租约")
 	case err != nil:
-		return errors.New("现在读不到 R2，什么都没有改动，请稍后重新运行 ha leave")
+		return unreadable(err, "现在读不到 R2，什么都没有改动，请稍后重新运行 ha leave")
 	case l.Holder != config.Node:
 		return s.leaveStandby(ctx, config, store, record)
 	case l.Retired:
 		if owner.owns(l) {
 			// An earlier leave's write landed late.
-			return s.leaveRestore(context.WithoutCancel(ctx), record, store)
+			return s.leaveRestore(context.WithoutCancel(ctx), leaveState{Stage: leaveRestore, Record: record}, store)
 		}
 		return s.leaveCopy(ctx, record, "这套主备已经由另一份安装解除")
 	}
@@ -128,6 +133,11 @@ func (s *Setup) leavePrimary(ctx context.Context, store *LeaseStore, record inst
 		return err == nil && l.Holder == store.Node && !l.Retired && owner.owns(l) && time.Since(l.RenewedAt).Abs() < 2*time.Minute
 	}
 	ready := onDuty()
+	// A single Server on the address means the pair was rolled back elsewhere:
+	// starting anything here would make a second one.
+	if !ready && !s.active(ctx, serverUnitName) && s.Alone(ctx, store.PublicOrigin) {
+		return s.leaveCopy(ctx, record, ErrAlone.Error())
+	}
 	if !ready {
 		// An interrupted or failed leave stops everything. The daemon only
 		// starts the Server again if this installation still owns the lease.
@@ -160,7 +170,7 @@ func (s *Setup) leavePrimary(ctx context.Context, store *LeaseStore, record inst
 		}
 		return err
 	}
-	return s.leaveRestore(work, record, store)
+	return s.leaveRestore(work, leaveState{Stage: leaveRestore, Record: record}, store)
 }
 
 // retire marks the lease as ended, proving each time that this installation
@@ -180,6 +190,9 @@ func (s *Setup) retire(ctx context.Context, store *LeaseStore) error {
 			return err
 		}
 		l, etag, err := store.Read(ctx)
+		if errors.Is(err, backup.ErrObjectDenied) {
+			return ErrR2Denied
+		}
 		if err == nil {
 			switch {
 			case l.Holder != store.Node || !owner.owns(l):
@@ -205,11 +218,12 @@ func (s *Setup) retire(ctx context.Context, store *LeaseStore) error {
 
 // leaveRestore turns a retired primary back into a single machine. store is nil
 // when an earlier run already got this far.
-func (s *Setup) leaveRestore(ctx context.Context, record installation, store *LeaseStore) error {
-	if err := s.saveState(leaveStateFile, leaveState{leaveRestore, record}); err != nil {
+func (s *Setup) leaveRestore(ctx context.Context, state leaveState, store *LeaseStore) error {
+	record := state.Record
+	if err := s.saveState(leaveStateFile, state); err != nil {
 		return err
 	}
-	if store == nil && s.configured() {
+	if store == nil && !state.R2Lost && s.configured() {
 		if config, err := s.loadConfig(); err == nil {
 			store, _ = s.OpenStore(config)
 		}
@@ -238,6 +252,10 @@ func (s *Setup) leaveRestore(ctx context.Context, record installation, store *Le
 	_ = os.Remove(s.work(installedFile))
 	if err := removeDurably(s.work(leaveStateFile)); err != nil {
 		return err
+	}
+	if state.R2Lost {
+		s.Console.Printf("已退出主备，这台恢复为单机。R2 上的租约没有改动：另一台不要再开主备，开机后先运行 404-probe-install ha leave；那台也读不到 R2 时，先运行 systemctl disable --now 404-probe-ha。")
+		return nil
 	}
 	s.Console.Printf("已退出主备，这台恢复为单机。如果有备机，请在备机上也运行 ha leave。")
 	return nil
@@ -287,7 +305,7 @@ func (s *Setup) leaveStandby(ctx context.Context, config Config, store *LeaseSto
 	defer cancel()
 	outcome, err := store.Revoke(bounded)
 	if err != nil {
-		return restart(errors.New("连不上 R2，什么都没有删。请稍后重新运行 ha leave"))
+		return restart(unreadable(err, "连不上 R2，什么都没有删。请稍后重新运行 ha leave"))
 	}
 	if outcome == MemberHolder {
 		return restart(errors.New("这台机器已经成为当班机，没有退出。现在运行 ha leave 会解除整套主备"))
@@ -344,7 +362,7 @@ func (s *Setup) leaveCopy(ctx context.Context, record installation, why string) 
 }
 
 func (s *Setup) leaveLocal(ctx context.Context, record installation) error {
-	if err := s.saveState(leaveStateFile, leaveState{leaveRemove, record}); err != nil {
+	if err := s.saveState(leaveStateFile, leaveState{Stage: leaveRemove, Record: record}); err != nil {
 		return err
 	}
 	// The connector stays off: this machine has no Server to back it.
@@ -385,7 +403,7 @@ func (s *Setup) ForgetStandby(ctx context.Context) error {
 	l, _, err := store.Read(ctx)
 	switch {
 	case err != nil:
-		return errors.New("现在读不到 R2，稍后再试")
+		return unreadable(err, "现在读不到 R2，稍后再试")
 	case l.Retired:
 		return ErrRetired
 	case l.Holder != config.Node:

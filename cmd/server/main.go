@@ -412,8 +412,13 @@ func serve(args []string) error {
 			return err
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// A HA Server answers SIGTERM from the start, to give up its lease in order.
+	// A single one keeps the default until the database is open and migrated.
+	ctx, stop := context.Background(), context.CancelFunc(func() {})
+	if *haConfigPath != "" {
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 	var config ha.Config
 	var authority *ha.Authority
 	if *haConfigPath != "" {
@@ -439,6 +444,7 @@ func serve(args []string) error {
 		if err := authority.WatchDatabase(ctx, store.LatestAgentReport); err != nil {
 			return err
 		}
+		defer authority.SaveAgentSeen() // runs before the database closes
 	}
 	var configPaths map[string]string
 	if dir := store.StateDirectory(); dir != "" && (webConfigured || *haConfigPath != "") {
@@ -521,6 +527,10 @@ func serve(args []string) error {
 		<-backupDone
 	}()
 	errCh := make(chan error, 1)
+	if authority == nil {
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 	var fenced <-chan struct{}
 	if authority != nil {
 		fenced = authority.Done()

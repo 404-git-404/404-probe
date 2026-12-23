@@ -11,6 +11,8 @@ import (
 var (
 	ErrObjectMissing      error = r2Error(404)
 	ErrObjectPrecondition error = r2Error(412)
+	// ErrObjectDenied matches a rejected key, whether R2 answered 401 or 403.
+	ErrObjectDenied error = errors.New("R2 rejected the credentials or permissions")
 )
 
 // ObjectStore shares the backup transport and signer. Keys are relative to

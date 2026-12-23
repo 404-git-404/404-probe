@@ -33,6 +33,9 @@ type Setup struct {
 	// The following have working defaults.
 	Probe     func(context.Context, string) bool // a pair serves the address
 	Alone     func(context.Context, string) bool // a single Server serves it
+	Status    func(context.Context, string) (int, error)
+	// R2Lost makes Leave give up on R2: ha leave --r2-lost.
+	R2Lost bool
 	FreeSpace func(path string, needed int64) error
 	OpenStore func(Config) (*LeaseStore, error)
 	Ask       func(context.Context, string, ControlRequest) (ControlResponse, error)
@@ -48,6 +51,9 @@ func (s *Setup) defaults() {
 	}
 	if s.Alone == nil {
 		s.Alone = publicAlone
+	}
+	if s.Status == nil {
+		s.Status = publicStatus
 	}
 	if s.FreeSpace == nil {
 		s.FreeSpace = defaultFreeSpace
@@ -445,7 +451,7 @@ func (s *Setup) readCluster(ctx context.Context) (Config, Lease, error) {
 		return config, l, err
 	}
 	if l, _, err = store.Read(ctx); err != nil {
-		return config, l, errors.New("现在读不到 R2")
+		return config, l, unreadable(err, "现在读不到 R2")
 	}
 	return config, l, nil
 }

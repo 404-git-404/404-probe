@@ -57,6 +57,9 @@ func (a *App) handleHASettings(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ha.ErrNoStandby):
 		writeJobError(w, http.StatusConflict, "ha_no_standby", ha.ErrNoStandby.Error())
 		return
+	case errors.Is(err, ha.ErrR2Denied):
+		writeJobError(w, http.StatusServiceUnavailable, "ha_r2_offline", ha.ErrR2Denied.Error())
+		return
 	default:
 		writeJobError(w, http.StatusServiceUnavailable, "ha_r2_offline", ha.ErrLeaseOffline.Error())
 		return
