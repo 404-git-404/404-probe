@@ -24,6 +24,8 @@ var (
 	r2LostPause  = 3 * time.Second
 )
 
+var errR2Readable = errors.New("现在能读到 R2，请用 404-probe-install ha leave（密钥失效用 ha r2-key），什么都没有改动")
+
 // Cloudflare's answer when a tunnel has no connector.
 const statusNoConnector = 530
 
@@ -153,19 +155,20 @@ func verifyNodeWrite(ctx context.Context, store *LeaseStore, node string) error 
 	return nil
 }
 
-// leaveWithoutR2 turns the last primary back into a single machine when R2 is
-// gone for good. It never writes the lease, so it has to establish by other
-// means that nothing else is serving.
+// leaveWithoutR2 ends this machine's part in the pair when R2 is gone for
+// good. It never writes the lease. A standby only deletes its own files. The
+// last primary becomes a single machine, so it has to establish by other means
+// that nothing else is serving.
 func (s *Setup) leaveWithoutR2(ctx context.Context, config Config, store *LeaseStore, record installation) error {
 	s.Console.Printf("先确认 R2 确实读不到，需要一分钟")
 	for started := time.Now(); ; {
 		_, _, err := store.Read(ctx)
 		if err == nil {
-			return errors.New("现在能读到 R2，请用 404-probe-install ha leave（密钥失效用 ha r2-key），什么都没有改动")
+			return errR2Readable
 		}
 		if time.Since(started) >= r2LostWatch {
 			if offline(err) == ErrR2Denied {
-				s.Console.Printf("%v。如果只是令牌过期或换过密钥，改用 404-probe-install ha r2-key，不用退出主备：在下面确认另一台时直接回车即可取消。", ErrR2Denied)
+				s.Console.Printf("%v。如果只是令牌过期或换过密钥，改用 404-probe-install ha r2-key，不用退出主备：在下面的确认处直接回车即可取消。", ErrR2Denied)
 			}
 			break
 		}
@@ -174,12 +177,15 @@ func (s *Setup) leaveWithoutR2(ctx context.Context, config Config, store *LeaseS
 		}
 	}
 	database := s.Paths.at(serverDatabase)
+	var last membership
+	known := readLocalJSON(s.work(membershipFile), &last) == nil
+	if s.standbyWithoutR2(ctx, config, last, known) {
+		return s.leaveStandbyWithoutR2(ctx, store, record)
+	}
 	owner, found, err := ownerFor(database, 0).load()
 	if err != nil {
 		return err
 	}
-	var last membership
-	known := readLocalJSON(s.work(membershipFile), &last) == nil
 	if !found || owner.Blocked != "" || owner.Term == 0 || readTerm(database) != owner.Term ||
 		known && (last.Holder != config.Node || last.Term != owner.Term) {
 		return errors.New("本机记录显示它不是最后的当班机，什么都没有改动。请在最后当班的那台运行")
@@ -225,7 +231,7 @@ func (s *Setup) leaveWithoutR2(ctx context.Context, config Config, store *LeaseS
 
 	if known && last.Standby != "" {
 		name := ShortName(last.Standby)
-		answer, err := s.Console.Ask(fmt.Sprintf("请确认 %s 已经关机或已经卸载，然后输入它的节点名：", name))
+		answer, err := s.Console.Ask(fmt.Sprintf("请确认 %s 已经关机、卸载，或已经在那台退出主备，然后输入它的节点名：", name))
 		if answer = strings.TrimSpace(answer); err != nil || answer != name && answer != last.Standby {
 			return restore(errDeclined)
 		}
@@ -239,4 +245,63 @@ func (s *Setup) leaveWithoutR2(ctx context.Context, config Config, store *LeaseS
 		return restore(err)
 	}
 	return s.leaveRestore(work, leaveState{Stage: leaveRestore, Record: record, R2Lost: true}, nil)
+}
+
+// standbyWithoutR2 reports whether this machine can only be a standby: it runs
+// neither the Server nor the connector, and the last lease it saw named another
+// holder. Without that record it must hold no trace of having been on duty.
+func (s *Setup) standbyWithoutR2(ctx context.Context, config Config, last membership, known bool) bool {
+	if !s.stopped(ctx, serverUnitName) || !s.stopped(ctx, tunnelUnitName) {
+		return false
+	}
+	if known && last.Holder != "" {
+		return last.Holder != config.Node
+	}
+	database := s.Paths.at(serverDatabase)
+	for _, path := range []string{database, ownerFor(database, 0).path, termMarker(database)} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	return true
+}
+
+// stopped is true only when a unit certainly runs nothing.
+func (s *Setup) stopped(ctx context.Context, unit string) bool {
+	exists, err := s.Units.Exists(ctx, unit)
+	if err != nil || !exists {
+		return err == nil
+	}
+	state, err := s.Units.State(ctx, unit)
+	return err == nil && state.Stopped
+}
+
+// leaveStandbyWithoutR2 removes a standby that cannot give up its slot in the
+// lease. It neither probes the public address nor touches the primary.
+func (s *Setup) leaveStandbyWithoutR2(ctx context.Context, store *LeaseStore, record installation) error {
+	if err := s.confirmLocal("这台是备机。只清理本机，不改 R2；会删除副本数据和 Server 程序，保留本机 Agent。"); err != nil {
+		return err
+	}
+	work := context.WithoutCancel(ctx)
+	// R2 may have come back while this waited, and the daemon may have taken
+	// over. With the daemon stopped nothing can change any more.
+	daemonWas := s.active(ctx, daemonUnitName)
+	if err := s.stopIfPresent(work, daemonUnitName); err != nil {
+		return err
+	}
+	var refused error
+	if _, _, err := store.Read(ctx); err == nil {
+		refused = errR2Readable
+	} else if !s.stopped(ctx, serverUnitName) || !s.stopped(ctx, tunnelUnitName) {
+		refused = errors.New("本机的 Server 或 cloudflared 在运行，什么都没有改动")
+	}
+	if refused != nil {
+		if daemonWas {
+			if err := s.Units.Start(work, daemonUnitName); err != nil {
+				return errors.Join(refused, errors.New("主备守护进程没有启动，请检查 journalctl -u 404-probe-ha"), err)
+			}
+		}
+		return refused
+	}
+	return s.leaveLocal(work, leaveState{Record: record, R2Lost: true})
 }

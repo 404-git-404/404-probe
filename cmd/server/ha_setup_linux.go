@@ -29,7 +29,7 @@ func haSetupCommand(args []string, output io.Writer) error {
 		flags.StringVar(&r2File, "r2-file", "", "保存 R2 信息的 0600 文件")
 	}
 	if name == "leave" {
-		flags.BoolVar(&r2Lost, "r2-lost", false, "R2 永久读不到时，把最后的当班机恢复成单机")
+		flags.BoolVar(&r2Lost, "r2-lost", false, "R2 永久读不到时退出主备：当班机恢复成单机，备机清理本机")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err

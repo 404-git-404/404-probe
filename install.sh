@@ -353,7 +353,7 @@ Usage:
   404-probe-install ha join         join a machine without a Server as the standby
   404-probe-install ha join-code|status|takeover [--force]|auto on|off|leave|forget-standby
   404-probe-install ha r2-key       replace this machine's R2 access key
-  404-probe-install ha leave --r2-lost   return the last primary to single mode when R2 is gone
+  404-probe-install ha leave --r2-lost   leave the pair when R2 is gone for good
   404-probe-install backup-now
   404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]
     --r2-config PATH reads R2 connection settings from a private JSON file for --from-r2 only.

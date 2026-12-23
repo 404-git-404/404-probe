@@ -30,12 +30,12 @@ type Setup struct {
 	Helper func(context.Context, ...string) error
 	// Command runs another program, such as cloudflared.
 	Command func(context.Context, string, ...string) (string, error)
+	// R2Lost makes Leave give up on R2: ha leave --r2-lost.
+	R2Lost bool
 	// The following have working defaults.
 	Probe     func(context.Context, string) bool // a pair serves the address
 	Alone     func(context.Context, string) bool // a single Server serves it
 	Status    func(context.Context, string) (int, error)
-	// R2Lost makes Leave give up on R2: ha leave --r2-lost.
-	R2Lost bool
 	FreeSpace func(path string, needed int64) error
 	OpenStore func(Config) (*LeaseStore, error)
 	Ask       func(context.Context, string, ControlRequest) (ControlResponse, error)

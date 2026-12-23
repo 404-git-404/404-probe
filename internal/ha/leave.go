@@ -76,7 +76,7 @@ func (s *Setup) Leave(ctx context.Context) error {
 		case leaveRestore:
 			return s.leaveRestore(context.WithoutCancel(ctx), state, nil)
 		case leaveRemove:
-			return s.leaveLocal(context.WithoutCancel(ctx), state.Record)
+			return s.leaveLocal(context.WithoutCancel(ctx), state)
 		}
 		return errors.New("退出记录无法识别：" + s.work(leaveStateFile))
 	}
@@ -254,7 +254,7 @@ func (s *Setup) leaveRestore(ctx context.Context, state leaveState, store *Lease
 		return err
 	}
 	if state.R2Lost {
-		s.Console.Printf("已退出主备，这台恢复为单机。R2 上的租约没有改动：另一台不要再开主备，开机后先运行 404-probe-install ha leave；那台也读不到 R2 时，先运行 systemctl disable --now 404-probe-ha。")
+		s.Console.Printf("已退出主备，这台恢复为单机。R2 上的租约没有改动：另一台不要再开主备，在那台运行 404-probe-install ha leave --r2-lost（R2 已经恢复时用 ha leave）。")
 		return nil
 	}
 	s.Console.Printf("已退出主备，这台恢复为单机。如果有备机，请在备机上也运行 ha leave。")
@@ -310,7 +310,7 @@ func (s *Setup) leaveStandby(ctx context.Context, config Config, store *LeaseSto
 	if outcome == MemberHolder {
 		return restart(errors.New("这台机器已经成为当班机，没有退出。现在运行 ha leave 会解除整套主备"))
 	}
-	return s.leaveLocal(work, record)
+	return s.leaveLocal(work, leaveState{Record: record})
 }
 
 // copiedStandby reports whether another boot reports under this node's id. A
@@ -350,7 +350,15 @@ func (s *Setup) copiedStandby(ctx context.Context, config Config, store *LeaseSt
 // leaveCopy cleans up this machine without writing the lease, and leaves the
 // Server and the connector stopped: another installation may be serving.
 func (s *Setup) leaveCopy(ctx context.Context, record installation, why string) error {
-	s.Console.Printf("%s。只能清理本机，不改 R2；清理后本机的 Server 和 cloudflared 保持停止，数据库保留在 /var/lib/404-probe。", why)
+	if err := s.confirmLocal(why + "。只能清理本机，不改 R2；清理后本机的 Server 和 cloudflared 保持停止，数据库保留在 /var/lib/404-probe。"); err != nil {
+		return err
+	}
+	return s.leaveLocal(context.WithoutCancel(ctx), leaveState{Record: record})
+}
+
+// confirmLocal asks before only this machine is cleaned up.
+func (s *Setup) confirmLocal(effect string) error {
+	s.Console.Printf("%s", effect)
 	answer, err := s.Console.Ask("只清理本机，请输入 local 确认：")
 	if err != nil {
 		return err
@@ -358,14 +366,17 @@ func (s *Setup) leaveCopy(ctx context.Context, record installation, why string) 
 	if strings.TrimSpace(answer) != "local" {
 		return errDeclined
 	}
-	return s.leaveLocal(context.WithoutCancel(ctx), record)
+	return nil
 }
 
-func (s *Setup) leaveLocal(ctx context.Context, record installation) error {
-	if err := s.saveState(leaveStateFile, leaveState{Stage: leaveRemove, Record: record}); err != nil {
+// leaveLocal deletes what this machine has of the pair, without R2.
+func (s *Setup) leaveLocal(ctx context.Context, state leaveState) error {
+	state.Stage = leaveRemove
+	if err := s.saveState(leaveStateFile, state); err != nil {
 		return err
 	}
 	// The connector stays off: this machine has no Server to back it.
+	record := state.Record
 	record.Tunnel = false
 	if err := s.removeStandbyFiles(ctx, record); err != nil {
 		return fmt.Errorf("清理没有完成：%w。处理后重新运行 404-probe-install ha leave", err)
@@ -376,6 +387,9 @@ func (s *Setup) leaveLocal(ctx context.Context, record installation) error {
 	s.Console.Printf("本机已退出主备。本地 Agent 保留。")
 	if kept, err := os.ReadDir(s.work("fenced")); err == nil && len(kept) != 0 {
 		s.Console.Printf("以前让出当班时留下的数据库仍在 %s/fenced，确认不需要后可以删除。", WorkDirectory)
+	}
+	if state.R2Lost {
+		s.Console.Printf("当班机上如果还没处理，运行 404-probe-install ha leave --r2-lost；如果以后 R2 又恢复了，在当班机运行 404-probe-install ha forget-standby。")
 	}
 	return nil
 }

@@ -1365,6 +1365,8 @@ type chaosStats struct {
 	r2Outages     int
 	keyRotations  int
 	leftWithoutR2 int
+	// Sessions whose standby also left while R2 was gone.
+	standbyLeftWithoutR2 int
 }
 
 func (s *chaosStats) add(fn func(*chaosStats)) {
@@ -1886,7 +1888,6 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 		stats.add(func(s *chaosStats) { s.restores++ })
 	}
 
-
 	noServerAnywhere := func(what string) {
 		tracker.mu.Lock()
 		connectors, servers := len(tracker.activeConnectors), len(tracker.activeServers)
@@ -2325,28 +2326,56 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 		auto := rng.IntN(2) == 0
 		setAuto(auto)
 		old, other := prim, stby
+		// Half the time the standby leaves too, before or after the primary.
+		standbyLeaves := rng.IntN(2) == 0
+		standbyFirst := standbyLeaves && rng.IntN(2) == 0
 		r2.mu.Lock()
 		before := string(r2.objects["ha/lease"].data)
 		r2.mu.Unlock()
+		var said []string
 		leave := func(m *chaosMachine) (*Setup, error) {
-			setup := chaosSetup(t, m, &chaosConsole{node: ShortName(other.cfg.Node)}, func() { single.Store(true) })
+			console := &chaosConsole{node: ShortName(other.cfg.Node)}
+			setup := chaosSetup(t, m, console, func() { single.Store(true) })
 			setup.R2Lost = true
 			setup.Helper = func(context.Context, ...string) error { return nil }
+			setup.Command = func(context.Context, string, ...string) (string, error) { return "", nil }
 			lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			return setup, setup.Leave(lctx)
+			err := setup.Leave(lctx)
+			said = console.printed
+			return setup, err
 		}
-		// Refused while R2 answers.
-		if setup, err := leave(old); err == nil || !setup.configured() {
-			t.Fatalf("seed=%d session=%d: r2-lost went ahead with R2 readable: %v", seed, sessionID, err)
+		// Refused on both while R2 answers.
+		for _, m := range []*chaosMachine{old, other} {
+			if setup, err := leave(m); !errors.Is(err, errR2Readable) || !setup.configured() {
+				t.Fatalf("seed=%d session=%d: r2-lost went ahead with R2 readable on %s: %v", seed, sessionID, m.name, err)
+			}
+		}
+		standbyLeave := func() {
+			before := tracker.activeNodes()
+			setup, err := leave(other)
+			if err != nil || setup.configured() {
+				t.Fatalf("seed=%d session=%d: r2-lost on the standby: %v", seed, sessionID, err)
+			}
+			if !strings.Contains(strings.Join(said, "\n"), "forget-standby") {
+				t.Fatalf("seed=%d session=%d: the standby was not told what is left: %v", seed, sessionID, said)
+			}
+			if active := tracker.activeNodes(); fmt.Sprint(active) != fmt.Sprint(before) {
+				t.Fatalf("seed=%d session=%d: the standby's leave changed who serves: %v to %v", seed, sessionID, before, active)
+			}
+			if state, err := other.systemd.State(ctx, serverUnitName); err != nil || !state.Stopped {
+				t.Fatalf("seed=%d session=%d: the standby's Server runs after its leave: %+v %v", seed, sessionID, state, err)
+			}
+			stats.add(func(s *chaosStats) { s.standbyLeftWithoutR2++ })
 		}
 		r2.setFault(old.faultKey, chaosNodeFault{offline: true})
 		r2.setFault(other.faultKey, chaosNodeFault{offline: true})
 		time.Sleep(leaseLimit + time.Second)
-		if setup, err := leave(other); err == nil || !setup.configured() {
-			t.Fatalf("seed=%d session=%d: r2-lost went ahead on the standby: %v", seed, sessionID, err)
+		if standbyFirst {
+			standbyLeave()
+		} else if !standbyLeaves {
+			other.powerOff() // the operator confirms it is off
 		}
-		other.powerOff() // the operator confirms it is off
 		setup, err := leave(old)
 		if err != nil || setup.configured() {
 			t.Fatalf("seed=%d session=%d: r2-lost: %v", seed, sessionID, err)
@@ -2357,17 +2386,24 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 		if after != before {
 			t.Fatalf("seed=%d session=%d: r2-lost wrote the lease", seed, sessionID)
 		}
-		// The other machine comes back with R2 working again.
+		if standbyLeaves && !standbyFirst {
+			standbyLeave()
+		}
+		// R2 works again. A standby that stayed in the pair comes back.
 		r2.clearFaults()
-		must(t, other.startDaemon())
+		if !standbyLeaves {
+			must(t, other.startDaemon())
+		}
 		time.Sleep(staleLease + 3*recoveryWatch)
 		noServerAnywhere("after r2-lost")
 		// The forced path refuses as well.
-		fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		_, err = Control(fctx, other.runtime, ControlRequest{Action: "force-prepare"})
-		cancel()
-		if err == nil {
-			t.Fatalf("seed=%d session=%d: the other machine may still force a takeover", seed, sessionID)
+		if !standbyLeaves {
+			fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err = Control(fctx, other.runtime, ControlRequest{Action: "force-prepare"})
+			cancel()
+			if err == nil {
+				t.Fatalf("seed=%d session=%d: the other machine may still force a takeover", seed, sessionID)
+			}
 		}
 		r2.mu.Lock()
 		after = string(r2.objects["ha/lease"].data)
@@ -2515,7 +2551,7 @@ func TestDualDaemonChaos(t *testing.T) {
 		stats.serverKills, stats.daemonKills, stats.powerCycles, stats.daemonStalls, stats.serverHangs, stats.autoToggles,
 		stats.ackedWrites, stats.pageChecks,
 		stats.replaced, stats.forgotten, stats.primaryClones, stats.standbyClones, stats.restores, stats.retired)
-	t.Logf("events(single_server=%d r2_outage=%d r2_key=%d leave_r2_lost=%d)", stats.singleServer, stats.r2Outages, stats.keyRotations, stats.leftWithoutR2)
+	t.Logf("events(single_server=%d r2_outage=%d r2_key=%d leave_r2_lost=%d standby_r2_lost=%d)", stats.singleServer, stats.r2Outages, stats.keyRotations, stats.leftWithoutR2, stats.standbyLeftWithoutR2)
 }
 
 func (m *chaosMachine) setWallClockOffset(d time.Duration) error {

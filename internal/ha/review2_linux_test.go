@@ -726,7 +726,7 @@ func TestSetupLeaveWithoutR2(t *testing.T) {
 	node, peer := primary.node(t), beta.node(t)
 	var term uint64 = w.live()[0].Term
 	must(t, writeLocalJSON(primary.at(WorkDirectory+"/"+membershipFile), membership{node, peer, term}))
-	lease := func() string { return string(w.r2.items["ha-test/"+strings.TrimPrefix(w.prefix(), "ha-test/")+"/lease"].data) }
+	lease := w.leaseObject
 	before := lease()
 
 	answer := func(status int, err error) *Setup {
@@ -764,13 +764,7 @@ func TestSetupLeaveWithoutR2(t *testing.T) {
 	}
 	w.r2.fault = "offline"
 
-	// A standby, and a primary that was replaced, stay as they are.
-	standby := beta.setup()
-	standby.R2Lost = true
-	standby.Status = func(context.Context, string) (int, error) { return statusNoConnector, nil }
-	if err := standby.Leave(ctx); err == nil || !strings.Contains(err.Error(), "不是最后的当班机") || !beta.exists(haConfigFile) {
-		t.Fatal(err)
-	}
+	// A primary that was replaced stays as it is.
 	must(t, writeLocalJSON(primary.at(WorkDirectory+"/"+membershipFile), membership{peer, node, term + 1}))
 	unchanged("replaced", "不是最后的当班机", answer(statusNoConnector, nil).Leave(ctx))
 	must(t, writeLocalJSON(primary.at(WorkDirectory+"/"+membershipFile), membership{node, peer, term}))
@@ -783,8 +777,201 @@ func TestSetupLeaveWithoutR2(t *testing.T) {
 	if lease() != before {
 		t.Fatal("the lease was written")
 	}
-	if output := strings.Join(primary.printed, "\n"); !strings.Contains(output, "另一台不要再开主备") {
+	if output := strings.Join(primary.printed, "\n"); !strings.Contains(output, "另一台不要再开主备") || strings.Contains(output, "systemctl disable") {
 		t.Fatal(output)
+	}
+}
+
+// lostStandby is a pair whose R2 is gone, seen from its standby. recorded
+// leaves the last lease in the standby's records, as its daemon does.
+func lostStandby(t *testing.T, recorded bool) (*setupWorld, *setupMachine, *setupMachine) {
+	t.Helper()
+	r2Lost(t)
+	w, primary, beta := joined(t)
+	beta.write(localAgentEnv, "x\n", 0600)
+	beta.answers["local"] = "local"
+	if recorded {
+		must(t, writeLocalJSON(beta.at(WorkDirectory+"/"+membershipFile), membership{primary.node(t), beta.node(t), w.live()[0].Term}))
+	}
+	w.r2.fault = "offline"
+	return w, primary, beta
+}
+
+// standbyLost is the command on the standby. It must not look at the public
+// address at all.
+func standbyLost(t *testing.T, m *setupMachine) *Setup {
+	s := m.setup()
+	s.R2Lost = true
+	s.Status = func(context.Context, string) (int, error) {
+		t.Error("the standby probed the public address")
+		return 0, errors.New("unused")
+	}
+	s.Alone = func(context.Context, string) bool {
+		t.Error("the standby probed the public address")
+		return false
+	}
+	s.Probe = s.Alone
+	return s
+}
+
+func (w *setupWorld) leaseObject() string {
+	return string(w.r2.items[w.prefix()+"/lease"].data)
+}
+
+// askHook runs something while a command waits for an answer.
+type askHook struct {
+	*setupMachine
+	before func()
+}
+
+func (h askHook) Ask(prompt string) (string, error) {
+	h.before()
+	return h.setupMachine.Ask(prompt)
+}
+
+func TestSetupStandbyLeaveWithoutR2(t *testing.T) {
+	ctx := context.Background()
+	for _, recorded := range []bool{true, false} {
+		w, primary, beta := lostStandby(t, recorded)
+		lease := w.leaseObject()
+		on := func(m *setupMachine) [3]setupUnit {
+			return [3]setupUnit{*m.unit(daemonUnitName), *m.unit(serverUnitName), *m.unit(tunnelUnitName)}
+		}
+		primaryWas, standbyWas := on(primary), on(beta)
+		unchanged := func(name string, want, err error) {
+			t.Helper()
+			if !errors.Is(err, want) || on(beta) != standbyWas || beta.paired() != "" || w.leaseObject() != lease {
+				t.Fatalf("%v %s: %v, standby %+v %s", recorded, name, err, on(beta), beta.paired())
+			}
+		}
+		w.r2.fault = ""
+		unchanged("R2 readable", errR2Readable, standbyLost(t, beta).Leave(ctx))
+		w.r2.fault = "offline"
+		beta.answers["local"] = "no"
+		unchanged("declined", errDeclined, standbyLost(t, beta).Leave(ctx))
+		beta.answers["local"] = "local"
+		returned := standbyLost(t, beta)
+		returned.Console = askHook{beta, func() { w.r2.fault = "" }}
+		unchanged("R2 back at the question", errR2Readable, returned.Leave(ctx))
+		w.r2.fault = "offline"
+
+		beta.printed = nil
+		must(t, standbyLost(t, beta).Leave(ctx))
+		if reason := beta.removed(); reason != "" {
+			t.Fatal(reason)
+		}
+		if !beta.exists(localAgentEnv) || beta.exists(WorkDirectory+"/replica") || beta.exists(WorkDirectory+"/"+leaveStateFile) {
+			t.Fatal("not cleaned up as expected")
+		}
+		if on(primary) != primaryWas || w.leaseObject() != lease {
+			t.Fatal("the primary or the lease was touched")
+		}
+		output := strings.Join(beta.printed, "\n")
+		for _, part := range []string{"删除副本数据和 Server 程序", "保留本机 Agent", "ha leave --r2-lost", "ha forget-standby"} {
+			if !strings.Contains(output, part) {
+				t.Fatalf("%s missing: %s", part, output)
+			}
+		}
+		if strings.Contains(output, "数据库保留") {
+			t.Fatal(output)
+		}
+		// The same machine joins another pair.
+		other, _, code := pair(t)
+		beta.world, beta.secret = other, code
+		must(t, beta.join(ctx))
+		if reason := beta.paired(); reason != "" {
+			t.Fatal(reason)
+		}
+	}
+}
+
+// Anything that could be on duty takes the primary's path, which refuses a
+// machine without the records of one.
+func TestSetupStandbyLeaveWithoutR2RefusesOnDuty(t *testing.T) {
+	ctx := context.Background()
+	for name, onDuty := range map[string]func(*setupWorld, *setupMachine){
+		"server running": func(_ *setupWorld, m *setupMachine) { m.unit(serverUnitName).active = true },
+		"tunnel running": func(_ *setupWorld, m *setupMachine) { m.unit(tunnelUnitName).active = true },
+		"last holder": func(w *setupWorld, m *setupMachine) {
+			must(w.t, writeLocalJSON(m.at(WorkDirectory+"/"+membershipFile), membership{m.node(w.t), "", w.live()[0].Term + 1}))
+		},
+		"database, no record": func(w *setupWorld, m *setupMachine) {
+			must(w.t, os.Remove(m.at(WorkDirectory+"/"+membershipFile)))
+			m.write(serverDatabase, "database", 0600)
+		},
+		"term, no record": func(w *setupWorld, m *setupMachine) {
+			must(w.t, os.Remove(m.at(WorkDirectory+"/"+membershipFile)))
+			m.write(serverDatabase+".ha-term", "2", 0644)
+		},
+	} {
+		w, _, beta := lostStandby(t, true)
+		onDuty(w, beta)
+		s := beta.setup()
+		s.R2Lost = true
+		err := s.Leave(ctx)
+		if err == nil || !strings.Contains(err.Error(), "不是最后的当班机") || !beta.exists(haConfigFile) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if beta.exists(WorkDirectory + "/" + leaveStateFile) {
+			t.Fatalf("%s: a cleanup was recorded", name)
+		}
+	}
+	// A takeover that happens while the question is open stops the cleanup.
+	_, _, beta := lostStandby(t, true)
+	s := standbyLost(t, beta)
+	s.Console = askHook{beta, func() { beta.unit(serverUnitName).active = true }}
+	if err := s.Leave(ctx); err == nil || !strings.Contains(err.Error(), "在运行") || !beta.exists(haConfigFile) || !beta.unit(daemonUnitName).active {
+		t.Fatal(err)
+	}
+}
+
+// Cut off at any step, running ha leave again finishes, without R2.
+func TestSetupStandbyLeaveWithoutR2Interrupted(t *testing.T) {
+	ctx := context.Background()
+	for k := 1; ; k++ {
+		w, _, beta := lostStandby(t, true)
+		lease := w.leaseObject()
+		interrupted, err := w.run(k, func() error { return standbyLost(t, beta).Leave(ctx) })
+		switch {
+		case !interrupted:
+			must(t, err)
+		case beta.exists(WorkDirectory + "/" + leaveStateFile):
+			beta.printed = nil
+			must(t, beta.setup().Leave(ctx))
+			if output := strings.Join(beta.printed, "\n"); !strings.Contains(output, "ha forget-standby") {
+				t.Fatalf("step %d: %s", k, output)
+			}
+		default:
+			// Nothing was deleted yet; the same command starts over.
+			must(t, standbyLost(t, beta).Leave(ctx))
+		}
+		if reason := beta.removed(); reason != "" {
+			t.Fatalf("step %d: %s", k, reason)
+		}
+		if w.leaseObject() != lease {
+			t.Fatalf("step %d: the lease was written", k)
+		}
+		if !interrupted {
+			t.Logf("standby leave without R2 interrupted at %d steps", k-1)
+			return
+		}
+	}
+}
+
+// Without its own note of the lease, a primary is still recognised by its
+// database.
+func TestSetupPrimaryLeaveWithoutR2AndWithoutARecord(t *testing.T) {
+	r2Lost(t)
+	w, primary, _ := joined(t)
+	w.r2.fault = "offline"
+	primary.unit(serverUnitName).active, primary.unit(tunnelUnitName).active = false, false
+	primary.answers["yes"] = "yes"
+	s := primary.setup()
+	s.R2Lost = true
+	s.Status = func(context.Context, string) (int, error) { return statusNoConnector, nil }
+	must(t, s.Leave(context.Background()))
+	if reason := primary.single(); reason != "" {
+		t.Fatal(reason)
 	}
 }
 

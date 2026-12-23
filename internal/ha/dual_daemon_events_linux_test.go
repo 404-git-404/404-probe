@@ -26,7 +26,7 @@ func (u chaosUnits) Enabled(context.Context, string) (bool, error) { return fals
 func (u chaosUnits) SetEnabled(context.Context, string, bool) error {
 	return nil
 }
-func (u chaosUnits) Reload(context.Context) error                     { return nil }
+func (u chaosUnits) Reload(context.Context) error                       { return nil }
 func (u chaosUnits) Definition(context.Context, string) (string, error) { return "", nil }
 
 func (u chaosUnits) State(ctx context.Context, unit string) (ServiceState, error) {
@@ -69,6 +69,9 @@ func (c *chaosConsole) Printf(format string, _ ...any) { c.printed = append(c.pr
 func (c *chaosConsole) Ask(prompt string) (string, error) {
 	if strings.Contains(prompt, "节点名") {
 		return c.node, nil
+	}
+	if strings.Contains(prompt, "输入 local") {
+		return "local", nil
 	}
 	return "", errors.New("unexpected question: " + prompt)
 }
