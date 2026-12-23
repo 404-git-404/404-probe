@@ -1112,6 +1112,7 @@ func (s *fakeSystemd) hangServer() bool {
 // --- Full simulated machine (real Daemon + fakeSystemd + real Server subprocess) ---
 
 type chaosMachine struct {
+	t         *testing.T
 	name      string
 	faultKey  string // the R2 endpoint this machine was built with
 	dir       string
@@ -1157,7 +1158,7 @@ func newChaosMachine(t *testing.T, name, baseDir string, cfg Config, scale int, 
 	}))
 
 	m := &chaosMachine{
-		name: name, dir: dir, dbPath: dbPath, runtime: runtime, work: work,
+		t: t, name: name, dir: dir, dbPath: dbPath, runtime: runtime, work: work,
 		configDir: configDir, specPath: specPath, hangFile: hangFile, clockFile: clockFile, listen: listen,
 		cfg: cfg, systemd: newFakeSystemd(name, specPath, runtime, hangFile, listen, scale, tracker),
 	}
@@ -1281,7 +1282,11 @@ func (m *chaosMachine) startDaemon() error {
 	m.daemonDone = done
 	go func() {
 		defer close(done)
-		_ = d.Run(ctx)
+		// Run only fails to start. Dropped, that error leaves a machine without
+		// a daemon and the session fails much later with no cause.
+		if err := d.Run(ctx); err != nil {
+			m.t.Errorf("daemon of %s did not run: %v", m.cfg.Node, err)
+		}
 	}()
 	// Wait briefly until control.sock is listening.
 	deadline := time.Now().Add(2 * time.Second)
@@ -1305,6 +1310,27 @@ func (m *chaosMachine) stopDaemon() {
 	if stop != nil {
 		stop()
 		<-done
+		m.waitSocketsRemoved()
+	}
+}
+
+// waitSocketsRemoved waits for the control sockets of a stopped daemon. Run
+// returns before its listeners have closed, and a daemon started meanwhile
+// either finds them in use or races with their removal.
+func (m *chaosMachine) waitSocketsRemoved() {
+	deadline := time.Now().Add(5 * time.Second)
+	for _, name := range []string{"control.sock", "drain.sock"} {
+		path := filepath.Join(m.runtime, name)
+		for {
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			if time.Now().After(deadline) {
+				m.t.Errorf("daemon of %s stopped but %s is still there", m.cfg.Node, name)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 }
 
