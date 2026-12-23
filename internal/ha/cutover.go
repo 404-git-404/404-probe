@@ -11,20 +11,20 @@ import (
 
 var pingClient = http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-// publicTerm asks the public address once which term is serving it.
-func publicTerm(ctx context.Context, origin string) (term uint64, reached bool, err error) {
+// publicPing asks the public address once who serves it.
+func publicPing(ctx context.Context, origin string) (term uint64, status int, reached bool, err error) {
 	endpoint, err := url.JoinPath(origin, "api/v1/ha/ping")
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	req.Header.Set("Cache-Control", "no-store")
 	res, err := pingClient.Do(req)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	defer res.Body.Close()
 	var reply struct {
@@ -33,9 +33,15 @@ func publicTerm(ctx context.Context, origin string) (term uint64, reached bool, 
 	decoder := json.NewDecoder(io.LimitReader(res.Body, 1024))
 	decoder.DisallowUnknownFields()
 	if res.StatusCode == http.StatusOK && decoder.Decode(&reply) == nil && decoder.Decode(new(any)) == io.EOF {
-		return reply.Term, true, nil
+		return reply.Term, res.StatusCode, true, nil
 	}
-	return 0, true, nil
+	return 0, res.StatusCode, true, nil
+}
+
+// publicTerm asks the public address once which term is serving it.
+func publicTerm(ctx context.Context, origin string) (term uint64, reached bool, err error) {
+	term, _, reached, err = publicPing(ctx, origin)
+	return term, reached, err
 }
 
 func publicServing(ctx context.Context, origin string) bool {
@@ -56,10 +62,10 @@ func probePublic(ctx context.Context, origin string) (term uint64, alone bool) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for range 3 {
-		answered, reached, _ := publicTerm(ctx, origin)
+		answered, status, reached, _ := publicPing(ctx, origin)
 		if reached && answered > 0 {
 			term = max(term, answered)
-		} else if reached && publicAlone(ctx, origin) {
+		} else if reached && status == http.StatusNotFound {
 			alone = true
 		}
 	}
@@ -69,23 +75,10 @@ func probePublic(ctx context.Context, origin string) (term uint64, alone bool) {
 // publicAlone reports whether the address is answered by a Server that is not
 // part of a pair, which has no ping of its own.
 func publicAlone(ctx context.Context, origin string) bool {
-	endpoint, err := url.JoinPath(origin, "api/v1/ha/ping")
-	if err != nil {
-		return false
-	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return false
-	}
-	req.Header.Set("Cache-Control", "no-store")
-	res, err := pingClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer res.Body.Close()
-	return res.StatusCode == http.StatusNotFound
+	_, status, reached, _ := publicPing(ctx, origin)
+	return reached && status == http.StatusNotFound
 }
 
 // Cutover times how long the panel is away during a takeover.

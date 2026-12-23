@@ -17,18 +17,19 @@ import (
 )
 
 type nodeState struct {
-	Role         string    `json:"role"`
-	Version      string    `json:"version"`
-	Schema       int       `json:"schema"`
-	Term         uint64    `json:"term"`
-	Generation   string    `json:"gen"`
-	Sequence     uint64    `json:"seq"`
-	LagSeconds   int64     `json:"lag_seconds"`
-	LastError    string    `json:"last_error"`
-	Updated      time.Time `json:"updated_at"`
-	Generated    time.Time `json:"generated_at"`
-	NeedsBase    bool      `json:"needs_base,omitempty"`
-	PendingBytes int64     `json:"pending_bytes,omitempty"`
+	Role         string     `json:"role"`
+	Version      string     `json:"version"`
+	Schema       int        `json:"schema"`
+	Term         uint64     `json:"term"`
+	Generation   string     `json:"gen"`
+	Sequence     uint64     `json:"seq"`
+	LagSeconds   int64      `json:"lag_seconds"`
+	LastError    string     `json:"last_error"`
+	Updated      time.Time  `json:"updated_at"`
+	Generated    time.Time  `json:"generated_at"`
+	NeedsBase    bool       `json:"needs_base,omitempty"`
+	PendingBytes int64      `json:"pending_bytes,omitempty"`
+	Stalled      *time.Time `json:"stalled_since,omitempty"`
 	// Broken means the primary is not capturing its writes.
 	Broken bool `json:"broken,omitempty"`
 	// Instance is the standby's boot, so that a copy of the machine shows up.
@@ -163,7 +164,7 @@ func (p *Primary) metadataLoop(ctx context.Context) {
 			Role: "primary", Version: p.version, Schema: p.schema, Term: p.Term, Updated: now,
 			Generation: local.Head.Generation, Sequence: local.Sequence, LagSeconds: lagSeconds(now, local.LastSegment),
 			LastError: errorText(errors.Join(p.localErr, p.publishErr, p.metaErr)), Generated: local.LastSegment,
-			PendingBytes: local.Bytes, Broken: local.Broken,
+			PendingBytes: local.Bytes, Stalled: p.stalled(), Broken: local.Broken,
 		}
 		p.mu.Unlock()
 		statusErr := putJSON(reportCtx, p.settings, "nodes/"+p.Node, nil, state)

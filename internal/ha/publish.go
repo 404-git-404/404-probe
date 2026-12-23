@@ -72,8 +72,9 @@ func (p *Primary) publish(ctx context.Context) error {
 		if mayRotate(local.Broken) {
 			p.checkedHead = false
 			err := p.rotate(ctx, remote, etag, repair)
-			// Cancelled from outside means paused for a handoff or shutdown.
-			if ctx.Err() == nil {
+			// Cancelled from outside means paused for a handoff or shutdown;
+			// a rotation that still completed must clear prior failure state.
+			if err == nil || ctx.Err() == nil {
 				p.noteRotation(local.Broken, err)
 			}
 			return err

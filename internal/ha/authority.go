@@ -232,10 +232,15 @@ func (a *Authority) SaveAgentSeen() {
 	a.sampleAgentSeen(context.Background())
 	a.ownerMu.Lock()
 	defer a.ownerMu.Unlock()
-	if a.agentSeenReady.Load() && a.owner.Blocked == "" {
-		a.owner.AgentSeen = a.agentSeen.Load()
-		_ = a.records.save(a.owner)
+	if !a.agentSeenReady.Load() || a.owner.Blocked != "" {
+		return
 	}
+	onDisk, found, err := a.records.load()
+	if err != nil || !found || onDisk.Term != a.owner.Term || onDisk.Blocked != "" {
+		return
+	}
+	a.owner.AgentSeen = a.agentSeen.Load()
+	_ = a.records.save(a.owner)
 }
 
 // Fresh reports whether a recent renewal still authorizes publishing to R2.
@@ -309,7 +314,7 @@ func (a *Authority) MarkServing() error {
 	}
 	a.serving = true
 	a.signalState()
-	go a.markServed()
+	a.workers.Go(a.markServed)
 	return nil
 }
 

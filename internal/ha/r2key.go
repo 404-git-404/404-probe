@@ -118,7 +118,7 @@ func (s *Setup) R2Key(ctx context.Context) error {
 	if err := s.Units.Stop(work, daemonUnitName); err != nil {
 		return fmt.Errorf("密钥已经换好，但守护进程没有停下，请运行 systemctl restart 404-probe-ha：%w", err)
 	}
-	restartServer := primary && s.active(work, serverUnitName)
+	restartServer := primary && !s.stopped(work, serverUnitName)
 	if restartServer {
 		s.Console.Printf("面板会停几秒")
 		if err := s.Units.Stop(work, serverUnitName); err != nil {
@@ -240,6 +240,17 @@ func (s *Setup) leaveWithoutR2(ctx context.Context, config Config, store *LeaseS
 		if err != nil || strings.TrimSpace(answer) != "yes" {
 			return restore(errDeclined)
 		}
+	}
+	// R2 or another connector may have come back while waiting for input.
+	if _, _, err := store.Read(ctx); err == nil {
+		return restore(errR2Readable)
+	}
+	status, err := s.Status(ctx, config.PublicOrigin)
+	if err != nil {
+		return restore(errors.New("本机访问不到公网地址，不能确认另一台没有在服务，已恢复原样"))
+	}
+	if status != statusNoConnector {
+		return restore(fmt.Errorf("公网地址上还有回答（HTTP %d），可能另一台在服务，已恢复原样", status))
 	}
 	if err := s.stopIfPresent(work, serverUnitName); err != nil {
 		return restore(err)

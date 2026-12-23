@@ -396,9 +396,15 @@ func (d *Daemon) lostData(ctx context.Context, l Lease, local progress) (time.Du
 	at := local.At
 	var report nodeState
 	if _, err := d.leases.read(ctx, "nodes/"+l.Holder, &report); err == nil && report.Role == "primary" && !report.Broken &&
-		report.Term == l.Term && local.Head.Term == l.Term && report.Generation == local.Head.Generation &&
-		local.Sequence >= report.Sequence && report.PendingBytes == 0 && report.Updated.After(at) {
-		at = report.Updated
+		report.Term == l.Term && local.Head.Term == l.Term &&
+		((report.Generation == local.Head.Generation && local.Sequence >= report.Sequence) ||
+			(local.Head.FromGen != "" && local.Head.FromGen == report.Generation && local.Head.FromSeq >= report.Sequence)) {
+		switch {
+		case report.PendingBytes == 0 && report.Updated.After(at):
+			at = report.Updated
+		case report.PendingBytes > 0 && report.Stalled != nil && report.Stalled.After(at):
+			at = *report.Stalled
+		}
 	}
 	return max(0, l.RenewedAt.Sub(at)), true
 }
@@ -865,7 +871,7 @@ func (d *Daemon) status(ctx context.Context) string {
 		result += "\n状态 " + d.reason
 	}
 	var primary PrimaryState
-	if l.Holder == d.Config.Node && readLocalJSON(filepath.Join(d.Runtime, "primary.json"), &primary) == nil && primary.Sync.BaseError != "" {
+	if l.Holder == d.Config.Node && readLocalJSON(filepath.Join(d.Runtime, "primary.json"), &primary) == nil && primary.Sync.BaseError != "" && primary.Sync.BaseError != d.reason {
 		result += "\n状态 " + primary.Sync.BaseError
 	}
 	var local progress
