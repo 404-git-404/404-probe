@@ -160,6 +160,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
         {key: 'targets', text: '网络目标'},
         {key: 'regions', text: 'YouTube 无广告地区名单'},
         {key: 'backup', text: '备份'},
+        {key: 'ha', text: '主备'},
         {key: 'clock', text: '时钟'},
         {key: 'appearance', text: '外观'},
         {key: 'about', text: '关于'},
@@ -248,7 +249,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
 
       await applyDialog.getByRole('button', {name: '添加到所选设备'}).click();
       await applyDialog.waitFor({state: 'detached'});
-      await page.locator('#nt-notice:not([hidden])').waitFor();
+      await page.locator('#nt-notice:not([hidden])').filter({hasText: /已添加到 2 台/}).waitFor();
       assert.match(await page.locator('#nt-notice').textContent(), /已添加到 2 台/);
       assert.equal(await firstRow.locator('.targets-used').textContent(), '2 台');
       const usedTitle = await firstRow.locator('.targets-used').getAttribute('title');
@@ -291,7 +292,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await editDialog.locator('#nt-field-port').fill('8443');
       await editDialog.getByRole('button', {name: '保存'}).click();
       await editDialog.waitFor({state: 'detached'});
-      await page.locator('#nt-notice:not([hidden])').waitFor();
+      await page.locator('#nt-notice:not([hidden])').filter({hasText: /这些设备已自动关闭另一地址族：/}).waitFor();
       const adjustNotice = await page.locator('#nt-notice').textContent();
       assert.match(adjustNotice, /这些设备已自动关闭另一地址族：/);
       assert.match(adjustNotice, /Synthetic-HK-01/);
@@ -310,11 +311,17 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await editDialog.getByRole('button', {name: '保存'}).click();
       await editDialog.locator('.dashboard-dialog-error:not([hidden])').waitFor();
       assert.equal(await editDialog.locator('.dashboard-dialog-error').textContent(), '目标已被别处修改，已刷新，请重试');
-      // Underlying table was refreshed to port 443.
+      // Wait for the background refresh after 409 to update the table and revision before retrying.
+      await firstRow.locator('.targets-port', {hasText: '443'}).waitFor();
       assert.equal(await firstRow.locator('.targets-port').textContent(), '443');
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('#nt-edit-dialog button[type="submit"]');
+        return Boolean(btn) && !btn.disabled;
+      });
       // Retrying save now uses the refreshed revision and succeeds!
       await editDialog.getByRole('button', {name: '保存'}).click();
       await editDialog.waitFor({state: 'detached'});
+      await firstRow.locator('.targets-port', {hasText: '9443'}).waitFor();
       assert.equal(await firstRow.locator('.targets-port').textContent(), '9443');
 
       // Delete in-use target -> confirm dialog shows device list on new line.
@@ -359,7 +366,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await editDialog.locator('#nt-field-host').fill('8.8.4.4');
       await editDialog.getByRole('button', {name: '保存'}).click();
       await editDialog.waitFor({state: 'detached'});
-      await page.locator('#nt-notice:not([hidden])').waitFor();
+      await page.locator('#nt-notice:not([hidden])').filter({hasText: /未修改：Synthetic-JP-02/}).waitFor();
       assert.match(await page.locator('#nt-notice').textContent(), /未修改：Synthetic-JP-02/);
       await page.unroute(`**/api/v1/web/network-targets/${secondId}`);
 
@@ -385,6 +392,7 @@ test('Settings -> Network Targets lifecycle, conflicts, limits, skipped reasons,
       await applyDialog.locator('.nt-apply-row input[type=checkbox]').first().check();
       await applyDialog.getByRole('button', {name: '添加到所选设备'}).click();
       await applyDialog.waitFor({state: 'detached'});
+      await page.locator('#nt-notice:not([hidden])').filter({hasText: /已添加到 1 台/}).waitFor();
       const applyResultText = await page.locator('#nt-notice').textContent();
       assert.match(applyResultText, /已添加到 1 台/);
       assert.match(applyResultText, /Synthetic-JP-02：已满 8 个/);
