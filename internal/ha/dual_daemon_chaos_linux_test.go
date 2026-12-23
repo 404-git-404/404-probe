@@ -69,6 +69,8 @@ func applyChaosScale(factor int) func() {
 	origDrainStop := drainStopTimeout
 	origControlUID := controlPeerUID
 	origObserve, origFresh, origLeaseRetry := observeLimit, freshLimit, leaseRetry
+	origRecovery, origStale, origKeyReady := recoveryWatch, staleDataLimit, r2KeyReadyLimit
+	origLostWatch, origLostPoll, origLostSettle, origLostPause := r2LostWatch, r2LostPoll, r2LostSettle, r2LostPause
 
 	d := time.Duration(factor)
 	leaseTimeout = max(150*time.Millisecond, (10*time.Second)/d)
@@ -101,8 +103,15 @@ func applyChaosScale(factor int) func() {
 	observeLimit = (45 * time.Second) / d
 	freshLimit = time.Minute / d
 	leaseRetry = (2 * time.Second) / d
+	recoveryWatch = time.Minute / d
+	staleDataLimit = (30 * time.Minute) / d
+	r2KeyReadyLimit = max(15*time.Second, (2*time.Minute)/d)
+	r2LostWatch, r2LostPoll = time.Minute/d, (5*time.Second)/d
+	r2LostSettle, r2LostPause = max(100*time.Millisecond, (10*time.Second)/d), max(20*time.Millisecond, (3*time.Second)/d)
 
 	return func() {
+		recoveryWatch, staleDataLimit, r2KeyReadyLimit = origRecovery, origStale, origKeyReady
+		r2LostWatch, r2LostPoll, r2LostSettle, r2LostPause = origLostWatch, origLostPoll, origLostSettle, origLostPause
 		leaseTimeout = origLeaseTimeout
 		renewEvery = origRenewEvery
 		renewRetry = origRenewRetry
@@ -577,6 +586,7 @@ type chaosR2 struct {
 	mu          sync.Mutex
 	objects     map[string]fakeObject
 	faults      map[string]chaosNodeFault
+	revoked     map[string]bool // access keys
 	delayed     []delayedPut
 	lateApplied int
 	late412     int
@@ -586,6 +596,7 @@ func newChaosR2() *chaosR2 {
 	return &chaosR2{
 		objects: make(map[string]fakeObject),
 		faults:  make(map[string]chaosNodeFault),
+		revoked: make(map[string]bool),
 	}
 }
 
@@ -632,8 +643,15 @@ func (r *chaosR2) handlerFor(node string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
 		f := r.faults[node]
+		_, credential, _ := strings.Cut(req.Header.Get("Authorization"), "Credential=")
+		accessKey, _, _ := strings.Cut(credential, "/")
+		revoked := r.revoked[accessKey]
 		r.mu.Unlock()
 
+		if revoked {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		if f.offline {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -1343,6 +1361,10 @@ type chaosStats struct {
 	autoToggles   int
 	ackedWrites   int
 	pageChecks    int
+	singleServer  int
+	r2Outages     int
+	keyRotations  int
+	leftWithoutR2 int
 }
 
 func (s *chaosStats) add(fn func(*chaosStats)) {
@@ -1388,11 +1410,17 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 	}
 
 	// Public connector router: ONLY routes to whichever machine has cloudflared active!
+	// With single set, a Server outside the pair answers instead.
+	var single atomic.Bool
 	var router *httptest.Server
 	router = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if single.Load() {
+			http.NotFound(w, req)
+			return
+		}
 		active := tracker.activeNodes()
 		if len(active) == 0 {
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(statusNoConnector)
 			return
 		}
 		if len(active) > 1 {
@@ -1425,12 +1453,13 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 	}))
 	defer router.Close()
 
+	accessKey := "ak"
 	makeCfg := func(node, endpoint string) Config {
 		return Config{
 			Node: node,
 			R2: backup.R2Config{
 				Destination: backup.Destination{Endpoint: endpoint, Bucket: "test-bucket", Prefix: "ha"},
-				Credentials: backup.Credentials{AccessKey: "ak", SecretKey: "sk"},
+				Credentials: backup.Credentials{AccessKey: accessKey, SecretKey: "sk"},
 			},
 			Recipients:   []string{pub},
 			IdentityFile: keyPath,
@@ -1857,6 +1886,109 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 		stats.add(func(s *chaosStats) { s.restores++ })
 	}
 
+
+	noServerAnywhere := func(what string) {
+		tracker.mu.Lock()
+		connectors, servers := len(tracker.activeConnectors), len(tracker.activeServers)
+		tracker.mu.Unlock()
+		if connectors != 0 || servers != 0 {
+			t.Fatalf("seed=%d session=%d: %s: connectors=%d servers=%d", seed, sessionID, what, connectors, servers)
+		}
+	}
+	notBlocked := func(what string) {
+		for _, m := range []*chaosMachine{prim, stby} {
+			if record, _, err := ownerFor(m.dbPath, 0).load(); err != nil || record.Blocked != "" {
+				t.Fatalf("seed=%d session=%d: %s: %s is blocked: %q %v", seed, sessionID, what, m.name, record.Blocked, err)
+			}
+		}
+	}
+	// After a takeover that may have lost the unsent tail, only what survived
+	// is expected from then on.
+	survivors := func() {
+		rows := getRecords(prim)
+		ackMu.Lock()
+		acked = pruneAckedToPresent(acked, rows)
+		ackMu.Unlock()
+	}
+	// The pair was rolled back elsewhere: a single Server answers while the
+	// primary restarts. Neither machine may serve beside it.
+	singleOnAddress := func() {
+		setAuto(true)
+		old, term := prim, curLease.Term
+		old.powerOff()
+		single.Store(true)
+		must(t, old.startDaemon())
+		time.Sleep(staleLease + 2*recoveryWatch)
+		noServerAnywhere("beside a single Server")
+		if l, _, err := leases.Read(ctx); err != nil || l.Holder != old.name || l.Term != term {
+			t.Fatalf("seed=%d session=%d: the lease moved beside a single Server: %+v %v", seed, sessionID, l, err)
+		}
+		notBlocked("beside a single Server")
+		single.Store(false)
+		curLease, prim, stby = waitForSteady(ctx, "")
+		survivors()
+		stats.add(func(s *chaosStats) { s.singleServer++ })
+	}
+	// R2 is unreachable for both, long enough for the primary to stop itself.
+	// Whichever sees it again first, a healthy primary keeps the role.
+	r2Outage := func() {
+		setAuto(true)
+		old, other, term := prim, stby, curLease.Term
+		r2.setFault(old.faultKey, chaosNodeFault{offline: true})
+		r2.setFault(other.faultKey, chaosNodeFault{offline: true})
+		time.Sleep(staleLease + recoveryWatch)
+		if rng.IntN(2) == 0 {
+			r2.setFault(other.faultKey, chaosNodeFault{})
+			time.Sleep(recoveryWatch / 4)
+		}
+		r2.clearFaults()
+		curLease, prim, stby = waitForSteady(ctx, old.name)
+		if curLease.Term != term {
+			t.Fatalf("seed=%d session=%d: an R2 outage moved the term from %d to %d", seed, sessionID, term, curLease.Term)
+		}
+		notBlocked("after an R2 outage")
+		survivors()
+		stats.add(func(s *chaosStats) { s.r2Outages++ })
+	}
+	// The key expires; ha r2-key puts a new one on each machine.
+	keys := 0
+	rotateKey := func() {
+		setAuto(true)
+		old, other := prim, stby
+		keys++
+		fresh := fmt.Sprintf("ak%d-%d", sessionID, keys)
+		r2.mu.Lock()
+		r2.revoked[accessKey] = true
+		r2.mu.Unlock()
+		time.Sleep(leaseLimit + time.Second)
+		primaryFirst := rng.IntN(2) == 0
+		order := []*chaosMachine{old, other}
+		if !primaryFirst {
+			order = []*chaosMachine{other, old}
+		}
+		for _, m := range order {
+			setup := chaosSetup(t, m, &chaosConsole{secret: fresh}, nil)
+			kctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err := setup.R2Key(kctx)
+			cancel()
+			if err != nil {
+				t.Fatalf("seed=%d session=%d: r2-key on %s: %v", seed, sessionID, m.name, err)
+			}
+		}
+		accessKey = fresh
+		var err error
+		leases, err = OpenLeaseStore(makeCfg("nodeA", r2A.URL))
+		must(t, err)
+		holder := ""
+		if primaryFirst {
+			holder = old.name // the standby could not read while it was alone
+		}
+		curLease, prim, stby = waitForSteady(ctx, holder)
+		notBlocked("after r2-key")
+		survivors()
+		stats.add(func(s *chaosStats) { s.keyRotations++ })
+	}
+
 	for round := 0; round < rounds; round++ {
 		// Allow a few writes before switching.
 		time.Sleep(80 * time.Millisecond)
@@ -1913,10 +2045,10 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 			must(t, prim.startDaemon())
 		}
 
-		if event := rng.IntN(10); event < 5 {
+		if event := rng.IntN(13); event < 8 {
 			curLease, prim, stby = waitForSteady(ctx, "")
 			tracker.step(fmt.Sprintf("round %d event %d prim=%s standby=%s", round, event, prim.name, stby.name))
-			[]func(){replaceStandby, forgetStandby, clonePrimary, cloneStandby, restoreSnapshot}[event]()
+			[]func(){replaceStandby, forgetStandby, clonePrimary, cloneStandby, restoreSnapshot, singleOnAddress, r2Outage, rotateKey}[event]()
 			curLease, prim, stby = waitForSteady(ctx, "")
 			verifyByteEqual(ctx, prim, stby, curLease.Term)
 		}
@@ -2187,6 +2319,65 @@ func runChaosSession(t *testing.T, sessionID int, seed uint64, rounds int, scale
 	// stop serving/syncing and report ErrRetired.
 	curLease, prim, stby = waitForSteady(ctx, "")
 	clientPaused.Store(true)
+
+	// Half the sessions end with R2 gone for good instead of a retirement.
+	if rng.IntN(2) == 0 {
+		auto := rng.IntN(2) == 0
+		setAuto(auto)
+		old, other := prim, stby
+		r2.mu.Lock()
+		before := string(r2.objects["ha/lease"].data)
+		r2.mu.Unlock()
+		leave := func(m *chaosMachine) (*Setup, error) {
+			setup := chaosSetup(t, m, &chaosConsole{node: ShortName(other.cfg.Node)}, func() { single.Store(true) })
+			setup.R2Lost = true
+			setup.Helper = func(context.Context, ...string) error { return nil }
+			lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			return setup, setup.Leave(lctx)
+		}
+		// Refused while R2 answers.
+		if setup, err := leave(old); err == nil || !setup.configured() {
+			t.Fatalf("seed=%d session=%d: r2-lost went ahead with R2 readable: %v", seed, sessionID, err)
+		}
+		r2.setFault(old.faultKey, chaosNodeFault{offline: true})
+		r2.setFault(other.faultKey, chaosNodeFault{offline: true})
+		time.Sleep(leaseLimit + time.Second)
+		if setup, err := leave(other); err == nil || !setup.configured() {
+			t.Fatalf("seed=%d session=%d: r2-lost went ahead on the standby: %v", seed, sessionID, err)
+		}
+		other.powerOff() // the operator confirms it is off
+		setup, err := leave(old)
+		if err != nil || setup.configured() {
+			t.Fatalf("seed=%d session=%d: r2-lost: %v", seed, sessionID, err)
+		}
+		r2.mu.Lock()
+		after := string(r2.objects["ha/lease"].data)
+		r2.mu.Unlock()
+		if after != before {
+			t.Fatalf("seed=%d session=%d: r2-lost wrote the lease", seed, sessionID)
+		}
+		// The other machine comes back with R2 working again.
+		r2.clearFaults()
+		must(t, other.startDaemon())
+		time.Sleep(staleLease + 3*recoveryWatch)
+		noServerAnywhere("after r2-lost")
+		// The forced path refuses as well.
+		fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, err = Control(fctx, other.runtime, ControlRequest{Action: "force-prepare"})
+		cancel()
+		if err == nil {
+			t.Fatalf("seed=%d session=%d: the other machine may still force a takeover", seed, sessionID)
+		}
+		r2.mu.Lock()
+		after = string(r2.objects["ha/lease"].data)
+		r2.mu.Unlock()
+		if after != before {
+			t.Fatalf("seed=%d session=%d: the other machine took the lease from a single Server", seed, sessionID)
+		}
+		stats.add(func(s *chaosStats) { s.leftWithoutR2++ })
+		return
+	}
 	prim.stopDaemon()
 	_ = prim.systemd.Stop(ctx, "cloudflared.service")
 	_ = prim.systemd.Stop(ctx, "404-probe-server.service")
@@ -2283,15 +2474,25 @@ func TestDualDaemonChaos(t *testing.T) {
 	restore := applyChaosScale(scale)
 	defer restore()
 
-	t.Logf("starting dual-daemon chaos test: seed=%d rounds=%d workers=%d scale=1/%d", seed, rounds, workers, scale)
+	// Each session is one pair from setup to leaving it, so more sessions cover
+	// the endings more often; workers limits how many run at once.
+	sessions := workers
+	if v := os.Getenv("GM_CHAOS_SESSIONS"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			sessions = parsed
+		}
+	}
+
+	t.Logf("starting dual-daemon chaos test: seed=%d rounds=%d workers=%d sessions=%d scale=1/%d", seed, rounds, workers, sessions, scale)
 
 	stats := &chaosStats{}
-	perWorker := rounds / workers
-	rem := rounds % workers
+	perSession := rounds / sessions
+	rem := rounds % sessions
 
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		n := perWorker
+	slots := make(chan struct{}, workers)
+	for w := 0; w < sessions; w++ {
+		n := perSession
 		if w < rem {
 			n++
 		}
@@ -2301,6 +2502,8 @@ func TestDualDaemonChaos(t *testing.T) {
 		wg.Add(1)
 		go func(id, count int) {
 			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			runChaosSession(t, id, seed, count, scale, stats)
 		}(w, n)
 	}
@@ -2312,6 +2515,7 @@ func TestDualDaemonChaos(t *testing.T) {
 		stats.serverKills, stats.daemonKills, stats.powerCycles, stats.daemonStalls, stats.serverHangs, stats.autoToggles,
 		stats.ackedWrites, stats.pageChecks,
 		stats.replaced, stats.forgotten, stats.primaryClones, stats.standbyClones, stats.restores, stats.retired)
+	t.Logf("events(single_server=%d r2_outage=%d r2_key=%d leave_r2_lost=%d)", stats.singleServer, stats.r2Outages, stats.keyRotations, stats.leftWithoutR2)
 }
 
 func (m *chaosMachine) setWallClockOffset(d time.Duration) error {
