@@ -32,7 +32,7 @@ func TestHardwareMigrationFromSchema50PreservesLatestReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(t.Context()); err != nil || version != currentSchemaVersion || minimumUpgradeSchemaVersion != 55 {
+	if version, err := s.SchemaVersion(t.Context()); err != nil || version != currentSchemaVersion || minimumUpgradeSchemaVersion != 56 {
 		t.Fatalf("schema = %d floor = %d, %v", version, minimumUpgradeSchemaVersion, err)
 	}
 	state, err := s.GetAgentSnapshot(t.Context(), id, now, time.Minute)

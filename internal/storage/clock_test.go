@@ -7,7 +7,7 @@ import (
 )
 
 func TestMigration55AddsClockSettingsFromSchema53And54(t *testing.T) {
-	if currentSchemaVersion != 57 || minimumUpgradeSchemaVersion != 55 {
+	if currentSchemaVersion != 57 || minimumUpgradeSchemaVersion != 56 {
 		t.Fatalf("schema bounds = %d..%d", minimumUpgradeSchemaVersion, currentSchemaVersion)
 	}
 	for _, from := range []int{53, 54} {

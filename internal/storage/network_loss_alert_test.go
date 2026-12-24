@@ -297,7 +297,8 @@ func TestMigration56BackfillsAlertReasons(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Open(t.Context(), path)
+	// Schema 55 is below the direct upgrade floor; the migration itself stays.
+	s, err := openDatabase(t.Context(), path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

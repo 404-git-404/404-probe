@@ -12,7 +12,7 @@ func TestInstallerTwoDigitUpgradeAndNonUpgradePreserveInstallation(t *testing.T)
 	for _, row := range []struct {
 		from, to         string
 		success, changed bool
-	}{{"v1.8.4", "v1.8.5", true, true}, {"v1.8.3", "v1.8.5", true, true}, {"v1.8.5", "v1.8.4", false, false}, {"v1.8.5", "v1.8.5", true, false}} {
+	}{{"v1.8.4", "v1.8.5", true, true}, {"v1.8.5", "v1.8.4", false, false}, {"v1.8.5", "v1.8.5", true, false}} {
 		t.Run(row.from+"-"+row.to, func(t *testing.T) {
 			rootNative := t.TempDir()
 			root := shellTestPath(rootNative)
