@@ -33,12 +33,15 @@ type ControlRequest struct {
 }
 
 type ControlResponse struct {
-	Text    string `json:"text,omitempty"`
-	Error   string `json:"error,omitempty"`
-	Peer    string `json:"peer,omitempty"`
-	Token   string `json:"token,omitempty"`
-	Lag     int64  `json:"lag_seconds,omitempty"`
-	Pending bool   `json:"pending,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Error string `json:"error,omitempty"`
+	Peer  string `json:"peer,omitempty"`
+	Token string `json:"token,omitempty"`
+	Lag   int64  `json:"lag_seconds,omitempty"`
+	// CopyAge is how long ago the copy stopped being known complete. A primary
+	// that only lost R2 writes on after that, and Lag cannot show it.
+	CopyAge int64 `json:"copy_age_seconds,omitempty"`
+	Pending bool  `json:"pending,omitempty"`
 	// Reclaim means the holder itself is starting over from R2.
 	Reclaim bool `json:"reclaim,omitempty"`
 }
@@ -413,11 +416,19 @@ func (d *Daemon) prepareForce(ctx context.Context) (ControlResponse, error) {
 		return ControlResponse{}, err
 	}
 	d.forceToken, d.forceETag = rand.Text(), tag
-	lag := int64(-1)
-	if lost, known := d.lostData(ctx, l, s.local); known {
-		lag = int64((lost + time.Second - 1) / time.Second)
+	lag, age := int64(-1), int64(0)
+	if at, known := d.copyTime(ctx, l, s.local); known {
+		lag = wholeSeconds(l.RenewedAt.Sub(at))
+		if now, err := d.now(); err == nil {
+			age = wholeSeconds(now.wall.Sub(at))
+		}
 	}
-	return ControlResponse{Peer: l.Holder, Reclaim: reclaim, Token: d.forceToken, Lag: lag}, nil
+	return ControlResponse{Peer: l.Holder, Reclaim: reclaim, Token: d.forceToken, Lag: lag, CopyAge: age}, nil
+}
+
+// wholeSeconds rounds a span up, so anything missing never shows as nothing.
+func wholeSeconds(span time.Duration) int64 {
+	return int64((max(0, span) + time.Second - 1) / time.Second)
 }
 
 func (d *Daemon) replicaLag(ctx context.Context, l Lease, local progress) int64 {

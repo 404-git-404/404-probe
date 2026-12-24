@@ -390,8 +390,18 @@ func (d *Daemon) remember(l Lease) {
 // from the copy's own to the primary's last renewal. A primary with nothing new
 // to write is not behind, which its own last report shows.
 func (d *Daemon) lostData(ctx context.Context, l Lease, local progress) (time.Duration, bool) {
-	if local.At.IsZero() || local.Head.Generation == "" {
+	at, known := d.copyTime(ctx, l, local)
+	if !known {
 		return 0, false
+	}
+	return max(0, l.RenewedAt.Sub(at)), true
+}
+
+// copyTime is the latest moment the copy is known to have held everything the
+// old primary had.
+func (d *Daemon) copyTime(ctx context.Context, l Lease, local progress) (time.Time, bool) {
+	if local.At.IsZero() || local.Head.Generation == "" {
+		return time.Time{}, false
 	}
 	at := local.At
 	var report nodeState
@@ -406,7 +416,7 @@ func (d *Daemon) lostData(ctx context.Context, l Lease, local progress) (time.Du
 			at = *report.Stalled
 		}
 	}
-	return max(0, l.RenewedAt.Sub(at)), true
+	return at, true
 }
 
 // member remembers that this node has been part of the pair, so that losing

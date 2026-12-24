@@ -1028,3 +1028,27 @@ func TestSetupLeaveRemovesSyncState(t *testing.T) {
 		}
 	}
 }
+
+// A primary that only lost R2 stops renewing but serves and writes on. Its last
+// renewal then makes the copy look current, so the copy's age has to be told.
+func TestForceTellsHowOldTheCopyIs(t *testing.T) {
+	limit, poll := forceObserveLimit, forceObservePoll
+	forceObserveLimit, forceObservePoll = 0, time.Millisecond
+	t.Cleanup(func() { forceObserveLimit, forceObservePoll = limit, poll })
+	c := newPairOnClock(t)
+	must(t, c.a.SetAuto(c.f.ctx, false))
+	must(t, writeTest(c.f.ctx, c.store, 1))
+	c.p.poll(c.f.ctx)
+	must(t, c.p.publish(c.f.ctx))
+	c.follow()
+	c.at(10 * time.Minute)
+	must(t, c.a.Confirm(c.f.ctx))
+	c.report(0)
+	// Nothing reaches R2 from here; an hour later the old primary is switched off.
+	c.at(70 * time.Minute)
+	prepared, err := c.d.command(c.f.ctx, ControlRequest{Action: "force-prepare"})
+	must(t, err)
+	if prepared.Lag != 0 || prepared.CopyAge != 3600 {
+		t.Fatalf("told the operator lag %d seconds, copy age %d seconds", prepared.Lag, prepared.CopyAge)
+	}
+}

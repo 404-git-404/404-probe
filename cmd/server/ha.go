@@ -128,12 +128,8 @@ func haControlCommand(args []string, input io.Reader, output io.Writer) error {
 			if name = strings.TrimSpace(name); err != nil || name != node && name != prepared.Peer {
 				return errors.New("节点名不符，已取消强制接管")
 			}
-			if prepared.Lag != 0 {
-				if prepared.Lag < 0 {
-					_, _ = fmt.Fprintln(output, "副本落后时间未知。输入 yes 确认继续。")
-				} else {
-					_, _ = fmt.Fprintf(output, "接管后会丢掉旧主机最后约 %s的改动和记录。输入 yes 确认继续。\n", spanText(prepared.Lag))
-				}
+			if warning := lossWarning(prepared.Lag, prepared.CopyAge, prepared.Reclaim); warning != "" {
+				_, _ = fmt.Fprintln(output, warning+"输入 yes 确认继续。")
 				confirmation, err := reader.ReadString('\n')
 				if err != nil || strings.TrimSpace(confirmation) != "yes" {
 					return errors.New("已取消强制接管")
@@ -182,6 +178,28 @@ func spanText(seconds int64) string {
 		return fmt.Sprintf("%d 秒", seconds)
 	}
 	return fmt.Sprintf("%d 分钟", (seconds+59)/60)
+}
+
+// lossWarning says what a forced takeover gives up. The lag is measured to the
+// old primary's last renewal, which stops with R2 while it may still be serving,
+// so the age of the copy is told as well. Restoring this node's own database
+// has no other primary to speak of.
+func lossWarning(lag, age int64, reclaim bool) string {
+	var warning string
+	switch {
+	case lag < 0:
+		warning = "副本落后时间未知。"
+	case lag > 0:
+		warning = fmt.Sprintf("接管后会丢掉旧主机最后约 %s的改动和记录。", spanText(lag))
+	case reclaim:
+		return ""
+	default:
+		warning = "按旧主机最后一次续约，副本没有落后。"
+	}
+	if age > 0 && !reclaim {
+		warning += fmt.Sprintf("副本数据截至约 %s前；旧主机在那之后如果还在运行（例如只是连不上 R2），它写下的内容也会丢。", spanText(age))
+	}
+	return warning
 }
 
 func haExitStatus(err error) int {
