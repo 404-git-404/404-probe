@@ -10,6 +10,7 @@ python -B scripts/release.py prepare --version v1.9.0 --from-version v1.8.5 --up
 
 - 在 `--out/candidate` 建立独立克隆和提交。原分支保持干净。发布说明标题为 `# 404-probe v1.9.0`，包含“支持从 v1.8.5 或 v1.8.4 升级”和“手动替换二进制不保证”。候选预演可以省略 `--notes`，脚本会为版本和升级窗口生成简短说明。
 - `--from-version` 指定上一版，`--upgrade-floor` 指定最低升级版本，默认与上一版相同。升级起点从 R31 注册表读取，校对本地 tag 和 schema。v1.9.0 的升级起点为 v1.8.5 和 v1.8.4，起点 schema 均为 56，目标 schema 为 57。
+- 仓库根目录只保留最近两版更新说明：`prepare` 在候选提交里留下目标版本和上一版（`--from-version`）的 `RELEASE_NOTES_*.md`，删掉更旧的。旧版说明在各自的 tag 和 GitHub Release 里，release 正文链接说明文件时指向 tag，不指向 `main`。
 - `build` 调用现有构建脚本。`verify` 校对七个文件、LF、SHA-256、ELF 的 Go 版本和 Git 构建信息。可用 `python -B scripts/release.py verify --out <原输出目录>` 单步重跑。构建重跑把上一批文件保存在相邻目录。
 - `go` 运行全仓 vet 和测试，`race` 用上个 tag 到候选提交的 Go 文件选包。v1.9.0 快速档用 `bt` 在编译机上跑（机器登记见不提交的 `CLAUDE.local.md`，用法见 `bt` 所在目录的 README），固定 Go 1.26.8：`quick` 运行全仓 vet、构建和非竞态单测，`fixtures` 执行动态安装器夹具（要求零跳过），`shell` 阶段用脚本任务运行。全仓单测用 `quick`，不要在脚本任务里跑 `release.py go`：脚本任务的临时目录在硬盘上，`internal/ha` 的双进程故障测试会假失败。竞态检查沿用施工与评审结果。`node` 沿脚本引用选取相关套件。`results.md` 列出最近一次 Node 的套件和用例结果。`release-node-known-failures.json` 按套件和用例名称记录历史失败。`KNOWN FAIL` 不阻塞，`XPASS` 提示已知用例变为通过，`FAIL` 阻塞发布。
 - 为 Linux 运行器创建具备 `sudo` 权限的非 root 用户，用该用户运行发布命令，并启用 IPv6 回环。动态安装器步骤还需要 `bubblewrap`、`strace`、Python 和无 404-probe 安装的 Linux 测试运行器。安装器步骤在编译机上约 46 分钟，2 核机器上约 1 小时，中途长时间没有输出是正常的。Windows 原生执行会将 Linux 动态夹具标为跳过。在编译机上用 `bt run <任务名> <提交> fixtures` 执行，不用本机的 WSL。
