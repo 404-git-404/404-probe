@@ -36,5 +36,6 @@ description='                                    test machines: one-click regist
 verify='  404-probe-install database verify'
 backup='  404-probe-install backup-now'
 restore='  404-probe-install database restore-backup '
-[[ "$help" == *"$oneclick"$'\n'"$description"$'\n'"$verify"$'\n'"$backup"$'\n'"$restore"* ]]
+# The ha commands sit between database verify and backup-now.
+[[ "$help" == *"$oneclick"$'\n'"$description"$'\n'"$verify"$'\n'*"$backup"$'\n'"$restore"* ]]
 printf 'PASS one-click token help keeps its description before database commands\n'
