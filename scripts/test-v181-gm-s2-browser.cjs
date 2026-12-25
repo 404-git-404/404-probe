@@ -16,21 +16,23 @@ test('v1.8.1 GM-S2 unit: reboot status, conflict errors, history notes, health b
   // 1. 409 reboot conflict error mapping
   assert.equal(SystemChecks.rebootConflictText('reboot_offline'), '设备离线，不能重启');
   assert.equal(SystemChecks.rebootConflictText('reboot_busy'), '系统更新或重启正在进行');
-  assert.equal(SystemChecks.rebootConflictText('reboot_already_rebooted'), '这次系统更新之后已经重启过');
   assert.equal(SystemChecks.rebootConflictText('reboot_not_required'), '机器已经不需要重启');
-  assert.equal(SystemChecks.rebootConflictText('reboot_unsupported'), '现在不能重启（reboot_unsupported）');
-  assert.equal(SystemChecks.rebootConflictText('reboot_not_allowed'), '现在不能重启（reboot_not_allowed）');
+  assert.equal(SystemChecks.rebootConflictText('reboot_unsupported'), '当前 Agent 不支持面板重启');
+  assert.equal(SystemChecks.rebootConflictText('reboot_not_allowed'), '未允许面板更新和重启');
+  assert.equal(SystemChecks.rebootConflictText('reboot_other'), '现在不能重启（reboot_other）');
 
   // 2. Detail reboot status mapping (every row of section 3 table)
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'requested'}, true), {
     text: '重启中…',
     tone: 'neutral',
     state: 'requested',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'rebooting'}, false), {
     text: '重启中…',
     tone: 'neutral',
     state: 'rebooting',
+    stale: false,
   });
   const finishedAt = Date.UTC(2026, 11, 7, 10, 20, 0);
   const expectedTime = SystemChecks.formatBaselineTime(finishedAt);
@@ -38,41 +40,49 @@ test('v1.8.1 GM-S2 unit: reboot status, conflict errors, history notes, health b
     text: `上次重启：成功 · ${expectedTime}`,
     tone: 'ok',
     state: 'succeeded',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'timeout'}, false), {
     text: '重启后未恢复连接',
     tone: 'danger',
     state: 'timeout',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'timeout'}, true), {
     text: '上次重启未完成',
     tone: 'muted',
     state: 'timeout',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'rejected', error_code: 'not_required'}, true), {
     text: '上次重启被拒绝：已不需要重启',
     tone: 'muted',
     state: 'rejected',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'rejected', error_code: 'unsupported'}, true), {
     text: '上次重启被拒绝（unsupported）',
     tone: 'muted',
     state: 'rejected',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'failed', error_code: 'no_response'}, true), {
     text: '上次重启失败：Agent 没有响应',
     tone: 'danger',
     state: 'failed',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'failed', error_code: 'updater_failed'}, true), {
     text: '上次重启失败：无法安排重启',
     tone: 'danger',
     state: 'failed',
+    stale: false,
   });
   assert.deepEqual(SystemChecks.formatRebootStatus({state: 'failed', error_code: 'boom'}, true), {
     text: '上次重启失败（boom）',
     tone: 'danger',
     state: 'failed',
+    stale: false,
   });
 
   // 3. History row reboot note
@@ -624,9 +634,9 @@ test('v1.8.1 GM-S2 browser: reboot button, confirm dialog, 202/409, status table
     const conflicts = [
       ['reboot_offline', '设备离线，不能重启'],
       ['reboot_busy', '系统更新或重启正在进行'],
-      ['reboot_already_rebooted', '这次系统更新之后已经重启过'],
+      ['reboot_server_local', 'Server 本机不能从面板重启'],
       ['reboot_not_required', '机器已经不需要重启'],
-      ['reboot_server_local', '现在不能重启（reboot_server_local）'],
+      ['reboot_other', '现在不能重启（reboot_other）'],
     ];
     for (const [code, expectedText] of conflicts) {
       nextRebootResponse = {status: 409, body: {error_code: code, error: {code, message: 'could not request reboot'}}};

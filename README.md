@@ -18,6 +18,10 @@ curl -fsSL https://github.com/404-git-404/404-probe/releases/latest/download/ins
    sudo PROBE_404_VERSION=vX.Y.Z PROBE_404_LOCAL_ASSET_DIRECTORY="$PWD" bash ./install.sh
    ```
 
+## 主备模式
+
+两台自己的服务器一主一备，当班机坏了由备机接手，面板地址不变。开通、切换、升级和排错见 [docs/ha.md](docs/ha.md)。
+
 ## 许可
 
 [MIT](LICENSE)

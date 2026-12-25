@@ -14,25 +14,27 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 
 ## 日常验证
 
-- 施工和评审先用 `go version` 核对 `go.mod` 的 `toolchain`。Windows 可用 `./.tools/go/bin/go.exe` 引导，保持 `GOTOOLCHAIN` 默认。运行 `go vet ./...`、`go test ./... -count=1` 和相关 Node 测试。重复 20 次带 `-timeout=60m`。
-- Windows 全仓测试在沙箱外跑。R31 使用真实 Python 和 Git Bash，必要时设置 `R31_PYTHON` 和 `R31_BASH`。worktree 的 VCS 构建信息失败用独立干净克隆对照。发布的 Linux 测试需要 IPv6 回环可用，Go 临时路径要短，避免 Unix socket 触及路径上限。
+- 编译和代码测试（单测、竞态、随机故障、安装器夹具、前端）一律用 `bt` 在编译机上跑，不用本机的 WSL。编译机登记见不提交的 `CLAUDE.local.md`，用法见 `bt` 所在目录的 README。`bt` 只测已提交的内容：`bt run <任务名> <提交> quick|race [包]|fixtures|node [套件]|chaos <种子> <轮数> <会话数>`，`quick` 跑 `go vet`、`go build` 和全仓 `go test`。同一时间只跑一个任务。
+- 本机施工时先用 `go version` 核对 `go.mod` 的 `toolchain`。Windows 可用 `./.tools/go/bin/go.exe` 引导，保持 `GOTOOLCHAIN` 默认。提交前做 `go vet` 和针对性测试。重复 20 次带 `-timeout=60m`。
+- 在 Windows 上跑全仓测试要在沙箱外。R31 使用真实 Python 和 Git Bash，必要时设置 `R31_PYTHON` 和 `R31_BASH`。worktree 的 VCS 构建信息失败用独立干净克隆对照。发布的 Linux 测试需要 IPv6 回环可用，Go 临时路径要短，避免 Unix socket 触及路径上限。
 - 全仓测试使用非 root。Linux root 安装器测试经 `scripts/installer-fixture.py`，要求金丝雀、宿主路径和服务快照、设备 mode/uid/gid/ctime 比对通过。禁止在真实安装主机上用 root 直接跑全仓测试。明确记录 PASS、SKIP 和首次失败，复测保留独立日志。
-- 旧 Node 基线为 `test-p1-agent-state.cjs`（24/51）、`test-p2c-google-ui.cjs`（3/2）、`test-n3-network-quality.cjs`（10/4）以及 `test-m02-real-chain.cjs` 的 R33 焦点检查（6/1）。只有核对为相同基线的失败才归入历史问题。Go 偶发和 root 夹具历史见 v1.3.1 发布报告，先保留首次结果再针对性复测。
-- 已知偶发（v1.5.0 S2 评审登记）：`internal/server` 的 `TestPlanRenewalCleanupRealBatchesStartupTickerAndShutdown` 在 WSL2 Debian 的 `-race` 下偶发 `plan_renewal_retention_test.go:124: database is locked (5) (SQLITE_BUSY)`（约 4 秒处失败）。`-count=20` 单跑该用例：本版之前的基线 `c4e18b6e9` 和候选各有失败轮次，基线上也有，不是回归（续期相关文件自 v1.4.1 起没有改动）；Windows 的 `-race` 没见到。遇到时保留首次失败，单独重跑，不把重跑通过写成首次通过。这一版不修。
+- 旧 Node 基线是改用编译机之前在本机环境记录的：`test-p1-agent-state.cjs`（24/51）、`test-p2c-google-ui.cjs`（3/2）、`test-n3-network-quality.cjs`（10/4）以及 `test-m02-real-chain.cjs` 的 R33 焦点检查（6/1）。只有核对为相同基线的失败才归入历史问题。编译机（Node 24）上 2026-12-23 按默认 `node` 阶段跑 `6451fb2bb`：`test-m02-real-chain.cjs` 和 `test-p1-agent-state.cjs` 通过，`test-p2c-google-ui.cjs` 仍是 2 个已知失败，`test-n3-network-quality.cjs` 不在默认选择里、没有跑。Go 偶发和 root 夹具历史见 v1.3.1 发布报告，先保留首次结果再针对性复测。
+- 编译机上的布局差异：`test-v183-gm-s1-browser.cjs` 的 A/B/C 用例在 `rail rows fit without clipping` 断言失败，v1.8.5 的代码在该机上同样失败，不是回归。它没有记入 `release-node-known-failures.json`，所以 `node` 阶段退出码为 1，要人工核对失败的只有这一条。
+- 已知偶发（v1.5.0 S2 评审登记）：`internal/server` 的 `TestPlanRenewalCleanupRealBatchesStartupTickerAndShutdown` 在本机 WSL2 Debian 的 `-race` 下偶发 `plan_renewal_retention_test.go:124: database is locked (5) (SQLITE_BUSY)`（约 4 秒处失败）。`-count=20` 单跑该用例：本版之前的基线 `c4e18b6e9` 和候选各有失败轮次，基线上也有，不是回归（续期相关文件自 v1.4.1 起没有改动）；Windows 的 `-race` 没见到，编译机上没有专门复现过。遇到时保留首次失败，单独重跑，不把重跑通过写成首次通过。这一版不修。
 - 仓库文本一律 LF，Git 使用 `core.autocrlf=false`。提交用 `type(scope): subject`，作者邮箱为 `305518817+404-git-404@users.noreply.github.com`。同一版本指定一方负责数据库迁移。
 
 ## 发布
 
-1. 各批次互审后，从 `main` 开出 `dev/v1.8.5`。合入已评审的前端、后端和文档改动后，Codex 执行快速档 A 段并推送开发分支。A 段通过后进入 C 段发布和真机验证。
+1. 各批次互审后，从 `main` 开出 `dev/v1.9.0`。合入已评审的前端、后端和文档改动后，执行快速档 A 段并推送开发分支。A 段通过后进入 C 段发布和真机验证。
 2. 准备 UTF-8 LF 的发布说明，再用下列命令生成候选。输出路径使用仓库外的 ASCII 正斜杠路径。
 
    ```powershell
-   python -B scripts/release.py prepare --version v1.8.5 --from-version v1.8.4 --upgrade-floor v1.8.3 --out D:/Claude-Github/release-records/v1.8.5/tmp-rel/prepare --notes D:/Claude-Github/release-records/v1.8.5/tmp-rel/RELEASE_NOTES_v1.8.5.md
+   python -B scripts/release.py prepare --version v1.9.0 --from-version v1.8.5 --upgrade-floor v1.8.4 --out D:/Claude-Github/release-records/v1.9.0/tmp-rel/prepare --notes D:/Claude-Github/release-records/v1.9.0/tmp-rel/RELEASE_NOTES_v1.9.0.md
    ```
 
-   命令在独立克隆产生候选提交。快速档在 WSL2 Debian 的独立 Linux Git 快照上用 Go 1.26.8 执行全仓单测、vet、shell 检查和动态安装器夹具（零跳过），并用 `build` 和 `verify` 生成和校验七件产物。新增或改动的前端测试沿用交叉评审结果或单独补测。A 段沿用改动包的竞态检查结果。
-3. v1.8.5 支持从 v1.8.4 或 v1.8.3 升级，最低数据库 schema 为 55，当前 schema 为 56。本版未改 schema，A 段在升级前采集 30 分钟 v1.8.4 流量基线。C 段按计划验证混合版本、任务领取、地区设置和网卡过滤，全部升级后按同一方法复采流量。日常升级先升 Server，再由面板升级 Agent。升级窗口由安装器保证。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
-4. C 段将验收通过的候选合入 `main` 并推到 `release/v1.8.5`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，把 v1.8.4 标为 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
+   命令在独立克隆产生候选提交。快速档用 `bt` 在编译机上跑：`quick`、`fixtures`（动态安装器夹具，零跳过）、`release.py shell`，再用 `release.py build` 和 `verify` 生成和校验七件产物。新增或改动的前端测试沿用交叉评审结果或单独补测。A 段沿用改动包的竞态检查结果。
+3. v1.9.0 支持从 v1.8.5 或 v1.8.4 升级，最低数据库 schema 为 56，当前 schema 为 57。A 段用带大量资源和网络质量历史的库演练两个升级起点，只运行二进制，记录用时、完整性、外键和行数，并强杀一次迁移确认能重来。C 段在测试机做主备演练和单机升级验证。单机日常升级先升 Server，再由面板升级 Agent；主备模式只能先升级备机，步骤见 [docs/ha.md](docs/ha.md)。升级窗口由安装器保证。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
+4. C 段将验收通过的候选合入 `main` 并推到 `release/v1.9.0`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，把 v1.9.0 标为 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
 
 Web 升级按精确 tag 解析目标版本。目标 release 必须是已发布的正式版本，草稿和预发布均不可用。测试 Server 必须运行该 release 对应的提交。
 

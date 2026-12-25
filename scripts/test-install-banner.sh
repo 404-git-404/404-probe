@@ -15,7 +15,7 @@ check_banner() {
   }
 }
 unset PROBE_404_VERSION
-check_banner $'Install 404-probe v1.8.5\n\n  1) Server\n  2) Agent'
+check_banner $'Install 404-probe v1.9.0\n\n  1) Server\n  2) Agent'
 printf 'PASS default stable banner\n'
 PROBE_404_VERSION=v1.2.3 check_banner $'Install 404-probe v1.2.3\n\n  1) Server\n  2) Agent'
 printf 'PASS explicit stable banner\n'
@@ -36,5 +36,6 @@ description='                                    test machines: one-click regist
 verify='  404-probe-install database verify'
 backup='  404-probe-install backup-now'
 restore='  404-probe-install database restore-backup '
-[[ "$help" == *"$oneclick"$'\n'"$description"$'\n'"$verify"$'\n'"$backup"$'\n'"$restore"* ]]
+# The ha commands sit between database verify and backup-now.
+[[ "$help" == *"$oneclick"$'\n'"$description"$'\n'"$verify"$'\n'*"$backup"$'\n'"$restore"* ]]
 printf 'PASS one-click token help keeps its description before database commands\n'

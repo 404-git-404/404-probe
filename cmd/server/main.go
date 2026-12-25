@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -31,6 +32,7 @@ import (
 	"404-probe/internal/auth"
 	"404-probe/internal/backup"
 	"404-probe/internal/buildinfo"
+	"404-probe/internal/ha"
 	"404-probe/internal/protocol"
 	"404-probe/internal/releasemetadata"
 	appserver "404-probe/internal/server"
@@ -39,15 +41,26 @@ import (
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		slog.Error("server command failed", "error", err)
-		os.Exit(1)
+		// HA setup commands are read by a person, and their advice spans lines;
+		// a log record would escape it into one.
+		if len(os.Args) > 2 && os.Args[1] == "ha" && os.Args[2] != "run" {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			slog.Error("server command failed", "error", err)
+		}
+		os.Exit(haExitStatus(err))
 	}
 }
 
-func run(args []string) error {
+func run(args []string) (err error) {
 	if len(args) == 0 {
 		return usageError()
 	}
+	defer func() {
+		if args[0] != "serve" && errors.Is(err, storage.ErrDatabaseWriterBusy) {
+			err = fmt.Errorf("主备模式下请在面板里操作: %w", err)
+		}
+	}()
 	switch args[0] {
 	case "licenses":
 		if len(args) != 1 {
@@ -66,6 +79,8 @@ func run(args []string) error {
 		return releaseCommand(args[1:])
 	case "serve":
 		return serve(args[1:])
+	case "ha":
+		return haCommand(args[1:], os.Stdout)
 	case "agent":
 		return agentCommand(args[1:])
 	case "probe":
@@ -84,7 +99,7 @@ func run(args []string) error {
 }
 
 func usageError() error {
-	return errors.New("usage: 404-probe-server licenses | version [--json] | release verify [flags] | database <verify|migrate-copy|migrate-protected> --db path | web-domain <list|add|remove|disable> --db path [--json] [suffix] | web-credential adopt --db path --hash-file path | serve [flags] | agent add <name> [--db path] | agent list [--db path] | agent revoke <id> [--db path] | probe <run|get|list> [flags] | schedule <add|list|enable|disable|delete> [flags] | remote <agent|schedule|probe> <list|get> [flags] | web password-hash")
+	return errors.New("usage: 404-probe-server licenses | version [--json] | release verify [flags] | database <verify|migrate-copy|migrate-protected> --db path | web-domain <list|add|remove|disable> --db path [--json] [suffix] | web-credential adopt --db path --hash-file path | serve [flags] | ha <run|status|takeover|auto|keygen|standby> [flags] | agent add <name> [--db path] | agent list [--db path] | agent revoke <id> [--db path] | probe <run|get|list> [flags] | schedule <add|list|enable|disable|delete> [flags] | remote <agent|schedule|probe> <list|get> [flags] | web password-hash")
 }
 
 type webDomainCommandResult struct {
@@ -373,6 +388,7 @@ func serve(args []string) error {
 	webPasswordHashFile := flags.String("web-password-hash-file", "", "path to the Web administrator Argon2id password hash file")
 	webPublicOrigin := flags.String("web-public-origin", "", "public Web origin, normally HTTPS")
 	webAllowInsecureHTTP := flags.Bool("web-allow-insecure-http", false, "allow Web login over plain HTTP only at a loopback public origin")
+	haConfigPath := flags.String("ha-config", "", "path to primary HA configuration")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -396,11 +412,56 @@ func serve(args []string) error {
 			return err
 		}
 	}
-	store, err := openStore(*dbPath)
+	// A HA Server answers SIGTERM from the start, to give up its lease in order.
+	// A single one keeps the default until the database is open and migrated.
+	ctx, stop := context.Background(), context.CancelFunc(func() {})
+	if *haConfigPath != "" {
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
+	var config ha.Config
+	var authority *ha.Authority
+	if *haConfigPath != "" {
+		var err error
+		config, err = ha.LoadConfig(*haConfigPath)
+		if err != nil {
+			return err
+		}
+		authority, err = ha.StartAuthority(ctx, config, *dbPath, ha.RuntimeDirectory, buildinfo.Current().Version, storage.SupportedSchemaVersion())
+		if err != nil {
+			return err
+		}
+		defer authority.Close()
+		config.Term = authority.Lease().Term
+		appOptions = append(appOptions, appserver.WithHAAuthority(authority))
+	}
+	store, err := openStoreMode(*dbPath, *haConfigPath != "")
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	if authority != nil {
+		if err := authority.WatchDatabase(ctx, store.LatestAgentReport); err != nil {
+			return err
+		}
+		defer authority.SaveAgentSeen() // runs before the database closes
+	}
+	var configPaths map[string]string
+	if dir := store.StateDirectory(); dir != "" && (webConfigured || *haConfigPath != "") {
+		configPaths = map[string]string{
+			backup.ControlTokenName: *controlTokenFile,
+			backup.PasswordHashName: *webPasswordHashFile,
+			backup.UpdateCheckName:  filepath.Join(dir, backup.UpdateCheckName),
+		}
+		envDir := filepath.Dir(*webPasswordHashFile)
+		if *webPasswordHashFile == "" && *haConfigPath != "" {
+			envDir = filepath.Dir(*haConfigPath)
+		}
+		envPath := filepath.Join(envDir, backup.EnvironmentName)
+		if _, err := os.Lstat(envPath); !errors.Is(err, os.ErrNotExist) || filepath.Dir(envPath) == "/etc/404-probe" {
+			configPaths[backup.EnvironmentName] = envPath
+		}
+	}
 	if webConfigured {
 		passwordFile, err := reconcileWebPasswordFile(context.Background(), store, *webPasswordHashFile, time.Now())
 		if err != nil {
@@ -411,25 +472,33 @@ func serve(args []string) error {
 			PasswordFileSHA256: passwordFile.FileSHA256,
 		}))
 		if dir := store.StateDirectory(); dir != "" {
-			configPaths := map[string]string{
-				backup.ControlTokenName: *controlTokenFile,
-				backup.PasswordHashName: *webPasswordHashFile,
-				backup.UpdateCheckName:  filepath.Join(dir, backup.UpdateCheckName),
-			}
-			envPath := filepath.Join(filepath.Dir(*webPasswordHashFile), backup.EnvironmentName)
-			if _, err := os.Lstat(envPath); !errors.Is(err, os.ErrNotExist) || filepath.Dir(envPath) == "/etc/404-probe" {
-				configPaths[backup.EnvironmentName] = envPath
-			}
 			manager, err := backup.NewManager(context.Background(), store, configPaths, slog.Default())
 			if err != nil {
 				slog.Warn("offsite backup settings unavailable")
 			} else {
-				if filepath.Clean(*dbPath) == installedDatabase {
+				if *haConfigPath == "" && filepath.Clean(*dbPath) == installedDatabase {
 					manager.EnableInstalledRestore()
 				}
 				appOptions = append(appOptions, appserver.WithOffsiteBackup(manager))
 			}
 		}
+	}
+	if *haConfigPath != "" {
+		primary, err := ha.StartPrimary(ctx, config, store, buildinfo.Current().Version, configPaths, slog.Default(), authority)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := primary.Close(); err != nil {
+				slog.Warn("HA final WAL capture failed", "error", err)
+			}
+		}()
+		appOptions = append(appOptions, appserver.WithHAStatus(primary.Status))
+		authority.SetSyncStatus(primary.Status)
+		if err := authority.ListenSettings(ctx); err != nil {
+			return err
+		}
+		go authority.RunHandoffs(ctx, primary, func(ctx context.Context) error { return ha.StopTunnel(ctx, ha.RuntimeDirectory) })
 	}
 	app, err := appserver.NewApp(store, *offline, slog.Default(), appOptions...)
 	if err != nil {
@@ -457,13 +526,39 @@ func serve(args []string) error {
 		<-schedulerDone
 		<-backupDone
 	}()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	errCh := make(chan error, 1)
-	go func() {
-		slog.Info("server listening", "address", *listen, "database", *dbPath)
-		errCh <- httpServer.ListenAndServe()
-	}()
+	if authority == nil {
+		ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
+	var fenced <-chan struct{}
+	if authority != nil {
+		fenced = authority.Done()
+		base := httpServer.Handler
+		httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !authority.Serving() {
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			base.ServeHTTP(w, r)
+		})
+		listener, err := net.Listen("tcp", *listen)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		if err := authority.MarkServing(); err != nil {
+			return err
+		}
+		if err := ha.NotifySystemd("READY=1"); err != nil {
+			return err
+		}
+		go func() { errCh <- httpServer.Serve(listener) }()
+	} else {
+		go func() { errCh <- httpServer.ListenAndServe() }()
+	}
+	slog.Info("server listening", "address", *listen, "database", *dbPath)
 	select {
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -471,8 +566,18 @@ func serve(args []string) error {
 		}
 		return err
 	case <-ctx.Done():
+		if authority != nil {
+			_ = authority.PauseServing()
+		}
 		app.Shutdown()
 		return shutdownHTTPServer(httpServer, 10*time.Second)
+	case <-fenced:
+		_ = time.AfterFunc(10*time.Second, func() { os.Exit(ha.ExitFenced) })
+		_ = authority.PauseServing()
+		app.Shutdown()
+		_ = shutdownHTTPServer(httpServer, 9*time.Second)
+		stop()
+		return ha.ErrFenced
 	}
 }
 
@@ -1222,6 +1327,10 @@ func loadControlToken(path string) (string, error) {
 }
 
 func openStore(path string) (*storage.Store, error) {
+	return openStoreMode(path, false)
+}
+
+func openStoreMode(path string, haEnabled bool) (*storage.Store, error) {
 	if path != ":memory:" {
 		dir := filepath.Dir(path)
 		if dir != "." {
@@ -1230,11 +1339,22 @@ func openStore(path string) (*storage.Store, error) {
 			}
 		}
 	}
-	store, err := storage.Open(context.Background(), path)
+	open := storage.Open
+	if haEnabled {
+		open = storage.OpenHA
+	}
+	store, err := open(context.Background(), path)
 	if err != nil {
 		return nil, err
 	}
 	if path != ":memory:" {
+		if haEnabled {
+			// A redundant chmod updates ctime on Linux. Preserve the journal's
+			// database identity witness when restarting an already private DB.
+			if info, err := os.Stat(path); err == nil && info.Mode().Perm() == 0600 {
+				return store, nil
+			}
+		}
 		if err := os.Chmod(path, 0600); err != nil {
 			store.Close()
 			return nil, err

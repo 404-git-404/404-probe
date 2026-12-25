@@ -3,6 +3,7 @@
 
 import io
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -59,6 +60,28 @@ class PrepareNotes(unittest.TestCase):
         self.assertIn(WINDOW, notes)
         self.assertIn("数据库 schema 保持 50", notes)
         self.assertIn("手动替换二进制不保证", notes)
+
+    def test_only_the_previous_and_target_notes_remain(self):
+        older = ("RELEASE_NOTES_v0.6.md", "RELEASE_NOTES_v1.4.10.md", "RELEASE_NOTES_v1.5.0.md")
+        previous = f"RELEASE_NOTES_{START}.md"
+        kept = (previous, "RELEASE_NOTES_draft.md", "docs/RELEASE_NOTES_v1.0.0.md")
+        (self.root / "docs").mkdir(exist_ok=True)
+        for name in (*older, *kept):
+            (self.root / name).write_bytes(f"{name}\n".encode())
+
+        def files():
+            return {path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if path.is_file()}
+
+        before = files()
+        expected_gone = {name for name in before if re.fullmatch(r"RELEASE_NOTES_v[0-9.]+\.md", name)} - {previous}
+
+        release_prepare.prepare(self.root, TARGET, START, None, upgrade_floor=FLOOR)
+
+        self.assertTrue(set(older) <= expected_gone)
+        self.assertEqual(before - files(), expected_gone)
+        self.assertEqual(files() - before, {NOTES})
+        for name in kept:
+            self.assertEqual((self.root / name).read_bytes(), f"{name}\n".encode())
 
     def test_notes_for_wrong_upgrade_window_fail_before_writing(self):
         installer = self.root / "install.sh"

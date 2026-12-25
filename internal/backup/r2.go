@@ -170,6 +170,8 @@ func (e r2Error) Error() string {
 	}
 }
 
+func (e r2Error) Is(target error) bool { return target == ErrObjectDenied && (e == 401 || e == 403) }
+
 func signR2(r *http.Request, credentials Credentials, now time.Time, digest, region string) {
 	stamp := now.UTC().Format("20060102T150405Z")
 	day := stamp[:8]
@@ -303,10 +305,14 @@ type listedObject struct {
 }
 
 func (c *r2Client) list(ctx context.Context) ([]listedObject, error) {
+	return c.listPrefix(ctx, c.prefix()+objectStem, true)
+}
+
+func (c *r2Client) listPrefix(ctx context.Context, prefix string, backupsOnly bool) ([]listedObject, error) {
 	var objects []listedObject
 	var token string
 	for range 100 {
-		query := "list-type=2&prefix=" + uriEncode(c.prefix()+objectStem, false)
+		query := "list-type=2&prefix=" + uriEncode(prefix, false)
 		if token != "" {
 			query = "continuation-token=" + uriEncode(token, false) + "&" + query
 		}
@@ -326,6 +332,13 @@ func (c *r2Client) list(ctx context.Context) ([]listedObject, error) {
 			return nil, errors.New("invalid R2 object listing")
 		}
 		for _, object := range page.Contents {
+			if !strings.HasPrefix(object.Key, prefix) {
+				continue
+			}
+			if !backupsOnly {
+				objects = append(objects, object)
+				continue
+			}
 			name, ok := strings.CutPrefix(object.Key, c.prefix())
 			if !ok {
 				continue

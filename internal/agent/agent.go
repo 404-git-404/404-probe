@@ -110,19 +110,39 @@ func (c Config) Validate() error {
 }
 
 type Runner struct {
-	reportReply          reportReplyCache
-	trafficV185          atomic.Bool
-	claimOnce            sync.Once
-	claimLanes           [claimLaneCount]claimLane
-	claimBaseTypes       atomic.Pointer[[]protocol.ProbeType]
-	systemUpdates        systemUpdateReports
-	updaterHealthMu      sync.Mutex
-	updaterHealthCached  protocol.UpdaterHealth
-	updaterHealthExpires time.Time
-	updaterHealthProbe   func(context.Context) protocol.UpdaterHealth
-	deferredUnsupported  bool
-	platform             *platformMonitor
-	diskHealth           interface {
+	reportReply            reportReplyCache
+	trafficV185            atomic.Bool
+	haBackfillSupported    atomic.Bool
+	hadAcceptedReport      atomic.Bool
+	backfillNeeded         atomic.Bool
+	metricsBackfillRetry   atomic.Bool
+	qualityBackfillRetry   atomic.Bool
+	backfillReplyLost      atomic.Bool // a report that asked for backfill_since got no reply
+	lastConfirmedAt        int64       // collected_at of the last accepted report; report goroutine only
+	wallClock              wallClockTracker
+	metricsBufOnce         sync.Once
+	metricsBuf             *metricsBackfillBuffer
+	backfillMu             sync.Mutex
+	backfillCancel         context.CancelFunc
+	backfillWG             sync.WaitGroup
+	backfillRoundID        uint64
+	metricsPendingActive   bool
+	metricsPendingSince    int64 // Agent clock in ms; 0 is the whole retained hour
+	metricsPendingFailures int
+	backfillBatchInterval  time.Duration
+	nowFunc                func() time.Time
+	monoFunc               func() time.Duration
+	claimOnce              sync.Once
+	claimLanes             [claimLaneCount]claimLane
+	claimBaseTypes         atomic.Pointer[[]protocol.ProbeType]
+	systemUpdates          systemUpdateReports
+	updaterHealthMu        sync.Mutex
+	updaterHealthCached    protocol.UpdaterHealth
+	updaterHealthExpires   time.Time
+	updaterHealthProbe     func(context.Context) protocol.UpdaterHealth
+	deferredUnsupported    bool
+	platform               *platformMonitor
+	diskHealth             interface {
 		Run(context.Context)
 		Cleanup()
 		Snapshot() protocol.DiskHealth
@@ -143,6 +163,7 @@ type Runner struct {
 	reportNetworkCounters        bool
 	reportHostHealth             bool
 	reportV180                   bool
+	reportSystemUpdateV190       bool
 	lifecycleSupported           atomic.Bool
 	uninstalling                 atomic.Pointer[uninstallAttempt]
 	reportReboot                 bool
@@ -332,16 +353,19 @@ func (r *Runner) run(ctx context.Context) error {
 		go r.diskHealth.Run(ctx)
 	}
 	r.startReportSampling(ctx)
+	defer r.waitMetricsBackfill()
 	var sequence uint64
 	for failures := 0; ctx.Err() == nil; {
-		auth, cancel := withAgentAuthentication(ctx)
+		auth, cancel := withAgentAuthenticationCallback(ctx, r.markBackfillNeeded)
 		err := r.runAuthenticated(auth, &sequence, &failures)
 		if cause := authenticationFailure(auth); cause != nil {
 			err = cause
 		}
 		cancel(nil)
+		r.waitMetricsBackfill()
 		switch {
 		case errors.Is(err, ErrAgentAuthInvalid):
+			r.markBackfillNeeded()
 			r.resetReportTraffic()
 			delay := authRetryDelay(failures)
 			failures++
@@ -352,9 +376,13 @@ func (r *Runner) run(ctx context.Context) error {
 			case <-time.After(delay):
 			}
 		case errors.Is(err, ErrAgentRevoked):
+			r.clearBackfillPending()
 			r.logger.Info("agent credential has been revoked; stopping")
 			return nil
 		default:
+			if terminalCredential(err) {
+				r.clearBackfillPending()
+			}
 			return err
 		}
 	}
@@ -379,6 +407,7 @@ func (r *Runner) runAuthenticated(ctx context.Context, sequence *uint64, failure
 			err = r.runWorkers(ctx, sequence, immediate)
 		}
 		if errors.Is(err, ErrAgentDisabled) {
+			r.clearBackfillPending()
 			r.resetReportTraffic()
 			r.logger.Info("agent has been disabled; pausing reports, jobs, and outbound discovery")
 			err = r.waitForReport(ctx, sequence, true)
@@ -566,6 +595,8 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		}
 	}
 	hardwareCores := measurement.CPUCores
+	rawSteal := measurement.CPUStealPercent
+	rawNetworkCounters := measurement.NetworkCounters
 	if !r.reportNetworkCounters {
 		measurement.NetworkCounters = nil
 	}
@@ -598,7 +629,14 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	}
 	measurement.SessionID = r.sessionID
 	measurement.Sequence = *sequence
-	measurement.CollectedAt = time.Now().UnixMilli()
+	now := r.currentTime()
+	mono, hasMono := r.currentMono()
+	r.wallClock.observeWithMono(now, hasMono, mono.Milliseconds())
+	measurement.CollectedAt = now.UnixMilli()
+	bufferedSample := measurement
+	bufferedSample.CPUStealPercent = rawSteal
+	bufferedSample.NetworkCounters = rawNetworkCounters
+	r.metricsBuffer().recordWithMono(bufferedSample, now, hasMono, mono)
 	// The public IP check is a Server-dispatched job now: nothing about it is measured or attached here.
 	measurement.PublicEgress = nil
 	r.prepareHardware(&measurement, hardwareCores)
@@ -639,6 +677,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			}
 		}
 	}
+	r.stripSystemUpdateV190(&measurement)
 	if !r.reportV180 {
 		if checks := measurement.SystemChecks; checks != nil {
 			checks.Packages.HeldBack, checks.Packages.HeldBackNames = 0, nil
@@ -653,10 +692,14 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			measurement.SystemUpdateResult = &legacy
 		}
 	}
-	response, err := r.post(ctx, measurement)
+	needBackfill := r.backfillNeeded.Load()
+	askBackfill := needBackfill && r.haBackfillSupported.Load()
+	response, err := r.post(ctx, measurement, askBackfill)
 	if errors.Is(err, errReportCompressionRejected) {
+		r.haBackfillSupported.Store(false)
+		askBackfill = false
 		r.resetReportTraffic()
-		response, err = r.post(ctx, measurement)
+		response, err = r.post(ctx, measurement, askBackfill)
 	}
 	if errors.Is(err, errReportExtensionsRejected) {
 		if measurement.NetworkQualityV2 != nil {
@@ -683,24 +726,41 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 			measurement.Management.Reboot = false
 		}
 		measurement.SystemUpdate, measurement.SystemUpdateResult = "", nil
-		response, err = r.post(ctx, measurement) // Once only; the rejected report was not committed.
+		response, err = r.post(ctx, measurement, askBackfill) // Once only; the rejected report was not committed.
 	}
 	if err != nil {
+		if askBackfill && reportMayBeStored(err) {
+			r.backfillReplyLost.Store(true)
+		}
 		if errors.Is(err, ErrAgentAuthInvalid) || authenticationFailure(ctx) != nil {
-			return false, authenticationFailure(ctx)
+			cause := authenticationFailure(ctx)
+			if cause == nil {
+				cause = err
+			}
+			if errors.Is(cause, ErrAgentRevoked) || terminalCredential(cause) {
+				r.clearBackfillPending()
+			}
+			return false, cause
 		}
 		if ctx.Err() != nil {
 			return false, nil
 		}
 		if errors.Is(err, ErrAgentRevoked) || errors.Is(err, ErrAgentDisabled) {
+			r.clearBackfillPending()
+			r.metricsBuffer().reset() // A disabled period is not backfilled later.
 			r.stopQuality("resource_authorization")
 			return false, err
+		}
+		if isBackfillTriggerError(err) {
+			r.markBackfillNeeded()
 		}
 		r.logger.Warn("report failed; will retry with a fresh sample", "error", err)
 		return false, nil
 	}
 	if !response.Accepted {
 		if strings.Contains(response.Reason, "session") || strings.Contains(response.Reason, "epoch") {
+			r.haBackfillSupported.Store(false)
+			r.clearBackfillPending()
 			r.resetReportTraffic()
 			r.qualityStagedSupported.Store(false)
 			r.qualityV2Supported.Store(false)
@@ -710,6 +770,10 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.logger.Warn("report rejected", "reason", response.Reason, "epoch", r.epoch, "sequence", *sequence)
 		return false, nil
 	}
+	r.hadAcceptedReport.Store(true)
+	lastConfirmed := r.lastConfirmedAt
+	r.lastConfirmedAt = measurement.CollectedAt
+	r.haBackfillSupported.Store(response.Capabilities.HABackfillV190)
 	if measurement.AgentVersion != "" {
 		r.versionReportAccepted.Store(true)
 	}
@@ -756,6 +820,8 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	}
 	wasHardwareSupported := r.hardware.supported
 	wasSystemUpdateSupported := r.systemUpdates.supported
+	wasSystemUpdateV190 := r.reportSystemUpdateV190
+	r.reportSystemUpdateV190 = response.Capabilities.SystemUpdateV190
 	r.hardware.accepted(measurement.Hardware, response, time.Now())
 	r.observeBenchmark(ctx, measurement, response, time.Now())
 	r.observeSystemUpdate(measurement, response)
@@ -767,7 +833,7 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 		r.lastSystemSample = systemSample
 		r.inventoryReports.accepted(measurement.SystemChecks, time.Now())
 	}
-	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported || wasSystemUpdateSupported != r.systemUpdates.supported {
+	if r.inventoryReports.requestDocuments(response.RootInventoryRequest) || wasHardwareSupported != r.hardware.supported || wasSystemUpdateSupported != r.systemUpdates.supported || wasSystemUpdateV190 != r.reportSystemUpdateV190 {
 		r.lastSystemSample = nil // Resend even if the collector's next sample is not ready yet.
 	}
 	r.managementAPISupported.Store(response.Capabilities.ManagementReport)
@@ -787,6 +853,24 @@ func (r *Runner) sendReport(ctx context.Context, sequence *uint64) (bool, error)
 	}
 	r.setTrafficMode(response.Capabilities.TrafficV185, response.Pending)
 	r.observeQualityReport(measurement.NetworkQuality, response)
+	if !response.Capabilities.HABackfillV190 {
+		r.clearBackfillPending()
+	} else if needBackfill {
+		replyLost := r.backfillReplyLost.Swap(false)
+		r.backfillNeeded.Store(false)
+		r.metricsBackfillRetry.Store(false)
+		r.qualityBackfillRetry.Store(false)
+		since := r.backfillSince(now, response.BackfillSince, replyLost, lastConfirmed)
+		r.startMetricsBackfill(ctx, since)
+		r.triggerQualityBackfill(since)
+	} else {
+		if r.metricsBackfillRetry.Swap(false) {
+			r.resumeMetricsBackfill(ctx)
+		}
+		if r.qualityBackfillRetry.Swap(false) {
+			r.triggerQualityBackfillRetry()
+		}
+	}
 	r.logger.Debug("report accepted", "sequence", *sequence)
 	return true, nil
 }
@@ -826,7 +910,8 @@ func (r *Runner) updaterHealth(ctx context.Context) protocol.UpdaterHealth {
 	return r.updaterHealthCached
 }
 
-func (r *Runner) post(ctx context.Context, report protocol.Report) (response protocol.ReportResponse, err error) {
+// post sends one report. askBackfill asks the reply to carry backfill_since.
+func (r *Runner) post(ctx context.Context, report protocol.Report, askBackfill bool) (response protocol.ReportResponse, err error) {
 	defer func() {
 		r.outboundGraphSupported.Store(err == nil && response.Accepted && response.Capabilities.OutboundGraph)
 	}()
@@ -863,6 +948,9 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	req.Header.Set(protocol.OutboundTrafficHeader, "1")
 	req.Header.Set(protocol.OutboundDelayHeader, "1")
 	r.applyReportTrafficHeaders(req.Header)
+	if askBackfill {
+		req.Header.Set(protocol.BackfillHeader, "1")
+	}
 	started := time.Now()
 	resp, err := doAgentServerRequest(r.client, req)
 	roundTrip := time.Since(started)
@@ -897,7 +985,10 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 				return protocol.ReportResponse{}, ErrAgentDisabled
 			}
 		}
-		return protocol.ReportResponse{}, fmt.Errorf("server returned %s: %s", resp.Status, strings.TrimSpace(string(limited)))
+		return protocol.ReportResponse{}, reportHTTPStatusError{
+			status: resp.StatusCode,
+			msg:    fmt.Sprintf("server returned %s: %s", resp.Status, strings.TrimSpace(string(limited))),
+		}
 	}
 	var wire struct {
 		UninstallRequest     *protocol.AgentUninstallRequest `json:"uninstall_request"`
@@ -911,6 +1002,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 		RootInventoryRequest *protocol.RootInventoryRequest  `json:"root_inventory_request"`
 		SystemCheckSettings  *protocol.SystemCheckSettings   `json:"system_check_settings"`
 		SystemServerTime     int64                           `json:"system_server_time"`
+		BackfillSince        int64                           `json:"backfill_since"`
 		Accepted             *bool                           `json:"accepted"`
 		Reason               string                          `json:"reason"`
 		Capabilities         *protocol.ReportCapabilities    `json:"capabilities"`
@@ -928,6 +1020,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report) (response pro
 	response.SystemUpdateRequest, response.SystemUpdateAck = wire.SystemUpdateRequest, wire.SystemUpdateAck
 	response.UninstallRequest, response.RebootRequest = wire.UninstallRequest, wire.RebootRequest
 	response.HardwareRequested = wire.HardwareRequested
+	response.BackfillSince = wire.BackfillSince
 	response.BenchmarkEnabled, response.BenchmarkRequest, response.BenchmarkAck = wire.BenchmarkEnabled, wire.BenchmarkRequest, wire.BenchmarkAck
 	if wire.SystemCheckSettings != nil && wire.SystemCheckSettings.Normalize() == nil {
 		response.SystemCheckSettings = wire.SystemCheckSettings

@@ -107,15 +107,39 @@ type Fail2banCheck struct {
 	JailCount int            `json:"jail_count,omitempty"`
 }
 
+const (
+	HostUpdateManual = "manual"
+	HostUpdateAuto   = "auto"
+)
+
+type HostPackageUpdate struct {
+	FinishedAt    int64  `json:"finished_at"`
+	UpgradedCount int    `json:"upgraded_count"`
+	Source        string `json:"source"`
+	Failed        bool   `json:"failed,omitempty"`
+}
+
+func (u HostPackageUpdate) Validate() error {
+	if !validReportTimestamp(u.FinishedAt) || u.UpgradedCount < 0 || u.UpgradedCount > 100000 {
+		return errors.New("invalid host package update")
+	}
+	switch u.Source {
+	case HostUpdateManual, HostUpdateAuto:
+		return nil
+	}
+	return errors.New("invalid host package update source")
+}
+
 type PackageCheck struct {
-	Names          []string `json:"names,omitempty"`
-	Status         string   `json:"status"`
-	Upgradable     int      `json:"upgradable"`
-	Security       int      `json:"security"`
-	HeldBack       int      `json:"held_back,omitempty"`
-	HeldBackNames  []string `json:"held_back_names,omitempty"`
-	ListsUpdatedAt int64    `json:"lists_updated_at,omitempty"`
-	CheckedAt      int64    `json:"checked_at,omitempty"`
+	Names          []string           `json:"names,omitempty"`
+	Status         string             `json:"status"`
+	Upgradable     int                `json:"upgradable"`
+	Security       int                `json:"security"`
+	HeldBack       int                `json:"held_back,omitempty"`
+	HeldBackNames  []string           `json:"held_back_names,omitempty"`
+	ListsUpdatedAt int64              `json:"lists_updated_at,omitempty"`
+	CheckedAt      int64              `json:"checked_at,omitempty"`
+	LastUpdate     *HostPackageUpdate `json:"last_update,omitempty"`
 }
 
 func (p PackageCheck) Validate() error {
@@ -126,6 +150,11 @@ func (p PackageCheck) Validate() error {
 	}
 	if p.ListsUpdatedAt < 0 || (p.CheckedAt != 0 && !validReportTimestamp(p.CheckedAt)) {
 		return errors.New("invalid package check timestamp")
+	}
+	if p.LastUpdate != nil {
+		if err := p.LastUpdate.Validate(); err != nil {
+			return err
+		}
 	}
 	switch p.Status {
 	case "", CheckOK, CheckError, CheckUnsupported, CheckDisabled, CheckNotInstalled, CheckNotRunning:
@@ -160,6 +189,7 @@ type SystemChecks struct {
 
 	RebootPackages          []string `json:"reboot_packages,omitempty"`
 	RebootPackagesTruncated bool     `json:"reboot_packages_truncated,omitempty"`
+	Hypervisor              string   `json:"hypervisor,omitempty"`
 }
 
 const MaxRebootPackages = 20
@@ -199,6 +229,11 @@ func (s SystemChecks) Validate() error {
 		if name == "" || len(name) > MaxRebootPackageBytes {
 			return errors.New("invalid reboot package observation")
 		}
+	}
+	switch s.Hypervisor {
+	case "", "pve":
+	default:
+		return errors.New("invalid hypervisor")
 	}
 	for _, cert := range s.Certificates {
 		if len(cert.Fingerprint) != 64 || len(cert.Domains) > 510 || len(cert.Path) > 512 || cert.ExpiresAt <= 0 {

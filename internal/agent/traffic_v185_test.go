@@ -84,7 +84,7 @@ func TestTrafficV185AgentReportCompatibility(t *testing.T) {
 		if i == 4 {
 			r.resetReportTraffic()
 		}
-		got, err := r.post(t.Context(), protocol.Report{})
+		got, err := r.post(t.Context(), protocol.Report{}, false)
 		if err != nil || !got.Accepted || !r.outboundGraphSupported.Load() {
 			t.Fatalf("response %d: %+v, %v", i, got, err)
 		}

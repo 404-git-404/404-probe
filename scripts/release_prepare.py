@@ -121,3 +121,11 @@ def prepare(root, target, start, notes, *, upgrade_floor=None):
         encoded = content.encode("utf-8")
         if not path.exists() or path.read_bytes() != encoded:
             path.write_bytes(encoded)
+
+    # The root keeps the notes of this release and the previous one. Older ones
+    # stay in their tags and GitHub releases.
+    for path in root.glob("RELEASE_NOTES_*.md"):
+        # Releases before 1.0 were numbered in two parts, such as v0.6.
+        found = re.fullmatch(r"RELEASE_NOTES_v([0-9]+(?:\.[0-9]+){1,2})\.md", path.name)
+        if found and tuple(map(int, found[1].split("."))) < version_key(start):
+            path.unlink()

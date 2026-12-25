@@ -1,5 +1,7 @@
 # 迁移 404-probe Server
 
+开着[主备模式](ha.md)时不要用下面的迁移步骤：用备机接手，或先运行 `404-probe-install ha leave` 变回单机再迁移。
+
 1. 在新机器安装同版本或支持备份 schema 的 Server。Web 公开地址填**原面板完整 HTTPS 地址**。核对 Tunnel 的 Service URL 和新 Server 实际监听的地址与端口。
 
    ```sh

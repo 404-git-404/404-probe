@@ -11,10 +11,15 @@ import (
 	"404-probe/internal/protocol"
 )
 
-func readPackageCheck(ctx context.Context, lists string, now func() time.Time, simulate func(context.Context, io.Writer, ...string) error, list commandRunner) protocol.PackageCheck {
+func readPackageCheck(ctx context.Context, lists, aptLogDir string, now func() time.Time, simulate func(context.Context, io.Writer, ...string) error, list commandRunner) protocol.PackageCheck {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	result := protocol.PackageCheck{Status: protocol.CheckError, ListsUpdatedAt: aptListsUpdatedAt(lists), CheckedAt: now().UnixMilli()}
+	result := protocol.PackageCheck{
+		Status:         protocol.CheckError,
+		ListsUpdatedAt: aptListsUpdatedAt(lists),
+		CheckedAt:      now().UnixMilli(),
+		LastUpdate:     ReadLastAptHistoryUpdate(aptLogDir, time.Local),
+	}
 	upgrades := make(map[string]struct{})
 	simulation := &updateSimulation{upgrades: upgrades}
 	if err := simulate(ctx, simulation, "-s", "upgrade", "--with-new-pkgs"); err != nil {

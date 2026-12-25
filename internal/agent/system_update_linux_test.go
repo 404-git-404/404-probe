@@ -38,7 +38,7 @@ func TestSystemUpdateReportResponseQueuesRequestAndAcknowledgesResult(t *testing
 		t.Fatal(err)
 	}
 	report := protocol.Report{SystemUpdate: protocol.SystemUpdateAvailable}
-	response, err := runner.post(t.Context(), report)
+	response, err := runner.post(t.Context(), report, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestSystemUpdateReportResponseQueuesRequestAndAcknowledgesResult(t *testing
 		t.Fatalf("queued request %+v error %v", stored, err)
 	}
 	report.SystemUpdateResult = &protocol.SystemUpdateResult{OperationID: operation}
-	response, err = runner.post(t.Context(), report)
+	response, err = runner.post(t.Context(), report, false)
 	if err != nil {
 		t.Fatal(err)
 	}

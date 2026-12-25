@@ -61,7 +61,7 @@ func TestPackageCheckAPTListsTimestamp(t *testing.T) {
 func checkPackageFixture(t *testing.T, lists, simulation, output string) protocol.PackageCheck {
 	t.Helper()
 	now := time.Now()
-	check := readPackageCheck(t.Context(), lists, func() time.Time { return now },
+	check := readPackageCheck(t.Context(), lists, t.TempDir(), func() time.Time { return now },
 		func(_ context.Context, w io.Writer, args ...string) error {
 			if strings.Join(args, " ") != "-s upgrade --with-new-pkgs" {
 				t.Fatalf("simulation args: %v", args)

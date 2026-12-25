@@ -83,6 +83,7 @@
           <button class="panel-item" data-settings="targets" type="button">网络目标</button>
           <button class="panel-item" data-settings="regions" type="button">YouTube 无广告地区名单</button>
           <button class="panel-item" data-settings="backup" type="button">备份</button>
+          <button class="panel-item" data-settings="ha" type="button">主备</button>
           <button class="panel-item" data-settings="clock" type="button">时钟</button>
           <button class="panel-item" data-settings="appearance" type="button">外观</button>
           <button class="panel-item" data-settings="about" type="button">关于</button>
@@ -122,7 +123,7 @@
         </div>
       </section>
       <button id="add-agent" class="panel-add-agent" type="button" disabled aria-label="添加 Agent" title="添加 Agent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg><span>添加 Agent</span></button>
-      <div class="panel-status"><a id="panel-update" hidden target="_blank" rel="noopener noreferrer"><span></span></a><span id="stream" class="stream" role="status">正在连接</span><a id="panel-backup-failure" href="#backup" hidden>备份失败</a></div>
+      <div class="panel-status"><a id="panel-update" hidden target="_blank" rel="noopener noreferrer"><span></span></a><span id="stream" class="stream" role="status">正在连接</span><a id="panel-backup-failure" href="#backup" hidden>备份失败</a><a id="panel-ha-alert" href="#ha" hidden></a></div>
     </div>
   </aside>
   <main id="dashboard-main">
@@ -269,6 +270,50 @@
           </div>
         </div>
       </section>
+      <section id="ha" hidden aria-labelledby="ha-title">
+        <h2 id="ha-title">主备</h2>
+        <p id="ha-loading" class="settings-note" role="status">正在读取主备状态…</p>
+        <p id="ha-error" class="settings-error" role="alert" hidden></p>
+        <div id="ha-disabled" hidden>
+          <p>开通后，另一台机器实时同步这台 Server 的数据；这台出问题时，由它自动接管。</p>
+          <ol class="ha-steps">
+            <li><p>在这台 Server 上运行，记下输出的加入码：</p>
+              <div class="cmd-box"><code id="ha-cmd-init" data-root="true">404-probe-install ha init</code><button type="button" data-copy-target="ha-cmd-init">复制</button></div></li>
+            <li><p>在备机上先装好 cloudflared 程序（不用装 Server），然后运行，粘贴加入码：</p>
+              <div class="cmd-box"><code id="ha-cmd-join" data-root="true">curl -fsSL https://github.com/404-git-404/404-probe/releases/download/vX.Y.Z/install.sh | sudo PROBE_404_VERSION=vX.Y.Z bash -s -- ha join</code><button type="button" data-copy-target="ha-cmd-join">复制</button></div></li>
+          </ol>
+          <p class="settings-note ha-doc-note">cloudflared 安装方法见 <a href="https://github.com/404-git-404/404-probe/blob/main/docs/ha.md" target="_blank" rel="noopener noreferrer">docs/ha.md ↗</a>。</p>
+        </div>
+        <div id="ha-enabled" hidden>
+          <div id="ha-banner" class="alert-banner" role="status" hidden></div>
+          <dl class="ha-grid">
+            <dt>当班</dt>
+            <dd id="ha-active"></dd>
+            <dt>备机</dt>
+            <dd id="ha-standby"><div id="ha-standby-info" class="ha-standby-info"></div><div id="ha-standby-join" class="cmd-box ha-join-cmd" hidden><code id="ha-cmd-standby-join" data-root="true">curl -fsSL https://github.com/404-git-404/404-probe/releases/download/vX.Y.Z/install.sh | sudo PROBE_404_VERSION=vX.Y.Z bash -s -- ha join</code><button type="button" data-copy-target="ha-cmd-standby-join">复制</button></div></dd>
+            <dt>数据</dt>
+            <dd id="ha-data"></dd>
+          </dl>
+          <div class="ha-block">
+            <h3>自动切换</h3>
+            <div class="ha-check-row">
+              <label class="settings-check"><input id="ha-auto-failover" type="checkbox"> 主机失联超过 5 分钟，由备机自动接管</label>
+              <span id="ha-auto-saved" class="settings-good" role="status" hidden>✓ 已保存</span>
+            </div>
+            <p class="settings-note">关闭后只能用命令手动切换。</p>
+            <p id="ha-auto-error" class="settings-error" role="alert" hidden></p>
+          </div>
+          <div class="ha-block">
+            <h3>手动切换</h3>
+            <p id="ha-takeover-note" class="settings-note">在要接管的机器上运行。计划内切换数据不丢，中断约 1 分钟。</p>
+            <div class="cmd-box"><code id="ha-cmd-takeover" data-root="true">404-probe-install ha takeover</code><button type="button" data-copy-target="ha-cmd-takeover">复制</button></div>
+          </div>
+          <div id="ha-events-block" class="ha-block" hidden>
+            <h3>切换记录</h3>
+            <ul id="ha-events" class="ha-events"></ul>
+          </div>
+        </div>
+      </section>
       <section id="clock" hidden aria-labelledby="clock-title">
         <h2 id="clock-title">时钟</h2>
         <div class="clock-search-wrap">
@@ -412,6 +457,7 @@
   <dialog id="reboot-agent-dialog" class="agent-dialog" aria-labelledby="reboot-agent-title">
     <h2 id="reboot-agent-title">重启设备</h2>
     <p id="reboot-agent-desc" class="remove-delete-desc">机器会马上重启，通常 1–3 分钟恢复</p>
+    <p id="reboot-agent-pve-warning" class="reboot-dialog-pve-warning hidden" role="alert">这是 PVE 宿主机，重启会同时停掉上面所有虚拟机和容器。如果面板也在上面，会一起断开，等宿主机恢复后才能访问。</p>
     <form id="reboot-agent-form" autocomplete="off">
       <div id="reboot-agent-error" class="dialog-error reboot-dialog-error hidden" role="alert"></div>
       <div class="dialog-actions"><button id="reboot-agent-cancel" type="button">取消</button><button id="reboot-agent-confirm" class="danger-action" type="button">重启</button></div>
@@ -515,6 +561,7 @@
   <script src="/theme-toggle.js" defer></script>
   <script src="/session.js" defer></script>
   <script src="/backup-settings.js" defer></script>
+  <script src="/ha-settings.js" defer></script>
   <script src="/settings.js" defer></script>
 </body>
 </html>

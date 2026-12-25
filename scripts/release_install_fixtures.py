@@ -13,6 +13,7 @@ import tempfile
 
 SHELL_CASES = {
     "test-install-sandbox.sh": (),
+    "test-install-ha.sh": (),
     "test-install-oneclick.sh": (),
     "test-install-oneclick-token.sh": (),
     "test-install-password.sh": (),

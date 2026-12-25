@@ -300,3 +300,48 @@ func TestReportRequiresEpochAndSequence(t *testing.T) {
 		t.Fatalf("valid report rejected: %v", err)
 	}
 }
+
+func TestSystemChecksHypervisorAndHostPackageUpdateValidation(t *testing.T) {
+	now := time.Now().UnixMilli()
+	valid := SystemChecks{
+		Supported:  true,
+		Hypervisor: "pve",
+		Packages: PackageCheck{
+			Status:     CheckOK,
+			Upgradable: 0,
+			LastUpdate: &HostPackageUpdate{FinishedAt: now, UpgradedCount: 2, Source: HostUpdateManual},
+		},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid v1.9.0 checks rejected: %v", err)
+	}
+	validAuto := valid
+	validAuto.Packages.LastUpdate = &HostPackageUpdate{FinishedAt: now, UpgradedCount: 1, Source: HostUpdateAuto, Failed: true}
+	if err := validAuto.Validate(); err != nil {
+		t.Fatalf("valid auto failed update rejected: %v", err)
+	}
+
+	invalidHypervisor := valid
+	invalidHypervisor.Hypervisor = "vmware"
+	if invalidHypervisor.Validate() == nil {
+		t.Fatal("invalid hypervisor accepted")
+	}
+
+	invalidSource := valid
+	invalidSource.Packages.LastUpdate = &HostPackageUpdate{FinishedAt: now, UpgradedCount: 1, Source: "panel"}
+	if invalidSource.Validate() == nil {
+		t.Fatal("invalid host update source accepted")
+	}
+
+	invalidCount := valid
+	invalidCount.Packages.LastUpdate = &HostPackageUpdate{FinishedAt: now, UpgradedCount: -1, Source: HostUpdateManual}
+	if invalidCount.Validate() == nil {
+		t.Fatal("negative upgraded count accepted")
+	}
+
+	invalidTime := valid
+	invalidTime.Packages.LastUpdate = &HostPackageUpdate{FinishedAt: 0, UpgradedCount: 1, Source: HostUpdateManual}
+	if invalidTime.Validate() == nil {
+		t.Fatal("zero finished_at accepted")
+	}
+}

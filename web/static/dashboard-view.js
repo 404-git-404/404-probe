@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const M = root.DashboardModel;
-  const settings = ['update', 'system-updates', 'password', 'targets', 'regions', 'backup', 'clock', 'appearance', 'about'];
+  const settings = ['update', 'system-updates', 'password', 'targets', 'regions', 'backup', 'ha', 'clock', 'appearance', 'about'];
 
   function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),onSwitched=()=>{}}={}){
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
@@ -273,6 +273,10 @@
       if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey) return;
       event.preventDefault();navigate('backup',{closeMobile:true});onchange();
     });
+    get('panel-ha-alert')?.addEventListener('click',event=>{
+      if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey) return;
+      event.preventDefault();navigate('ha',{closeMobile:true});onchange();
+    });
 
     function layout(){
       if(!phone.matches&&mobile.open) mobileShell.close();
@@ -451,8 +455,12 @@
       return model;
     }
 
-    let versionReadAt=0,versionBusy=false,closed=false,backupAvailable=false;
+    let versionReadAt=0,versionBusy=false,closed=false,backupAvailable=false,serverVersion='';
     function updateVersion(view){
+      if(typeof view?.version==='string'&&view.version&&view.version!==serverVersion){
+        serverVersion=view.version;
+        doc.dispatchEvent(new CustomEvent('dashboard:version',{detail:serverVersion}));
+      }
       if(view?.backup_available&&!backupAvailable){
         backupAvailable=true;
         doc.dispatchEvent(new Event('dashboard:backup-available'));
@@ -475,7 +483,7 @@
     }
     return {
       preferences, page:()=>page, effectiveView:()=>p.viewMode==='list'&&phone.matches?'cards':p.viewMode,
-      update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,
+      update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
       openNetwork(id){setNetworkExpanded(true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
       openOutbounds(id){setOutboundsExpanded(true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
       openSettings(section){if(!settings.includes(section))return;drawer('settings').open=true;navigate(section,{closeMobile:true});onchange();},

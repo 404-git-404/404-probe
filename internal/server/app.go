@@ -18,6 +18,7 @@ import (
 
 	"404-probe/internal/backup"
 	"404-probe/internal/buildinfo"
+	"404-probe/internal/ha"
 	"404-probe/internal/protocol"
 	"404-probe/internal/server/updatecheck"
 	"404-probe/internal/storage"
@@ -25,6 +26,8 @@ import (
 )
 
 type App struct {
+	haStatus                      func() ha.Status
+	haAuthority                   *ha.Authority
 	batches                       batchQueue
 	batchUpgradeTimeout           time.Duration
 	batchSystemUpdateTimeout      time.Duration
@@ -140,6 +143,7 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 		return nil, fmt.Errorf("initialize skin palette: %w", err)
 	}
 	a.deletionWake = make(chan struct{}, 1)
+	a.store.SetRebootRecoveryFloor(a.now())
 	a.store.SetServerMachineIDHash(storage.MachineIDHash("/etc/machine-id"))
 	a.updateServerLocalMatch(context.Background())
 	a.initializeUpdateCheck()
@@ -152,8 +156,11 @@ func (a *App) Handler() http.Handler { return a.handler }
 
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
+	a.haRoutes(mux)
 	a.qualityRoutes(mux)
 	mux.HandleFunc("POST /api/v1/report", a.handleReport)
+	mux.HandleFunc("POST "+protocol.MetricsBackfillPath, a.handleAgentMetricsBackfill)
+	mux.HandleFunc(protocol.MetricsBackfillPath, requirePost)
 	mux.HandleFunc("POST /api/v1/agent/enroll", a.handleAgentEnroll)
 	mux.HandleFunc("POST /api/v1/agent/reattach", a.handleAgentReattach)
 	mux.HandleFunc("/api/v1/agent/reattach", requirePost)
@@ -417,6 +424,9 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		if report.Benchmark != nil {
 			response.BenchmarkAck = report.Benchmark.RunID
 		}
+	}
+	if accepted && r.Header.Get(protocol.BackfillHeader) == "1" {
+		response.BackfillSince = state.PreviousCollectedAt
 	}
 	if request := state.RootInventoryRequest; accepted && (request.SecurityBaseline || request.SingboxStructure) {
 		response.RootInventoryRequest = &request

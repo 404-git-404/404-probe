@@ -332,8 +332,8 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Resources = dashboardResources{Stale: true, MaxAgeMS: a.offlineTimeout.Milliseconds()}
 		v.LostContactDays = lostContactDays(record, now)
-		v.SystemUpdate = newWebSystemUpdate(record.State, raw.SystemUpdateAllowed, raw.SystemUpdateRunning, storage.NextSystemUpdateAllowedAt(raw.LastSystemUpdateRequest, now)).webSystemUpdateSummary
-		a.applyRebootView(&v.SystemUpdate, record, v.ServerLocal, raw.RebootCapable, raw.LastSystemUpdate, now)
+		v.SystemUpdate = newWebSystemUpdate(record.State, raw.SystemUpdateAllowed, raw.SystemUpdateRunning, storage.NextSystemUpdateAllowedAt(raw.LastSystemUpdateRequest, now), raw.RecentSystemUpdates).webSystemUpdateSummary
+		a.applyRebootView(&v.SystemUpdate, record, v.ServerLocal, raw.RebootCapable, raw.SystemUpdateRunning, raw.LastReboot, now)
 		v.NetworkSlots = raw.NetworkSlots
 		v.AccumulatedTraffic = raw.TrafficTotals
 		v.Outbounds = webOutboundsView{Selectors: []protocol.OutboundSelector{}}

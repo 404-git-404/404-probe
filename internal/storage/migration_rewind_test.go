@@ -112,8 +112,17 @@ func rewindV180Fixture(t *testing.T, db *sql.DB) {
 	}
 }
 
+func rewindReboots57Fixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`DROP TABLE IF EXISTS agent_reboots;
+		DELETE FROM schema_migrations WHERE version=57`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func rewindV184Fixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	rewindReboots57Fixture(t, db)
 	dropColumnIfPresent(t, db, "quality_alert_history", "first_reason")
 	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE version=56`); err != nil {
 		t.Fatal(err)

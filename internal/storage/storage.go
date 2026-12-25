@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,17 +21,20 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 56
+const currentSchemaVersion = 57
+
+func SupportedSchemaVersion() int { return currentSchemaVersion }
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
-const minimumUpgradeSchemaVersion = 55
+const minimumUpgradeSchemaVersion = 56
 
 var (
 	ErrUnauthorized             = errors.New("unauthorized")
 	ErrAgentRevoked             = fmt.Errorf("agent revoked: %w", ErrUnauthorized)
 	ErrAgentDisabled            = fmt.Errorf("agent disabled: %w", ErrUnauthorized)
 	ErrUnsupportedSchemaVersion = errors.New("unsupported newer schema version")
-	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.8.3 (PROBE_404_VERSION=v1.8.3); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
+	ErrDatabaseWriterBusy       = errors.New("database directory already has an incompatible Server writer")
+	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.8.4 (PROBE_404_VERSION=v1.8.4); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
 	ErrUpgradeNotFound          = errors.New("upgrade operation not found")
 	ErrUpgradeConflict          = errors.New("agent already has an active upgrade")
 	ErrUpgradeTransition        = errors.New("invalid upgrade status transition")
@@ -42,16 +44,19 @@ var (
 )
 
 type Store struct {
-	deletePlan         atomic.Pointer[[]deletionTable]
-	serverMachineID    atomic.Pointer[string]
-	dashboardSlots     dashboardSlotCache
-	db                 *sql.DB
-	networkStatusDB    *sql.DB
-	databasePath       string
-	qualityBudgetMu    sync.Mutex
-	qualityBudgetCache qualityBudget
-	qualityBudgetAt    time.Time
-	qualityDiskObserve func() (qualityDisk, error)
+	deletePlan          atomic.Pointer[[]deletionTable]
+	serverMachineID     atomic.Pointer[string]
+	rebootRecoveryFloor atomic.Int64
+	dashboardSlots      dashboardSlotCache
+	db                  *sql.DB
+	networkStatusDB     *sql.DB
+	databasePath        string
+	releaseWriter       func() error
+	checkpointHook      atomic.Pointer[func(context.Context) (WALHealth, error)]
+	qualityBudgetMu     sync.Mutex
+	qualityBudgetCache  qualityBudget
+	qualityBudgetAt     time.Time
+	qualityDiskObserve  func() (qualityDisk, error)
 }
 
 type DatabaseVerification struct {
@@ -75,6 +80,9 @@ type HardwareUsage struct {
 }
 
 type State struct {
+	// PreviousCollectedAt is the collected_at this report replaced. Set only by
+	// ProcessReport; a recovering Agent backfills from it.
+	PreviousCollectedAt    int64                              `json:"-"`
 	DiskEventsChanged      bool                               `json:"-"`
 	HardwareUsage          HardwareUsage                      `json:"-"`
 	RootInventoryRequest   protocol.RootInventoryRequest      `json:"-"`
@@ -189,21 +197,38 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 // Migration-chain tests use a zero floor to exercise historical steps needed by fresh installs.
 func openDatabase(ctx context.Context, path string, minimumSchema int) (*Store, error) {
+	return openDatabaseMode(ctx, path, minimumSchema, false)
+}
+
+func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bool) (_ *Store, resultErr error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("database path is required")
 	}
+	databasePath := sqliteDatabasePath(path)
+	release, err := lockDatabaseWriter(databasePath, ha)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if resultErr != nil {
+			_ = release()
+		}
+	}()
 	if minimumSchema > 0 {
 		if err := checkExistingUpgradeSchemaReadOnly(ctx, path, minimumSchema); err != nil {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite", sqliteOpenDSN(path))
+	autoCheckpoint := sqliteWALAutoCheckpointPages
+	if ha {
+		autoCheckpoint = 0
+	}
+	db, err := sql.Open("sqlite", sqliteWriterDSN(path, autoCheckpoint))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	databasePath := sqliteDatabasePath(path)
-	s := &Store{db: db, databasePath: databasePath}
+	s := &Store{db: db, databasePath: databasePath, releaseWriter: release}
 	if err := checkUpgradeSchemaVersion(ctx, db, minimumSchema, true); err != nil {
 		db.Close()
 		return nil, err
@@ -224,7 +249,7 @@ func openDatabase(ctx context.Context, path string, minimumSchema int) (*Store, 
 	for _, pragma := range []string{
 		"PRAGMA foreign_keys=ON",
 		"PRAGMA busy_timeout=5000",
-		fmt.Sprintf("PRAGMA wal_autocheckpoint=%d", sqliteWALAutoCheckpointPages),
+		fmt.Sprintf("PRAGMA wal_autocheckpoint=%d", autoCheckpoint),
 		fmt.Sprintf("PRAGMA journal_size_limit=%d", sqliteJournalSizeLimitBytes),
 	} {
 		if _, err := db.ExecContext(ctx, pragma); err != nil {
@@ -260,6 +285,10 @@ func openDatabase(ctx context.Context, path string, minimumSchema int) (*Store, 
 }
 
 func sqliteOpenDSN(path string) string {
+	return sqliteWriterDSN(path, sqliteWALAutoCheckpointPages)
+}
+
+func sqliteWriterDSN(path string, autoCheckpoint int) string {
 	// modernc.org/sqlite applies every _pragma value whenever database/sql
 	// creates a physical connection. WAL is persistent, but foreign_keys and
 	// busy_timeout, wal_autocheckpoint, and journal_size_limit are connection-
@@ -273,17 +302,22 @@ func sqliteOpenDSN(path string) string {
 	}
 	pragmas := fmt.Sprintf(
 		"_pragma=busy_timeout%%285000%%29&_pragma=foreign_keys%%281%%29&_pragma=wal_autocheckpoint%%28%d%%29&_pragma=journal_size_limit%%28%d%%29",
-		sqliteWALAutoCheckpointPages,
+		autoCheckpoint,
 		sqliteJournalSizeLimitBytes,
 	)
 	return path + separator + pragmas
 }
 
 func (s *Store) Close() error {
+	var readerErr error
 	if s.networkStatusDB != nil {
-		return errors.Join(s.networkStatusDB.Close(), s.db.Close())
+		readerErr = s.networkStatusDB.Close()
 	}
-	return s.db.Close()
+	dbErr := s.db.Close()
+	if s.releaseWriter != nil {
+		dbErr = errors.Join(dbErr, s.releaseWriter())
+	}
+	return errors.Join(readerErr, dbErr)
 }
 
 func sqliteReadOnlyDSN(abs string) string {
@@ -1109,6 +1143,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 56: %w", err)
 		}
 	}
+	if version < 57 && !migration34Skip {
+		if err := migrateReboots57Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 57: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1522,6 +1561,9 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	if err != nil {
 		return State{}, false, "", err
 	}
+	if exists {
+		state.PreviousCollectedAt = previous.CollectedAt
+	}
 	if !exists {
 		if err := restoreReattachedTrafficTx(ctx, tx, &state); err != nil {
 			return State{}, false, "", err
@@ -1537,16 +1579,16 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	}
 	r.SystemChecks = systemChecksAtReceipt(r.SystemChecks, received)
 	state.SystemChecks = r.SystemChecks
+	if exists {
+		state.SystemUpdate.Packages = previous.SystemUpdate.Packages
+	}
 	if r.SystemUpdate != "" {
 		state.SystemUpdate.Capability = r.SystemUpdate
-		if r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion {
-			state.SystemUpdate.Packages = previous.SystemUpdate.Packages
-		}
-		if r.SystemChecks != nil {
-			state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, &r.SystemChecks.Packages)
-		}
-	} else if exists && (r.AgentVersion == "" || r.AgentVersion == previous.AgentVersion) {
-		state.SystemUpdate = previous.SystemUpdate
+	} else if exists && (r.AgentVersion == "" || previous.AgentVersion == "unknown" || r.AgentVersion == previous.AgentVersion) {
+		state.SystemUpdate.Capability = previous.SystemUpdate.Capability
+	}
+	if r.SystemChecks != nil {
+		state.SystemUpdate.Packages = newestPackageCheck(state.SystemUpdate.Packages, &r.SystemChecks.Packages, received)
 	}
 	if systemUpdateAllowed || r.SystemUpdateResult != nil {
 		if err := updateSystemUpdateReport(ctx, tx, &state, r, received, systemUpdateAllowed); err != nil {
@@ -1697,52 +1739,14 @@ func calculateState(name string, old State, exists bool, r protocol.Report, rece
 }
 
 func calculateTrafficDelta(old State, exists bool, report protocol.Report) (uint64, uint64, bool, uint32, []protocol.NetworkInterfaceCounter) {
-	var version uint32
-	var current []protocol.NetworkInterfaceCounter
-	if report.NetworkCounters != nil {
-		version = 1
-		current = append(make([]protocol.NetworkInterfaceCounter, 0, len(report.NetworkCounters.Interfaces)), report.NetworkCounters.Interfaces...)
-		sort.Slice(current, func(i, j int) bool { return current[i].Name < current[j].Name })
-	}
+	current := protocol.NewTrafficSample(report)
 	if !exists {
-		return 0, 0, false, version, current
+		return 0, 0, false, current.Version, current.Interfaces
 	}
-	if old.BootID != report.BootID || old.NetworkCountersVersion != version {
-		return 0, 0, true, version, current
-	}
-	if version == 0 {
-		if report.RXBytes < old.RXBytes || report.TXBytes < old.TXBytes {
-			return 0, 0, true, version, current
-		}
-		return report.RXBytes - old.RXBytes, report.TXBytes - old.TXBytes, false, version, current
-	}
-	previous := make(map[string]protocol.NetworkInterfaceCounter, len(old.NetworkCounters))
-	for _, counter := range old.NetworkCounters {
-		previous[counter.Name] = counter
-	}
-	currentNames := make(map[string]struct{}, len(current))
-	var rxDelta, txDelta uint64
-	partial := false
-	for _, counter := range current {
-		currentNames[counter.Name] = struct{}{}
-		before, ok := previous[counter.Name]
-		if !ok {
-			partial = true
-			continue
-		}
-		if counter.RXBytes < before.RXBytes || counter.TXBytes < before.TXBytes {
-			partial = true
-			continue
-		}
-		rxDelta += counter.RXBytes - before.RXBytes
-		txDelta += counter.TXBytes - before.TXBytes
-	}
-	for name := range previous {
-		if _, ok := currentNames[name]; !ok {
-			partial = true
-		}
-	}
-	return rxDelta, txDelta, partial, version, current
+	rx, tx, partial := protocol.TrafficDelta(protocol.TrafficSample{
+		BootID: old.BootID, Version: old.NetworkCountersVersion, RXBytes: old.RXBytes, TXBytes: old.TXBytes, Interfaces: old.NetworkCounters,
+	}, current)
+	return rx, tx, partial, current.Version, current.Interfaces
 }
 
 func validateStoredNetworkCounters(version int64, raw string, rxBytes, txBytes uint64) (uint32, []protocol.NetworkInterfaceCounter, error) {
@@ -1898,7 +1902,7 @@ func writeStateTx(ctx context.Context, tx *sql.Tx, s State) error {
 		disksJSON = string(encoded)
 	}
 	var healthJSON any
-	if s.HostHealth != nil || s.SystemUpdate.Capability != "" {
+	if s.HostHealth != nil || s.SystemUpdate.Capability != "" || s.SystemUpdate.Packages != nil {
 		encoded, err := json.Marshal(storedHostState{s.HostHealth, s.SystemUpdate})
 		if err != nil {
 			return err
