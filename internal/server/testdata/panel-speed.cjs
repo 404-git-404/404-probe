@@ -39,6 +39,18 @@ const median = values => {
 
 async function measure(browser, name, base, headers) {
   const context = await browser.newContext({ignoreHTTPSErrors: true, viewport: {width: 1440, height: 900}, extraHTTPHeaders: headers});
+  // SPEED_TRACE: what a detail opening asks for and which events arrive.
+  const trace = process.env.SPEED_TRACE === '1';
+  if (trace) await context.addInitScript(() => {
+    const listen = EventSource.prototype.addEventListener;
+    window.__events = [];
+    EventSource.prototype.addEventListener = function (type, handler, options) {
+      return listen.call(this, type, event => {
+        window.__events.push([Date.now(), type, String(event.data || '').slice(0, 90)]);
+        return handler.call(this, event);
+      }, options);
+    };
+  });
   let page = await context.newPage();
   // The channel of a panel program needs a moment after it started.
   for (let attempt = 0; ; attempt++) {
@@ -71,12 +83,24 @@ async function measure(browser, name, base, headers) {
     await toggle.scrollIntoViewIfNeeded();
     await sleep(quiet);
     const detail = watch(page, detailRead);
-    const clicked = Date.now();
+    const log = [];
+    let clicked = 0;
+    if (trace) {
+      const at = () => Date.now() - clicked;
+      page.on('request', r => { if (clicked && r.url().includes('/api/')) log.push(['ask', at(), r.url().replace(base, '')]); });
+      page.on('requestfinished', r => { if (clicked && r.url().includes('/api/')) log.push(['got', at(), r.url().replace(base, '')]); });
+    }
+    clicked = Date.now();
     await toggle.click();
     await page.waitForSelector('#device-details[open]', {timeout: 60000});
     const shown = Date.now();
     const last = await detail.settle(clicked, false);
     samples.detail.push(Math.max(shown, last) - clicked);
+    if (trace && run < 6) {
+      const events = await page.evaluate(() => window.__events);
+      console.log('TRACE ' + JSON.stringify({way: name, run, ms: Math.max(shown, last) - clicked, shown: shown - clicked, log,
+        events: events.filter(e => e[0] >= clicked - 2000).map(e => [e[0] - clicked, e[1], e[2]])}));
+    }
   }
   await context.close();
   const result = {};
