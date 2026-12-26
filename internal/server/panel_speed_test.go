@@ -185,8 +185,8 @@ func TestPanelSpeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedDashboardSoak(t, a, s, ids, tokens, now)
-	a.startDashboardNetworkWarmup()
 	a.now = time.Now
+	a.startDashboardNetworkWarmup()
 
 	handler := a.Handler()
 	remote := httptest.NewServer(handler) // what the panel program reaches
