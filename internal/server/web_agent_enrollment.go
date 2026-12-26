@@ -81,7 +81,7 @@ func (a *App) handleCreateWebAgent(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, http.StatusForbidden, "forbidden", "Web request host is not allowed")
 		return
 	}
-	installCommand, installAvailable := webAgentInstallCommand(target.origin.String(), a.buildInfo)
+	installCommand, installAvailable := webAgentInstallCommand(a.agentOrigin(target), a.buildInfo)
 	installMessage := ""
 	if !installAvailable {
 		installMessage = "Server is a development or unverifiable build; use a verified release build before copying an install command."

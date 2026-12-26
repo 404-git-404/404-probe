@@ -84,7 +84,7 @@ func (a *App) handleCreateWebAgentEnrollment(w http.ResponseWriter, r *http.Requ
 		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not create enrollment")
 		return
 	}
-	command := webOneClickInstallCommand(target.origin.String(), request.Name, token, a.buildInfo, request.RootCollector)
+	command := webOneClickInstallCommand(a.agentOrigin(target), request.Name, token, a.buildInfo, request.RootCollector)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, webAgentEnrollmentTokenView{
 		EnrollmentID: id, Name: request.Name, Command: command, CreatedAt: now.UnixMilli(), ExpiresAt: expiresAt.UnixMilli(),

@@ -19,7 +19,7 @@ import (
 )
 
 func haCommand(args []string, output io.Writer) error {
-	const usage = "用法 404-probe-server ha init | join | join-code | status | takeover [--force] | auto on|off | leave [--r2-lost] | r2-key | forget-standby | run | keygen | standby"
+	const usage = "用法 404-probe-server ha init | join | join-code | status | takeover [--force] | auto on|off | leave [--r2-lost] | r2-key | forget-standby | run | keygen | standby | panel-config"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -52,6 +52,8 @@ func haCommand(args []string, output io.Writer) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return d.Run(ctx)
+	case "panel-config":
+		return haPanelConfig(args[1:], output)
 	case "status", "takeover", "auto":
 		return haControlCommand(args, os.Stdin, output)
 	case "init", "join", "join-code", "leave", "r2-key", "forget-standby", "role", "confirm-standby":
