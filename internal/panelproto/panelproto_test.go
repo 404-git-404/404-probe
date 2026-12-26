@@ -130,7 +130,7 @@ func TestPaths(t *testing.T) {
 		many[i] = card
 	}
 	if !batch(card) || !batch(many[:BatchLimit]...) || batch(many...) || batch() || batch(agent) || batch("/api/v1/web/settings") ||
-		batch("https://elsewhere"+card) || batch("//elsewhere"+card) || batch(card+"#x") || batch(agent+"/resources%2fhistory?hours=24") {
+		batch("https://elsewhere"+card) || batch("//elsewhere"+card) || batch(card+"#x") || batch(agent+"/network-quality/v4/config?") || batch(agent+"/resources%2fhistory?hours=24") {
 		t.Error("BatchReads accepted or refused the wrong entries")
 	}
 	if _, ok := BatchReads("p=" + url.QueryEscape(card) + "&q=1"); ok {

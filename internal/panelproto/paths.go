@@ -140,7 +140,7 @@ func BatchReads(rawQuery string) ([]Read, bool) {
 	reads := make([]Read, len(entries))
 	for i, entry := range entries {
 		u, err := url.ParseRequestURI(entry)
-		if err != nil || u.IsAbs() || u.Host != "" || strings.Contains(entry, "#") || u.EscapedPath() != u.Path {
+		if err != nil || u.IsAbs() || u.Host != "" || u.ForceQuery || strings.Contains(entry, "#") || u.EscapedPath() != u.Path {
 			return nil, false
 		}
 		read, ok := Kept(u.Path, u.RawQuery)
