@@ -395,7 +395,11 @@ func TestWrongCurrentPasswordsEndTheSession(t *testing.T) {
 	body := map[string]string{"current_password": "not the password", "new_password": newPassword, "confirm_password": newPassword}
 	for i := range 5 {
 		got := b.clone().change(a, http.MethodPost, "/api/v1/web/settings/password", body)
-		if got.status != http.StatusUnauthorized {
+		want := "wrong_current"
+		if i == 4 {
+			want = "locked_out"
+		}
+		if got.code() != want {
 			t.Fatalf("attempt %d: %d %s", i, got.status, got.body)
 		}
 	}
