@@ -75,7 +75,9 @@ func parseSystemUpdateFailure(log string) *webSystemUpdateFailure {
 		}
 		inPackageList = false
 		switch {
-		case strings.HasPrefix(line, "E: Could not get lock"), strings.HasPrefix(line, "Could not get lock"):
+		// After waiting for a held lock apt ends with "Unable to acquire" only.
+		case strings.HasPrefix(line, "E: Could not get lock"), strings.HasPrefix(line, "Could not get lock"),
+			strings.HasPrefix(line, "E: Unable to acquire the dpkg frontend lock"):
 			return &webSystemUpdateFailure{Category: "lock", Packages: []string{}}
 		case strings.HasPrefix(line, "E: Failed to fetch "):
 			fields := strings.Fields(strings.TrimPrefix(line, "E: Failed to fetch "))

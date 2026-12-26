@@ -32,6 +32,8 @@ func TestParseSystemUpdateFailure(t *testing.T) {
 		{"one package in both spellings", "dpkg: error processing package libfoo:amd64 (--configure):\nErrors were encountered while processing:\n libfoo:amd64\n /var/cache/apt/archives/libfoo_1.0_amd64.deb", &webSystemUpdateFailure{"install", []string{"libfoo:amd64"}, ""}},
 		{"archive that is not a package", "dpkg: error processing archive /var/cache/apt/archives/_1.0_amd64.deb (--unpack):\ndpkg: error processing archive /var/cache/apt/archives/<x>_1_all.deb (--unpack):\ndpkg: error processing archive relative_1_all.deb (--unpack):\nErrors were encountered while processing:\n /var/cache/apt/archives/noversion.deb", nil},
 		{"apt lock", "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1234 (apt-get)\nE: Unable to acquire the dpkg frontend lock", &webSystemUpdateFailure{"lock", []string{}, ""}},
+		// What apt 3.0 prints when DPkg::Lock::Timeout runs out on a held lock.
+		{"apt gave up waiting for the lock", "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 582287... \r\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?\nexit status 100", &webSystemUpdateFailure{"lock", []string{}, ""}},
 		{"truncated front", "nfiguring package\n" + singBoxFetchFailure, &webSystemUpdateFailure{"download", []string{"sing-box"}, "404"}},
 		{"truncated error", "E: Failed to fetch https://example.test/pool/sing-box_1.14.", nil},
 		{"untrusted names", "dpkg: error processing package <script> (--configure):\nErrors were encountered while processing:\n " + strings.Repeat("x", 65) +
