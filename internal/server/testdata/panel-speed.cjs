@@ -1,7 +1,8 @@
 // Driven by TestPanelSpeed. Times, from the start of each action:
 //   overview  opening the page until the device cards are there
 //   graphs    until the last read for the graphs of the cards in view is back
-//   detail    opening one device's detail until it is shown and its reads are back
+//   content   opening one device's detail until the detail itself has arrived
+//   detail    the same until it is shown and every read it made is back
 const {chromium} = require(process.env.M02_PLAYWRIGHT);
 const {setTimeout: sleep} = require('node:timers/promises');
 
@@ -65,7 +66,7 @@ async function measure(browser, name, base, headers) {
     }
   }
   await sleep(3000); // fills the browser cache: a returning user
-  const samples = {overview: [], graphs: [], detail: []};
+  const samples = {overview: [], graphs: [], content: [], detail: []};
   let reads = 0;
   for (let run = 0; run < runs; run++) {
     await page.close();
@@ -90,11 +91,15 @@ async function measure(browser, name, base, headers) {
       page.on('request', r => { if (clicked && r.url().includes('/api/')) log.push(['ask', at(), r.url().replace(base, '')]); });
       page.on('requestfinished', r => { if (clicked && r.url().includes('/api/')) log.push(['got', at(), r.url().replace(base, '')]); });
     }
+    let content = 0;
+    page.on('requestfinished', r => { if (clicked && !content && /\/api\/v1\/web\/agents\/[0-9a-f]{32}$/.test(r.url())) content = Date.now(); });
     clicked = Date.now();
-    await toggle.click();
+    await toggle.evaluate(node => node.click()); // without the driver's own waiting
     await page.waitForSelector('#device-details[open]', {timeout: 60000});
     const shown = Date.now();
     const last = await detail.settle(clicked, false);
+    if (!content) throw new Error(`${name}: the detail was never read`);
+    samples.content.push(content - clicked);
     samples.detail.push(Math.max(shown, last) - clicked);
     if (trace && run < 6) {
       const events = await page.evaluate(() => window.__events);

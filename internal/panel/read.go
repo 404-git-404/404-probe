@@ -149,20 +149,24 @@ func advanceClock(body []byte, age time.Duration) []byte {
 }
 
 // Parts of a device detail that move on their own; live events carry them.
-var volatileFields = []string{"state", "last_seen", "summary_version", "traffic", "usage_24h", "online", "updated_at"}
+var volatileFields = []string{"state", "last_seen", "summary_version", "traffic", "usage_24h", "online"}
 
-// dropClocks removes the Server's time of answering, which some parts of an
-// answer carry: it differs at every read.
-func dropClocks(value any) {
+// Times of answering and collecting, and the usage counted against a plan: at
+// any depth they move with every report without the device having changed.
+var movingFields = []string{"server_now", "updated_at", "checked_at", "collected_at", "cycle_rx_bytes", "cycle_tx_bytes", "usage_bytes"}
+
+func dropMoving(value any) {
 	switch value := value.(type) {
 	case map[string]any:
-		delete(value, "server_now")
+		for _, name := range movingFields {
+			delete(value, name)
+		}
 		for _, inner := range value {
-			dropClocks(inner)
+			dropMoving(inner)
 		}
 	case []any:
 		for _, inner := range value {
-			dropClocks(inner)
+			dropMoving(inner)
 		}
 	}
 }
@@ -179,8 +183,8 @@ func detailChanged(before, after []byte) bool {
 		delete(a, name)
 		delete(b, name)
 	}
-	dropClocks(a)
-	dropClocks(b)
+	dropMoving(a)
+	dropMoving(b)
 	return !reflect.DeepEqual(a, b)
 }
 
