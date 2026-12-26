@@ -76,8 +76,7 @@ type Program struct {
 	pageAt   map[string]time.Time // session -> last page given
 	active   map[string]time.Time // session -> last request
 	watched  time.Time            // last request of any logged-in browser
-	skin     []byte
-	reported status // last status sent to the browsers
+	reported status               // last status sent to the browsers
 
 	passwordSlots chan struct{}
 	background    context.Context
@@ -271,7 +270,7 @@ func (p *Program) serveOpen(w http.ResponseWriter, r *http.Request, path string)
 	case path == "/skin.css":
 		p.serveSkin(w, r)
 	case p.mode() == modeMismatch:
-		p.forwardRead(w, r, panelproto.Identity{Role: panelproto.RoleBackground})
+		p.forwardReadPath(w, r, path, panelproto.Identity{Role: panelproto.RoleBackground})
 	default:
 		p.static.ServeHTTP(w, r)
 	}
@@ -282,6 +281,11 @@ func (p *Program) serveStatic(w http.ResponseWriter, r *http.Request, path strin
 	session := p.authenticate(w, r)
 	if session == nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	mode := p.mode()

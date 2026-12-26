@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"mime"
 	"net/http"
 	"slices"
@@ -49,6 +50,10 @@ type session struct {
 func (p *Program) loadState() error {
 	if err := p.state.load(credentialFile, &p.auth.credential); err != nil {
 		return err
+	}
+	if p.auth.credential != (panelproto.Credential{}) &&
+		(p.auth.credential.Version == "" || auth.ParsePasswordHash(p.auth.credential.Hash) != nil) {
+		return errors.New("panel state file credential.json is damaged")
 	}
 	var revoked []panelproto.Revocation
 	if err := p.state.load(revokedFile, &revoked); err != nil {

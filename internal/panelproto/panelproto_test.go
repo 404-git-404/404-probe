@@ -67,7 +67,9 @@ func TestSignatures(t *testing.T) {
 	}{
 		{"change at the limit", http.MethodPut, MutationMaxAge, 0, true},
 		{"change too long after the Worker", http.MethodPut, MutationMaxAge + time.Millisecond, 0, false},
+		{"change from the future", http.MethodPut, -MutationMaxAge - time.Millisecond, 0, false},
 		{"change with an old signature", http.MethodPut, 0, MutationMaxAge + time.Millisecond, false},
+		{"change signed in the future", http.MethodPut, 0, -MutationMaxAge - time.Millisecond, false},
 		{"read within the clock tolerance", http.MethodGet, 0, ReadMaxAge, true},
 		{"old read", http.MethodGet, 0, ReadMaxAge + time.Millisecond, false},
 		{"signed in the future", http.MethodGet, 0, -ReadMaxAge - time.Millisecond, false},

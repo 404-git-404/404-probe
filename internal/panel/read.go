@@ -5,8 +5,9 @@ package panel
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
-	"io"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -120,8 +121,12 @@ func (p *Program) serveKept(w http.ResponseWriter, r *http.Request, s *session, 
 
 func (p *Program) writeKept(w http.ResponseWriter, r *http.Request, read panelproto.Read, entry kept) {
 	body := entry.body
-	if read.Kind == panelproto.Dashboard {
+	switch read.Kind {
+	case panelproto.Dashboard:
 		body = advanceClock(body, p.o.Now().Sub(entry.fetched))
+		body = p.cache.overlayDashboard(body)
+	case panelproto.Detail:
+		body = p.cache.overlayDetail(read.Agent, body)
 	}
 	writeBody(w, r, http.StatusOK, body)
 }
@@ -252,7 +257,10 @@ func (p *Program) serveBatch(w http.ResponseWriter, r *http.Request, s *session)
 			return
 		}
 		status, body := f.status, f.body
-		if status == 0 || (status == http.StatusUnauthorized || status == http.StatusForbidden) && f.session != s.ID {
+		if (status == http.StatusUnauthorized || status == http.StatusForbidden) && f.session != s.ID {
+			status, body = p.obtain(r.Context(), f.read, identity)
+		}
+		if status == 0 {
 			if entry, ok := p.cache.get(f.read); ok && p.mode() == modeLost {
 				status, body = http.StatusOK, entry.body
 			} else {
@@ -343,7 +351,7 @@ func (p *Program) refreshLoop() {
 		reads, ages, invalid := p.cache.wanted()
 		for i, read := range reads {
 			every := other
-			if read.Kind == panelproto.Dashboard {
+			if read.Kind == panelproto.Dashboard || read.Kind == skinKind {
 				every = overview
 			}
 			// A change makes the overview and details due at once.
@@ -400,33 +408,58 @@ func (p *Program) cadence() (overview, other time.Duration) {
 
 func (p *Program) serveSkin(w http.ResponseWriter, r *http.Request) {
 	identity := panelproto.Identity{Role: panelproto.RoleBackground}
-	base, connected := p.base()
-	if connected {
-		ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
-		defer cancel()
-		if request, err := p.signed(ctx, base, http.MethodGet, "/skin.css", identity, nil, nil); err == nil {
-			if response, err := p.client.Do(request); err == nil {
-				defer response.Body.Close()
-				body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-				if err == nil && p.fromServer(response) && response.StatusCode == http.StatusOK {
-					p.mu.Lock()
-					p.skin = body
-					p.mu.Unlock()
-					copyAnswerHeader(w, response.Header)
-					w.Header().Del("Content-Length")
-					w.Header().Del("Content-Encoding")
-					_, _ = w.Write(body)
-					return
-				}
+	mode := p.mode()
+	if mode == modeMismatch {
+		p.forwardReadPath(w, r, skinRead.Key, identity)
+		return
+	}
+	if mode == modeLost {
+		if entry, ok := p.cache.get(skinRead); ok {
+			writeSkin(w, r, entry.body, true)
+			return
+		}
+		writeSkin(w, r, nil, true)
+		return
+	}
+	if mode == modeRemote {
+		if entry, ok := p.cache.get(skinRead); ok && entry.valid {
+			if p.o.Now().Sub(entry.fetched) >= softAge {
+				p.refresh(skinRead, identity)
 			}
+			writeSkin(w, r, entry.body, false)
+			return
 		}
 	}
-	p.mu.Lock()
-	skin := p.skin
-	p.mu.Unlock()
-	setNoStore(w)
+	status, body := p.obtain(r.Context(), skinRead, identity)
+	if status == http.StatusOK {
+		writeSkin(w, r, body, false)
+		return
+	}
+	if status == 0 {
+		if entry, ok := p.cache.get(skinRead); ok && p.mode() == modeLost {
+			writeSkin(w, r, entry.body, true)
+			return
+		}
+		writeSkin(w, r, nil, true)
+		return
+	}
+	writeBody(w, r, status, body)
+}
+
+func writeSkin(w http.ResponseWriter, r *http.Request, body []byte, lost bool) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	_, _ = w.Write(skin)
+	if lost {
+		setNoStore(w)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(body)
+		}
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Del("Pragma")
+	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(body)))
+	http.ServeContent(w, r, "skin.css", time.Time{}, bytes.NewReader(body))
 }
 
 func queryEscape(value string) string { return url.QueryEscape(value) }

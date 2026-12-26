@@ -155,11 +155,11 @@ func (v *Verifier) Verify(r *http.Request, body []byte) (Identity, error) {
 		if maxAge = v.MaxAge; maxAge == 0 {
 			maxAge = MutationMaxAge
 		}
-		if identity.Role == RoleUser && (sent.IsZero() || now.Sub(sent) > maxAge) {
+		if identity.Role == RoleUser && (sent.IsZero() || now.Sub(sent) > maxAge || sent.Sub(now) > maxAge) {
 			return identity, ErrExpired
 		}
 	}
-	if sinceSigned > maxAge || sinceSigned < -ReadMaxAge {
+	if sinceSigned > maxAge || sinceSigned < -maxAge {
 		return identity, ErrExpired
 	}
 	v.mu.Lock()

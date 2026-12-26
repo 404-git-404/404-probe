@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"404-probe/internal/auth"
+	"404-probe/internal/panelproto"
 	"404-probe/internal/storage"
 	"404-probe/internal/webdomain"
 )
@@ -347,6 +348,11 @@ func (a *App) requireWebMutation(next http.Handler) http.Handler {
 			subtle.ConstantTimeCompare([]byte(csrfValues[0]), []byte(session.csrfToken)) != 1 {
 			writeJobError(w, http.StatusForbidden, "forbidden", "request rejected")
 			return
+		}
+		if a.panel != nil {
+			// Authenticated and CSRF-verified change: invalidate both panels
+			// whether the handler succeeds or fails.
+			defer a.panel.broadcast(panelproto.EventInvalidate, struct{}{})
 		}
 		next.ServeHTTP(w, r)
 	}), true)

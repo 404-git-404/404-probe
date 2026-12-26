@@ -66,6 +66,9 @@ func (p *Program) serveChange(w http.ResponseWriter, r *http.Request, path strin
 		writeError(w, http.StatusConflict, codeExpired, expiredMessage)
 		return
 	}
+	if r.Context().Err() != nil {
+		return
+	}
 	identity := p.identity(s)
 	identity.SentAt = sent
 	// Once sent it runs to its end, even if the browser goes away: the kept
@@ -113,6 +116,7 @@ func (p *Program) serveChange(w http.ResponseWriter, r *http.Request, path strin
 		switch {
 		case response.StatusCode/100 == 2:
 			p.retireCredential(s.Credential)
+			w.Header().Del("Set-Cookie")
 			p.clearSession(w)
 		case response.StatusCode == http.StatusUnauthorized && isCode(answer, "locked_out"):
 			p.endSession(s)

@@ -101,6 +101,12 @@ func panelAllows(r *http.Request, role string) bool {
 		}
 		return strings.HasPrefix(path, "/api/v1/web/")
 	case panelproto.RoleBackground:
+		if panelproto.Open(path) {
+			return read && r.URL.RawQuery == ""
+		}
+		if path == "/api/v1/web/backup/restore/outcome" {
+			return read
+		}
 		if r.Method != http.MethodGet {
 			return false
 		}
@@ -111,7 +117,7 @@ func panelAllows(r *http.Request, role string) bool {
 			_, ok := panelproto.BatchReads(r.URL.RawQuery)
 			return ok
 		}
-		return panelproto.Open(path) || path == "/api/v1/web/backup/restore/outcome"
+		return false
 	}
 	return false
 }
@@ -126,10 +132,6 @@ func (a *App) panelIdentity(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/ha/panel/") {
 			next.ServeHTTP(w, r)
 			return
-		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(r.URL.Path, "/api/v1/web/") {
-			// Whether or not it succeeded: the panels drop what they keep.
-			defer a.panel.broadcast(panelproto.EventInvalidate, struct{}{})
 		}
 		if !panelproto.Signed(r) || a.webAuth == nil {
 			next.ServeHTTP(w, r)

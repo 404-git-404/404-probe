@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -220,6 +221,7 @@ func readLine(r *bufio.Reader, limit int) ([]byte, error) {
 // greeted starts a new connection. Events may have been missed since the last
 // one, so everything kept is out of date and browsers reconnect.
 func (p *Program) greeted(hello panelproto.Hello) {
+	p.cache.clearTelemetry()
 	if hello.Version != p.o.Version || hello.Commit != p.o.Commit {
 		p.cache.clear()
 		p.log.Warn("the Server on duty runs another version; passing everything on", "server", hello.Version, "panel", p.o.Version)
@@ -280,11 +282,20 @@ func (p *Program) receive(event string, data []byte) error {
 	case "dashboard":
 		var change struct {
 			AgentID string `json:"agent_id"`
+			Kind    string `json:"kind"`
+			Revoked bool   `json:"revoked"`
 		}
 		_ = json.Unmarshal(data, &change)
+		if change.Revoked || change.Kind == "delete" {
+			p.cache.forgetTelemetry(change.AgentID)
+		}
 		p.cache.invalidate(change.AgentID)
 	case "agent":
-		if id, telemetry := panelproto.Telemetry(data); !telemetry {
+		if id, telemetry := panelproto.Telemetry(data); telemetry {
+			if p.mode() != modeMismatch {
+				p.cache.rememberTelemetry(id, data)
+			}
+		} else {
 			p.cache.invalidate(id)
 		}
 	default:
@@ -307,7 +318,7 @@ func (p *Program) signed(ctx context.Context, base, method, requestURI string, i
 	}
 	for _, name := range forwardedHeaders {
 		if values := header.Values(name); len(values) > 0 {
-			request.Header[http.CanonicalHeaderKey(name)] = values
+			request.Header[http.CanonicalHeaderKey(name)] = slices.Clone(values)
 		}
 	}
 	// A body that cannot be read again is never sent twice.
@@ -384,12 +395,16 @@ func (p *Program) fromServer(response *http.Response) bool {
 
 // forwardRead streams a read to the browser as it arrives.
 func (p *Program) forwardRead(w http.ResponseWriter, r *http.Request, identity panelproto.Identity) {
+	p.forwardReadPath(w, r, r.URL.RequestURI(), identity)
+}
+
+func (p *Program) forwardReadPath(w http.ResponseWriter, r *http.Request, requestURI string, identity panelproto.Identity) {
 	base, connected := p.base()
 	if !connected {
 		writeLost(w, false)
 		return
 	}
-	request, err := p.signed(r.Context(), base, r.Method, r.URL.RequestURI(), identity, r.Header, nil)
+	request, err := p.signed(r.Context(), base, r.Method, requestURI, identity, r.Header, nil)
 	if err != nil {
 		writeLost(w, false)
 		return
@@ -407,10 +422,12 @@ func (p *Program) forwardRead(w http.ResponseWriter, r *http.Request, identity p
 	copyAnswerHeader(w, response.Header)
 	w.WriteHeader(response.StatusCode)
 	controller := http.NewResponseController(w)
+	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := response.Body.Read(buffer)
 		if n > 0 {
+			_ = controller.SetWriteDeadline(time.Now().Add(changeTimeout))
 			if _, writeErr := w.Write(buffer[:n]); writeErr != nil {
 				return
 			}

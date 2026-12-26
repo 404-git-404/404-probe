@@ -5,6 +5,7 @@ package panel
 // a change can never come back as current.
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -15,10 +16,38 @@ import (
 )
 
 const (
-	cacheLimit    = 64 << 20
-	cardForget    = 7 * 24 * time.Hour
-	cardPathLimit = 2000
+	cacheLimit     = 64 << 20
+	cardForget     = 7 * 24 * time.Hour
+	cardPathLimit  = 2000
+	telemetryLimit = 4096
+
+	// Internal cache kind for /skin.css; never exposed through panelproto.Kept.
+	skinKind panelproto.Kind = -1
 )
+
+var skinRead = panelproto.Read{Kind: skinKind, Key: "/skin.css"}
+
+// Exact fields of a live "agent" telemetry event that the page merges in
+// agent-state.js event(). Never includes name or config/plan fields.
+var telemetryOverlayFields = []string{
+	"state",
+	"last_seen",
+	"online",
+	"summary_version",
+	"version",
+	"upgrade_capable",
+	"upgrade_v2",
+	"updater_health",
+	"system_checked_at",
+	"system_attention",
+	"security_baseline",
+}
+
+type telemetrySample struct {
+	lastSeen    int64
+	collectedAt int64
+	fields      map[string]json.RawMessage
+}
 
 type stamp struct{ all, one uint64 }
 
@@ -59,7 +88,8 @@ type cache struct {
 	flights    map[flightKey]*flight
 	cards      map[string]int64 // card read -> last asked by a browser
 	cardsDirty bool
-	listed     []string // devices of the newest overview
+	telemetry  map[string]telemetrySample // agent ID -> latest live telemetry event
+	listed     []string                   // devices of the newest overview
 	listOrder  uint64
 	bytes      int
 	limit      int
@@ -69,14 +99,18 @@ type cache struct {
 
 func newCache(now func() time.Time) *cache {
 	return &cache{now: now, devices: make(map[string]uint64), entries: make(map[string]*entry),
-		flights: make(map[flightKey]*flight), cards: make(map[string]int64), limit: cacheLimit}
+		flights: make(map[flightKey]*flight), cards: make(map[string]int64), telemetry: make(map[string]telemetrySample), limit: cacheLimit}
 }
 
 func (c *cache) stampLocked(read panelproto.Read) stamp {
-	if read.Kind == panelproto.Dashboard {
+	switch read.Kind {
+	case panelproto.Dashboard:
 		return stamp{c.all, c.dashboard}
+	case skinKind:
+		return stamp{c.all, 0}
+	default:
+		return stamp{c.all, c.devices[read.Agent]}
 	}
-	return stamp{c.all, c.devices[read.Agent]}
 }
 
 // invalidateAll marks everything out of date; it is then only given while the
@@ -92,6 +126,9 @@ func (c *cache) invalidate(agent string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if agent == "" || len(c.devices) > 4096 {
+		if len(c.devices) > 4096 {
+			clear(c.devices)
+		}
 		c.all++
 		return
 	}
@@ -105,6 +142,7 @@ func (c *cache) clear() {
 	defer c.mu.Unlock()
 	c.all++
 	c.entries, c.bytes, c.listed = make(map[string]*entry), 0, nil
+	clear(c.telemetry)
 }
 
 type kept struct {
@@ -150,15 +188,21 @@ func (c *cache) finish(f *flight, status int, body []byte) {
 	case 200:
 		c.storeLocked(f, body)
 	case 404:
-		if e := c.entries[f.read.Key]; e != nil && e.order < f.order {
-			c.removeLocked(f.read.Key)
+		if f.stamp == c.stampLocked(f.read) {
+			if e := c.entries[f.read.Key]; e != nil && e.order < f.order {
+				c.removeLocked(f.read.Key)
+			}
+			delete(c.cards, f.read.Key)
 		}
-		delete(c.cards, f.read.Key)
 	}
 	close(f.done)
 }
 
 func (c *cache) storeLocked(f *flight, body []byte) {
+	// Never keep an answer that was already invalidated before it returned.
+	if f.stamp != c.stampLocked(f.read) {
+		return
+	}
 	old := c.entries[f.read.Key]
 	if old != nil && old.order > f.order || len(body) > c.limit/4 {
 		return
@@ -212,6 +256,11 @@ func (c *cache) listLocked(body []byte) {
 	for key, e := range c.entries {
 		if e.read.Agent != "" && !present[e.read.Agent] {
 			c.removeLocked(key)
+		}
+	}
+	for id := range c.telemetry {
+		if !present[id] {
+			delete(c.telemetry, id)
 		}
 	}
 }
@@ -279,6 +328,7 @@ func (c *cache) wanted() (reads []panelproto.Read, ages []time.Duration, invalid
 	}
 	dashboard, _ := panelproto.Kept("/api/v1/web/dashboard", "")
 	add(dashboard)
+	add(skinRead)
 	listed := make(map[string]bool, len(c.listed))
 	for _, id := range c.listed {
 		listed[id] = true
@@ -313,4 +363,242 @@ func cardRead(key string) (panelproto.Read, bool) {
 	}
 	read, ok := panelproto.Kept(path, query)
 	return read, ok && read.Kind == panelproto.Card && read.Key == key
+}
+
+func (c *cache) rememberTelemetry(agentID string, data []byte) {
+	if agentID == "" {
+		return
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil {
+		return
+	}
+	lastSeen, collectedAt := sampleTimes(raw)
+	if lastSeen <= 0 && collectedAt <= 0 {
+		return
+	}
+	fields := make(map[string]json.RawMessage, len(telemetryOverlayFields))
+	for _, key := range telemetryOverlayFields {
+		val, ok := raw[key]
+		if !ok {
+			continue
+		}
+		trimmed := bytes.TrimSpace(val)
+		if key == "security_baseline" && (len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))) {
+			continue
+		}
+		fields[key] = bytes.Clone(trimmed)
+	}
+	if len(fields) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if prev, ok := c.telemetry[agentID]; ok {
+		if lastSeen < prev.lastSeen || (lastSeen == prev.lastSeen && collectedAt < prev.collectedAt) {
+			return
+		}
+	} else if len(c.telemetry) >= telemetryLimit {
+		return
+	}
+	c.telemetry[agentID] = telemetrySample{lastSeen: lastSeen, collectedAt: collectedAt, fields: fields}
+}
+
+func (c *cache) clearTelemetry() {
+	c.mu.Lock()
+	clear(c.telemetry)
+	c.mu.Unlock()
+}
+
+func (c *cache) forgetTelemetry(agentID string) {
+	if agentID == "" {
+		return
+	}
+	c.mu.Lock()
+	delete(c.telemetry, agentID)
+	c.mu.Unlock()
+}
+
+func (c *cache) overlayDetail(agentID string, body []byte) []byte {
+	c.mu.Lock()
+	sample, ok := c.telemetry[agentID]
+	c.mu.Unlock()
+	if !ok {
+		return body
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(body, &obj) != nil {
+		return body
+	}
+	if !applyTelemetryObject(obj, sample, false) {
+		return body
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func (c *cache) overlayDashboard(body []byte) []byte {
+	c.mu.Lock()
+	if len(c.telemetry) == 0 {
+		c.mu.Unlock()
+		return body
+	}
+	snapshot := maps.Clone(c.telemetry)
+	c.mu.Unlock()
+	var dash map[string]json.RawMessage
+	if json.Unmarshal(body, &dash) != nil {
+		return body
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(dash["items"], &items) != nil || len(items) == 0 {
+		return body
+	}
+	changed := false
+	for i, raw := range items {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(raw, &obj) != nil {
+			continue
+		}
+		var id string
+		if json.Unmarshal(obj["agent_id"], &id) != nil {
+			continue
+		}
+		sample, ok := snapshot[id]
+		if !ok {
+			continue
+		}
+		if applyTelemetryObject(obj, sample, true) {
+			if encoded, err := json.Marshal(obj); err == nil {
+				items[i] = encoded
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return body
+	}
+	encodedItems, err := json.Marshal(items)
+	if err != nil {
+		return body
+	}
+	dash["items"] = encodedItems
+	out, err := json.Marshal(dash)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func sampleTimes(obj map[string]json.RawMessage) (lastSeen, collectedAt int64) {
+	if raw := bytes.TrimSpace(obj["last_seen"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		_ = json.Unmarshal(raw, &lastSeen)
+	}
+	if raw := bytes.TrimSpace(obj["state"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		var s struct {
+			CollectedAt int64 `json:"collected_at"`
+		}
+		if json.Unmarshal(raw, &s) == nil {
+			collectedAt = s.CollectedAt
+		}
+	}
+	return lastSeen, collectedAt
+}
+
+func applyTelemetryObject(target map[string]json.RawMessage, sample telemetrySample, preserveEgress bool) bool {
+	if raw := bytes.TrimSpace(target["revoked"]); len(raw) > 0 {
+		var revoked bool
+		if json.Unmarshal(raw, &revoked) == nil && revoked {
+			return false
+		}
+	}
+	if raw := bytes.TrimSpace(target["disabled_at"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		return false
+	}
+	curSeen, curCol := sampleTimes(target)
+	if !(sample.lastSeen > curSeen || (sample.lastSeen == curSeen && sample.collectedAt > curCol)) {
+		return false
+	}
+	for key, val := range sample.fields {
+		if key == "state" {
+			target["state"] = mergeTelemetryState(target["state"], val, preserveEgress)
+			continue
+		}
+		target[key] = val
+	}
+	return true
+}
+
+func mergeTelemetryState(oldRaw, incomingRaw json.RawMessage, preserveEgress bool) json.RawMessage {
+	var incoming map[string]json.RawMessage
+	if json.Unmarshal(incomingRaw, &incoming) != nil || incoming == nil {
+		return oldRaw
+	}
+	var old map[string]json.RawMessage
+	if len(oldRaw) > 0 && !bytes.Equal(bytes.TrimSpace(oldRaw), []byte("null")) {
+		_ = json.Unmarshal(oldRaw, &old)
+	}
+	merged := make(map[string]json.RawMessage, len(old)+len(incoming))
+	for k, v := range old {
+		merged[k] = v
+	}
+	for k, v := range incoming {
+		merged[k] = v
+	}
+	if preserveEgress {
+		if old != nil && len(bytes.TrimSpace(old["public_egress"])) > 0 {
+			merged["public_egress"] = old["public_egress"]
+		} else {
+			merged["public_egress"] = json.RawMessage(`{"supported":false,"ipv4":{"family":"ipv4","status":"unknown","stale":true},"ipv6":{"family":"ipv6","status":"unknown","stale":true}}`)
+		}
+	} else if old != nil {
+		merged["public_egress"] = mergePublicEgress(old["public_egress"], incoming["public_egress"])
+	}
+	out, err := json.Marshal(merged)
+	if err != nil {
+		return oldRaw
+	}
+	return out
+}
+
+func mergePublicEgress(oldRaw, incomingRaw json.RawMessage) json.RawMessage {
+	var oldMap, inMap map[string]json.RawMessage
+	_ = json.Unmarshal(oldRaw, &oldMap)
+	_ = json.Unmarshal(incomingRaw, &inMap)
+	if oldMap == nil {
+		return incomingRaw
+	}
+	if inMap == nil {
+		return oldRaw
+	}
+	merged := make(map[string]json.RawMessage, len(oldMap)+len(inMap))
+	for k, v := range oldMap {
+		merged[k] = v
+	}
+	for k, v := range inMap {
+		if k != "ipv4" && k != "ipv6" {
+			merged[k] = v
+		}
+	}
+	type obs struct {
+		Status    string `json:"status"`
+		IP        string `json:"ip"`
+		CheckedAt int64  `json:"checked_at"`
+	}
+	for _, family := range []string{"ipv4", "ipv6"} {
+		var oldObs, inObs obs
+		_ = json.Unmarshal(oldMap[family], &oldObs)
+		_ = json.Unmarshal(inMap[family], &inObs)
+		if inObs.CheckedAt > 0 && inObs.CheckedAt >= oldObs.CheckedAt &&
+			(inObs.Status == "unavailable" || (inObs.Status == "available" && inObs.IP != "") || (inObs.Status == "unknown" && oldObs.IP == "")) {
+			merged[family] = inMap[family]
+		}
+	}
+	out, err := json.Marshal(merged)
+	if err != nil {
+		return oldRaw
+	}
+	return out
 }
