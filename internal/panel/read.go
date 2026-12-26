@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"sync"
 	"time"
 
 	"404-probe/internal/panelproto"
@@ -19,7 +20,7 @@ import (
 const (
 	backgroundReads = 4
 	watchedFor      = 10 * time.Minute
-	softAge         = 2 * time.Second
+	softAge         = 5 * time.Second
 )
 
 // load runs the upstream read of a flight this caller owns.
@@ -280,10 +281,13 @@ func (p *Program) loadBatch(reads []panelproto.Read, flights map[string]*flight,
 		status, body = 0, nil
 	}
 	for i, read := range sent {
-		if status == http.StatusOK {
+		switch {
+		case status == http.StatusOK:
 			p.cache.finish(flights[read.Key], results[i].Status, results[i].Body)
-		} else {
+		case status == http.StatusUnauthorized || status == http.StatusForbidden:
 			p.cache.finish(flights[read.Key], status, body)
+		default: // the batch as a whole failed: that says nothing about an entry
+			p.cache.finish(flights[read.Key], 0, nil)
 		}
 	}
 	if len(later) > 0 {
@@ -298,6 +302,7 @@ func (p *Program) refreshLoop() {
 	ticker := time.NewTicker(p.o.Tick)
 	defer ticker.Stop()
 	slots := make(chan struct{}, backgroundReads)
+	var failed sync.Map // read key -> when a background read of it last failed
 	for {
 		select {
 		case <-p.background.Done():
@@ -312,49 +317,63 @@ func (p *Program) refreshLoop() {
 		if mode := p.mode(); mode == modeLost || mode == modeMismatch {
 			continue
 		}
-		p.mu.Lock()
-		now := p.o.Now()
-		overview, other := time.Minute, 10*time.Minute
-		if now.Sub(p.watched) < watchedFor {
-			overview, other = 15*time.Second, time.Minute
-		}
-		for id, at := range p.pageAt {
-			if now.Sub(at) > p.o.PageWindow {
-				delete(p.pageAt, id)
-			}
-		}
-		for id, at := range p.active {
-			if now.Sub(at) > panelproto.SessionIdle {
-				delete(p.active, id)
-			}
-		}
-		p.mu.Unlock()
+		overview, other := p.cadence()
 		reads, ages, invalid := p.cache.wanted()
 		for i, read := range reads {
 			every := other
 			if read.Kind == panelproto.Dashboard {
 				every = overview
 			}
-			due := ages[i] < 0 || ages[i] >= every || invalid[i] && read.Kind != panelproto.Card
-			if !due {
+			// A change makes the overview and details due at once.
+			if ages[i] >= 0 && ages[i] < every && !(invalid[i] && read.Kind != panelproto.Card) {
 				continue
 			}
-			f, owner := p.cache.join(read, "")
-			if !owner {
+			if at, ok := failed.Load(read.Key); ok && p.o.Now().Sub(at.(time.Time)) < 5*p.o.Tick {
 				continue
 			}
 			select {
 			case slots <- struct{}{}:
 			case <-p.background.Done():
-				p.cache.finish(f, 0, nil)
 				return
+			}
+			// Joined only now: a browser never waits for a read still queued.
+			f, owner := p.cache.join(read, "")
+			if !owner {
+				<-slots
+				continue
 			}
 			p.work.Go(func() {
 				defer func() { <-slots }()
 				p.load(f, panelproto.Identity{Role: panelproto.RoleBackground})
+				if f.status == http.StatusOK {
+					failed.Delete(f.read.Key)
+				} else {
+					failed.Store(f.read.Key, p.o.Now())
+				}
 			})
 		}
 	}
+}
+
+// cadence says how often to refresh, and forgets what has aged out.
+func (p *Program) cadence() (overview, other time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.o.Now()
+	for id, at := range p.pageAt {
+		if now.Sub(at) > p.o.PageWindow {
+			delete(p.pageAt, id)
+		}
+	}
+	for id, at := range p.active {
+		if now.Sub(at) > panelproto.SessionIdle {
+			delete(p.active, id)
+		}
+	}
+	if now.Sub(p.watched) < watchedFor {
+		return 15 * time.Second, time.Minute
+	}
+	return time.Minute, 10 * time.Minute
 }
 
 func (p *Program) serveSkin(w http.ResponseWriter, r *http.Request) {

@@ -224,11 +224,12 @@ func (p *Program) greeted(hello panelproto.Hello) {
 	}
 	p.revoke(hello.Revoked)
 	p.setCredential(hello.Credential)
-	p.kick(func(*browserStream) bool { return true })
 	p.mu.Lock()
 	p.link.version, p.link.commit, p.link.term, p.link.connected = hello.Version, hello.Commit, hello.Term, true
 	p.auth.retired = retiredAfter(p.auth.retired, hello.Credential.Version)
 	p.mu.Unlock()
+	// Browsers reconnect and reload the whole page.
+	p.kick(func(*browserStream) bool { return true })
 	p.log.Info("connected to the Server on duty", "node", hello.Node, "term", hello.Term)
 	p.publishStatus()
 	p.sendRevocations()

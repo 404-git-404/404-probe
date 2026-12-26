@@ -474,6 +474,10 @@ func (a *App) handlePanelStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-heartbeat.C:
+			// A Server that lost its duty falls silent, so the panels leave it.
+			if a.haAuthority != nil && !a.haAuthority.Serving() {
+				return
+			}
 			if !send(panelFrame(panelproto.EventHeartbeat, []byte("{}"))) {
 				return
 			}
