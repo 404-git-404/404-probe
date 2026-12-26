@@ -202,6 +202,10 @@ func TestPanelSpeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The installer makes the state directory; the program expects it.
+	if err := os.Mkdir(config.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(dir, "panel.json")
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		t.Fatal(err)
@@ -219,6 +223,18 @@ func TestPanelSpeed(t *testing.T) {
 			t.Log(logs.String())
 		}
 	}()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		conn, err := net.Dial("tcp", programAddress)
+		if err == nil {
+			_ = conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = panel.Process.Kill()
+			_ = panel.Wait()
+			t.Fatalf("the panel program did not start:\n%s", logs.String())
+		}
+	}
 
 	// The devices keep reporting, as real ones do.
 	stop := make(chan struct{})
