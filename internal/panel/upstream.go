@@ -227,13 +227,20 @@ func (p *Program) greeted(hello panelproto.Hello) {
 		p.cache.invalidateAll()
 	}
 	p.revoke(hello.Revoked)
-	p.setCredential(hello.Credential)
+	// At once: whoever can log in with the new hash also finds the channel up.
 	p.mu.Lock()
+	changed := p.setCredentialLocked(hello.Credential)
 	p.link.version, p.link.commit, p.link.term, p.link.connected = hello.Version, hello.Commit, hello.Term, true
 	p.auth.retired = retiredAfter(p.auth.retired, hello.Credential.Version)
+	// Events may have been missed: the streams open until now end, and their
+	// pages reconnect and reload. One opened from here on misses nothing.
+	for stream := range p.streams {
+		p.dropLocked(stream)
+	}
 	p.mu.Unlock()
-	// Browsers reconnect and reload the whole page.
-	p.kick(func(*browserStream) bool { return true })
+	if changed {
+		p.credentialChanged(hello.Credential)
+	}
 	p.log.Info("connected to the Server on duty", "node", hello.Node, "term", hello.Term)
 	p.publishStatus()
 	p.sendRevocations()

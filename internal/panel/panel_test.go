@@ -414,7 +414,7 @@ func TestWhileTheServerIsGone(t *testing.T) {
 	b := c.browser()
 	b.mustLogin(a)
 	b.get(a, "/")
-	eventually(t, "a kept detail", func() bool { return c.reached("GET", "/api/v1/web/agents/"+agentB) > 0 })
+	eventually(t, "a kept detail", func() bool { return b.detailName(a, agentB) == "beta" })
 	b.names(a)
 	stream, _ := b.events(a)
 	waitEvent(t, stream, "panel", `"writable":true`)

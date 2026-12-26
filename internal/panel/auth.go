@@ -156,18 +156,26 @@ func (p *Program) authenticate(w http.ResponseWriter, r *http.Request) *session 
 
 // setCredential takes what the channel says is current.
 func (p *Program) setCredential(credential panelproto.Credential) {
-	if credential.Version == "" || auth.ParsePasswordHash(credential.Hash) != nil {
-		return
-	}
 	p.mu.Lock()
-	if p.auth.credential == credential {
-		p.mu.Unlock()
-		return
+	changed := p.setCredentialLocked(credential)
+	p.mu.Unlock()
+	if changed {
+		p.credentialChanged(credential)
+	}
+}
+
+func (p *Program) setCredentialLocked(credential panelproto.Credential) bool {
+	if credential.Version == "" || auth.ParsePasswordHash(credential.Hash) != nil || p.auth.credential == credential {
+		return false
 	}
 	p.auth.credential = credential
 	close(p.auth.changed)
 	p.auth.changed = make(chan struct{})
-	p.mu.Unlock()
+	return true
+}
+
+// credentialChanged keeps the new hash for a restart and ends older streams.
+func (p *Program) credentialChanged(credential panelproto.Credential) {
 	if err := p.state.save(credentialFile, credential); err != nil {
 		p.log.Error("save the panel credential", "error", err)
 	}
