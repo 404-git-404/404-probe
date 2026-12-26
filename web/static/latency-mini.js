@@ -319,7 +319,8 @@
       const selectedTargets=selected(c).filter(t=>t.id&&['active','paused'].includes(t.status)),keep=new Set(selectedTargets.map(t=>key(c,t)));queue.release(c.owner,keep);
       for(const t of selectedTargets){const entry=c.cache.get(t.id);if(c.loading.has(t.id)||entry&&now()-entry.updated<TTL)continue;
         const serial=c.serial;c.loading.add(t.id);
-        queue.request(key(c,t),c.owner,signal=>C.transportLease(tracked=>state.fetchJSON(`/api/v1/web/agents/${encodeURIComponent(c.id)}/network-quality/v3/history?target_id=${encodeURIComponent(t.id)}&view=1day`,{signal,fetcher:tracked,unauthorized,timeoutMs:10000}),fetcher)).then(h=>{
+        const path=`/api/v1/web/agents/${encodeURIComponent(c.id)}/network-quality/v3/history?target_id=${encodeURIComponent(t.id)}&view=1day`;
+        queue.request(key(c,t),c.owner,signal=>C.transportLease(tracked=>state.fetchJSON(path,{signal,fetcher:tracked,unauthorized,timeoutMs:10000}),fetcher),path).then(h=>{
           if(serial!==c.serial||!effective(c)||!selected(c).some(p=>identity(p)===identity(t)))return;
           const data=normalize(h,t);c.cache.set(t.id,{data,updated:now(),error:'',response:{serial:c.responseSerial=(c.responseSerial||0)+1,serverNow:data.now,at:monotonicNow()}});
           c.latest=Math.max(c.latestServer||0,data.now);c.latestServer=c.latest;c.slider.setBounds(c.latest-DAY,c.latest);syncRange(c);render(c);

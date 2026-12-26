@@ -61,8 +61,9 @@ const removeShell = DialogShell.attach(removeAgentDialog,{size:'small',title:'�
 const rebootShell = rebootAgentDialog ? DialogShell.attach(rebootAgentDialog,{size:'small',title:'重启设备',guard:false}) : null;
 const reattachShell = reattachAgentDialog ? DialogShell.attach(reattachAgentDialog,{size:'medium',title:'重新接入',guard:false,onclose:()=>reattachController?.onClose()}) : null;
 const agentState = AgentState.create();
-const monitorCoordinator = NetworkQualityCore.coordinator();
-const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator,
+const monitorCoordinator = NetworkQualityCore.coordinator({batch: true});
+const monitorFetcher = NetworkQualityCore.batchFetcher((...args) => fetch(...args));
+const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator, fetcher: monitorFetcher,
   onConfig: (id,config) => {latencyCharts.bindConfig(id,config);},
   onFamily: id => latencyCharts.familyChanged(id),
   onEditLibraryTarget: id => {
@@ -70,9 +71,9 @@ const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coo
     dashboardUI.openSettings('targets');
     document.dispatchEvent(new CustomEvent('404-probe:edit-network-target', {detail: {id}}));
   }});
-const latencyCharts = LatencyMini.create({coordinator: monitorCoordinator,
+const latencyCharts = LatencyMini.create({coordinator: monitorCoordinator, fetcher: monitorFetcher,
   family: id => networkQuality.familyOf(id), setFamily: (id,value) => networkQuality.setFamily(id,value), openSettings: (id,trigger) => networkQuality.openSettings(id,trigger)});
-const trafficCharts = TrafficChart.create({coordinator: monitorCoordinator});
+const trafficCharts = TrafficChart.create({coordinator: monitorCoordinator, fetcher: monitorFetcher});
 const cardFaces = Card.createFaceStore();
 const cardObservations = CardMetrics.createObserver();
 const agents = agentState.agents;
@@ -81,7 +82,7 @@ let organizationDialogs=null,expenseDialog=null;
 const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs?.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
 const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog?.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger)});
 const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
-const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinator,
+const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
   management: agent => detailsFor(agent.agent_id)?.management,
   overview: agent => detailsFor(agent.agent_id)?.overview,
@@ -3084,13 +3085,12 @@ events.onerror = () => {
 events.addEventListener('agent', event => {
  let update;try{update=JSON.parse(event.data);}catch{return;}
  const id=update.agent_id;if (revokedAgentIDs.has(update.agent_id)) return;
- const previous=agents.get(id),telemetry=!!previous&&!agentState.fullEvent(update)&&Object.keys(update).every(key=>['agent_id','state','last_seen','summary_version'].includes(key)||JSON.stringify(update[key])===JSON.stringify(previous[key]));
- if(agentState.fullEvent(update))agentState.invalidate(id,[...new Set(Object.keys(update).map(AgentState.resource))]);
+ const previous=agents.get(id),fullEvent=agentState.fullEvent(update);
+ if(fullEvent)agentState.invalidate(id,[...new Set(Object.keys(update).map(AgentState.resource))]);
  else if(agentState.event(update))render(new Set([id]));
- if(!telemetry)dashboardData.notify(id);
- else dashboardData.telemetry(id);
+ if(fullEvent||DashboardData.summaryChanged(previous,update))dashboardData.notify(id);
  const detail=deviceDetails.snapshot();
- if(detail.open&&detail.id===id&&(agentState.fullEvent(update)||(['system','security'].includes(detail.tab)&&update.system_checked_at!==previous?.system_checked_at)))hydrateActiveDetail(id);
+ if(detail.open&&detail.id===id&&(fullEvent||(['system','security'].includes(detail.tab)&&update.system_checked_at!==previous?.system_checked_at)))hydrateActiveDetail(id);
 });
 events.addEventListener('dashboard',event=>{try{const value=JSON.parse(event.data);dashboardData.metadata(value);if(value.kind==='delete'){void lifecycleToasts?.refreshDeletions();}if(value.kind==='reattach'&&value.agent_id){if(reattachController?.isOpenFor(value.agent_id)){hydrateActiveDetail(value.agent_id);}else{const targetName=agents.get(value.agent_id)?.name||'设备';lifecycleToasts?.showReattachToast(targetName);}}if(deviceDetails.snapshot().open&&(deviceDetails.snapshot().id===value.agent_id||value.kind==='server-local')&&!value.revoked&&value.kind!=='delete')hydrateActiveDetail(deviceDetails.snapshot().id);}catch{}});
 events.addEventListener('organization',event=>{try{const value=JSON.parse(event.data);dashboardData.organization(value);}catch{}});

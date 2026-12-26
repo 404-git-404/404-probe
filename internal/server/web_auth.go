@@ -147,6 +147,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	a.organizationRoutes(mux)
 	a.backupRoutes(mux)
 	mux.Handle("GET /api/v1/web/debug/traffic", a.requireWebSession(http.HandlerFunc(a.handleTrafficDebug), true))
+	mux.Handle("GET /api/v1/web/batch", a.requireWebSession(http.HandlerFunc(a.handleWebReadBatch), true))
 	mux.Handle("POST /api/v1/web/debug/traffic/reset", a.requireWebMutation(http.HandlerFunc(a.handleResetTrafficDebug)))
 	mux.Handle("PUT /api/v1/web/settings/update-check", a.requireWebMutation(http.HandlerFunc(a.handlePutUpdateCheck)))
 	mux.Handle("POST /api/v1/web/settings/password", a.requireWebMutation(http.HandlerFunc(a.handleChangeWebPassword)))

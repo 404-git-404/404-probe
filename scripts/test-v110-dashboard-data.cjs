@@ -24,7 +24,7 @@ test('R69: an open detail follows a newer telemetry observation and rejects olde
  state.event(patch('8.8.8.8',1000));
  assert.equal(state.agents.get(A).detail_public_egress.ipv4.ip,'9.9.9.9');
 });
-test('slow partial reads never flicker the 200-device network union',async()=>{
+test('full calibration keeps the 200-device network union fresh',async()=>{
  const {simulate}=require('./lib/v110-dashboard-clock.cjs');const run=await simulate({source:process.env.V110_TEST_SOURCE,partialLatency:1500});
  for(const s of run.samples)assert.deepEqual([s.network,s.insufficient,s.health],[200,0,200],JSON.stringify(s));
 });
@@ -52,28 +52,26 @@ test('metadata revoke uses the lifetime barrier and cannot be resurrected by an 
  const f=fixture();await f.api.refresh();f.set(null);f.api.notify(A);await f.frame();f.api.metadata({agent_id:A,revoked:true,kind:'revoke'});f.pending.shift().resolve(response([row(A)]));await tick();assert.equal(f.state.agents.has(A),false);f.api.close();
 });
 
-test('runtime summaries wait ten seconds per device and coalesce at one batch per second',async()=>{
- let time=0,serial=0;const timers=new Map(),frames=[],calls=[],state=State.create();
- const api=Data.create({state,now:()=>time,frame:f=>frames.push(f),setTimer:(f,ms)=>{timers.set(++serial,{f,at:time+ms});return serial;},clearTimer:id=>timers.delete(id),read:async url=>{calls.push({url,time});return response([row(A),row(B)]);}});
- const advance=async t=>{time=t;for(const [id,timer]of [...timers])if(timer.at<=time){timers.delete(id);timer.f();}while(frames.length){frames.shift()();await tick();}};
- await api.refresh();
- for(let i=0;i<200;i++){state.event({agent_id:A,state:{cpu_percent:i}});api.telemetry(A);}
- assert.equal(state.agents.get(A).state.cpu_percent,199);await advance(9999);assert.equal(calls.length,1);
- // FNV-1a phases are fixed test vectors: A=8005ms, B=4229ms.
- await advance(18004);assert.equal(calls.length,1);
- await advance(18005);assert.equal(calls.length,2);assert.equal(calls[1].time,18005);api.telemetry(A);api.telemetry(B);
- await advance(19004);assert.equal(calls.length,2);await advance(19005);assert.equal(calls.length,3);assert.equal(calls[2].time,19005);
- assert.ok(calls[2].url.includes(B));assert.ok(!calls[2].url.includes(A));
- api.telemetry(A);await advance(28004);assert.equal(calls.length,3);await advance(28005);assert.equal(calls.length,4);assert.equal(calls[3].time,28005);
- api.metadata({agent_id:A,kind:'name'});await advance(28006);assert.equal(calls.length,5,'metadata bypasses telemetry delay');
- api.close();assert.equal(timers.size,0);
+test('runtime events update state while metadata requests an immediate summary',async()=>{
+ const f=fixture();await f.api.refresh();
+ for(let i=0;i<200;i++){
+  const update={agent_id:A,name:A,online:true,system_checked_at:i,system_attention:{},state:{cpu_percent:i}};
+  assert.equal(Data.summaryChanged(f.state.agents.get(A),update),false);
+  f.state.event(update);
+ }
+ assert.equal(f.state.agents.get(A).state.cpu_percent,199);
+ assert.equal(f.frames.length,0);
+ assert.equal(Data.summaryChanged(f.state.agents.get(A),{online:false}),true);
+ assert.equal(Data.summaryChanged(f.state.agents.get(A),{name:'new name'}),true);
+ assert.equal(Data.summaryChanged(undefined,{agent_id:B}),true);
+ f.api.metadata({agent_id:A,kind:'name'});await f.frame();
+ assert.deepEqual(f.calls,['/api/v1/web/dashboard','/api/v1/web/dashboard?ids='+A]);
+ f.api.close();
 });
-test('200-device ID phases split batches and full reads suppress queued telemetry',async()=>{
+test('200 devices reporting continuously use only the 15-second full reads',async()=>{
  const {simulate}=require('./lib/v110-dashboard-clock.cjs');const run=await simulate({partialLatency:30});
- const partial=run.calls.filter(c=>c.partial);assert(partial.length>10);assert(Math.max(...partial.map(c=>c.ids.length))<50);
- for(let i=1;i<partial.length;i++)assert(partial[i].at-partial[i-1].at>=1000);
- const last=new Map();for(const call of partial)for(const id of call.ids){if(last.has(id))assert(call.at-last.get(id)>=10000);last.set(id,call.at);}
- for(const full of run.calls.filter(c=>!c.partial))assert(!partial.some(p=>p.at>full.at+30&&p.at<full.at+10030),'full reply must renew queued devices');
+ assert(run.calls.every(c=>!c.partial&&c.ids.length===200));
+ assert.deepEqual(run.calls.map(c=>c.at),[1,15000,30000,45000,60000,75000,90000]);
 });
 
 

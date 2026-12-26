@@ -8,6 +8,26 @@ const assert = require('node:assert/strict');
 const SystemChecks = require('../web/static/system-checks.js');
 const BatchOperations = require('../web/static/batch-operations.js');
 
+test('system update failure and partial success use the same explanation in list and details', () => {
+  const entry = {state: 'failed', error_code: 'upgrade_failed', upgraded_count: 0};
+  const cases = [
+    [{category: 'download', packages: ['sing-box'], detail: '404'}, 0, '失败（sing-box 下载失败：404）', 'danger'],
+    [{category: 'install', packages: ['sudo', 'curl']}, 0, '失败（安装 sudo 等 2 个 出错）', 'danger'],
+    [{category: 'lock', packages: []}, 0, '失败（系统正在进行其他更新）', 'danger'],
+    [{category: 'download', packages: ['sing-box'], detail: '404'}, 1, '部分成功（装了 1 个，sing-box 下载失败：404）', 'warn'],
+    [null, 0, '失败（软件包安装失败）', 'danger'],
+  ];
+  for (const [failure_reason, upgraded_count, text, tone] of cases) {
+    for (const mode of ['list', 'detail']) {
+      const result = SystemChecks.resolveLastUpdateResult({...entry, failure_reason, upgraded_count}, null, {
+        mode, errText: BatchOperations.systemUpdateErrorText,
+      });
+      assert.equal(result.text, text);
+      assert.equal(result.tone, tone);
+    }
+  }
+});
+
 test('rebootBlockedTooltip covers all blocked reasons', () => {
   assert.equal(SystemChecks.rebootBlockedTooltip('not_allowed'), '未允许面板更新和重启');
   assert.equal(SystemChecks.rebootBlockedTooltip('server_local'), 'Server 本机不能从面板重启');

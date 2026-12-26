@@ -545,7 +545,18 @@
     });
     field('test').addEventListener('click', () => void mutate('/test', 'POST', destination(), '连接成功'));
     field('run').addEventListener('click', () => void mutate('/run', 'POST', {}, '已开始备份。'));
+    let refreshTimer, refreshInterval;
+    function scheduleRefresh() {
+      const nextInterval = page() === 'backup' ? 5000 : 60000;
+      if (refreshInterval === nextInterval) return;
+      refreshInterval = nextInterval;
+      clearInterval(refreshTimer);
+      refreshTimer = setInterval(() => {
+        if (!document.hidden && !isRestoreLocked() && (available || page() === 'backup')) void refresh();
+      }, refreshInterval);
+    }
     document.addEventListener('dashboard:page', event => {
+      scheduleRefresh();
       if (event.detail === 'backup') {
         if (state) render(state);
         void refresh();
@@ -570,8 +581,8 @@
         void refresh();
       }
     });
-    setInterval(() => { if (!document.hidden && !isRestoreLocked() && (available || page() === 'backup')) void refresh(); }, 5000);
-    window.addEventListener('pagehide', () => { operation++; clearKey(); clearCredentials(); clearRestoreKey(); stopRestorePoll(); });
+    scheduleRefresh();
+    window.addEventListener('pagehide', () => { clearInterval(refreshTimer); operation++; clearKey(); clearCredentials(); clearRestoreKey(); stopRestorePoll(); });
     syncRestoreControls();
     if (available || page() === 'backup') void refresh();
     if (page() === 'backup') void pollRestoreStatus({initial: true});

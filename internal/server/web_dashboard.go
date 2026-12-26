@@ -422,19 +422,23 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, 404, "not_found", "one or more dashboard devices are unavailable")
 		return
 	}
+	writeWebGzipJSON(w, r, out)
+}
+
+func writeWebGzipJSON(w http.ResponseWriter, r *http.Request, value any) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if acceptsDashboardGzip(r.Header.Get("Accept-Encoding")) {
+	if acceptsWebGzip(r.Header.Get("Accept-Encoding")) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Encoding", "gzip")
 		writer, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
 		defer writer.Close()
-		_ = json.NewEncoder(writer).Encode(out)
+		_ = json.NewEncoder(writer).Encode(value)
 		return
 	}
-	writeJSON(w, 200, out)
+	writeJSON(w, http.StatusOK, value)
 }
 
-func acceptsDashboardGzip(header string) bool {
+func acceptsWebGzip(header string) bool {
 	for _, part := range strings.Split(header, ",") {
 		fields := strings.Split(strings.TrimSpace(part), ";")
 		if !strings.EqualFold(strings.TrimSpace(fields[0]), "gzip") {

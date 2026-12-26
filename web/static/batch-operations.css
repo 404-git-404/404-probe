@@ -313,7 +313,9 @@
   color: var(--color-text-muted);
 }
 
-.su-last-result[data-state="unknown"] {
+.su-last-result[data-state="unknown"],
+.su-last-result[data-state="partial"]:not([data-stale="true"]),
+.su-history-item[data-state="partial"] .su-history-main {
   color: var(--color-warning-text);
 }
 

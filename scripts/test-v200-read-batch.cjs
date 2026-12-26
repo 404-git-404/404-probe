@@ -1,0 +1,91 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {batchFetcher, coordinator, transportLease} = require('../web/static/network-quality-core.js');
+const {fetchJSON} = require('../web/static/agent-state.js');
+
+const path = i => `/api/v1/web/agents/${i.toString(16).padStart(32, '0')}/network-quality/v4/config`;
+const paths = request => new URL(request, 'https://example.test').searchParams.getAll('p');
+
+test('shared coordinator starts 40 compatible reads and keeps the regular limit at four', async () => {
+  const sent = [];
+  const fetcher = batchFetcher(async request => {
+    const items = paths(request);
+    sent.push(items);
+    return new Response(JSON.stringify(items.map(body => ({status: 200, body}))));
+  });
+  const queue = coordinator({batch: true});
+  const owner = {};
+  const reads = Array.from({length: 42}, (_, i) => queue.request(i, owner, signal =>
+    transportLease(tracked => fetchJSON(path(i), {signal, fetcher: tracked}), fetcher), path(i)));
+  assert.equal(queue.snapshot().active, 40);
+  assert.equal(queue.snapshot().queued, 2);
+  assert.deepEqual(await Promise.all(reads), reads.map((_, i) => path(i)));
+  assert.deepEqual(sent.map(items => items.length), [40, 2]);
+  await new Promise(setImmediate);
+  let finish;
+  const regular = new Promise(resolve => { finish = resolve; });
+  const other = Array.from({length: 5}, (_, i) => queue.request('detail' + i, owner, () => regular));
+  assert.equal(queue.snapshot().active, 4);
+  finish();
+  await Promise.all(other);
+  queue.close();
+});
+
+test('per-item failure and cancellation leave the other responses intact', async () => {
+  let respond, dispatched, requestSignal;
+  const sent = new Promise(resolve => { dispatched = resolve; });
+  const fetcher = batchFetcher((request, init) => {
+    requestSignal = init.signal;
+    dispatched(paths(request));
+    return new Promise(resolve => { respond = resolve; });
+  });
+  const pending = new AbortController(), inflight = new AbortController();
+  const skipped = fetchJSON(path(1), {fetcher, signal: pending.signal});
+  const cancelled = fetchJSON(path(2), {fetcher, signal: inflight.signal});
+  const failed = fetchJSON(path(3), {fetcher});
+  const ok = fetchJSON(path(4), {fetcher});
+  pending.abort();
+  await assert.rejects(skipped, {name: 'AbortError'});
+  assert.deepEqual(await sent, [path(2), path(3), path(4)]);
+  inflight.abort();
+  await assert.rejects(cancelled, {name: 'AbortError'});
+  assert.equal(requestSignal.aborted, false);
+  respond(new Response(JSON.stringify([
+    {status: 200, body: 'unused'},
+    {status: 503, body: {error: {code: 'retryable'}}},
+    {status: 200, body: {result: 'ok'}},
+  ])));
+  await assert.rejects(failed, {status: 503});
+  assert.deepEqual(await ok, {result: 'ok'});
+});
+
+test('the batch transport aborts only when its last item is cancelled', async () => {
+  let dispatched;
+  const sent = new Promise(resolve => { dispatched = resolve; });
+  const fetcher = batchFetcher((_request, {signal}) => {
+    dispatched(signal);
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
+  });
+  const a = new AbortController(), b = new AbortController();
+  const first = assert.rejects(fetcher(path(1), {signal: a.signal}), {name: 'AbortError'});
+  const second = assert.rejects(fetcher(path(2), {signal: b.signal}), {name: 'AbortError'});
+  const signal = await sent;
+  a.abort();
+  assert.equal(signal.aborted, false);
+  b.abort();
+  assert.equal(signal.aborted, true);
+  await Promise.all([first, second]);
+});
+
+test('regular reads pass through and a missing batch endpoint has no per-item fallback', async () => {
+  const sent = [];
+  const fetcher = batchFetcher(async request => {
+    sent.push(request);
+    return request.startsWith('/api/v1/web/batch?') ? new Response(null, {status: 404}) : new Response('{}');
+  });
+  await fetchJSON('/api/v1/web/dashboard', {fetcher});
+  await assert.rejects(fetchJSON(path(1), {fetcher}), {status: 404});
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], '/api/v1/web/dashboard');
+  assert.deepEqual(paths(sent[1]), [path(1)]);
+});
