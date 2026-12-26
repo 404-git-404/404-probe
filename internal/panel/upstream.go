@@ -133,6 +133,9 @@ func (p *Program) disconnected() {
 	p.mu.Lock()
 	was := p.link.connected
 	p.link.connected, p.link.cancel = false, nil
+	if was {
+		p.losses++
+	}
 	p.mu.Unlock()
 	if was {
 		p.log.Warn("the Server on duty is not reachable")

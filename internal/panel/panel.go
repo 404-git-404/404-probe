@@ -70,6 +70,7 @@ type Program struct {
 
 	mu       sync.Mutex
 	link     link
+	losses   uint64 // times the channel has been lost
 	auth     authState
 	streams  map[*browserStream]struct{}
 	pageAt   map[string]time.Time // session -> last page given
@@ -125,6 +126,14 @@ func (p *Program) Run(ctx context.Context) {
 	p.work.Go(p.refreshLoop)
 	<-p.background.Done()
 	p.work.Wait()
+}
+
+// Connection reports whether the channel to the Server on duty is up, and how
+// often it has been lost.
+func (p *Program) Connection() (connected bool, losses uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.link.connected, p.losses
 }
 
 // Close ends Run and every browser stream.
