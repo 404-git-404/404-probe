@@ -494,9 +494,18 @@ func (w *world) calm() {
 		p.remote.restore()
 	}
 	w.pair.WaitSteady()
-	for _, p := range w.programs {
-		w.eventually("the channel of "+p.node, func() bool { return p.state().Connected })
-	}
+	// A panel moves its channel to the local Server a ping after that one takes
+	// over: wait until neither has moved for longer than that.
+	var since time.Time
+	var seen [2]uint64
+	w.eventually("steady channels", func() bool {
+		a, b := w.programs["nodeA"].state(), w.programs["nodeB"].state()
+		if !a.Connected || !b.Connected || since.IsZero() || seen != [2]uint64{a.Losses, b.Losses} {
+			since, seen = time.Now(), [2]uint64{a.Losses, b.Losses}
+			return false
+		}
+		return time.Since(since) > 600*time.Millisecond
+	})
 }
 
 func (w *world) password() string {
