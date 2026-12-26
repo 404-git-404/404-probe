@@ -116,6 +116,7 @@ func (p *Program) channelLoop() {
 		greeted, err := p.channel(ctx, base)
 		cancel()
 		p.disconnected()
+		p.client.CloseIdleConnections()
 		if greeted {
 			wait = retry
 		} else if err != nil && !errors.Is(err, context.Canceled) {
@@ -431,7 +432,7 @@ func (p *Program) sendRevocations() {
 	if err != nil {
 		return
 	}
-	p.work.Go(func() {
+	p.spawn(func() {
 		ctx, cancel := context.WithTimeout(p.background, changeTimeout)
 		defer cancel()
 		request, err := p.signed(ctx, base, http.MethodPost, panelproto.RevokePath, panelproto.Identity{Role: panelproto.RoleChannel}, nil, body)

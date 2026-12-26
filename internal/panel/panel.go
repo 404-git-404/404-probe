@@ -83,6 +83,7 @@ type Program struct {
 	background    context.Context
 	stop          context.CancelFunc
 	work          sync.WaitGroup
+	closing       bool // under mu: Run is waiting for work to finish
 	handler       http.Handler
 }
 
@@ -102,6 +103,9 @@ func New(o Options) (*Program, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 32
 	transport.ResponseHeaderTimeout = 30 * time.Second
+	// A connection that died silently is found by pinging, not reused until TCP
+	// gives up on it.
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: 5 * time.Second, PingTimeout: 5 * time.Second}
 	p := &Program{o: o, log: o.Logger, secure: strings.HasPrefix(o.Config.PanelOrigin, "https://"), static: static, state: state,
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		cache:  newCache(o.Now), streams: make(map[*browserStream]struct{}), pageAt: make(map[string]time.Time), active: make(map[string]time.Time),
@@ -125,7 +129,24 @@ func (p *Program) Run(ctx context.Context) {
 	p.work.Go(p.pingLoop)
 	p.work.Go(p.refreshLoop)
 	<-p.background.Done()
+	p.mu.Lock()
+	p.closing = true
+	p.mu.Unlock()
 	p.work.Wait()
+}
+
+// spawn runs f in the background. While closing it runs at once instead: the
+// canceled context ends it quickly, and nobody is left waiting for it.
+func (p *Program) spawn(f func()) {
+	p.mu.Lock()
+	closing := p.closing
+	if !closing {
+		p.work.Go(f)
+	}
+	p.mu.Unlock()
+	if closing {
+		f()
+	}
 }
 
 // Connection reports whether the channel to the Server on duty is up, and how

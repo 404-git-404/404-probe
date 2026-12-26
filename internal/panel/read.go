@@ -43,7 +43,7 @@ func (p *Program) load(f *flight, identity panelproto.Identity) {
 func (p *Program) refresh(read panelproto.Read, identity panelproto.Identity) {
 	f, owner := p.cache.join(read, identity.Session)
 	if owner {
-		p.work.Go(func() { p.load(f, identity) })
+		p.spawn(func() { p.load(f, identity) })
 	}
 }
 
@@ -220,7 +220,7 @@ func (p *Program) serveBatch(w http.ResponseWriter, r *http.Request, s *session)
 		if waiting {
 			run()
 		} else {
-			p.work.Go(func() { p.loadBatch(missing, owned, identity) })
+			p.spawn(func() { p.loadBatch(missing, owned, identity) })
 		}
 	}
 	for i, f := range shared {
