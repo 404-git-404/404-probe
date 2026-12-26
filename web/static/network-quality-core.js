@@ -28,10 +28,11 @@
     async function send(items) {
       const controller = new AbortController();
       let active = items.length;
-      const cancelItem = () => { if (--active === 0) controller.abort(); };
       const query = new URLSearchParams();
       for (const item of items) {
-        item.cancel = cancelItem;
+        // Told at once: the coordinator keeps the card's slot until this settles,
+        // and the card may want the same read again before the batch returns.
+        item.cancel = () => { item.reject(aborted()); if (--active === 0) controller.abort(); };
         query.append('p', item.path);
       }
       try {

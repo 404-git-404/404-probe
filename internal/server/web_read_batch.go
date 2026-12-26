@@ -2,17 +2,22 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
 	webReadBatchLimit      = 40
 	webReadBatchWorkers    = 4
 	webReadBatchQueryLimit = 8192
+	// The browser gives up after ten seconds. Answer while it is still there,
+	// so that one slow read does not throw away all the others.
+	webReadBatchTimeout = 8 * time.Second
 )
 
 type webBatchRead struct {
@@ -92,7 +97,13 @@ func (a *App) handleWebReadBatch(w http.ResponseWriter, r *http.Request) {
 		items[i] = item
 	}
 
+	ctx, cancel := context.WithTimeout(r.Context(), webReadBatchTimeout)
+	defer cancel()
+	reads := r.WithContext(ctx)
 	results := make([]webBatchResult, len(items))
+	for i := range results {
+		results[i] = webBatchUnavailable()
+	}
 	jobs := make(chan int, len(items))
 	for i := range items {
 		jobs <- i
@@ -102,10 +113,10 @@ func (a *App) handleWebReadBatch(w http.ResponseWriter, r *http.Request) {
 	for range min(webReadBatchWorkers, len(items)) {
 		workers.Go(func() {
 			for i := range jobs {
-				if r.Context().Err() != nil {
+				if ctx.Err() != nil {
 					return
 				}
-				results[i] = a.serveWebBatchRead(r, items[i])
+				results[i] = a.serveWebBatchRead(reads, items[i])
 			}
 		})
 	}
@@ -115,10 +126,14 @@ func (a *App) handleWebReadBatch(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func webBatchUnavailable() webBatchResult {
+	return webBatchResult{http.StatusServiceUnavailable, json.RawMessage(`{"error":{"code":"retryable","message":"batch item unavailable"}}`)}
+}
+
 // Internal reads share the authenticated context and never enter the outer
 // router, so the traffic meter counts only requests received from the browser.
 func (a *App) serveWebBatchRead(parent *http.Request, item webBatchRead) (result webBatchResult) {
-	unavailable := webBatchResult{http.StatusServiceUnavailable, json.RawMessage(`{"error":{"code":"retryable","message":"batch item unavailable"}}`)}
+	unavailable := webBatchUnavailable()
 	// net/http normally recovers handler panics. Batch workers run outside
 	// the HTTP handler goroutine and need the same isolation.
 	defer func() {
@@ -132,7 +147,8 @@ func (a *App) serveWebBatchRead(parent *http.Request, item webBatchRead) (result
 	r.SetPathValue("agent_id", item.agentID)
 	w := &webBatchWriter{header: make(http.Header), status: http.StatusOK}
 	item.handler.ServeHTTP(w, r)
-	if !json.Valid(w.body.Bytes()) {
+	// A read cut off by the time limit may report it as a server error.
+	if !json.Valid(w.body.Bytes()) || w.status != http.StatusOK && parent.Context().Err() != nil {
 		return unavailable
 	}
 	return webBatchResult{w.status, w.body.Bytes()}

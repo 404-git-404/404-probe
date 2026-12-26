@@ -89,3 +89,35 @@ test('regular reads pass through and a missing batch endpoint has no per-item fa
   assert.equal(sent[0], '/api/v1/web/dashboard');
   assert.deepEqual(paths(sent[1]), [path(1)]);
 });
+
+test('a cancelled read frees its place while the rest of its batch is still on the way', async () => {
+  const sent = [], answers = [];
+  const fetcher = batchFetcher(request => {
+    sent.push(paths(request));
+    return new Promise(resolve => answers.push(body => resolve(new Response(JSON.stringify(body)))));
+  });
+  const queue = coordinator({batch: true});
+  const read = (i, owner) => queue.request('card' + i, owner, signal =>
+    transportLease(tracked => fetchJSON(path(i), {signal, fetcher: tracked}), fetcher), path(i));
+  const gone = {}, stays = {};
+  const first = assert.rejects(read(1, gone), {name: 'AbortError'});
+  const second = read(2, stays);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  queue.release(gone);
+  const again = read(1, {});
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.deepEqual(sent, [[path(1), path(2)], [path(1)]]);
+  answers[1]([{status: 200, body: 'new'}]);
+  assert.equal(await again, 'new');
+  answers[0]([{status: 200, body: 'old'}, {status: 200, body: 'other'}]);
+  assert.equal(await second, 'other');
+  await first;
+  queue.close();
+});
+
+// A timeout has to stay a timeout: an AbortError would skip the backoff and the card's failure text.
+test('a read that times out inside a batch still reports a timeout', async () => {
+  const fetcher = batchFetcher((_request, {signal}) => new Promise((_, reject) =>
+    signal.addEventListener('abort', () => reject(signal.reason), {once: true})));
+  await assert.rejects(fetchJSON(path(1), {fetcher, timeoutMs: 100}), {name: 'TimeoutError'});
+});

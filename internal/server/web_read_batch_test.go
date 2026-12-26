@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -110,5 +111,62 @@ func TestWebReadBatchRequestValidation(t *testing.T) {
 				t.Fatalf("status=%d encoding=%q result=%s", w.Code, w.Header().Get("Content-Encoding"), w.Body)
 			}
 		})
+	}
+}
+
+// Forty slow reads with four workers need twenty seconds. The browser gives up
+// after ten, so the reply has to leave earlier with whatever has been read.
+func TestWebReadBatchAnswersBeforeTheBrowserGivesUp(t *testing.T) {
+	a, store, id, _ := testApp(t)
+	t.Cleanup(func() { a.Shutdown(); store.Close() })
+	now := time.Now()
+	var slow atomic.Bool
+	var reading atomic.Int32
+	a.now = func() time.Time {
+		if slow.Load() {
+			reading.Add(1)
+			defer reading.Add(-1)
+			time.Sleep(2 * time.Second)
+		}
+		return now
+	}
+	base := webAgentPathPrefix + id
+	paths := make([]string, 40)
+	for i := range paths {
+		paths[i] = base + "/resources/history?hours=24"
+		if i%2 == 1 {
+			paths[i] = base + "/network-quality/v5/card?family=ipv4"
+		}
+	}
+	handler := a.Handler()
+	r := httptest.NewRequest(http.MethodGet, webBatchTestURL(paths...), nil)
+	addTestWebSession(t, a, r)
+	w := httptest.NewRecorder()
+	slow.Store(true)
+	started := time.Now()
+	handler.ServeHTTP(w, r)
+	elapsed := time.Since(started)
+	slow.Store(false)
+	if n := reading.Load(); n != 0 {
+		t.Fatalf("%d reads still running after the reply", n)
+	}
+	var results []webBatchResult
+	if err := json.Unmarshal(w.Body.Bytes(), &results); w.Code != http.StatusOK || err != nil || len(results) != len(paths) {
+		t.Fatalf("status=%d items=%d err=%v", w.Code, len(results), err)
+	}
+	read, unread := 0, 0
+	for i, result := range results {
+		switch {
+		case result.Status == http.StatusOK:
+			read++
+		case result.Status == http.StatusServiceUnavailable && strings.Contains(string(result.Body), `"code":"retryable"`):
+			unread++
+		default:
+			t.Fatalf("item %d = %d %s", i, result.Status, result.Body)
+		}
+	}
+	// Sign-in also asks for the time once, hence the slack above the limit.
+	if elapsed > 16*time.Second || read == 0 || unread == 0 {
+		t.Fatalf("elapsed=%v read=%d unread=%d", elapsed, read, unread)
 	}
 }

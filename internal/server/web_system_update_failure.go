@@ -27,10 +27,33 @@ func (failure *webSystemUpdateFailure) addPackage(name string) bool {
 	if !protocol.ValidPackageName(name) || !aptLogPackageName.MatchString(name) {
 		return false
 	}
-	if len(failure.Packages) < protocol.MaxUpdatePackages && !slices.Contains(failure.Packages, name) {
+	// dpkg may name one package with and without its architecture.
+	bare := func(name string) string { name, _, _ = strings.Cut(name, ":"); return name }
+	known := slices.ContainsFunc(failure.Packages, func(other string) bool { return bare(other) == bare(name) })
+	if len(failure.Packages) < protocol.MaxUpdatePackages && !known {
 		failure.Packages = append(failure.Packages, name)
 	}
 	return true
+}
+
+// aptArchivePackage reads the package name from the .deb path that dpkg prints
+// when it can not unpack a file, for example on a file conflict.
+func aptArchivePackage(file string) string {
+	if !strings.HasPrefix(file, "/") || !strings.HasSuffix(file, ".deb") {
+		return ""
+	}
+	name, _, ok := strings.Cut(path.Base(file), "_")
+	if !ok {
+		return ""
+	}
+	// For several packages apt hands dpkg a directory of numbered links.
+	if strings.HasPrefix(path.Base(path.Dir(file)), "apt-dpkg-install-") {
+		index, rest, _ := strings.Cut(name, "-")
+		if index != "" && strings.Trim(index, "0123456789") == "" {
+			name = rest
+		}
+	}
+	return name
 }
 
 func parseSystemUpdateFailure(log string) *webSystemUpdateFailure {
@@ -44,6 +67,9 @@ func parseSystemUpdateFailure(log string) *webSystemUpdateFailure {
 			continue
 		}
 		if inPackageList && (strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t")) {
+			if archive := aptArchivePackage(line); archive != "" {
+				line = archive
+			}
 			install.addPackage(line)
 			continue
 		}
@@ -69,6 +95,11 @@ func parseSystemUpdateFailure(log string) *webSystemUpdateFailure {
 			fields := strings.Fields(strings.TrimPrefix(line, "dpkg: error processing package "))
 			if len(fields) != 0 {
 				install.addPackage(strings.TrimSuffix(fields[0], ":"))
+			}
+		case strings.HasPrefix(line, "dpkg: error processing archive "):
+			fields := strings.Fields(strings.TrimPrefix(line, "dpkg: error processing archive "))
+			if len(fields) != 0 {
+				install.addPackage(aptArchivePackage(fields[0]))
 			}
 		case line == "Errors were encountered while processing:":
 			inPackageList = true
