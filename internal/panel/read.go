@@ -149,7 +149,23 @@ func advanceClock(body []byte, age time.Duration) []byte {
 }
 
 // Parts of a device detail that move on their own; live events carry them.
-var volatileFields = []string{"state", "last_seen", "summary_version", "traffic", "usage_24h", "online", "server_now", "updated_at"}
+var volatileFields = []string{"state", "last_seen", "summary_version", "traffic", "usage_24h", "online", "updated_at"}
+
+// dropClocks removes the Server's time of answering, which some parts of an
+// answer carry: it differs at every read.
+func dropClocks(value any) {
+	switch value := value.(type) {
+	case map[string]any:
+		delete(value, "server_now")
+		for _, inner := range value {
+			dropClocks(inner)
+		}
+	case []any:
+		for _, inner := range value {
+			dropClocks(inner)
+		}
+	}
+}
 
 func detailChanged(before, after []byte) bool {
 	if bytes.Equal(before, after) {
@@ -163,6 +179,8 @@ func detailChanged(before, after []byte) bool {
 		delete(a, name)
 		delete(b, name)
 	}
+	dropClocks(a)
+	dropClocks(b)
 	return !reflect.DeepEqual(a, b)
 }
 
