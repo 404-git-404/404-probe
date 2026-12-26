@@ -4,6 +4,7 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process'),http=require('node:http'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const {chromium}=require(process.env.M02_PLAYWRIGHT||(()=>{throw Error('Set M02_PLAYWRIGHT to the required local dependency or artifact path');})());
 const {load,v5Card}=require('./lib/r07-harness.cjs');
+const {readFixtureBatch}=require('./lib/web-read-batch-fixture.cjs');
 const exe=process.env.V109_SERVER,out=process.env.V109_SCREENS;
 assert(exe&&out,'Set V109_SERVER and V109_SCREENS');fs.mkdirSync(out,{recursive:true});
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'v109-ui-')),db=path.join(tmp,'isolated.sqlite'),hash=path.join(tmp,'password.hash'),password=crypto.randomBytes(24).toString('hex'),ID='a'.repeat(32),DAY=86400000,M=60000;
@@ -22,6 +23,11 @@ function history(query){const now=reference?sampleTime:Date.now(),to=query.has('
  for(let t=lower;t<=upper;t+=M){const i=Math.floor(t/M);if(!reference&&i%127<3)continue;points.push({timestamp:t,cpu:1.2+Math.abs(Math.sin(i*.2))*7,ram_percent:14+3*Math.sin(i*.02),swap_percent:0,disk_percent:18,load1:.05,load5:.03,load15:.01,rx_rate:1000+Math.abs(Math.sin(i*.08))*4000,tx_rate:500+Math.abs(Math.cos(i*.1))*2500,rx_total:i*1000000,tx_total:i*700000});}
  if(reference){const n=points.length;for(let j=0;j<n;j++){const v=points[j],i=Math.round(j*95/(n-1)),k=Math.round(j*143/(n-1));v.cpu=1.05+.10*Math.abs(Math.sin(i*.7))+(i===40?8.65:0)+(i===71?5.4:0);v.ram_percent=13.2+1.3*Math.sin(i*.2)+(i>60&&i<70?4.5:0);v.rx_rate=(18+8*Math.abs(Math.sin(k*.33))+(k>40&&k<56?40*Math.sin((k-40)/16*Math.PI):0)+(k===92?120:0)+(k>118&&k<130?22:0))*39.5;v.tx_rate=(8+4*Math.abs(Math.cos(k*.41))+(k>40&&k<56?14*Math.sin((k-40)/16*Math.PI):0)+(k===92?60:0))*46;v.rx_total=1e9+j/(n-1)*1.30e9;v.tx_total=1e9+j/(n-1)*900e6;}const adjust=(key,mean,max)=>{const old=points.reduce((a,v)=>a+v[key],0)/n,peak=Math.max(...points.map(v=>v[key])),scale=(max-mean)/(peak-old);for(const v of points)v[key]=mean+(v[key]-old)*scale;};adjust('cpu',1.2,9.8);adjust('ram_percent',14,19);const peak=(key,max)=>{const top=Math.max(...points.map(v=>v[key]));for(const v of points)v[key]*=max/top;};peak('rx_rate',5800);peak('tx_rate',3300);}
  return {agent_id:ID,server_now:now,from,to,bucket_from:lower,bucket_to:upper,interval_ms:M,source:'minute_metrics',aggregation:'arithmetic_mean',retention_days:30,coverage:'partial',point_limit:1441,oldest_timestamp:points[0]?.timestamp??null,last_timestamp:points.at(-1)?.timestamp??null,points};}
+function monitorRead(u){
+ if(u.pathname.endsWith('/v4/config'))return load('v4-running');
+ if(u.pathname.endsWith('/v5/card'))return v5Card(load('v4-running'),u.searchParams.get('family')||'ipv4',Date.now());
+ if(u.pathname.endsWith('/resources/history'))return history(u.searchParams);
+}
 async function run(){
  fs.writeFileSync(path.join(tmp,'update-check.json'),JSON.stringify({enabled:false,latest:'',checked_at:0}),{mode:0o600});
  fs.writeFileSync(hash,cp.execFileSync(exe,['web','password-hash'],{input:password+'\n',windowsHide:true}),{mode:0o600});
@@ -40,9 +46,7 @@ async function run(){
   if(pathname==='/api/v1/web/agents')return json({items:[current]});
   if(pathname.endsWith('/upgrade-targets'))return json({targets:[{version:'v1.0.8',channel:'stable',supported:true}]});
   if(pathname.endsWith('/upgrade'))return method==='GET'?json(null):json({status:'requested',target_version:'v1.0.8'});
-  if(pathname.endsWith('/v4/config'))return json(load('v4-running'));
-  if(pathname.endsWith('/v5/card'))return json(v5Card(load('v4-running'),u.searchParams.get('family')||'ipv4',Date.now()));
-  if(pathname.endsWith('/resources/history'))return json(history(u.searchParams));
+  const monitor=readFixtureBatch(u,monitorRead)??monitorRead(u);if(monitor!==undefined)return json(monitor);
   if(pathname.endsWith('/traffic/recent'))return json({},404);
   if(pathname.endsWith('/jobs'))return json({items:[]});
   if(pathname.endsWith('/outbounds/switch')){job={id:'b'.repeat(32),selector:body.selector,choice:body.choice};jobNumber++;return json({job_id:job.id});}
@@ -57,7 +61,7 @@ async function run(){
  const shot=async(file,selector='#device-details')=>{await page.locator(selector).screenshot({path:path.join(out,file+'.png')});};
  const tabs=async key=>{await page.locator('#details-tab-'+key).click();await page.waitForTimeout(80);};
  const openDetails=async()=>{if(!await page.locator('#device-details').evaluate(n=>n.open))await page.locator(`[data-agent-id="${ID}"] .detail-toggle`).click();};
- if(process.env.V109_TASK_TWO==='1'){await require('./lib/v109-task-two-browser.cjs')({page,browser,current,ID,out,openDetails,tabs});return;}
+ if(process.env.V109_TASK_TWO==='1'){await require('./lib/v109-task-two-browser.cjs')({page,browser,current,ID,out,openDetails,tabs,monitorRead});return;}
  if(reference){await require('./lib/v109-rework-reference.cjs')({page,browser,current,ID,out,openDetails,tabs});return;}
  await openDetails();await shot('details-overview');assert.deepEqual(await page.locator('.details-tabs button').allTextContents(),['概览','资源','系统','硬件','安全','管理']);
  const rect=await page.locator('#device-details').boundingBox();assert.equal(rect.width,960);assert.equal(rect.height,680);

@@ -99,6 +99,7 @@ func TestWebReadBatchRequestValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, tc.endpoint, tc.body)
+			r.Host = a.webAuth.publicOrigin.Host
 			if tc.authenticated {
 				addTestWebSession(t, a, r)
 			}

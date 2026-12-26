@@ -35,7 +35,7 @@ func TestTrafficChartEmbeddedSharedMonitorContract(t *testing.T) {
 		}
 	}
 	app, _ := fs.ReadFile(assets, "app.js")
-	for _, contract := range []string{"const monitorCoordinator = NetworkQualityCore.coordinator()", "coordinator: monitorCoordinator", "trafficCharts.sync(", "latencyCharts.sync(", "const trafficNode = trafficCharts.mount(agent)", "networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close()"} {
+	for _, contract := range []string{"const monitorCoordinator = NetworkQualityCore.coordinator({batch: true})", "coordinator: monitorCoordinator, fetcher: monitorFetcher", "trafficCharts.sync(", "latencyCharts.sync(", "const trafficNode = trafficCharts.mount(agent)", "networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close()"} {
 		if !strings.Contains(string(app), contract) {
 			t.Fatalf("missing shared lifecycle: %s", contract)
 		}

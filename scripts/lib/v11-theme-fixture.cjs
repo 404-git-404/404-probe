@@ -2,6 +2,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const {start,ID}=require('./v110-dashboard-fixture.cjs');
 const {load,C,v5Card}=require('./r07-harness.cjs');
+const {readFixtureBatch}=require('./web-read-batch-fixture.cjs');
 const NOW=Date.UTC(2026,10,2,12),repo=path.resolve(__dirname,'../..');
 function resources(id,hours=24){
  const end=NOW,from=end-hours*3600000,interval=hours>24?3600000:60000;
@@ -14,6 +15,20 @@ async function open(browser,{source=repo,width=1440,height=1100,theme='light',n=
  if(f.state.items[6]){f.state.items[6].plan=null;f.state.items[6].renewal={type:'unset'};}
  const raw=load('v4-running');raw.slots.forEach((s,i)=>{s.kind='custom';s.region=['上海','广州','北京'][i];s.isp=['电信','联通','移动'][i];});
  const adapted=C.adapt(raw),targets=adapted.targets;
+ function monitorRead(u){
+  if(u.pathname.endsWith('/resources/history'))return resources(u.pathname.split('/')[5],Number(u.searchParams.get('hours')||24));
+  if(u.pathname.endsWith('/v4/config'))return raw;
+  if(u.pathname.endsWith('/v5/card'))return v5Card(raw,u.searchParams.get('family')||'ipv4',NOW);
+  if(u.pathname.endsWith('/v3/history')){
+   const value=load(u.searchParams.get('view')==='1day'?'history-1day-tcp':'history-card-tcp'),target=targets.find(t=>t.id===u.searchParams.get('target_id'))||targets[0];
+   // Keep bucket boundaries aligned while bringing historical fixture data to our clock.
+   const offset=Math.floor((NOW-value.now)/60000)*60000;
+   const shift=x=>Array.isArray(x)?x.map(shift):x&&typeof x==='object'?Object.fromEntries(Object.entries(x).map(([k,v])=>[k,shift(v)])):typeof x==='number'&&x>1500000000000&&x<2000000000000?x+offset:x;
+   const answer=shift(value);answer.target={...answer.target,...target};
+   for(const group of answer.groups||[]){const measured=group.points.find(p=>p.p50_ms!==null);if(measured)group.points=group.points.map((p,i)=>({...measured,start:p.start,end:p.end,slot_revision_min:target.slot_revision,slot_revision_max:target.slot_revision,p50_ms:20+i%7,p95_ms:30+i%9,p50_5m_ms:20+i%7}));}
+   return answer;
+  }
+ }
  const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:1,locale:'zh-CN',timezoneId:'America/Los_Angeles',colorScheme}),page=await context.newPage(),errors=[];
  page.setDefaultTimeout(60000);page.on('pageerror',e=>errors.push(e.message));
  await page.clock.setFixedTime(NOW);
@@ -36,19 +51,8 @@ async function open(browser,{source=repo,width=1440,height=1100,theme='light',n=
   if(u.pathname==='/api/v1/web/agents')return json({items:f.state.items,next_cursor:''});
   if(u.pathname==='/api/v1/web/jobs')return json({items:[{job_id:ID(800),agent_id:ID(0),probe_type:'tcp_connect',operation_status:'success',created_at:NOW-60000,attempt:1,result_summary:{success:true,duration_ms:21}}],next_cursor:''});
   if(u.pathname.startsWith('/api/v1/web/schedules')){const item={schedule_id:ID(801),agent_id:ID(0),name:'合成 TCP 检测',probe_type:'tcp_connect',enabled:true,interval_seconds:300,timeout_ms:5000,next_run_at:NOW+300000,updated_at:NOW,config:{host:'example.invalid',port:443}};return json(u.pathname.endsWith('/schedules')?{items:[item],next_cursor:''}:item);}
-  if(u.pathname.endsWith('/resources/history'))return json(resources(u.pathname.split('/')[5],Number(u.searchParams.get('hours')||24)));
+  const monitor=readFixtureBatch(u,monitorRead)??monitorRead(u);if(monitor!==undefined)return json(monitor);
   if(/\/agents\/[^/]+\/history$/.test(u.pathname))return json(resources(ID(0)));
-  if(u.pathname.endsWith('/v4/config'))return json(raw);
-  if(u.pathname.endsWith('/v5/card'))return json(v5Card(raw,u.searchParams.get('family')||'ipv4',NOW));
-  if(u.pathname.endsWith('/v3/history')){
-   const value=load(u.searchParams.get('view')==='1day'?'history-1day-tcp':'history-card-tcp'),target=targets.find(t=>t.id===u.searchParams.get('target_id'))||targets[0];
-   // Keep bucket boundaries aligned while bringing historical fixture data to our clock.
-   const offset=Math.floor((NOW-value.now)/60000)*60000;
-   const shift=x=>Array.isArray(x)?x.map(shift):x&&typeof x==='object'?Object.fromEntries(Object.entries(x).map(([k,v])=>[k,shift(v)])):typeof x==='number'&&x>1500000000000&&x<2000000000000?x+offset:x;
-   const answer=shift(value);answer.target={...answer.target,...target};
-   for(const group of answer.groups||[]){const measured=group.points.find(p=>p.p50_ms!==null);if(measured)group.points=group.points.map((p,i)=>({...measured,start:p.start,end:p.end,slot_revision_min:target.slot_revision,slot_revision_max:target.slot_revision,p50_ms:20+i%7,p95_ms:30+i%9,p50_5m_ms:20+i%7}));}
-   return json(answer);
-  }
   if(u.pathname.endsWith('/renewal')||u.pathname.endsWith('/renewals'))return json({items:[],undo:null});
   if(u.pathname.endsWith('/public-egress-check'))return json({});
   if(u.pathname==='/api/v1/web/dashboard'||u.pathname==='/api/v1/web/organization/catalog'){

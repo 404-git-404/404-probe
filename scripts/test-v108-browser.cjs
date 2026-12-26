@@ -2,6 +2,7 @@
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const {v5Card,load,C}=require('./lib/r07-harness.cjs');
+const {readFixtureBatch}=require('./lib/web-read-batch-fixture.cjs');
 let chromium;try{({chromium}=require(process.env.M02_PLAYWRIGHT||(()=>{throw Error('Set M02_PLAYWRIGHT to the required local dependency or artifact path');})()));}catch(_){/* optional local browser dependency */}
 const chromiumPath=process.env.M02_CHROMIUM||(()=>{throw Error('Set M02_CHROMIUM to the required local dependency or artifact path');})();
 const available=Boolean(chromium&&fs.existsSync(chromiumPath)),browserOptions={skip:!available&&'Playwright/Chromium not available'};
@@ -34,6 +35,12 @@ function history(targetID){const t=C.adapt(config()).targets.find(t=>t.id===targ
  const n=now(),start=Math.floor(n/M)*M-1439*M,idx=C.slots.indexOf(t.slot);
  const points=Array.from({length:1440},(_,i)=>{const v=[149,258,236][idx]+Math.sin(i*.4)*5+(idx===2&&i>1400&&i<1420?400:0);return {start:start+i*M,end:Math.min(start+(i+1)*M,n),count:2,valid_rtts:2,not_executed:0,sent:6,received:5,p50_5m_ms:v,p50_ms:v,p95_ms:v+10,completeness:'complete',execution_coverage:'unverified',config_revision_min:'2',config_revision_max:'2',slot_revision_min:t.slot_revision,slot_revision_max:t.slot_revision};});
  return {target:t,now:n,window_start:start,view:'1day',resolution_ms:M,algorithm:'weighted-grid-rtt-adjacent-v3',histogram_version:1,grid_ms:.25,percentile_max_error_ms:.125,groups:[{semantics:'staged_probe_v2',metric:t.protocol==='tcp'?'pure_connect':'echo_rtt',points}]};}
+function monitorRead(u){
+ if(u.pathname.endsWith('/v4/config'))return config();
+ if(u.pathname.endsWith('/v5/card'))return summary();
+ if(u.pathname.endsWith('/resources/history'))return resources(u.searchParams);
+ if(u.pathname.endsWith('/v3/history'))return history(u.searchParams.get('target_id'));
+}
 before(async()=>{
  if(!available)return;
  server=http.createServer((req,res)=>{const u=new URL(req.url,'http://local');requests.push(req.url);const json=(v,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(v));};
@@ -44,10 +51,7 @@ before(async()=>{
   if(u.pathname==='/api/v1/web/dashboard')return json(dashboardFixture(agent()));
   if(u.pathname==='/api/v1/web/agents')return json({items:[agent()]});
   if(u.pathname.endsWith('/jobs'))return json({items:[]});
-  if(u.pathname.endsWith('/v4/config'))return json(config());
-  if(u.pathname.endsWith('/v5/card'))return json(summary());
-  if(u.pathname.endsWith('/resources/history'))return json(resources(u.searchParams));
-  if(u.pathname.endsWith('/v3/history'))return json(history(u.searchParams.get('target_id')));
+  const monitor=readFixtureBatch(u,monitorRead)??monitorRead(u);if(monitor!==undefined)return json(monitor);
   if(u.pathname===`/api/v1/web/agents/${ID}`)return json(agent());
   if(u.pathname.startsWith('/api/'))return json({},404);
   const file=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':u.pathname));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.writeHead(404);return res.end();}
@@ -69,7 +73,9 @@ test('R33 actual dashboard: A/B heights, filled day plot and full-width traffic 
   await page.waitForFunction(()=>document.querySelector('.tc7-spark svg path'));
   const facts=await page.evaluate(()=>{const box=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,width:r.width,height:r.height};};const n=box('.lm-plot');return {heights:['machine','traffic','network'].map(m=>box(`[data-module=${m}]`).height),traffic:box('.tc7-plot'),trafficFrame:box('.tc7'),trafficAxes:document.querySelectorAll('.tc7-axis').length,network:{x:n.x+32,width:n.width-32},fill:document.querySelectorAll('.tc7-rx-fill,.tc7-tx-fill').length,marks:document.querySelectorAll('.lm7-marks,.rs-mark').length};});
   assert.deepEqual(facts.heights,[100,120,164]);assert.equal(facts.traffic.x,facts.trafficFrame.x);assert.equal(facts.traffic.width,facts.trafficFrame.width);assert.equal(facts.trafficAxes,0);assert.equal(facts.fill,2);assert.equal(facts.marks,0);
-  assert.ok(requests.some(u=>u.includes('resources/history?hours=24')));assert.ok(!requests.some(u=>u.includes('/v5/marks')));
+  const chartPath=`/api/v1/web/agents/${ID}/resources/history?hours=24`;
+  const batchedPaths=requests.map(u=>new URL(u,base)).filter(u=>u.pathname==='/api/v1/web/batch').flatMap(u=>u.searchParams.getAll('p'));
+  assert.ok(batchedPaths.includes(chartPath));assert.ok(!requests.includes(chartPath));assert.ok(!requests.some(u=>u.includes('/v5/marks')));
   await shot(page,'B-normal');
   await page.click('[data-focus-key=lm-icmp]');await page.waitForFunction(()=>[...document.querySelectorAll('.lm-loss')].every(n=>n.textContent.includes('丢包 16.7%')));
   assert.equal(await page.locator('.lm-loss:visible').count(),3);
