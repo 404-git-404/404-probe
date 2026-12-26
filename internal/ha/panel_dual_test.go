@@ -548,6 +548,7 @@ func (c *client) do(p *program, method, path, contentType string, body []byte, s
 	request.Header.Set(panelproto.HeaderWorkerKey, panelproto.WorkerKeyText(c.w.config.WorkerKey))
 	if method != http.MethodGet {
 		request.Header.Set("Origin", panelOrigin)
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
 		request.Header.Set(panelproto.HeaderWorkerAt, strconv.FormatInt(sent.UnixMilli(), 10))
 		request.Header.Set("Content-Type", contentType)
 	}
@@ -1078,6 +1079,9 @@ func TestPanelChaos(t *testing.T) {
 				last = entry.Name
 			}
 		}
+		// A Server killed between saving and logging leaves a value the log
+		// does not have; it is newer than the last logged one.
+		var settled string
 		for _, p := range list {
 			w.eventually(p.node+" to settle", func() bool {
 				one, _ := user.name(p, agent, false)
@@ -1085,7 +1089,14 @@ func TestPanelChaos(t *testing.T) {
 				if one == "" && user.session(p) == http.StatusUnauthorized {
 					user.login(p, w.password())
 				}
-				return one == last && two == last
+				if one == "" || one != two || settled != "" && one != settled {
+					return false
+				}
+				if _, pending := unsettled.Load(one); one != last && !(pending && position()[one] == 0) {
+					return false
+				}
+				settled = one
+				return true
 			})
 		}
 	}
