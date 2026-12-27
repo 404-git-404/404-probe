@@ -35,7 +35,10 @@ async function audit({source=path.resolve(__dirname,'../..'),onResult=()=>{}}={}
    if(kind==='theme')effects+=after.theme!==before.theme;
    if(kind==='quick'||kind==='renewal')effects+=after.quick!==before.quick;
    if(kind==='tag-clear')effects+=before.tags!=='[]'&&after.tags==='[]';
-   if(kind==='renewal'){await p.evaluate(()=>dashboardUI.clear());await p.waitForFunction(()=>!renderFrame);}
+   if(kind==='renewal'){
+    await p.evaluate(()=>dashboardUI.clear());
+    await p.locator('#filter-bar').waitFor({state:'hidden'});
+   }
    if(selector==='#dashboard-sort')await p.keyboard.press('Escape');
   }
   await p.locator(marked).evaluateAll(nodes=>nodes.forEach(node=>delete node.dataset.audit));
@@ -63,7 +66,8 @@ async function audit({source=path.resolve(__dirname,'../..'),onResult=()=>{}}={}
  const known='[data-appearance-mode],#logout,#overview-health,#dashboard-groups .dashboard-option';
  const extras=await p.locator('#dashboard-panel button').evaluateAll((nodes,known)=>nodes.filter(n=>!n.matches(known)&&!n.disabled&&!n.closest('details:not([open])')&&n.getClientRects().length).map((n,i)=>{n.dataset.extraAudit=String(i);return {selector:`[data-extra-audit="${i}"]`,kind:n.id==='overview-renewal'?'renewal':'delivery',name:'panel: '+(n.getAttribute('aria-label')||n.getAttribute('title')||n.textContent).trim()};}),known);
  for(const extra of extras)await run(extra.name,extra.selector,extra.kind);
- await p.locator('[data-view=list]').click();await p.waitForFunction(()=>!renderFrame);
+ await p.locator('[data-view=list]').click();
+ await p.locator('#agent-list .banner-name').first().waitFor({state:'visible'});
  for(const [name,selector]of [['row name','.banner-name'],['row outbound','.selector-compact'],['row upgrade','.banner-upgrade-link']])await run(name,selector);
  await run('clear tags','#dashboard-tags-clear','tag-clear');
  return {results,events:seq,errors:f.errors};
