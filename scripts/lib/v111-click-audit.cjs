@@ -35,7 +35,10 @@ async function audit({source=path.resolve(__dirname,'../..'),onResult=()=>{}}={}
    if(kind==='theme')effects+=after.theme!==before.theme;
    if(kind==='quick'||kind==='renewal')effects+=after.quick!==before.quick;
    if(kind==='tag-clear')effects+=before.tags!=='[]'&&after.tags==='[]';
-   if(kind==='renewal'){await p.evaluate(()=>dashboardUI.clear());await p.waitForFunction(()=>!renderFrame);}
+   if(kind==='renewal'){
+    await p.evaluate(()=>dashboardUI.clear());
+    await p.locator('#filter-bar').waitFor({state:'hidden'});
+   }
    if(selector==='#dashboard-sort')await p.keyboard.press('Escape');
   }
   await p.locator(marked).evaluateAll(nodes=>nodes.forEach(node=>delete node.dataset.audit));
@@ -50,13 +53,21 @@ async function audit({source=path.resolve(__dirname,'../..'),onResult=()=>{}}={}
  await run('theme','#appearance-mode [data-appearance-mode=light],#appearance-mode [data-appearance-mode=dark]','theme');
  await p.evaluate(()=>dashboardUI.clear());
  await run('quick','#overview-health','quick');await p.evaluate(()=>dashboardUI.clear());
- for(const [name,selector]of [['settings','#dashboard-settings > summary'],['logout','#logout'],['add','#add-agent'],['view cards','[data-view=cards]'],['view list','[data-view=list]'],['group','#dashboard-groups .dashboard-option'],['tag filter','#dashboard-tags .dashboard-options .dashboard-option'],['details','.score-stamp-card'],['edit name','.agent-name-display button'],['edit plan','.edit-plan'],['outbound','.selector-trigger'],['traffic','.c7-quota'],['renew','.renew-plan'],['sort','#dashboard-sort']])await run(name,selector);
+ for(const [name,selector]of [['settings','#dashboard-settings > summary'],['logout','#logout'],['add','#add-agent'],['view cards','[data-view=cards]'],['view list','[data-view=list]'],['group','#dashboard-groups .dashboard-option'],['tag filter','#dashboard-tags .dashboard-options .dashboard-option'],['details','.score-stamp-card'],['edit name','.agent-name-display button'],['edit plan','.edit-plan'],['outbound','.selector-trigger'],['traffic','.c7-quota'],['renew','.renew-plan'],['sort','#dashboard-sort']]){
+  if(name==='logout'&&!await p.locator('#dashboard-settings').evaluate(n=>n.open))await p.locator('#dashboard-settings > summary').click();
+  if(name==='group'){
+   if(!await p.locator('#dashboard-devices').evaluate(n=>n.open))await p.locator('#dashboard-devices > summary').click();
+   if(!await p.locator('#dashboard-groups').evaluate(n=>n.open))await p.locator('#dashboard-groups > summary').click();
+  }
+  await run(name,selector);
+ }
  // Audit every other enabled sidebar button as well, including the collapsed
  // panel, more filters, health/renewal summaries, expenses and management entry points.
  const known='[data-appearance-mode],#logout,#overview-health,#dashboard-groups .dashboard-option';
- const extras=await p.locator('#dashboard-panel button').evaluateAll((nodes,known)=>nodes.filter(n=>!n.matches(known)&&!n.disabled&&n.getClientRects().length).map((n,i)=>{n.dataset.extraAudit=String(i);return {selector:`[data-extra-audit="${i}"]`,kind:n.id==='overview-renewal'?'renewal':'delivery',name:'panel: '+(n.getAttribute('aria-label')||n.getAttribute('title')||n.textContent).trim()};}),known);
+ const extras=await p.locator('#dashboard-panel button').evaluateAll((nodes,known)=>nodes.filter(n=>!n.matches(known)&&!n.disabled&&!n.closest('details:not([open])')&&n.getClientRects().length).map((n,i)=>{n.dataset.extraAudit=String(i);return {selector:`[data-extra-audit="${i}"]`,kind:n.id==='overview-renewal'?'renewal':'delivery',name:'panel: '+(n.getAttribute('aria-label')||n.getAttribute('title')||n.textContent).trim()};}),known);
  for(const extra of extras)await run(extra.name,extra.selector,extra.kind);
- await p.locator('[data-view=list]').click();await p.waitForFunction(()=>!renderFrame);
+ await p.locator('[data-view=list]').click();
+ await p.locator('#agent-list .banner-name').first().waitFor({state:'visible'});
  for(const [name,selector]of [['row name','.banner-name'],['row outbound','.selector-compact'],['row upgrade','.banner-upgrade-link']])await run(name,selector);
  await run('clear tags','#dashboard-tags-clear','tag-clear');
  return {results,events:seq,errors:f.errors};

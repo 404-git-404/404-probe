@@ -24,8 +24,10 @@
       case 'invalid_request':case 'request_too_large':return '名称无效：需要 1–128 个字符，不能包含控制字符，开头和结尾不能是空格。';
       case 'unauthorized':return '未登录或登录已过期，请刷新页面并重新登录。';
       case 'forbidden':case 'invalid_content_type':case 'invalid_query':return '请求被拒绝（页面可能已过期），请刷新页面后重试。';
+      case 'panel_upstream_lost':case 'outcome_unknown':case 'request_expired':return error.message||'操作未能完成，请稍后重试。';
       case 'internal_error':return 'Server 内部错误，请稍后重试。';
     }
+    if(error&&error.message&&status>=500)return error.message;
     if(status===401)return '未登录或登录已过期，请刷新页面并重新登录。';
     if(status===403)return '请求被拒绝（页面可能已过期），请刷新页面后重试。';
     if(status===413)return '名称无效：需要 1–128 个字符，不能包含控制字符，开头和结尾不能是空格。';
@@ -185,7 +187,7 @@
           return true;
         }
         const error=await readError(response);
-        status(error.code==='enrollment_used'?'已被使用，不能作废':'作废失败，请重试。');
+        status(error.code==='enrollment_used'?'已被使用，不能作废':(error.message||'作废失败，请重试。'));
         if(error.code==='enrollment_used'){els.command.textContent='';state.ended='已使用';state.command='';}
         return false;
       }catch(error){

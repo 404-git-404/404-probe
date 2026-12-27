@@ -71,7 +71,7 @@ test('PUT renewal summary drives deadline and overview immediately',async()=>{
     await dialog.waitFor({state:'hidden'});
     assert.equal(writes,1);
     assert.match(await card(page,0).locator('.renew-plan.warn').textContent(),/续费日已到/);
-    assert.equal(await page.locator('#overview-renewal-stat strong').textContent(),'1');
+    assert.equal(await page.locator('#overview-renewal-count').textContent(),'1 台');
     await page.locator('[data-view=list]').click();
     await settle(page);
     assert.equal(await row(page,0).locator('[data-due=due_soon]').textContent(),'余 0 天');
@@ -134,6 +134,7 @@ for(const theme of ['dark','light']){
       assert(await card(page,2).locator('.renew-plan.danger').isVisible());
       await page.locator('#dashboard-countries > summary').click();
       await shot(page,theme+'-cards-flat');
+      await page.locator('#dashboard-groups > summary').click();
       await page.locator('#dashboard-all-groups').click();
       await settle(page);
       await shot(page,theme+'-cards-groups');
@@ -150,6 +151,7 @@ for(const theme of ['dark','light']){
       assert(await row(page,1).locator('.banner-network-warning').isVisible());
       assert(await row(page,2).locator('[data-due=overdue]').isVisible());
       await shot(page,theme+'-list-flat');
+      if(!await page.locator('#dashboard-groups').evaluate(n=>n.open)) await page.locator('#dashboard-groups > summary').click();
       await page.locator('#dashboard-all-groups').click();
       await settle(page);
       await shot(page,theme+'-list-groups');
@@ -157,6 +159,7 @@ for(const theme of ['dark','light']){
       await settle(page);
       await shot(page,theme+'-list-single-group');
       await resetDevices();
+      if(!await page.locator('#dashboard-countries').evaluate(n=>n.open)) await page.locator('#dashboard-countries > summary').click();
       await page.locator('#dashboard-youtube-free').check();
       const country=page.locator('#dashboard-countries .dashboard-option').filter({hasText:'德国'}).locator('input');
       await country.check();

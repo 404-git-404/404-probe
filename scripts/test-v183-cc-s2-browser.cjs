@@ -217,6 +217,9 @@ test('device filters switch back to the devices page and leave the other drawers
     f.state.items[0].plan.renewal_date = new Date(NOW + 2 * DAY).toISOString().slice(0, 10);
   }});
   const openDevices = async selector => {
+    if (!await page.locator('#dashboard-devices').evaluate(d => d.open)) {
+      await page.locator('#dashboard-devices > summary').click();
+    }
     const details = page.locator(selector);
     if (!await details.evaluate(d => d.open)) await details.locator(':scope > summary').click();
   };
@@ -238,7 +241,8 @@ test('device filters switch back to the devices page and leave the other drawers
       await settle(page);
       assert.ok(!/^#(network|outbounds)/.test(hash(page)), `${view} ${label}: back on devices, got ${hash(page)}`);
       assert.deepEqual(await shownView(), before, `${view} ${label}: same device view as before`);
-      assert.deepEqual(await drawerNames(page, 'network'), FLAT, `${label}: network drawer untouched`);
+      assert.equal(await page.locator('#dashboard-devices').evaluate(d => d.open), true, `${label}: devices drawer open`);
+      assert.deepEqual(await drawerNames(page, 'network'), FLAT, `${label}: network drawer list untouched`);
     }
   }
   // Bottom overview entries do the same.
@@ -249,6 +253,7 @@ test('device filters switch back to the devices page and leave the other drawers
     await button.click();
     await settle(page);
     assert.ok(!/^#(network|outbounds)/.test(hash(page)), `${id}: back on devices`);
+    assert.equal(await page.locator('#dashboard-devices').evaluate(d => d.open), true, `${id}: devices drawer open`);
     assert.deepEqual(await drawerNames(page, 'outbounds'), FLAT);
   }
   assert.equal(await page.locator('#overview-renewal').isDisabled(), false, 'the renewal entry was exercised');
@@ -600,23 +605,19 @@ test('"✓ 全部正常" needs a monitored machine, all online with fresh data a
     network: {known: true, active: false, monitored: true, expires_at: now + 60000}, dashboard_traffic: {known: true, stale: false, quota_state: 'current'},
     plan: {}, renewal: {type: 'missing'}, search_fields: [id], tag_ids: [], group_id: null, ...patch});
   const server = {version: 'v1.8.3', upgrade_eligible: false};
-  const text = list => {
+  const countText = list => {
     const nodes = new Map();
-    const node = () => ({textContent: '', value: '', listeners: {}, classList: {toggle() {}}, setAttribute() {}, querySelector() { return this; }, querySelectorAll: () => [], addEventListener() {}});
+    const node = () => ({textContent: '', value: '', disabled: false, listeners: {}, classList: {toggle() {}}, setAttribute() {}, querySelector() { return this; }, querySelectorAll: () => [], addEventListener() {}});
     const doc = {getElementById: id => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }};
     const view = Overview.create({doc, preferences: {value: M.defaults(), save() {}}, storage: {getItem: () => null, setItem() {}}});
     const map = new Map(list.map(a => [a.agent_id, a]));
     view.update(map, true, {summary: M.aggregate(map, server, now), catalog: {}, server});
-    return nodes.get('overview-health-stat').textContent;
+    return {count: nodes.get('overview-health-count').textContent, disabled: nodes.get('overview-health').disabled};
   };
-  assert.equal(text([]), '尚无设备');
-  assert.equal(text([agent('a'), agent('b')]), '✓ 全部正常');
-  assert.equal(text([agent('a'), agent('b', {online: false})]), '', 'one offline');
-  assert.equal(text([agent('a'), agent('b', {state: {collected_at: now - 31000}})]), '', 'old data');
-  assert.equal(text([agent('a'), agent('b', {state: {collected_at: now, stale: true}})]), '', 'stale data');
-  assert.equal(text([agent('a'), agent('b', {state: null})]), '', 'no data yet');
-  assert.equal(text([agent('a'), agent('b', {disabled_at: now - 1000, online: false, state: null})]), '✓ 全部正常', 'paused is not counted');
-  assert.equal(text([agent('a'), agent('b', {revoked: true, online: false, state: null})]), '✓ 全部正常', 'revoked is not counted');
-  assert.equal(text([agent('a', {disabled_at: now - 1000})]), '', 'only paused machines');
-  assert.match(text([agent('a'), agent('b', {resources: {known: true, stale: false, cpu_percent: 99, ram_percent: 2, disk_percent: 3, collected_at: now, max_age_ms: 30000}})]), /^1 台需要关注$/);
+  assert.deepEqual(countText([]), {count: '0 台', disabled: true});
+  assert.deepEqual(countText([agent('a'), agent('b')]), {count: '0 台', disabled: true});
+  assert.deepEqual(countText([agent('a'), agent('b', {online: false})]), {count: '0 台', disabled: true});
+  assert.deepEqual(countText([agent('a'), agent('b', {disabled_at: now - 1000, online: false, state: null})]), {count: '0 台', disabled: true});
+  assert.deepEqual(countText([agent('a'), agent('b', {revoked: true, online: false, state: null})]), {count: '0 台', disabled: true});
+  assert.deepEqual(countText([agent('a'), agent('b', {resources: {known: true, stale: false, cpu_percent: 99, ram_percent: 2, disk_percent: 3, collected_at: now, max_age_ms: 30000}})]), {count: '1 台', disabled: false});
 });

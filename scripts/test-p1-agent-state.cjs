@@ -691,7 +691,7 @@ test('actual management failure retains per-entity feedback across resource-rele
     const work=app.eval(`${call}(agents.get('${A}'),document.querySelector('#add-agent'),document.querySelector('#agents'))`);
     await flush();
     app.request(endpoint).resolve(response({error:{message:'real '+group+' failure'}},500)); await work;
-    assert.equal(app.state.busy(A,group),false); assert.equal(app.eval(`agentActionErrors.get('${A}/${group}')`),group==='google'?'结果未确认':'real country failure');
+    assert.equal(app.state.busy(A,group),false); assert.equal(app.eval(`agentActionErrors.get('${A}/${group}')`),'real '+group+' failure');
     assert.equal(app.state.agents.get(A).state.cpu_percent,10);
   }
 });
@@ -881,10 +881,10 @@ test('P5c dashboard paints the Server renewal summary and updates after deletion
  seed(app.state,{...dto(),plan:{...renewalPlan,renewal_date:today},renewal:{type:'due_soon',days:0}});
  seed(app.state,{...dto(B),online:false,state:null,renewal:{type:'none'}});
  app.eval('overviewReady=true;renderDashboard()');
- const renewal=app.eval("document.querySelector('#overview-renewal-stat').querySelector('strong')");
- assert.equal(Number(renewal.textContent),1);
+ const renewal=app.eval("document.querySelector('#overview-renewal-count')");
+ assert.equal(parseInt(renewal.textContent,10),1);
  const removal=app.state.beginDelete(A);app.state.finishDelete(removal,true);
- app.eval('renderDashboard()');assert.equal(Number(renewal.textContent),0);
+ app.eval('renderDashboard()');assert.equal(parseInt(renewal.textContent,10),0);
  assert.equal(app.nodes.get('#overview-online').textContent,'0 / 1');
 });
 test('P5c actual render twenty SSE keeps stable native overview, focus and original plan dirty draft without new requests/writes',async()=>{
@@ -896,9 +896,9 @@ test('P5c actual render twenty SSE keeps stable native overview, focus and origi
 test('P5c actual renewal merges current_plan not replay receipt into overview and unknown original ID remains across renders',async()=>{
  const app=dashboard();await readyRenewal(app);app.state.commitRead(app.state.read(A),{renewal:{type:'due_soon',days:0}});
   app.eval('overviewReady=true;render=renderDashboard;renderDashboard()');
-  const due=app.eval("document.querySelector('#overview-renewal-stat').querySelector('strong')");assert.equal(Number(due.textContent),1);const applying=app.nodes.get('#renewal-confirm').emit('click');const request=app.request('/renewal/apply'),id=JSON.parse(request.options.body).request_id;request.resolve(response({error:{message:'uncertain'}},503));await applying;await flush();
+  const due=app.eval("document.querySelector('#overview-renewal-count')");assert.equal(parseInt(due.textContent,10),1);const applying=app.nodes.get('#renewal-confirm').emit('click');const request=app.request('/renewal/apply'),id=JSON.parse(request.options.body).request_id;request.resolve(response({error:{message:'uncertain'}},503));await applying;await flush();
  for(let i=0;i<20;i++)app.event({agent_id:A,state:{collected_at:Date.now(),rx_rate:0,tx_rate:0,cpu_percent:i}});assert.equal(app.eval(`planRenewal.snapshot().records.find(r=>r.id==='${A}').unknown.dto.request_id`),id);
- const verifying=app.nodes.get('#renewal-verify').emit('click');const verify=app.requests.findLast(r=>r.url.includes('/renewal/apply'));verify.resolve(response({...renewalResult(verify,{...renewalPlan,renewal_date:'9999-11-30'},true,B),renewal:{type:'none'}}));await verifying;await flush();assert.equal(Number(due.textContent),0);assert.equal(app.state.agents.get(A).plan.renewal_date,'9999-11-30');
+ const verifying=app.nodes.get('#renewal-verify').emit('click');const verify=app.requests.findLast(r=>r.url.includes('/renewal/apply'));verify.resolve(response({...renewalResult(verify,{...renewalPlan,renewal_date:'9999-11-30'},true,B),renewal:{type:'none'}}));await verifying;await flush();assert.equal(parseInt(due.textContent,10),0);assert.equal(app.state.agents.get(A).plan.renewal_date,'9999-11-30');
 });
 function renewalResult(request,current={...renewalPlan,renewal_date:'2026-02-28'},replayed=false,undoID=null){const q=JSON.parse(request.options.body),now=Date.now();return {replayed,current_revision:'2'.repeat(32),current_plan:current,operation:{request_id:q.request_id,kind:'apply',field:q.field,from_date:q.from_date,to_date:q.to_date,applied_at:now,undo_until:now+300000},undo:{available:true,operation_id:undoID||q.request_id}};}
 test('P5b1c offline and paused card keeps renewal and plan actions in the footer',()=>{

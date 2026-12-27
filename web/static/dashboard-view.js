@@ -7,7 +7,10 @@
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
     const search = get('dashboard-search'), sort = get('dashboard-sort'), direction = get('dashboard-direction');
     const devicesDrawer = get('dashboard-devices'), devicesSummary = devicesDrawer.querySelector('summary');
+    const settingsDrawer = get('dashboard-settings'), settingsSummary = settingsDrawer.querySelector('summary');
     const devicesCount = get('dashboard-devices-count'), allGroups = get('dashboard-all-groups');
+    const filterBar = get('filter-bar'), filterChips = get('filter-chips'), filterCount = get('filter-count'), filterClear = get('filter-clear');
+    const backTop = get('back-top');
     const viewToggle = get('panel-view-toggle');
     const tagAll = get('dashboard-tags-clear'), tagMore = get('dashboard-tags-more');
     const tagMenu = tagMore.querySelector('.dashboard-tag-overflow');
@@ -26,7 +29,8 @@
     const options = Object.fromEntries(['groups','countries','statuses','tags'].map(key=>[
       key,{list:drawer(key).querySelector('.dashboard-options'),nodes:new Map()}
     ]));
-    let page = 'devices', controlsKey = '', tagLayoutKey = '', tagFrame = 0, lastSummary;
+    let page = 'devices', controlsKey = '', tagLayoutKey = '', tagFrame = 0, lastSummary, lastAgents = new Map(), hasFilterChips = false;
+    let filterChipsKey = '';
     let touchStart = null, manualExpanded = false;
     // Each of the two drawers remembers its own scope; storage may be unavailable.
     const scopes=Object.fromEntries(['network','outbounds'].map(name=>{
@@ -61,9 +65,10 @@
       if(scope.node.value!==scope.value) scope.node.value=scope.value;
     }
     const networkButton=get('dashboard-network'), networkMachines=get('dashboard-network-machines');
+    const networkCurrent=networkButton?.querySelector('.row-current')||null;
     const network=root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
-      select:id=>{setNetworkExpanded(true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      select:id=>{setMainDrawer('network',true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
     });
     const networkPage=()=>page==='network'||page.startsWith('network/');
     function setNetworkExpanded(expanded){
@@ -72,9 +77,10 @@
       scopes.network.node.hidden=!expanded;
     }
     const outboundsButton=get('dashboard-outbounds'), outboundsMachines=get('dashboard-outbounds-machines'), outboundsHost=get('outbound-canvas-page');
+    const outboundsCurrent=outboundsButton?.querySelector('.row-current')||null;
     const outbounds=outboundsHost&&root.OutboundCanvas?.create({
       host:outboundsHost, nav:outboundsMachines, read, csrf, unauthorized, serverNow, onSwitched,
-      select:id=>{setOutboundsExpanded(true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      select:id=>{setMainDrawer('outbounds',true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
     });
     const outboundsOverviewPage=()=>page==='outbounds';
     const outboundsDetailPage=()=>page.startsWith('outbounds/')&&page.length>10;
@@ -86,6 +92,77 @@
     }
     const mobileShell = root.DialogShell.attach(mobile,{decorate:false,guard:false,onclose:()=>app.prepend(panel)});
 
+    function scrollActiveMachine(list){
+      if(!list||list.hidden) return;
+      const run=()=>{ list.querySelector('[aria-current="page"]')?.scrollIntoView?.({block:'nearest'}); };
+      if(typeof root.requestAnimationFrame==='function') root.requestAnimationFrame(run);
+      else run();
+    }
+    function isMainOpen(key){
+      if(key==='devices') return devicesDrawer.open;
+      if(key==='settings') return settingsDrawer.open;
+      if(key==='network') return networkButton.getAttribute('aria-expanded')==='true';
+      if(key==='outbounds') return outboundsButton?.getAttribute('aria-expanded')==='true';
+      return false;
+    }
+    function syncClosedPref(){
+      p.panelSectionsClosed=[
+        ...['devices','settings'].filter(k=>p.panelOpenMain!==k),
+        ...['groups','countries','statuses'].filter(k=>p.panelOpenSub!==k),
+      ];
+    }
+    function setMainDrawer(key,open,{save=true,scroll=true}={}){
+      const activeKey=open?key:'';
+      devicesDrawer.open=activeKey==='devices';
+      setNetworkExpanded(activeKey==='network');
+      setOutboundsExpanded(activeKey==='outbounds');
+      settingsDrawer.open=activeKey==='settings';
+      p.panelOpenMain=activeKey;
+      syncClosedPref();
+      if(save) preferences.save();
+      if(open&&scroll){
+        const head=activeKey==='devices'?devicesSummary:activeKey==='settings'?settingsSummary:activeKey==='network'?networkButton:activeKey==='outbounds'?outboundsButton:null;
+        head?.scrollIntoView?.({block:'nearest'});
+        if(activeKey==='network') scrollActiveMachine(networkMachines);
+        if(activeKey==='outbounds') scrollActiveMachine(outboundsMachines);
+      }
+    }
+    function setSubDrawer(key,open,{save=true,scroll=true}={}){
+      const activeKey=open?key:'';
+      for(const k of ['groups','countries','statuses']) drawer(k).open=activeKey===k;
+      p.panelOpenSub=activeKey;
+      syncClosedPref();
+      if(save) preferences.save();
+      if(open&&scroll) drawer(key)?.querySelector('summary')?.scrollIntoView?.({block:'nearest'});
+    }
+    function paintCurrentMachine(){
+      const netId=page.startsWith('network/')?decodeURIComponent(page.slice(8)):'';
+      const obId=outboundsDetailPage()?decodeURIComponent(page.slice(10)):'';
+      const labelFor=id=>id?(lastAgents.get(id)?.name||lastAgents.get(id)?.state?.hostname||id):'';
+      if(networkCurrent) text(networkCurrent,labelFor(netId));
+      if(outboundsCurrent) text(outboundsCurrent,labelFor(obId));
+    }
+    function updateBackTop(){
+      if(!backTop) return;
+      const blocked=outboundsDetailPage()||Boolean(doc.querySelector('dialog[open]'));
+      const show=!blocked&&(root.scrollY||0)>(root.innerHeight||0)*0.9;
+      backTop.classList.toggle('show',show);
+    }
+    backTop?.addEventListener('click',()=>{
+      const reduce=root.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      root.scrollTo?.({top:0,behavior:reduce?'auto':'smooth'});
+    });
+    root.addEventListener?.('scroll',updateBackTop,{passive:true});
+    root.addEventListener?.('resize',updateBackTop,{passive:true});
+    let dialogFrame=0;
+    function onDialogToggle(event){
+      // Native Escape can run a microtask before it removes the open attribute.
+      if(event.target.tagName==='DIALOG'&&!dialogFrame){
+        dialogFrame=root.requestAnimationFrame(()=>{dialogFrame=0;updateBackTop();});
+      }
+    }
+    doc.addEventListener('beforetoggle',onDialogToggle,true);
+
     function paintDevicesActive(){
       pressed(devicesSummary, page==='devices' && !M.active(p));
     }
@@ -93,6 +170,7 @@
     function paintPage(){
       const devices = page==='devices';
       get('dashboard-toolbar').hidden = !devices;
+      if(filterBar) filterBar.hidden = !devices || !hasFilterChips;
       get('network-placeholder').hidden = !networkPage();
       network?.show(networkPage()?page.slice(8):null);
       if(outboundsHost) outboundsHost.hidden = !outboundsPage();
@@ -101,6 +179,7 @@
       paintDevicesActive();
       pressed(networkButton,page==='network');
       if(outboundsButton) pressed(outboundsButton,page==='outbounds');
+      paintCurrentMachine();
       for(const item of doc.querySelectorAll('[data-settings]')){
         const active = item.dataset.settings===page;
         get(item.dataset.settings).hidden = !active;
@@ -108,10 +187,13 @@
         else item.removeAttribute('aria-current');
       }
       if(settings.includes(page)){
-        drawer('settings').open = true;
+        if(!isMainOpen('settings')) setMainDrawer('settings',true,{save:false,scroll:false});
         doc.dispatchEvent(new CustomEvent('dashboard:settings',{detail:page}));
       }
+      if(networkPage()&&isMainOpen('network')) scrollActiveMachine(networkMachines);
+      if(outboundsPage()&&isMainOpen('outbounds')) scrollActiveMachine(outboundsMachines);
       doc.dispatchEvent(new CustomEvent('dashboard:page',{detail:page}));
+      updateBackTop();
       if(devices) scheduleTags();
     }
 
@@ -126,9 +208,12 @@
 
     function fromHash(){
       const hash = root.location.hash.slice(1);
-      if(hash.startsWith('network/'))setNetworkExpanded(true);
-      if(hash==='outbounds'||hash.startsWith('outbounds/'))setOutboundsExpanded(true);
-      navigate(settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices',{history:false});
+      const next = settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
+      if(next==='network'||next.startsWith('network/')) setMainDrawer('network',true,{save:true,scroll:true});
+      else if(next==='outbounds'||next.startsWith('outbounds/')) setMainDrawer('outbounds',true,{save:true,scroll:true});
+      else if(settings.includes(next)) setMainDrawer('settings',true,{save:true,scroll:true});
+      else if(page!=='devices') setMainDrawer('devices',true,{save:true,scroll:false});
+      navigate(next,{history:false});
       onchange();
     }
     root.addEventListener('popstate',fromHash);
@@ -158,7 +243,7 @@
       change();
     }
     sort.addEventListener('change',()=>{p.sort=sort.value;change();});
-    search.addEventListener('input',()=>{p.search=search.value;navigate('devices');change();});
+    search.addEventListener('input',()=>{p.search=search.value;if(page!=='devices')openDevicesPage();change();});
     const views = [...doc.querySelectorAll('[data-view]')];
     function paintView(){
       for(const button of views) pressed(button,button.dataset.view===p.viewMode);
@@ -180,102 +265,121 @@
     viewToggle?.addEventListener('click',()=>setView(p.viewMode==='cards'?'list':'cards'));
     paintView();
 
+    function clearUpper(){
+      p.groups=[];p.countries=[];p.statuses=[];p.youtubeRegions=[];
+    }
+    function clearQuick(){
+      p.quick=[];
+    }
+    function openDevicesPage(){
+      if(!isMainOpen('devices')) setMainDrawer('devices',true);
+      navigate('devices');
+    }
     function clear(){
-      for(const key of ['groups','countries','statuses','youtubeRegions','quick','tags']) p[key]=[];
+      clearUpper();clearQuick();p.tags=[];
       p.search = search.value = '';
       order.reset();
       navigate('devices');
       change();
     }
+    filterClear?.addEventListener('click',clear);
     function selectGroup(id){
-      p.groups=page==='devices'&&p.groups.includes(id)?[]:[id];
-      navigate('devices');
+      const on=page==='devices'&&p.groups.includes(id);
+      clearQuick();
+      p.groups=on?[]:[id];
+      openDevicesPage();
       change();
+      root.scrollTo?.(0,0);
     }
     allGroups.addEventListener('click',()=>selectGroup(M.ALL_GROUPS));
     function toggle(key,id,checked){
+      const isUpper=key==='countries'||key==='statuses'||key==='youtubeRegions';
+      if(isUpper) clearQuick();
       p[key]=p[key].filter(item=>item!==id);
       if(checked) p[key].push(id);
-      navigate('devices');
+      if(isUpper) openDevicesPage();
+      else navigate('devices');
       change();
+      if(isUpper) root.scrollTo?.(0,0);
     }
     tagAll.addEventListener('click',()=>{p.tags=[];change();});
     const youtube = get('dashboard-youtube-free');
     youtube.addEventListener('change',()=>toggle('youtubeRegions',M.AD_FREE,youtube.checked));
     function apply(key){
       if(!lastSummary?.[key]) return;
-      p.quick=page==='devices'&&p.quick.includes(key)?[]:[key];
-      navigate('devices');
+      const on=page==='devices'&&p.quick.includes(key);
+      clearUpper();
+      p.quick=on?[]:[key];
+      openDevicesPage();
       change();
+      root.scrollTo?.(0,0);
     }
 
-    for(const key of ['devices','groups','countries','statuses','settings']){
-      const host = drawer(key);
-      host.open = !p.panelSectionsClosed.includes(key);
-      if(key==='devices'){
-        devicesSummary.addEventListener('click',event=>{
-          event.preventDefault();
-          if(phone.matches){
-            host.open=true;
-            clear();
-            mobileShell.close();
-            return;
-          }
-          if(app.classList.contains('panel-collapsed')){
-            setCollapsed(false);
-            host.open=true;
-            clear();
-            return;
-          }
-          if(page!=='devices'){
-            host.open=true;
-            clear();
-            return;
-          }
-          if(M.active(p)){
-            host.open=true;
-            clear();
-            return;
-          }
-          host.open=!host.open;
-        });
-      }else if(key==='settings'){
-        host.querySelector('summary').addEventListener('click',event=>{
-          if(!app.classList.contains('panel-collapsed')) return;
-          event.preventDefault();
-          setCollapsed(false);
-          host.open=true;
-        });
+    devicesSummary.addEventListener('click',event=>{
+      event.preventDefault();
+      if(phone.matches){
+        if(page==='devices'&&!M.active(p)&&isMainOpen('devices')){
+          setMainDrawer('devices',false);
+          return;
+        }
+        setMainDrawer('devices',true);
+        clear();
+        mobileShell.close();
+        return;
       }
-      host.addEventListener('toggle',()=>{
-        p.panelSectionsClosed = p.panelSectionsClosed.filter(item=>item!==key);
-        if(!host.open) p.panelSectionsClosed.push(key);
-        preferences.save();
+      if(app.classList.contains('panel-collapsed')){
+        setCollapsed(false);
+        setMainDrawer('devices',true);
+        clear();
+        return;
+      }
+      if(page!=='devices'||M.active(p)){
+        setMainDrawer('devices',true);
+        clear();
+        return;
+      }
+      setMainDrawer('devices',!isMainOpen('devices'));
+    });
+    settingsSummary.addEventListener('click',event=>{
+      event.preventDefault();
+      if(app.classList.contains('panel-collapsed')){
+        setCollapsed(false);
+        setMainDrawer('settings',true);
+        return;
+      }
+      setMainDrawer('settings',!isMainOpen('settings'));
+    });
+    for(const key of ['groups','countries','statuses']){
+      const host = drawer(key);
+      host.querySelector('summary').addEventListener('click',event=>{
+        event.preventDefault();
+        setSubDrawer(key,!host.open);
       });
     }
 
     networkButton.addEventListener('click',()=>{
-      const expanded=networkButton.getAttribute('aria-expanded')==='true';
+      const expanded=isMainOpen('network');
       if(app.classList.contains('panel-collapsed'))setCollapsed(false);
-      setNetworkExpanded(page!=='network'||!expanded);
+      setMainDrawer('network',page!=='network'||!expanded);
       navigate('network');onchange();
     });
     outboundsButton?.addEventListener('click',()=>{
-      const expanded=outboundsButton.getAttribute('aria-expanded')==='true';
+      const expanded=isMainOpen('outbounds');
       if(app.classList.contains('panel-collapsed'))setCollapsed(false);
-      setOutboundsExpanded(page!=='outbounds'||!expanded);
+      setMainDrawer('outbounds',page!=='outbounds'||!expanded);
       navigate('outbounds',{closeMobile:true});onchange();
     });
     for(const button of doc.querySelectorAll('[data-settings]')) button.addEventListener('click',()=>{
+      setMainDrawer('settings',true);
       navigate(button.dataset.settings,{closeMobile:true});onchange();
     });
     get('panel-backup-failure').addEventListener('click',event=>{
       if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey) return;
-      event.preventDefault();navigate('backup',{closeMobile:true});onchange();
+      event.preventDefault();setMainDrawer('settings',true);navigate('backup',{closeMobile:true});onchange();
     });
     get('panel-ha-alert')?.addEventListener('click',event=>{
       if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey) return;
-      event.preventDefault();navigate('ha',{closeMobile:true});onchange();
+      event.preventDefault();setMainDrawer('settings',true);navigate('ha',{closeMobile:true});onchange();
     });
 
     function layout(){
@@ -355,10 +459,14 @@
     const toolbarActions = doc.querySelector('.dashboard-toolbar-actions');
     if(toolbarActions) tagResize.observe(toolbarActions);
     const initialPage=root.location.hash.slice(1);
+    setSubDrawer(p.panelOpenSub,Boolean(p.panelOpenSub),{save:false,scroll:false});
     if(settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
       page=initialPage;
-      if(initialPage.startsWith('network/'))setNetworkExpanded(true);
-      if(initialPage==='outbounds'||initialPage.startsWith('outbounds/'))setOutboundsExpanded(true);
+      if(initialPage==='network'||initialPage.startsWith('network/')) setMainDrawer('network',true,{save:false,scroll:false});
+      else if(initialPage==='outbounds'||initialPage.startsWith('outbounds/')) setMainDrawer('outbounds',true,{save:false,scroll:false});
+      else if(settings.includes(initialPage)) setMainDrawer('settings',true,{save:false,scroll:false});
+    }else{
+      setMainDrawer(p.panelOpenMain,Boolean(p.panelOpenMain),{save:false,scroll:false});
     }
     paintPage();
 
@@ -406,12 +514,98 @@
       for(const [id,entry] of nodes) if(!live.has(id)){entry.node.remove();nodes.delete(id);}
     }
 
+    function setSummary(key,labelText){
+      const s=drawer(key)?.querySelector('summary');
+      if(!s) return;
+      s.dataset.active=String(Boolean(labelText));
+      let node=s.querySelector('.panel-summary');
+      if(!labelText){
+        if(node) node.remove();
+        return;
+      }
+      if(!node){
+        node=element('span','panel-summary');
+        s.append(node);
+      }
+      text(node,labelText);
+    }
+    const formatMany=items=>items.length>1?items[0]+' 等 '+items.length+' 项':items[0]||'';
+    function paintSubSummaries(groupNames){
+      const gId=p.groups[0];
+      setSummary('groups',gId===M.ALL_GROUPS?'全部分组':gId?(groupNames.get(gId)||'未分组'):'');
+      const countryLabels=[...p.countries.map(country),...(p.youtubeRegions.includes(M.AD_FREE)?['YouTube 无广告地区']:[])];
+      setSummary('countries',formatMany(countryLabels));
+      setSummary('statuses',formatMany(p.statuses.map(id=>M.STATUS[id]||id)));
+    }
+    function paintFilterBar(model,groupNames,tagNames){
+      if(!filterBar||!filterChips||!filterCount) return;
+      const chips=[];
+      if(p.quick.length){
+        const id=p.quick[0];
+        chips.push(['quick:'+id,M.QUICK[id]||id,()=>{p.quick=[];change();}]);
+      }
+      if(p.groups.length&&p.groups[0]!==M.ALL_GROUPS){
+        const id=p.groups[0];
+        chips.push(['group:'+id,'分组：'+(groupNames.get(id)||'未分组'),()=>{p.groups=[];change();}]);
+      }
+      for(const id of p.countries){
+        chips.push(['country:'+id,country(id),()=>{p.countries=p.countries.filter(x=>x!==id);change();}]);
+      }
+      if(p.youtubeRegions.includes(M.AD_FREE)){
+        chips.push(['youtube','YouTube 无广告地区',()=>{p.youtubeRegions=[];change();}]);
+      }
+      for(const id of p.statuses){
+        chips.push(['status:'+id,M.STATUS[id]||id,()=>{p.statuses=p.statuses.filter(x=>x!==id);change();}]);
+      }
+      for(const id of p.tags){
+        chips.push(['tag:'+id,'标签：'+(tagNames.get(id)||id),()=>{p.tags=p.tags.filter(x=>x!==id);change();}]);
+      }
+      if(p.search.trim()){
+        chips.push(['search','搜索：'+p.search.trim(),()=>{p.search=search.value='';change();}]);
+      }
+      hasFilterChips=chips.length>0;
+      const hide=page!=='devices'||!hasFilterChips;
+      text(filterCount,model.list.length+' / '+lastSummary.registered+' 台');
+      const key=JSON.stringify(chips.map(([id,label])=>[id,label]));
+      if(key===filterChipsKey){filterBar.hidden=hide;return;}
+      filterChipsKey=key;
+      const active=doc.activeElement;
+      const focusedIndex=[...filterChips.children].indexOf(active);
+      const buttons=chips.map(([id,label,off])=>{
+        const btn=element('button','filter-chip');
+        btn.type='button';
+        btn.dataset.filterId=id;
+        btn.setAttribute('aria-label','取消筛选 '+label);
+        btn.append(label);
+        const icon=element('i');
+        icon.setAttribute('aria-hidden','true');
+        icon.textContent='×';
+        btn.append(icon);
+        btn.addEventListener('click',off);
+        return btn;
+      });
+      filterChips.replaceChildren(...buttons);
+      filterBar.hidden=hide;
+      if(page==='devices'&&focusedIndex>=0){
+        const next=buttons.find(button=>button.dataset.filterId===active.dataset.filterId)
+          ||buttons[Math.min(focusedIndex,buttons.length-1)];
+        if(next) next.focus();
+        else {
+          const deviceArea=get('agent-list')?.hidden===false?get('agent-list'):get('agents');
+          deviceArea.tabIndex=-1;
+          deviceArea.focus();
+        }
+      }
+    }
+
     function update(agents,catalog,server,ready){
       if(ready) preferences.validate(catalog);
+      lastAgents=agents;
       const model=M.select(agents,catalog,p,server);
       for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
       network?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.network.value));
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
+      paintCurrentMachine();
       lastSummary=model.summary;
       order.apply(model,catalog,p);
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
@@ -419,7 +613,7 @@
         preferences.save();
         return update(agents,catalog,server,ready);
       }
-      const nextControls=JSON.stringify([ready,p,catalog.revision,model.list.length,model.youtubeFreeCount,
+      const nextControls=JSON.stringify([ready,page,p,catalog.revision,model.list.length,model.youtubeFreeCount,
         catalog.tags.map(t=>[t.id,t.name,t.color||'']),
         [...agents.values()].map(a=>[a.agent_id,a.revoked,a.group_id,a.tag_ids,a.country_code,M.lifecycle(a)])]);
       if(nextControls===controlsKey) return model;
@@ -427,6 +621,7 @@
       const totals={groups:new Map(),tags:new Map(),countries:new Map(),statuses:new Map()};
       const groupNames=new Map(catalog.groups.map(group=>[group.id,group.name]));
       groupNames.set(M.UNGROUPED,'未分组');
+      const tagNames=new Map(catalog.tags.map(tag=>[tag.id,tag.name]));
       const bump=(key,id)=>totals[key].set(id,(totals[key].get(id)||0)+1);
       for(const a of agents.values()){
         if(a.revoked) continue;
@@ -441,6 +636,8 @@
       optionRows('tags',tagRows);
       optionRows('countries',[...totals.countries].sort(([a],[b])=>a.localeCompare(b)).map(([id,n])=>[id,country(id),n]));
       optionRows('statuses',Object.entries(M.STATUS).map(([id,label])=>[id,label,totals.statuses.get(id)||0]));
+      paintSubSummaries(groupNames);
+      paintFilterBar(model,groupNames,tagNames);
       const nextTags=JSON.stringify(tagRows.map(([id,name,total])=>[id,name,total]));
       if(nextTags!==tagLayoutKey){tagLayoutKey=nextTags;scheduleTags();}
       pressed(tagAll,!p.tags.length);
@@ -484,9 +681,9 @@
     return {
       preferences, page:()=>page, effectiveView:()=>p.viewMode==='list'&&phone.matches?'cards':p.viewMode,
       update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
-      openNetwork(id){setNetworkExpanded(true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
-      openOutbounds(id){setOutboundsExpanded(true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
-      openSettings(section){if(!settings.includes(section))return;drawer('settings').open=true;navigate(section,{closeMobile:true});onchange();},
+      openNetwork(id){setMainDrawer('network',true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
+      openOutbounds(id){setMainDrawer('outbounds',true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
+      openSettings(section){if(!settings.includes(section))return;setMainDrawer('settings',true);navigate(section,{closeMobile:true});onchange();},
       setSlot(slot){p.latencySlot=slot;change();},
       collapse(id){p.collapsed=p.collapsed.includes(id)?p.collapsed.filter(value=>value!==id):[...p.collapsed,id];change();},
       close(){
@@ -494,6 +691,10 @@
         network?.close();
         outbounds?.close();
         tagResize.disconnect();
+        doc.removeEventListener('beforetoggle',onDialogToggle,true);
+        if(dialogFrame) root.cancelAnimationFrame(dialogFrame);
+        root.removeEventListener?.('scroll',updateBackTop);
+        root.removeEventListener?.('resize',updateBackTop);
         if(tagFrame) root.cancelAnimationFrame(tagFrame);
         phone.removeEventListener('change',breakpoint);
         narrow.removeEventListener('change',breakpoint);
@@ -502,5 +703,114 @@
       snapshot:()=>({state:{...p}})
     };
   }
+  const RECONNECT_COOLDOWN_MS = 60 * 1000;
+  function formatDataTime(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const d = new Date(ms);
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function createPanelStatus({doc = root.document, fetcher = (...args) => root.fetch(...args), onReconnect = () => {}, now = () => Date.now()} = {}) {
+    const streamEl = doc?.getElementById('stream') || null;
+    const servedByEl = doc?.getElementById('served-by') || null;
+    const staleBarEl = doc?.getElementById('stale-bar') || null;
+    const staleTextEl = doc?.getElementById('stale-bar-text') || null;
+    let state = {enabled: false, node: '', label: '', upstream: 'ok', data_at: 0, writable: true};
+    let streamState = 'connecting', streamNode = '', mismatchCount = 0, lastReconnectAt = -Infinity, closed = false;
+    let receivedPanelEvent = false;
+    function render() {
+      const enabled = state.enabled === true;
+      const lost = enabled && state.upstream === 'lost';
+      if (servedByEl) {
+        const displayLabel = state.label || state.node;
+        if (enabled && displayLabel) {
+          const b = doc.createElement('b');
+          b.textContent = displayLabel;
+          servedByEl.replaceChildren(doc.createTextNode('· 由 '), b, doc.createTextNode(' 提供'));
+          servedByEl.hidden = false;
+        } else {
+          servedByEl.replaceChildren();
+          servedByEl.hidden = true;
+        }
+      }
+      if (staleBarEl) {
+        staleBarEl.hidden = !lost;
+        if (lost && staleTextEl) {
+          const at = formatDataTime(state.data_at);
+          staleTextEl.textContent = at ? `显示的是 ${at} 的数据，暂时不能修改` : '暂时不能修改';
+        }
+      }
+      if (streamEl) {
+        if (lost) {
+          streamEl.textContent = '当班机失联';
+          streamEl.classList.remove('live');
+          streamEl.classList.add('lost');
+        } else {
+          streamEl.classList.remove('lost');
+          if (streamState === 'live') { streamEl.textContent = '实时连接'; streamEl.classList.add('live'); }
+          else if (streamState === 'reconnecting') { streamEl.textContent = '正在重连'; streamEl.classList.remove('live'); }
+          else if (streamState === 'error') { streamEl.textContent = '部分资料读取失败'; streamEl.classList.remove('live'); }
+          else { streamEl.textContent = '正在连接'; streamEl.classList.remove('live'); }
+        }
+      }
+    }
+    function applyState(raw, {fromStream = false} = {}) {
+      if (!raw || typeof raw !== 'object') return;
+      if (raw.enabled !== true) {
+        state = {enabled: false, node: '', label: '', upstream: 'ok', data_at: 0, writable: true};
+        if (fromStream) { streamNode = ''; mismatchCount = 0; }
+        render();
+        return;
+      }
+      const nextNode = typeof raw.node === 'string' ? raw.node.trim() : '';
+      const nextLabel = typeof raw.label === 'string' ? raw.label.trim() : '';
+      state = {
+        enabled: true,
+        node: nextNode,
+        label: nextLabel,
+        upstream: raw.upstream === 'lost' ? 'lost' : 'ok',
+        data_at: Number.isFinite(raw.data_at) ? raw.data_at : 0,
+        writable: raw.writable !== false,
+      };
+      if (fromStream && nextNode) { streamNode = nextNode; mismatchCount = 0; }
+      render();
+    }
+    async function load() {
+      if (closed) return state;
+      try {
+        const res = await fetcher('/api/v1/web/panel', {cache: 'no-store'});
+        if (closed || receivedPanelEvent) return state;
+        if (res.status === 404) { applyState({enabled: false}); return state; }
+        if (!res.ok) return state;
+        const data = await res.json();
+        if (!closed && !receivedPanelEvent) applyState(data);
+      } catch {}
+      return state;
+    }
+    function onPanelEvent(data) {
+      if (closed || !data || typeof data.enabled !== 'boolean') return;
+      receivedPanelEvent = true;
+      applyState(data, {fromStream: true});
+    }
+    function setStreamState(next) { streamState = next; render(); }
+    function observeResponse(response) {
+      if (closed || !response?.headers?.get) return false;
+      const headerNode = (response.headers.get('X-404-Probe-Node') || '').trim();
+      if (!headerNode || !streamNode) return false;
+      if (headerNode === streamNode) { mismatchCount = 0; return false; }
+      mismatchCount += 1;
+      if (mismatchCount < 2) return false;
+      const t = now();
+      if (t - lastReconnectAt < RECONNECT_COOLDOWN_MS) return false;
+      lastReconnectAt = t;
+      mismatchCount = 0;
+      onReconnect();
+      return true;
+    }
+    return {load, onPanelEvent, setStreamState, observeResponse, close() { closed = true; }, snapshot: () => ({...state, streamNode, mismatchCount, streamState})};
+  }
+  const PanelStatus = {create: createPanelStatus, formatDataTime, RECONNECT_COOLDOWN_MS};
   root.DashboardView={create};
+  root.PanelStatus=PanelStatus;
+  if(typeof module==='object'&&module.exports) module.exports={create,PanelStatus};
 })(globalThis);

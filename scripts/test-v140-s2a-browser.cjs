@@ -86,7 +86,7 @@ for (const theme of ['dark', 'light']) {
           assert(Math.abs(fill - [30, 75, 250 / 3][i]) < 0.001, `fill ${i}: ${fill}`);
         }
         const health = page.locator('#overview-health');
-        assert.match(await health.textContent(), /全部正常/);
+        assert.equal(await page.locator('#overview-health-count').textContent(), '0 台');
         assert.equal(await health.isDisabled(), true);
       }
       await assertBars(card, '.c7-quota', '.c7-quota-fill');

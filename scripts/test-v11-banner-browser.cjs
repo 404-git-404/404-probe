@@ -9,8 +9,8 @@ test('startup disk failure stays red offline in the list and card until recovery
  const healthy={...agent,state:{...agent.state,stale:false},resources:{...agent.resources,cpu_percent:5,ram_percent:5,disk_percent:5},network:{known:true,active:false}};
  Object.assign(agent,healthy);
  await p.evaluate(()=>dashboardData.reload());
- const overview=p.locator('#overview-health-stat'),before=await overview.textContent();
- const count=text=>Number(text.match(/(\d+) 台需要关注/)?.[1]||0);
+ const overview=p.locator('#overview-health-count'),before=await overview.textContent();
+ const count=text=>Number(text.match(/(\d+)\s*台/)?.[1]||0);
  const publish=()=>f.publish('dashboard',{agent_id:id,kind:'startup-disk-failure'});
  Object.assign(agent,{online:false,state:null,startup_disk_failure:true});
  publish();

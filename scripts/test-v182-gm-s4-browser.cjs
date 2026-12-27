@@ -577,6 +577,11 @@ test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, 
   const outboundNames = () => page.locator('#dashboard-outbounds-machines .ob-machine-nav .ob-nav-name').allTextContents();
   const headers = drawer => page.locator(`#dashboard-${drawer}-machines .panel-group-header > span`).allTextContents();
   const choose = async (drawer, value) => {
+    const btn = page.locator(`#dashboard-${drawer}`);
+    if (await btn.getAttribute('aria-expanded') !== 'true') {
+      await btn.click();
+      await page.waitForFunction(() => !renderFrame);
+    }
     await page.locator(`#dashboard-${drawer}-scope`).selectOption(value);
     await page.waitForFunction(() => !renderFrame);
   };
@@ -587,8 +592,8 @@ test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, 
   assert.deepEqual(await headers('outbounds'), []);
 
   // 「按分组」 in each drawer stays on the page and groups the drawer and the overview
-  await choose('network', 'groups');
   await choose('outbounds', 'groups');
+  await choose('network', 'groups');
   assert.equal(new URL(page.url()).hash, '#network', 'choosing a grouping stays on the page');
   assert.deepEqual(await headers('network'), ['常用', '备用', '未分组']);
   assert.deepEqual(await networkNames(), groupedExpected);
@@ -599,12 +604,12 @@ test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, 
 
   // A single group lists only its machines
   await choose('network', ID(100));
-  await choose('outbounds', ID(100));
   assert.deepEqual(await headers('network'), ['常用']);
   assert.deepEqual(await networkNames(), ['Beta-A', 'Zebra-A']);
+  assert.equal(await page.locator('#network-placeholder .net-fleet-group').count(), 1);
+  await choose('outbounds', ID(100));
   assert.deepEqual(await headers('outbounds'), ['常用']);
   assert.deepEqual(await outboundNames(), ['Beta-A', 'Zebra-A']);
-  assert.equal(await page.locator('#network-placeholder .net-fleet-group').count(), 1);
   assert.equal(await page.locator('[data-filter-bar], [data-clear-filter]').count(), 0);
   await page.locator('#dashboard-outbounds-drawer').scrollIntoViewIfNeeded();
   await capture(page, 'outbounds-drawer-single-group', page.locator('#dashboard-panel'));
@@ -612,6 +617,9 @@ test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, 
   await choose('outbounds', 'all');
 
   // A device status filter goes to the devices page and leaves these drawers alone
+  if (!(await page.locator('#dashboard-devices').evaluate(d => d.open))) {
+    await page.locator('#dashboard-devices > summary').click();
+  }
   const statusDetails = page.locator('#dashboard-statuses');
   if (!(await statusDetails.evaluate(d => d.open))) await statusDetails.locator('summary').click();
   const offline = statusDetails.locator('label.dashboard-option').filter({hasText: '离线'});
@@ -633,6 +641,9 @@ test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, 
   }, ID(1));
 
   // Open first machine in flat list: Alpha-B (ID(2))
+  if (await page.locator('#dashboard-outbounds').getAttribute('aria-expanded') !== 'true') {
+    await page.locator('#dashboard-outbounds').click();
+  }
   await page.locator('#dashboard-outbounds-machines .ob-machine-nav').first().click();
   await page.locator('#outbound-canvas-page .ob-node').first().waitFor({state: 'visible'});
 

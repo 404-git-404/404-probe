@@ -563,7 +563,8 @@ test('v1.8.1 GM-S2 browser: reboot button, confirm dialog, 202/409, status table
     const {details, suBox} = await openSystemTab(ID(row.idx));
     const statusEl = suBox.locator('.su-reboot-status');
     await statusEl.waitFor();
-    assert.equal(await statusEl.textContent(), row.text, `Device ${row.idx} detail text`);
+    assert.equal(await statusEl.locator('.details-label').textContent(), '上次重启', `Device ${row.idx} detail label`);
+    assert.equal(await statusEl.locator('> span').nth(1).textContent(), row.text.replace(/^上次重启(?:：)?/, ''), `Device ${row.idx} detail text`);
     assert.equal(await statusEl.getAttribute('data-tone'), row.tone, `Device ${row.idx} detail tone`);
     assert.equal(await suBox.locator('.su-reboot-btn').count(), row.btn ? 1 : 0, `Device ${row.idx} button visibility`);
     await closeDetails(details);

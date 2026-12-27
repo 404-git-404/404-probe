@@ -13,16 +13,28 @@ test('manual collapse persists and Ctrl K expands the icon rail',()=>ui(async({p
  assert.equal(await p.locator('.panel-collapsed').count(),0);
  assert.equal(await p.evaluate(()=>document.activeElement.id),'dashboard-search');
 }));
-test('short windows scroll navigation independently and retain multiple expanded drawers',()=>ui(async({page:p})=>{
+test('short windows scroll navigation independently and enforce two-level accordion persistence',()=>ui(async({page:p})=>{
  await p.setViewportSize({width:1920,height:500});
- for(const id of ['dashboard-countries','dashboard-statuses','dashboard-settings']) await p.locator('#'+id+' > summary').click();
+ await p.locator('#dashboard-countries > summary').click();
+ assert.equal(await p.locator('#dashboard-groups').evaluate(n=>n.open),false);
+ assert.equal(await p.locator('#dashboard-countries').evaluate(n=>n.open),true);
+ await p.locator('#dashboard-statuses > summary').click();
+ assert.equal(await p.locator('#dashboard-countries').evaluate(n=>n.open),false);
+ assert.equal(await p.locator('#dashboard-statuses').evaluate(n=>n.open),true);
+ await p.locator('#dashboard-settings > summary').click();
+ assert.equal(await p.locator('#dashboard-devices').evaluate(n=>n.open),false);
+ assert.equal(await p.locator('#dashboard-settings').evaluate(n=>n.open),true);
  assert(await p.locator('.panel-scroll').evaluate(n=>n.scrollHeight>n.clientHeight));
  const bottom=await p.locator('.panel-bottom').boundingBox();
  await p.locator('.panel-scroll').evaluate(n=>n.scrollTop=n.scrollHeight);
  assert.deepEqual(await p.locator('.panel-bottom').boundingBox(),bottom);
  await p.reload();
  await p.waitForFunction(()=>dashboardData.ready());
- for(const id of ['dashboard-groups','dashboard-countries','dashboard-statuses','dashboard-settings']) assert(await p.locator('#'+id).evaluate(n=>n.open));
+ assert.equal(await p.locator('#dashboard-settings').evaluate(n=>n.open),true);
+ assert.equal(await p.locator('#dashboard-devices').evaluate(n=>n.open),false);
+ await p.locator('#dashboard-devices > summary').click();
+ assert.equal(await p.locator('#dashboard-statuses').evaluate(n=>n.open),true);
+ await p.locator('#dashboard-groups > summary').click();
  await p.locator('#manage-groups').click();
  assert(await p.locator('#organization-manage-dialog').isVisible());
 }));
@@ -66,8 +78,7 @@ test('group, tag, country and status filters intersect and Devices row clears al
  await p.waitForFunction(()=>document.querySelector('#dashboard-devices-count').textContent==='1 / 28');
  assert.equal(await p.locator('#dashboard-devices > summary').getAttribute('aria-pressed'),'false');
  assert.equal(await p.locator('#overview-online').textContent(),online);
- await p.locator('#dashboard-countries summary').click();
- assert.equal(await p.locator('#dashboard-countries .panel-summary').count(),0);
+ assert.equal(await p.locator('#dashboard-countries .panel-summary').textContent(),'美国');
  await p.locator('#dashboard-devices > summary').click();
  await p.waitForFunction(()=>document.querySelector('#dashboard-devices-count').textContent==='28');
  assert.equal(await p.locator('#dashboard-devices > summary').getAttribute('aria-pressed'),'true');
