@@ -388,9 +388,8 @@ test('v2.0.0 two-level accordion drawers, page switching, collapsed machine name
     await page.waitForFunction(() => document.getElementById('back-top').classList.contains('show'));
 
     // Open device details on last card (keeps scrollY near bottom) -> back-to-top hides, and header device name is left-aligned with subtitle
-    await page.locator('.agent-card').last().locator('.score-stamp-card').click().catch(async () => {
-      await page.locator('.agent-card').last().locator('button', {hasText: '详情'}).click();
-    });
+    const scoreStamp = page.locator('.agent-card').last().locator('.score-stamp-card');
+    await scoreStamp.click();
     const details = page.locator('#device-details');
     await details.waitFor({state: 'visible'});
     await page.waitForFunction(() => !document.getElementById('back-top').classList.contains('show'));
@@ -403,7 +402,18 @@ test('v2.0.0 two-level accordion drawers, page switching, collapsed machine name
     await page.keyboard.press('Escape');
     await details.waitFor({state: 'hidden'});
     await page.mouse.move(10, 10);
-    await page.waitForFunction(() => document.getElementById('back-top').classList.contains('show'));
+    // Returning focus from details can reopen the non-modal score dialog.
+    const scorePopup = page.locator('#device-score-tooltip');
+    await page.keyboard.press('Escape');
+    await scorePopup.waitFor({state: 'hidden'});
+    await backTop.waitFor({state: 'visible'});
+    await backTop.focus();
+    await scoreStamp.focus();
+    await scorePopup.waitFor({state: 'visible'});
+    await backTop.waitFor({state: 'hidden'});
+    await page.keyboard.press('Escape');
+    await scorePopup.waitFor({state: 'hidden'});
+    await backTop.waitFor({state: 'visible'});
 
     // Click back-to-top -> scrolls to top
     await backTop.click();
