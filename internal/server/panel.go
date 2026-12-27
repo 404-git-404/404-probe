@@ -68,6 +68,15 @@ func WithPanelTiming(heartbeat, maxAge time.Duration) Option {
 	}
 }
 
+// WithClock replaces the Server's clock; only tests use it, for tests of the
+// panel program that need the Server to be slow or at a given time.
+func WithClock(now func() time.Time) Option {
+	return func(app *App) error {
+		app.now = now
+		return nil
+	}
+}
+
 // agentOrigin is the address Agents use, for commands shown to someone who
 // opened target. They must never point at the panel address.
 func (a *App) agentOrigin(target *webAllowedTarget) string {

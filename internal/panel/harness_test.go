@@ -53,6 +53,7 @@ type cluster struct {
 	down      atomic.Bool // every request to the Server fails
 	local     atomic.Bool // the ping says this machine is on duty
 	intercept atomic.Pointer[intercept]
+	clock     atomic.Pointer[func() time.Time] // replaces the Server's clock
 
 	mu   sync.Mutex
 	seen map[string]int // "METHOD path" -> requests that reached the Server
@@ -91,7 +92,13 @@ func newCluster(t *testing.T) *cluster {
 		PanelOrigin: panelOrigin, WorkerKey: key(), PeerKey: key(), SessionKey: key()}
 	c.app, err = appserver.NewApp(store, time.Minute, quiet(),
 		appserver.WithWebAuthentication(appserver.WebAuthenticationConfig{PasswordHash: hash, PublicOrigin: serverURL, AllowInsecureHTTP: true}),
-		appserver.WithPanel(c.config), appserver.WithPanelTiming(100*time.Millisecond, 30*time.Second))
+		appserver.WithPanel(c.config), appserver.WithPanelTiming(100*time.Millisecond, 30*time.Second),
+		appserver.WithClock(func() time.Time {
+			if now := c.clock.Load(); now != nil {
+				return (*now)()
+			}
+			return time.Now()
+		}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,35 +132,7 @@ func (c *cluster) serve(w http.ResponseWriter, r *http.Request, handler http.Han
 	if f := c.intercept.Load(); f != nil && (*f)(w, r, handler) {
 		return
 	}
-	if r.URL.Path == panelproto.BatchPath && panelproto.Signed(r) {
-		c.batch(w, r, handler)
-		return
-	}
 	handler.ServeHTTP(w, r)
-}
-
-// batch stands in for the Server's batch read, which arrives with the merge.
-func (c *cluster) batch(w http.ResponseWriter, r *http.Request, handler http.Handler) {
-	number := func(name string) time.Time {
-		n, _ := strconv.ParseInt(r.Header.Get(name), 10, 64)
-		if n == 0 {
-			return time.Time{}
-		}
-		return time.UnixMilli(n)
-	}
-	identity := panelproto.Identity{Role: r.Header.Get(panelproto.HeaderRole), Session: r.Header.Get(panelproto.HeaderSession),
-		CSRF: r.Header.Get(panelproto.HeaderCSRF), Created: number(panelproto.HeaderCreated), Credential: r.Header.Get(panelproto.HeaderCredential)}
-	results := []map[string]any{}
-	for _, path := range r.URL.Query()["p"] {
-		request := httptest.NewRequest(http.MethodGet, path, nil)
-		panelproto.Sign(request, c.config.PeerKey, identity, nil, time.Now())
-		record := httptest.NewRecorder()
-		handler.ServeHTTP(record, request)
-		results = append(results, map[string]any{"status": record.Code, "body": json.RawMessage(record.Body.Bytes())})
-	}
-	w.Header().Set(panelproto.HeaderServer, "1")
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(results)
 }
 
 func (c *cluster) hook(f intercept) { c.intercept.Store(&f) }
