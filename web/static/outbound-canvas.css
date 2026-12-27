@@ -201,7 +201,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
   #outbound-canvas-page .ob-aside-toggle{width:100%;height:2rem;border-right:0;border-bottom:1px solid var(--color-line-soft)}
   .ob-aside[data-collapsed=true] .ob-aside-toggle{border-bottom:0}
 }
-@media (max-width:44rem){#dashboard-outbounds-drawer,.selector-canvas-link{display:none!important}}
+@media (max-width:44rem){.selector-canvas-link{display:none!important}}
 
 /* Outbound overview grid page */
 .ob-overview{display:grid;align-content:start;gap:.85rem;min-width:0}
