@@ -166,7 +166,7 @@ func (a *App) handleWebAgentReattachCommand(w http.ResponseWriter, r *http.Reque
 			a.writeAgentControlError(w, id, err)
 			return
 		}
-		command := webOneClickCommand(target.origin.String(), "", token, a.buildInfo, req.RootCollector, true)
+		command := webOneClickCommand(a.agentOrigin(target), "", token, a.buildInfo, req.RootCollector, true)
 		writeJSON(w, http.StatusCreated, map[string]any{"active": true, "expires_at": expiry, "command": command})
 	}
 }

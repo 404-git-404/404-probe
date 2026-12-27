@@ -9,10 +9,12 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"404-probe/internal/auth"
+	"404-probe/internal/panelproto"
 	"404-probe/internal/storage"
 )
 
@@ -130,6 +132,9 @@ func (a *App) handleChangeWebPassword(w http.ResponseWriter, r *http.Request) {
 	if !auth.VerifyPassword(credential.PasswordHash, current) {
 		remaining := wa.recordPasswordFailure(session)
 		if remaining == 0 {
+			if id, ok := strings.CutPrefix(session.key, panelSessionPrefix); ok {
+				a.revokePanelSessions([]panelproto.Revocation{{Session: id, Expires: session.createdAt.Add(webSessionAbsoluteTimeout).UnixMilli()}})
+			}
 			wa.clearSessionCookie(w)
 			writeJobError(w, http.StatusUnauthorized, "locked_out", generic)
 			return
@@ -161,6 +166,7 @@ func (a *App) handleChangeWebPassword(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, http.StatusInternalServerError, "internal_error", generic)
 		return
 	}
+	a.panelCredentialChanged()
 	wa.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }

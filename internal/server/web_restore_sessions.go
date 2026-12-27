@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"404-probe/internal/backup"
@@ -31,7 +32,10 @@ func (a *App) checkpointRestoreSessions() {
 	auth.mu.Lock()
 	auth.pruneSessionsLocked(a.now())
 	saved := make([]restoreWebSession, 0, len(auth.sessions))
-	for _, s := range auth.sessions {
+	for key, s := range auth.sessions {
+		if strings.HasPrefix(key, panelSessionPrefix) {
+			continue // the panel holds these, and signs them again
+		}
 		saved = append(saved, restoreWebSession{
 			Key: hex.EncodeToString([]byte(s.key)), CSRF: s.csrfToken, Origin: s.origin,
 			Created: s.createdAt, Seen: s.lastSeen, Policy: s.policyRev, Credential: s.credRev,
