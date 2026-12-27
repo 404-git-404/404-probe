@@ -6,7 +6,9 @@ package panel
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"maps"
 	"slices"
 	"sync"
@@ -20,6 +22,7 @@ const (
 	cardForget     = 7 * 24 * time.Hour
 	cardPathLimit  = 2000
 	telemetryLimit = 4096
+	packFrom       = 16 << 10 // results this large are kept compressed
 
 	// Internal cache kind for /skin.css; never exposed through panelproto.Kept.
 	skinKind panelproto.Kind = -1
@@ -53,7 +56,8 @@ type stamp struct{ all, one uint64 }
 
 type entry struct {
 	read    panelproto.Read
-	body    []byte
+	body    []byte // gzipped when packed
+	packed  bool
 	stamp   stamp
 	order   uint64    // of the request that fetched it
 	fetched time.Time // when the answer arrived
@@ -153,14 +157,48 @@ type kept struct {
 
 func (c *cache) get(read panelproto.Read) (kept, bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	e := c.entries[read.Key]
 	if e == nil {
+		c.mu.Unlock()
 		return kept{}, false
 	}
 	c.uses++
 	e.used = c.uses
-	return kept{e.body, e.fetched, e.stamp == c.stampLocked(read)}, true
+	out, packed := kept{e.body, e.fetched, e.stamp == c.stampLocked(read)}, e.packed
+	c.mu.Unlock()
+	if packed {
+		body, err := unpack(out.body)
+		if err != nil {
+			return kept{}, false
+		}
+		out.body = body
+	}
+	return out, true
+}
+
+// Histories are large and mostly repeat themselves. Kept as the Server writes
+// them, a fleet's worth does not fit in cacheLimit; gzipped it does.
+func pack(body []byte) ([]byte, bool) {
+	if len(body) < packFrom {
+		return body, false
+	}
+	var out bytes.Buffer
+	w, err := gzip.NewWriterLevel(&out, gzip.BestSpeed)
+	if err != nil {
+		return body, false
+	}
+	if _, err := w.Write(body); err != nil || w.Close() != nil || out.Len() >= len(body) {
+		return body, false
+	}
+	return bytes.Clone(out.Bytes()), true
+}
+
+func unpack(body []byte) ([]byte, error) {
+	r, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
 }
 
 // join returns the flight for a read, starting one (owner true) unless the same
@@ -180,13 +218,18 @@ func (c *cache) join(read panelproto.Read, session string) (*flight, bool) {
 
 // finish records what a flight brought back and releases those waiting.
 func (c *cache) finish(f *flight, status int, body []byte) {
+	var small []byte
+	var packed bool
+	if status == 200 {
+		small, packed = pack(body) // outside the lock
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	f.status, f.body = status, body
 	delete(c.flights, flightKey{f.read.Key, f.stamp})
 	switch status {
 	case 200:
-		c.storeLocked(f, body)
+		c.storeLocked(f, body, small, packed)
 	case 404:
 		if f.stamp == c.stampLocked(f.read) {
 			if e := c.entries[f.read.Key]; e != nil && e.order < f.order {
@@ -198,19 +241,19 @@ func (c *cache) finish(f *flight, status int, body []byte) {
 	close(f.done)
 }
 
-func (c *cache) storeLocked(f *flight, body []byte) {
+func (c *cache) storeLocked(f *flight, body, small []byte, packed bool) {
 	// Never keep an answer that was already invalidated before it returned.
 	if f.stamp != c.stampLocked(f.read) {
 		return
 	}
 	old := c.entries[f.read.Key]
-	if old != nil && old.order > f.order || len(body) > c.limit/4 {
+	if old != nil && old.order > f.order || len(small) > c.limit/4 {
 		return
 	}
 	c.removeLocked(f.read.Key)
 	c.uses++
-	c.entries[f.read.Key] = &entry{read: f.read, body: body, stamp: f.stamp, order: f.order, fetched: c.now(), used: c.uses}
-	c.bytes += len(body) + len(f.read.Key)
+	c.entries[f.read.Key] = &entry{read: f.read, body: small, packed: packed, stamp: f.stamp, order: f.order, fetched: c.now(), used: c.uses}
+	c.bytes += len(small) + len(f.read.Key)
 	for c.bytes > c.limit {
 		var oldest string
 		var used uint64
