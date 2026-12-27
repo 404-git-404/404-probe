@@ -38,12 +38,24 @@ const (
 	nodeFRA       = "fra-0000000b"
 )
 
+// nbPairing is the pair behind the two machines: the simulated one here, or
+// the running one of nearby_dual_test.go.
+type nbPairing interface {
+	Install(root, node, origin string)
+	SetLease(holder, standby string)
+	Report(node, version string, clock, age time.Duration)
+	SetOffline(offline bool)
+	Objects() []string
+	Stored() []byte
+}
+
 type nbWorld struct {
 	t        *testing.T
-	pair     *ha.NearbyPairing
+	pair     nbPairing
 	cf       *nearbytest.Cloudflare
 	machines map[string]*nbBox
 	primary  *nbBox
+	second   string // the other machine's name
 
 	standbyIdle bool // its timer does not run
 	noLocation  bool
@@ -70,9 +82,20 @@ type nbBox struct {
 	serverPanel  bool
 	panelVersion string
 	failStart    string // a unit that does not start
+	real         nbReal // nil: nothing really runs
 	oldFlag      bool   // cloudflared without --token-file
 	output       *nbConsole
 	env          *nearby.Env
+}
+
+// nbReal stands in for the simulation where processes really run.
+type nbReal interface {
+	started(unit string)
+	stopped(unit string)
+	serverActive() bool
+	restartServer()
+	panel(r *http.Request) (*http.Response, error)
+	server(r *http.Request) (*http.Response, error)
 }
 
 // nbConsole answers questions and keeps what was said.
@@ -115,7 +138,7 @@ func (s *nbConsole) text() string {
 
 func newNBWorld(t *testing.T) *nbWorld {
 	t.Helper()
-	w := &nbWorld{t: t, pair: ha.NewNearbyPairing(t), cf: nearbytest.New(), machines: map[string]*nbBox{}}
+	w := &nbWorld{t: t, pair: ha.NewNearbyPairing(t), cf: nearbytest.New(), machines: map[string]*nbBox{}, second: nodeFRA}
 	w.primary = w.addMachine(nodeLAX, "127.0.0.1:18974", "127.0.0.1:8080", 34.05, -118.24, "Los Angeles")
 	w.addMachine(nodeFRA, "127.0.0.1:18975", "127.0.0.1:8081", 50.11, 8.68, "Frankfurt")
 	w.pair.SetLease(nodeLAX, nodeFRA)
@@ -137,6 +160,14 @@ func (w *nbWorld) addMachine(node, listen, server string, lat, lon float64, city
 		active: map[string]bool{}, enabled: map[string]bool{}, restarts: map[string]int{}, panelVersion: nearbyVersion,
 		output: &nbConsole{}}
 	w.machines[node] = m
+	w.wire(m)
+	return m
+}
+
+// wire gives a machine its configuration, its units and the commands' view of it.
+func (w *nbWorld) wire(m *nbBox) {
+	w.t.Helper()
+	node, listen, server := m.node, m.listen, m.server
 	w.pair.Install(m.root, node, agentOrigin)
 	m.write("/etc/systemd/system/cloudflared.service",
 		"[Service]\nExecStart=/usr/local/bin/cloudflared --no-autoupdate tunnel run --token "+nearbytest.TunnelToken(nearbytest.ExistingID)+"\n")
@@ -171,10 +202,9 @@ func (w *nbWorld) addMachine(node, listen, server string, lat, lon float64, city
 			w.tick(ctx, m)
 			return ctx.Err() == nil
 		}}
-	return m
 }
 
-func (w *nbWorld) standby() *nbBox { return w.machines[nodeFRA] }
+func (w *nbWorld) standby() *nbBox { return w.machines[w.second] }
 
 func (w *nbWorld) tick(ctx context.Context, from *nbBox) {
 	w.pauses++
@@ -209,6 +239,10 @@ func (m *nbBox) read(path string) string {
 
 // The fake systemd.
 func (m *nbBox) State(_ context.Context, unit string) (ha.ServiceState, error) {
+	if m.real != nil && unit == "404-probe-server.service" {
+		active := m.real.serverActive()
+		return ha.ServiceState{Active: active, Stopped: !active}, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return ha.ServiceState{Active: m.active[unit], Stopped: !m.active[unit]}, nil
@@ -226,6 +260,9 @@ func (m *nbBox) Start(ctx context.Context, unit string) error {
 	if m.failStart == unit {
 		return errors.New("start failed")
 	}
+	if m.real != nil && !m.active[unit] {
+		m.real.started(unit)
+	}
 	m.active[unit] = true
 	if unit == "404-probe-server.service" {
 		m.serverPanel = m.read("/etc/systemd/system/404-probe-server.service.d/20-panel.conf") != "" &&
@@ -236,10 +273,18 @@ func (m *nbBox) Start(ctx context.Context, unit string) error {
 func (m *nbBox) Stop(_ context.Context, unit string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.real != nil && m.active[unit] {
+		m.real.stopped(unit)
+	}
 	m.active[unit] = false
 	return nil
 }
 func (m *nbBox) Restart(ctx context.Context, unit string) error {
+	if m.real != nil && unit == "404-probe-server.service" {
+		m.restarts[unit]++
+		m.real.restartServer()
+		return nil
+	}
 	if err := m.Stop(ctx, unit); err != nil {
 		return err
 	}
@@ -298,6 +343,9 @@ func (w *nbWorld) serve(from *nbBox, r *http.Request) (*http.Response, error) {
 	case host == from.listen:
 		return from.panel(r)
 	case host == from.server:
+		if from.real != nil {
+			return from.real.server(r)
+		}
 		if !from.on("404-probe-server.service") {
 			return nil, errors.New("connection refused")
 		}
@@ -401,6 +449,9 @@ func (w *nbWorld) public(from *nbBox, host string, r *http.Request) (*http.Respo
 func (m *nbBox) panel(r *http.Request) (*http.Response, error) {
 	if !m.on("404-probe-panel.service") {
 		return nil, errors.New("connection refused")
+	}
+	if m.real != nil {
+		return m.real.panel(r)
 	}
 	var config panelproto.Config
 	if err := json.Unmarshal([]byte(m.read("/etc/404-probe-panel/panel.json")), &config); err != nil {

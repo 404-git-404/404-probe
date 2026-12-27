@@ -57,6 +57,8 @@ type serverSetup struct {
 	PeerKey      panelproto.Key `json:"peer_key"`
 	PasswordHash string         `json:"password_hash"`
 	Log          string         `json:"log"`
+	// Set: the panel configuration is whatever lies below each machine's root.
+	NearbyRoots map[string]string `json:"nearby_roots,omitempty"`
 }
 
 type programSetup struct {
@@ -110,11 +112,20 @@ var renamePath = regexp.MustCompile(`^/api/v1/web/agents/([0-9a-f]{32})/name$`)
 func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 	var setup serverSetup
 	readFile(os.Getenv(envServerChild), &setup)
-	app, err := appserver.NewApp(child.Store, time.Minute, slog.New(slog.DiscardHandler),
+	options := []appserver.Option{
 		appserver.WithHAAuthority(child.Authority), appserver.WithHAStatus(child.Primary.Status),
 		appserver.WithWebAuthentication(appserver.WebAuthenticationConfig{PasswordHash: setup.PasswordHash, PublicOrigin: child.PublicOrigin, AllowInsecureHTTP: true}),
-		appserver.WithPanel(panelproto.Config{Node: child.Node, AgentOrigin: child.PublicOrigin, PanelOrigin: panelOrigin, PeerKey: setup.PeerKey}),
-		appserver.WithPanelTiming(100*time.Millisecond, maxAge))
+		appserver.WithPanelTiming(100*time.Millisecond, maxAge),
+	}
+	config := panelproto.Config{Node: child.Node, AgentOrigin: child.PublicOrigin, PanelOrigin: panelOrigin, PeerKey: setup.PeerKey}
+	if setup.NearbyRoots == nil {
+		options = append(options, appserver.WithPanel(config))
+	} else if written, err := panelproto.Load(filepath.Join(setup.NearbyRoots[child.Node], "etc", "404-probe", "panel-server.json")); err == nil {
+		// The addresses are those of the test network.
+		written.AgentOrigin = child.PublicOrigin
+		options = append(options, appserver.WithPanel(written))
+	}
+	app, err := appserver.NewApp(child.Store, time.Minute, slog.New(slog.DiscardHandler), options...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -156,7 +167,16 @@ func runProgram(path string) {
 	var setup programSetup
 	readFile(path, &setup)
 	build := buildinfo.Current()
-	program, err := panel.New(panel.Options{Config: setup.Config, Version: build.Version, Commit: build.Commit, Logger: slog.New(slog.DiscardHandler),
+	version := build.Version
+	if value := os.Getenv(envPanelVersion); value != "" {
+		version = value
+	}
+	var public http.RoundTripper
+	if internet := os.Getenv(envPanelInternet); internet != "" {
+		public = toInternet(internet, setup.Config.Node)
+	}
+	program, err := panel.New(panel.Options{Config: setup.Config, Version: version, Commit: build.Commit, Logger: slog.New(slog.DiscardHandler),
+		Public: public, WhereRetry: 100 * time.Millisecond,
 		PingEvery: 200 * time.Millisecond, ChannelTimeout: 700 * time.Millisecond, Tick: 100 * time.Millisecond, MaxMutationAge: maxAge,
 		PageWindow: time.Second, DetailFresh: 2 * time.Second})
 	if err != nil {
