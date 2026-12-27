@@ -398,7 +398,8 @@
       try{const value=await H.load(wanted,async part=>{
         if(generation!==serial||!active('resources',id))throw Object.assign(new Error('cancelled'),{name:'AbortError'});
         const params=new URLSearchParams(Object.hasOwn(part,'hours')?{hours:String(part.hours)}:{from:String(part.from),to:String(part.to)});
-        const raw=await coordinator.request(JSON.stringify(['resources',id,part]),owner,signal=>C.transportLease(tracked=>state.fetchJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/resources/history?${params}`,{signal,fetcher:tracked,timeoutMs:10000,unauthorized}),H.boundedFetcher(fetcher)));
+        const path=`/api/v1/web/agents/${encodeURIComponent(id)}/resources/history?${params}`;
+        const raw=await coordinator.request(JSON.stringify(['resources',id,part]),owner,signal=>C.transportLease(tracked=>state.fetchJSON(path,{signal,fetcher:tracked,timeoutMs:10000,unauthorized}),H.boundedFetcher(fetcher)),path);
         return H.validate(raw,id,part);
       });
         if(generation!==serial||!active('resources',id))return;data=value;error='';selected=Math.max(0,data.points.length-1);renderPlot();

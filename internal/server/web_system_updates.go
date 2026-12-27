@@ -33,10 +33,23 @@ type webSystemUpdateSummary struct {
 
 type webSystemUpdateDetail struct {
 	webSystemUpdateSummary
-	Security          *int                         `json:"security"`
-	Packages          []string                     `json:"packages"`
-	PackagesTruncated bool                         `json:"packages_truncated"`
-	History           []storage.SystemUpdateStatus `json:"history"`
+	Security          *int                    `json:"security"`
+	Packages          []string                `json:"packages"`
+	PackagesTruncated bool                    `json:"packages_truncated"`
+	History           []webSystemUpdateResult `json:"history"`
+}
+
+type webSystemUpdateResult struct {
+	storage.SystemUpdateStatus
+	FailureReason *webSystemUpdateFailure `json:"failure_reason,omitempty"`
+}
+
+func newWebSystemUpdateResult(status storage.SystemUpdateStatus) webSystemUpdateResult {
+	result := webSystemUpdateResult{SystemUpdateStatus: status}
+	if status.State == "failed" {
+		result.FailureReason = parseSystemUpdateFailure(status.LogTail)
+	}
+	return result
 }
 
 func filterHostUpdate(candidate *protocol.HostPackageUpdate, history []storage.SystemUpdateStatus) *protocol.HostPackageUpdate {
@@ -64,7 +77,7 @@ func newWebSystemUpdate(state *storage.State, allowed, running bool, nextAllowed
 	view := webSystemUpdateDetail{
 		webSystemUpdateSummary: webSystemUpdateSummary{Capability: protocol.SystemUpdateUnsupported, Allowed: allowed, Running: running,
 			HeldBackNames: []string{}, NextAllowedAt: nextAllowedAt},
-		Packages: []string{}, History: []storage.SystemUpdateStatus{},
+		Packages: []string{}, History: []webSystemUpdateResult{},
 	}
 	if state == nil || state.SystemUpdate.Capability == "" {
 		return view
@@ -103,7 +116,13 @@ func (a *App) readWebSystemUpdate(ctx context.Context, record storage.AgentSnaps
 		next = storage.NextSystemUpdateAllowedAt(history[0].RequestedAt, now)
 	}
 	view := newWebSystemUpdate(record.State, allowed, running, next, history)
-	view.History = history
+	for i, status := range history {
+		result := webSystemUpdateResult{SystemUpdateStatus: status}
+		if i == 0 {
+			result = newWebSystemUpdateResult(status)
+		}
+		view.History = append(view.History, result)
+	}
 	capabilities, err := a.store.GetAgentManagementCapabilities(ctx, record.Agent.ID)
 	if err != nil {
 		return webSystemUpdateDetail{}, err
@@ -209,10 +228,10 @@ type webSystemUpdateListItem struct {
 	Uptime      *uint64 `json:"uptime,omitempty"`
 	LastSeen    *int64  `json:"last_seen,omitempty"`
 	webSystemUpdateSummary
-	Security          *int                        `json:"security"`
-	Packages          []string                    `json:"packages"`
-	PackagesTruncated bool                        `json:"packages_truncated"`
-	Last              *storage.SystemUpdateStatus `json:"last"`
+	Security          *int                   `json:"security"`
+	Packages          []string               `json:"packages"`
+	PackagesTruncated bool                   `json:"packages_truncated"`
+	Last              *webSystemUpdateResult `json:"last"`
 }
 
 func (a *App) handleWebSystemUpdates(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +257,11 @@ func (a *App) handleWebSystemUpdates(w http.ResponseWriter, r *http.Request) {
 		a.applyRebootView(&view.webSystemUpdateSummary, record, id == local, row.RebootCapable, row.SystemUpdateRunning, row.LastReboot, now)
 		item := webSystemUpdateListItem{AgentID: id, Name: record.Agent.Name, ServerLocal: id == local,
 			Online: record.Online, Paused: record.Agent.DisabledAt != nil, webSystemUpdateSummary: view.webSystemUpdateSummary, Security: view.Security,
-			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated, Last: row.LastSystemUpdate}
+			Packages: view.Packages, PackagesTruncated: view.PackagesTruncated}
+		if row.LastSystemUpdate != nil {
+			last := newWebSystemUpdateResult(*row.LastSystemUpdate)
+			item.Last = &last
+		}
 		if record.State != nil {
 			uptime, lastSeen := record.State.Uptime, record.State.LastSeen
 			item.Uptime, item.LastSeen = &uptime, &lastSeen

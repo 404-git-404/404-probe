@@ -2,7 +2,8 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const {load}=require('./r07-harness.cjs');
-module.exports=async({page,browser,current,ID,out,openDetails,tabs})=>{
+const {readFixtureBatch}=require('./web-read-batch-fixture.cjs');
+module.exports=async({page,browser,current,ID,out,openDetails,tabs,monitorRead})=>{
  const pageErrors=[];page.on('pageerror',e=>pageErrors.push(e.message));const clone=structuredClone,checks=[],writes=[],captures=[],SOURCE='d'.repeat(32),base=new URL(page.url()).origin,epoch=Date.parse('2026-10-25T14:54:00Z');
  const standard=clone(current.plan);standard.agent_id=ID;standard.cycle_end=Date.parse('2026-10-28T07:00:00Z');current.plan=clone(standard);
  const source={...clone(current),agent_id:SOURCE,name:'复制来源设备',outbounds:{configured:false}};
@@ -21,6 +22,9 @@ module.exports=async({page,browser,current,ID,out,openDetails,tabs})=>{
  configs.set(ID,rawConfig(ID));configs.set(SOURCE,rawConfig(SOURCE,true));
  const result=v=>({status:200,contentType:'application/json',body:JSON.stringify(v)}),error=(status,code,message)=>({status,contentType:'application/json',body:JSON.stringify({error:{code,message}})});
  await page.route('**/api/**',async route=>{const req=route.request(),u=new URL(req.url()),method=req.method();if(u.origin!==base)return route.abort();const p=u.pathname,body=method==='GET'?null:req.postDataJSON();
+  const batch=readFixtureBatch(u,item=>item.pathname.endsWith('/network-quality/v4/config')
+   ? configs.get(item.pathname.split('/')[5]) : monitorRead(item));
+  if(batch)return route.fulfill(result(batch));
   if(p==='/api/v1/web/agents'&&method==='GET')return route.fulfill(result({items:[current,source]}));
   if(p===`/api/v1/web/agents/${SOURCE}`)return route.fulfill(result(source));
   if(p.endsWith('/plan')&&method==='PUT'){writes.push({kind:'plan',id:ID,body});if(holdPlan)await new Promise(resolve=>{planGate=resolve;});if(conflictPlan){conflictPlan=false;return route.fulfill(error(409,'revision_conflict','资料已改变，请核对后再保存'));}current.plan={...current.plan,...body,agent_id:ID,quota_bytes:body.quota_value?Number(body.quota_value)*({GB:1e9,TB:1e12,GiB:2**30,TiB:2**40}[body.quota_unit]):null};if(!body.traffic_mode)current.plan.usage_status='disabled';return route.fulfill(result(current.plan));}
