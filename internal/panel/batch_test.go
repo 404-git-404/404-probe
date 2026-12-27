@@ -150,8 +150,9 @@ func TestBatchMatchesTheServer(t *testing.T) {
 	if len(direct) != len(accepted) || len(near) != len(accepted) {
 		t.Fatalf("entries: direct %d, panel %d", len(direct), len(near))
 	}
-	ok := 0
+	statuses := make([]int, len(accepted))
 	for i, path := range accepted {
+		statuses[i] = direct[i].Status
 		var want, got any
 		if json.Unmarshal(direct[i].Body, &want) != nil || json.Unmarshal(near[i].Body, &got) != nil {
 			t.Fatalf("%s: %s / %s", path, direct[i].Body, near[i].Body)
@@ -159,12 +160,15 @@ func TestBatchMatchesTheServer(t *testing.T) {
 		if near[i].Status != direct[i].Status || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: panel %d %s, Server %d %s", path, near[i].Status, near[i].Body, direct[i].Status, direct[i].Body)
 		}
-		if direct[i].Status == http.StatusOK {
-			ok++
+	}
+	// All four kinds of read answer with data, so the comparison is not one of errors alone.
+	for _, i := range []int{0, 1, 2, 5, 6, 9} {
+		if statuses[i] != http.StatusOK {
+			t.Fatalf("expected real answers: %v", statuses)
 		}
 	}
-	if ok < 7 || direct[8].Status != http.StatusNotFound {
-		t.Fatalf("expected real answers and one 404: %d OK, unknown device %d", ok, direct[8].Status)
+	if statuses[8] != http.StatusNotFound {
+		t.Fatalf("unknown device: %v", statuses)
 	}
 
 	forty := make([]string, 40)
