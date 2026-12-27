@@ -19,6 +19,9 @@ test('a quota never set starts monthly on the renewal day, else today',async()=>
   });
   if(renewal){const [period]=bounds([{day:Number(day),now:'2026-03-15T12:00:00Z',timezone:'UTC',anchor}]);assert.equal(period.starts.length,13,'the Server keeps the renewal day');}
  }
+ for(const theme of ['light','dark'])await ui({renewal:'2027-01-14',extra:never,theme},async({page:p})=>{
+  await openQuota(p);await p.locator('#plan-traffic-enabled').check();assert.equal((await form(p)).day,'14');await shot(p,'quota-default-'+theme);
+ });
  // A short month today: the anchor keeps the renewal day and the Server clamps.
  await ui({now:'2026-02-28T12:00:00Z',renewal:'2026-03-30',extra:never},async({page:p})=>{await openQuota(p);assert.deepEqual(await form(p),{kind:'monthly',count:'1',day:'30',anchor:'2026-01-30'});});
 });
