@@ -140,8 +140,12 @@ func (s *Setup) joinFinish(ctx context.Context) error {
 	if err := s.Helper(ctx, "internal-ha-local-agent"); err != nil {
 		s.Console.Printf("本机 Agent 没有接好，不影响主备。稍后运行 404-probe-install setup-local-agent")
 	}
+	s.nearbyInstall(ctx)
 	if err := removeDurably(s.work(joinStateFile)); err != nil {
 		return err
+	}
+	if s.Nearby != nil {
+		s.Nearby.Joined(ctx)
 	}
 	s.Console.Printf("这台机器现在是备机。用 404-probe-install ha status 查看同步情况；自动切换在面板或主机上用 ha auto on 打开")
 	return nil
@@ -357,6 +361,10 @@ func (s *Setup) joinUndo(ctx context.Context, state *installation) error {
 // removeStandbyFiles deletes a standby installation and keeps the local Agent.
 // It can be repeated after any interruption.
 func (s *Setup) removeStandbyFiles(ctx context.Context, record installation) error {
+	// First, while the program that knows how is still here.
+	if err := s.nearbyRemove(ctx); err != nil {
+		return err
+	}
 	for _, unit := range []string{daemonUnitName, serverUnitName} {
 		exists, err := s.Units.Exists(ctx, unit)
 		if err != nil {

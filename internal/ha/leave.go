@@ -116,6 +116,11 @@ func (s *Setup) Leave(ctx context.Context) error {
 		}
 		return s.leaveCopy(ctx, record, "这套主备已经由另一份安装解除")
 	}
+	if s.Nearby != nil {
+		if err := s.Nearby.Guard(ctx); err != nil {
+			return err
+		}
+	}
 	return s.leavePrimary(ctx, store, record)
 }
 
@@ -438,5 +443,8 @@ func (s *Setup) ForgetStandby(ctx context.Context) error {
 		return fmt.Errorf("没有移除：%w。确认面板正常后重试", err)
 	}
 	s.Console.Printf("已移除备机 %s。请在那台机器上运行 404-probe-install ha leave。", name)
+	if s.Nearby != nil {
+		s.Nearby.Forgot(ctx, l.Standby)
+	}
 	return nil
 }
