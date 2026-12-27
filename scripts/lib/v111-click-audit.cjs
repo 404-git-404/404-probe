@@ -61,7 +61,7 @@ async function audit({source=path.resolve(__dirname,'../..'),onResult=()=>{}}={}
  // Audit every other enabled sidebar button as well, including the collapsed
  // panel, more filters, health/renewal summaries, expenses and management entry points.
  const known='[data-appearance-mode],#logout,#overview-health,#dashboard-groups .dashboard-option';
- const extras=await p.locator('#dashboard-panel button').evaluateAll((nodes,known)=>nodes.filter(n=>!n.matches(known)&&!n.disabled&&n.getClientRects().length).map((n,i)=>{n.dataset.extraAudit=String(i);return {selector:`[data-extra-audit="${i}"]`,kind:n.id==='overview-renewal'?'renewal':'delivery',name:'panel: '+(n.getAttribute('aria-label')||n.getAttribute('title')||n.textContent).trim()};}),known);
+ const extras=await p.locator('#dashboard-panel button').evaluateAll((nodes,known)=>nodes.filter(n=>!n.matches(known)&&!n.disabled&&!n.closest('details:not([open])')&&n.getClientRects().length).map((n,i)=>{n.dataset.extraAudit=String(i);return {selector:`[data-extra-audit="${i}"]`,kind:n.id==='overview-renewal'?'renewal':'delivery',name:'panel: '+(n.getAttribute('aria-label')||n.getAttribute('title')||n.textContent).trim()};}),known);
  for(const extra of extras)await run(extra.name,extra.selector,extra.kind);
  await p.locator('[data-view=list]').click();await p.waitForFunction(()=>!renderFrame);
  for(const [name,selector]of [['row name','.banner-name'],['row outbound','.selector-compact'],['row upgrade','.banner-upgrade-link']])await run(name,selector);

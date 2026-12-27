@@ -543,6 +543,9 @@ test('v1.8.2 GM-S2 browser: 20 copy items, canvas right drawer, left panel selec
       assert.equal(obChild.itemColor, selectedColor, `${theme}: selected outbound machine color == neutral text`);
 
       // 4. Navigate to Settings -> Backup -> settings summary expanded & transparent; backup item selected with same gray & text!
+      if (!await page.locator('#dashboard-settings').evaluate(n => n.open)) {
+        await page.locator('#dashboard-settings > summary').click();
+      }
       await page.locator('[data-settings="backup"]').click();
       await page.mouse.move(10, 10);
       const setChild = await page.evaluate(() => {
