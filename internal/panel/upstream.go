@@ -23,6 +23,9 @@ const (
 	changeTimeout  = 30 * time.Second
 	eventLineLimit = 8 << 20
 	answerLimit    = 16 << 20
+	// A batch carries up to forty answers: forty histories of a full day are
+	// tens of megabytes, which the Server gives a browser of its own whole.
+	batchAnswerLimit = 64 << 20
 )
 
 type link struct {
@@ -348,6 +351,10 @@ func copyAnswerHeader(w http.ResponseWriter, header http.Header) {
 
 // fetch reads one path in full. status 0 means no Server answered.
 func (p *Program) fetch(requestURI string, identity panelproto.Identity) (int, []byte) {
+	limit := answerLimit
+	if strings.HasPrefix(requestURI, panelproto.BatchPath+"?") {
+		limit = batchAnswerLimit
+	}
 	base, connected := p.base()
 	if !connected {
 		return 0, nil
@@ -366,8 +373,8 @@ func (p *Program) fetch(requestURI string, identity panelproto.Identity) (int, [
 	if !p.fromServer(response) {
 		return 0, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, answerLimit+1))
-	if err != nil || len(body) > answerLimit {
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
+	if err != nil || len(body) > limit {
 		return 0, nil
 	}
 	return response.StatusCode, body
