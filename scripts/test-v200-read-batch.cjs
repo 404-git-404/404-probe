@@ -121,3 +121,54 @@ test('a read that times out inside a batch still reports a timeout', async () =>
     signal.addEventListener('abort', () => reject(signal.reason), {once: true})));
   await assert.rejects(fetchJSON(path(1), {fetcher, timeoutMs: 100}), {name: 'TimeoutError'});
 });
+
+const history = i => `/api/v1/web/agents/${i.toString(16).padStart(32, '0')}/network-quality/v3/history?target_id=${'a'.repeat(32)}&view=1day`;
+
+// On a slow link one batch of forty histories cannot arrive inside the timeout.
+test('history reads go in batches of eight, two at a time, and wait before their timeout starts', async () => {
+  const sent = [], answers = [];
+  const fetcher = batchFetcher(request => {
+    const items = paths(request);
+    sent.push(items);
+    return new Promise(resolve => answers.push(() => resolve(new Response(JSON.stringify(items.map(body => ({status: 200, body})))))));
+  });
+  const queue = coordinator({batch: true});
+  let started = 0;
+  const read = (i, url) => queue.request(url, {}, signal => {
+    started++;
+    return transportLease(tracked => fetchJSON(url, {signal, fetcher: tracked}), fetcher);
+  }, url);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 150));
+  const histories = Array.from({length: 20}, (_, i) => read(i, history(i)));
+  const configs = Array.from({length: 4}, (_, i) => read(i, path(i)));
+  await settle();
+  assert.deepEqual(sent.map(items => items.length), [4, 8, 8]);
+  assert.equal(started, 20);
+  assert.equal(queue.snapshot().queued, 4);
+  answers[1]();
+  await settle();
+  assert.deepEqual(sent.map(items => items.length), [4, 8, 8, 4]);
+  for (const answer of answers) answer();
+  assert.equal((await Promise.all([...histories, ...configs])).length, 24);
+  queue.close();
+});
+
+test('a half-cancelled history batch still counts as one of the two', async () => {
+  const sent = [];
+  const fetcher = batchFetcher(request => { sent.push(paths(request)); return new Promise(() => {}); });
+  const queue = coordinator({batch: true});
+  const owners = Array.from({length: 24}, () => ({}));
+  const reads = owners.map((owner, i) => queue.request(i, owner, signal =>
+    transportLease(tracked => fetchJSON(history(i), {signal, fetcher: tracked}), fetcher), history(i)).catch(error => error.name));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(sent.map(items => items.length), [8, 8]);
+  for (const owner of owners.slice(0, 4)) queue.release(owner);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(sent.length, 2);
+  // A whole batch given up frees its place.
+  for (const owner of owners.slice(4, 8)) queue.release(owner);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(sent.map(items => items.length), [8, 8, 8]);
+  queue.close();
+  await Promise.all(reads);
+});
