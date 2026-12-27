@@ -154,6 +154,20 @@ test('PanelStatus: enabled ok, upstream lost banner with data_at, and automatic 
   assert.equal(nodes.stream.classList.contains('lost'), false);
 });
 
+test('PanelStatus keeps a received SSE state when the startup read returns late', async () => {
+  const {doc, nodes} = makeFakePanelDOM();
+  let finishJSON;
+  const json = new Promise(resolve => { finishJSON = resolve; });
+  const ps = PanelStatus.create({doc, fetcher: async () => ({ok: true, json: () => json})});
+  const loading = ps.load();
+  await Promise.resolve();
+  ps.onPanelEvent({enabled: true, node: 'la', upstream: 'lost'});
+  finishJSON({enabled: false});
+  await loading;
+  assert.equal(nodes['stale-bar'].hidden, false);
+  assert.equal(ps.snapshot().streamNode, 'la');
+});
+
 test('PanelStatus: nearest-node SSE reconnect requires 2 consecutive mismatches, respects 1-minute cooldown, ignores missing header', () => {
   const {doc} = makeFakePanelDOM();
   let clock = 100000;
@@ -169,6 +183,12 @@ test('PanelStatus: nearest-node SSE reconnect requires 2 consecutive mismatches,
   assert.equal(ps.observeResponse(resWithNode('sgp')), false);
   assert.equal(ps.observeResponse(resWithNode('sgp')), false);
   assert.equal(reconnects, 0);
+
+  for (let i = 0; i < 5; i++) {
+    clock += 60000;
+    assert.equal(ps.observeResponse(resWithNode('la')), false);
+    assert.equal(ps.observeResponse(resWithNode('sgp')), false);
+  }
 
   // Establish SSE node = 'la'
   ps.onPanelEvent({enabled: true, node: 'la', label: '洛杉矶', upstream: 'ok', data_at: clock, writable: true});

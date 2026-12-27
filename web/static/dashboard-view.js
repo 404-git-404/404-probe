@@ -30,6 +30,7 @@
       key,{list:drawer(key).querySelector('.dashboard-options'),nodes:new Map()}
     ]));
     let page = 'devices', controlsKey = '', tagLayoutKey = '', tagFrame = 0, lastSummary, lastAgents = new Map(), hasFilterChips = false;
+    let filterChipsKey = '';
     let touchStart = null, manualExpanded = false;
     // Each of the two drawers remembers its own scope; storage may be unavailable.
     const scopes=Object.fromEntries(['network','outbounds'].map(name=>{
@@ -89,7 +90,7 @@
       if(outboundsMachines)outboundsMachines.hidden=!expanded;
       scopes.outbounds.node.hidden=!expanded;
     }
-    const mobileShell = root.DialogShell.attach(mobile,{decorate:false,guard:false,onclose:()=>{app.prepend(panel);updateBackTop();}});
+    const mobileShell = root.DialogShell.attach(mobile,{decorate:false,guard:false,onclose:()=>app.prepend(panel)});
 
     function scrollActiveMachine(list){
       if(!list||list.hidden) return;
@@ -153,10 +154,11 @@
     });
     root.addEventListener?.('scroll',updateBackTop,{passive:true});
     root.addEventListener?.('resize',updateBackTop,{passive:true});
-    const dialogObserver=typeof root.MutationObserver==='function'?new root.MutationObserver(updateBackTop):null;
-    if(dialogObserver&&doc.body){
-      dialogObserver.observe(doc.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open']});
+    function onDialogToggle(event){
+      // Capture before a transient dialog can be removed, then read its new state.
+      if(event.target.tagName==='DIALOG') root.queueMicrotask(updateBackTop);
     }
+    doc.addEventListener('beforetoggle',onDialogToggle,true);
 
     function paintDevicesActive(){
       pressed(devicesSummary, page==='devices' && !M.active(p));
@@ -537,33 +539,39 @@
       const chips=[];
       if(p.quick.length){
         const id=p.quick[0];
-        chips.push([M.QUICK[id]||id,()=>{p.quick=[];change();}]);
+        chips.push(['quick:'+id,M.QUICK[id]||id,()=>{p.quick=[];change();}]);
       }
       if(p.groups.length&&p.groups[0]!==M.ALL_GROUPS){
         const id=p.groups[0];
-        chips.push(['分组：'+(groupNames.get(id)||'未分组'),()=>{p.groups=[];change();}]);
+        chips.push(['group:'+id,'分组：'+(groupNames.get(id)||'未分组'),()=>{p.groups=[];change();}]);
       }
       for(const id of p.countries){
-        chips.push([country(id),()=>{p.countries=p.countries.filter(x=>x!==id);change();}]);
+        chips.push(['country:'+id,country(id),()=>{p.countries=p.countries.filter(x=>x!==id);change();}]);
       }
       if(p.youtubeRegions.includes(M.AD_FREE)){
-        chips.push(['YouTube 无广告地区',()=>{p.youtubeRegions=[];change();}]);
+        chips.push(['youtube','YouTube 无广告地区',()=>{p.youtubeRegions=[];change();}]);
       }
       for(const id of p.statuses){
-        chips.push([M.STATUS[id]||id,()=>{p.statuses=p.statuses.filter(x=>x!==id);change();}]);
+        chips.push(['status:'+id,M.STATUS[id]||id,()=>{p.statuses=p.statuses.filter(x=>x!==id);change();}]);
       }
       for(const id of p.tags){
-        chips.push(['标签：'+(tagNames.get(id)||id),()=>{p.tags=p.tags.filter(x=>x!==id);change();}]);
+        chips.push(['tag:'+id,'标签：'+(tagNames.get(id)||id),()=>{p.tags=p.tags.filter(x=>x!==id);change();}]);
       }
       if(p.search.trim()){
-        chips.push(['搜索：'+p.search.trim(),()=>{p.search=search.value='';change();}]);
+        chips.push(['search','搜索：'+p.search.trim(),()=>{p.search=search.value='';change();}]);
       }
       hasFilterChips=chips.length>0;
-      filterBar.hidden=page!=='devices'||!hasFilterChips;
+      const hide=page!=='devices'||!hasFilterChips;
       text(filterCount,model.list.length+' / '+lastSummary.registered+' 台');
-      filterChips.replaceChildren(...chips.map(([label,off])=>{
+      const key=JSON.stringify(chips.map(([id,label])=>[id,label]));
+      if(key===filterChipsKey){filterBar.hidden=hide;return;}
+      filterChipsKey=key;
+      const active=doc.activeElement;
+      const focusedIndex=[...filterChips.children].indexOf(active);
+      const buttons=chips.map(([id,label,off])=>{
         const btn=element('button','filter-chip');
         btn.type='button';
+        btn.dataset.filterId=id;
         btn.setAttribute('aria-label','取消筛选 '+label);
         btn.append(label);
         const icon=element('i');
@@ -572,7 +580,19 @@
         btn.append(icon);
         btn.addEventListener('click',off);
         return btn;
-      }));
+      });
+      filterChips.replaceChildren(...buttons);
+      filterBar.hidden=hide;
+      if(page==='devices'&&focusedIndex>=0){
+        const next=buttons.find(button=>button.dataset.filterId===active.dataset.filterId)
+          ||buttons[Math.min(focusedIndex,buttons.length-1)];
+        if(next) next.focus();
+        else {
+          const deviceArea=get('agent-list')?.hidden===false?get('agent-list'):get('agents');
+          deviceArea.tabIndex=-1;
+          deviceArea.focus();
+        }
+      }
     }
 
     function update(agents,catalog,server,ready){
@@ -668,7 +688,7 @@
         network?.close();
         outbounds?.close();
         tagResize.disconnect();
-        dialogObserver?.disconnect();
+        doc.removeEventListener('beforetoggle',onDialogToggle,true);
         root.removeEventListener?.('scroll',updateBackTop);
         root.removeEventListener?.('resize',updateBackTop);
         if(tagFrame) root.cancelAnimationFrame(tagFrame);
@@ -693,6 +713,7 @@
     const staleTextEl = doc?.getElementById('stale-bar-text') || null;
     let state = {enabled: false, node: '', label: '', upstream: 'ok', data_at: 0, writable: true};
     let streamState = 'connecting', streamNode = '', mismatchCount = 0, lastReconnectAt = -Infinity, closed = false;
+    let receivedPanelEvent = false;
     function render() {
       const enabled = state.enabled === true;
       const lost = enabled && state.upstream === 'lost';
@@ -754,15 +775,19 @@
       if (closed) return state;
       try {
         const res = await fetcher('/api/v1/web/panel', {cache: 'no-store'});
-        if (closed) return state;
+        if (closed || receivedPanelEvent) return state;
         if (res.status === 404) { applyState({enabled: false}); return state; }
         if (!res.ok) return state;
         const data = await res.json();
-        if (!closed) applyState(data);
+        if (!closed && !receivedPanelEvent) applyState(data);
       } catch {}
       return state;
     }
-    function onPanelEvent(data) { if (!closed) applyState(data, {fromStream: true}); }
+    function onPanelEvent(data) {
+      if (closed || !data || typeof data.enabled !== 'boolean') return;
+      receivedPanelEvent = true;
+      applyState(data, {fromStream: true});
+    }
     function setStreamState(next) { streamState = next; render(); }
     function observeResponse(response) {
       if (closed || !response?.headers?.get) return false;

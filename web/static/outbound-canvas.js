@@ -1631,7 +1631,8 @@
     run.post=null;
     if(!res.ok){
      const code=body?.error?.code||body?.code||'';
-     rejectBatch(code,translateDelayError(code));
+     const panelError=code==='panel_upstream_lost'||code==='outcome_unknown';
+     rejectBatch(code,(panelError&&body?.error?.message)||translateDelayError(code));
      return;
     }
     if(typeof body?.request_id!=='string'||!body.request_id){

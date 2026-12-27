@@ -188,11 +188,11 @@ test('review regression: cancelling a filter chip moves keyboard focus within th
     const secondLabel = await chips.nth(1).getAttribute('aria-label');
     await chips.first().press('Enter');
     await settle(page);
-    assert.equal(await page.locator(':focus').getAttribute('aria-label'), secondLabel);
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), secondLabel);
     await page.keyboard.press('Enter');
     await settle(page);
     assert.equal(await chips.count(), 0);
-    assert.equal(await page.locator(':focus').getAttribute('id'), 'agents');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'agents');
     assert.deepEqual(session.errors, []);
   } finally {
     await session.close();

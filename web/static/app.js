@@ -700,6 +700,7 @@ const lifecycleToasts = (() => {
   const doneSeenAt = new Map();
   const reattachToasts = [];
   const busyOps = new Set();
+  const writeErrors = new Map();
 
   const fmtMinSec = sec => {
     const s = Math.max(0, Math.floor(sec || 0));
@@ -784,6 +785,7 @@ const lifecycleToasts = (() => {
   async function skipWait(opId) {
     if (!mutationCSRFToken || !opId || busyOps.has(opId)) return;
     busyOps.add(opId);
+    writeErrors.delete(opId);
     paint();
     try {
       const res = await fetch(`/api/v1/web/deletions/${encodeURIComponent(opId)}/skip-wait`, {
@@ -792,8 +794,15 @@ const lifecycleToasts = (() => {
         body: '{}',
       });
       if (res.status === 401) { location.assign('/login'); return; }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        writeErrors.set(opId, body.error?.message || '跳过等待失败，请重试。');
+      }
+    } catch {
+      writeErrors.set(opId, '跳过等待失败，请重试。');
     } finally {
       busyOps.delete(opId);
+      paint();
       void refreshDeletions();
     }
   }
@@ -801,6 +810,7 @@ const lifecycleToasts = (() => {
   async function acknowledgeNotice(opId) {
     if (!mutationCSRFToken || !opId || busyOps.has(opId)) return;
     busyOps.add(opId);
+    writeErrors.delete(opId);
     paint();
     try {
       const res = await fetch(`/api/v1/web/deletions/${encodeURIComponent(opId)}/acknowledgement`, {
@@ -809,9 +819,14 @@ const lifecycleToasts = (() => {
         body: '{}',
       });
       if (res.status === 401) { location.assign('/login'); return; }
-      if (res.ok || res.status === 204) {
+      if (res.ok) {
         manualNotices = manualNotices.filter(n => n.operation_id !== opId);
+      } else {
+        const body = await res.json().catch(() => ({}));
+        writeErrors.set(opId, body.error?.message || '确认通知失败，请重试。');
       }
+    } catch {
+      writeErrors.set(opId, '确认通知失败，请重试。');
     } finally {
       busyOps.delete(opId);
       paint();
@@ -948,7 +963,18 @@ const lifecycleToasts = (() => {
     }
 
     const visibleCards = cards.slice(0, 3);
-    const visible = visibleCards.map(c => c.node);
+    for (const opId of writeErrors.keys()) {
+      if (!liveIds.has(opId) && !manualIds.has(opId)) writeErrors.delete(opId);
+    }
+    const visible = visibleCards.map(({node, opId}) => {
+      const error = writeErrors.get(opId);
+      if (error) {
+        const feedback = el('div', 'lifecycle-toast-desc', error);
+        feedback.setAttribute('role', 'status');
+        node.append(feedback);
+      }
+      return node;
+    });
     const hiddenActiveIds = new Set();
     for (const c of cards.slice(3)) {
       if (c.activeDeletion && c.opId) hiddenActiveIds.add(c.opId);
@@ -3129,10 +3155,15 @@ function connectEvents(){
     if (panelStatus) panelStatus.setStreamState('reconnecting');
     else { stream.textContent = '正在重连'; stream.classList.remove('live'); }
   };
-  source.addEventListener('agent', onAgentEvent);
-  source.addEventListener('dashboard', onDashboardEvent);
-  source.addEventListener('organization', onOrganizationEvent);
-  source.addEventListener('panel', onPanelEvent);
+  function listen(type, handler) {
+    source.addEventListener(type, event => {
+      if (!suspended && events === source) handler(event);
+    });
+  }
+  listen('agent', onAgentEvent);
+  listen('dashboard', onDashboardEvent);
+  listen('organization', onOrganizationEvent);
+  listen('panel', onPanelEvent);
 }
 connectEvents();
 void panelStatus?.load();
