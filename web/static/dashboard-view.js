@@ -154,9 +154,12 @@
     });
     root.addEventListener?.('scroll',updateBackTop,{passive:true});
     root.addEventListener?.('resize',updateBackTop,{passive:true});
+    let dialogFrame=0;
     function onDialogToggle(event){
-      // Capture before a transient dialog can be removed, then read its new state.
-      if(event.target.tagName==='DIALOG') root.queueMicrotask(updateBackTop);
+      // Native Escape can run a microtask before it removes the open attribute.
+      if(event.target.tagName==='DIALOG'&&!dialogFrame){
+        dialogFrame=root.requestAnimationFrame(()=>{dialogFrame=0;updateBackTop();});
+      }
     }
     doc.addEventListener('beforetoggle',onDialogToggle,true);
 
@@ -689,6 +692,7 @@
         outbounds?.close();
         tagResize.disconnect();
         doc.removeEventListener('beforetoggle',onDialogToggle,true);
+        if(dialogFrame) root.cancelAnimationFrame(dialogFrame);
         root.removeEventListener?.('scroll',updateBackTop);
         root.removeEventListener?.('resize',updateBackTop);
         if(tagFrame) root.cancelAnimationFrame(tagFrame);
