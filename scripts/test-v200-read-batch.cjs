@@ -124,8 +124,12 @@ test('a read that times out inside a batch still reports a timeout', async () =>
 
 const history = i => `/api/v1/web/agents/${i.toString(16).padStart(32, '0')}/network-quality/v3/history?target_id=${'a'.repeat(32)}&view=1day`;
 
-// On a slow link one batch of forty histories cannot arrive inside the timeout.
-test('history reads go in batches of eight, two at a time, and wait before their timeout starts', async () => {
+const resources = i => `/api/v1/web/agents/${i.toString(16).padStart(32, '0')}/resources/history?hours=24`;
+const card = i => `/api/v1/web/agents/${i.toString(16).padStart(32, '0')}/network-quality/v5/card?family=ipv4`;
+const isHistory = url => url.includes('/history?');
+
+// On a slow link one batch of many histories cannot arrive inside the timeout.
+test('both history kinds share batches of four, two at a time, and wait before their timeout starts', async () => {
   const sent = [], answers = [];
   const fetcher = batchFetcher(request => {
     const items = paths(request);
@@ -134,22 +138,25 @@ test('history reads go in batches of eight, two at a time, and wait before their
   });
   const queue = coordinator({batch: true});
   let started = 0;
-  const read = (i, url) => queue.request(url, {}, signal => {
+  const read = url => queue.request(url, {}, signal => {
     started++;
     return transportLease(tracked => fetchJSON(url, {signal, fetcher: tracked}), fetcher);
   }, url);
   const settle = () => new Promise(resolve => setTimeout(resolve, 150));
-  const histories = Array.from({length: 20}, (_, i) => read(i, history(i)));
-  const configs = Array.from({length: 4}, (_, i) => read(i, path(i)));
+  const shape = () => sent.map(items => [items.length, items.filter(isHistory).length]);
+  const histories = Array.from({length: 12}, (_, i) => read(i % 2 ? resources(i) : history(i)));
+  const small = [read(path(1)), read(path(2)), read(card(1)), read(card(2))];
   await settle();
-  assert.deepEqual(sent.map(items => items.length), [4, 8, 8]);
-  assert.equal(started, 20);
+  // Settings and card summaries leave at once, in a batch with no history in it.
+  assert.deepEqual(shape(), [[4, 0], [4, 4], [4, 4]]);
+  assert.equal(sent[1].filter(url => url.includes('/resources/')).length, 2);
+  assert.equal(started, 12);
   assert.equal(queue.snapshot().queued, 4);
   answers[1]();
   await settle();
-  assert.deepEqual(sent.map(items => items.length), [4, 8, 8, 4]);
+  assert.deepEqual(shape(), [[4, 0], [4, 4], [4, 4], [4, 4]]);
   for (const answer of answers) answer();
-  assert.equal((await Promise.all([...histories, ...configs])).length, 24);
+  assert.equal((await Promise.all([...histories, ...small])).length, 16);
   queue.close();
 });
 
@@ -157,18 +164,18 @@ test('a half-cancelled history batch still counts as one of the two', async () =
   const sent = [];
   const fetcher = batchFetcher(request => { sent.push(paths(request)); return new Promise(() => {}); });
   const queue = coordinator({batch: true});
-  const owners = Array.from({length: 24}, () => ({}));
+  const owners = Array.from({length: 12}, () => ({}));
   const reads = owners.map((owner, i) => queue.request(i, owner, signal =>
     transportLease(tracked => fetchJSON(history(i), {signal, fetcher: tracked}), fetcher), history(i)).catch(error => error.name));
   await new Promise(resolve => setTimeout(resolve, 100));
-  assert.deepEqual(sent.map(items => items.length), [8, 8]);
-  for (const owner of owners.slice(0, 4)) queue.release(owner);
+  assert.deepEqual(sent.map(items => items.length), [4, 4]);
+  for (const owner of owners.slice(0, 2)) queue.release(owner);
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(sent.length, 2);
   // A whole batch given up frees its place.
-  for (const owner of owners.slice(4, 8)) queue.release(owner);
+  for (const owner of owners.slice(2, 4)) queue.release(owner);
   await new Promise(resolve => setTimeout(resolve, 100));
-  assert.deepEqual(sent.map(items => items.length), [8, 8, 8]);
+  assert.deepEqual(sent.map(items => items.length), [4, 4, 4]);
   queue.close();
   await Promise.all(reads);
 });
