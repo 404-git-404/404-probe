@@ -83,10 +83,12 @@ type envelope struct {
 	} `json:"result_info"`
 }
 
-// send makes one request. Reads are repeated; a change is sent once, except
-// when Cloudflare says it did not take it (429).
+// send makes one request. Reads and deletions (a second one answers "not
+// found") are repeated; another change is sent once, except when Cloudflare
+// says it did not take it (429).
 func (c *cloudflare) send(ctx context.Context, method, path string, contentType string, body []byte, permission string) (envelope, error) {
 	read := method == http.MethodGet
+	repeatable := read || method == http.MethodDelete
 	for attempt := 0; ; attempt++ {
 		parsed, status, retryAfter, err := c.once(ctx, method, path, contentType, body)
 		if err == nil && parsed.Success && status < 300 {
@@ -100,7 +102,7 @@ func (c *cloudflare) send(ctx context.Context, method, path string, contentType 
 		}
 		lost := err != nil || status >= 500
 		limited := status == http.StatusTooManyRequests
-		if attempt < 3 && (limited || lost && read) {
+		if attempt < 3 && (limited || lost && repeatable) {
 			wait := time.Duration(attempt+1) * 2 * time.Second
 			if retryAfter > wait {
 				wait = min(retryAfter, time.Minute)
@@ -419,6 +421,11 @@ func (c *cloudflare) createRoute(ctx context.Context, zoneID string, r route) (r
 	var created route
 	err := c.call(ctx, http.MethodPost, "/zones/"+zoneID+"/workers/routes", r, permRoutes, &created)
 	return created, err
+}
+
+func (c *cloudflare) updateRoute(ctx context.Context, zoneID, id string, r route) error {
+	r.ID = ""
+	return c.call(ctx, http.MethodPut, "/zones/"+zoneID+"/workers/routes/"+id, r, permRoutes, nil)
 }
 
 func (c *cloudflare) deleteRoute(ctx context.Context, zoneID, id string) error {

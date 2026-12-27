@@ -23,8 +23,9 @@ type NearbyHooks interface {
 	Guard(context.Context) error
 	// Install adds what lets this machine follow the nearby settings.
 	Install(context.Context) error
-	// Remove deletes this machine's part and says what is left elsewhere.
-	Remove(context.Context) error
+	// Remove deletes this machine's part and says what is left elsewhere. over
+	// means the pair itself is ending, not just this standby leaving it.
+	Remove(ctx context.Context, over bool) error
 	// Joined and Forgot say what to do after the pair changed.
 	Joined(context.Context)
 	Forgot(context.Context, string)
@@ -39,11 +40,11 @@ func (s *Setup) nearbyInstall(ctx context.Context) {
 	}
 }
 
-func (s *Setup) nearbyRemove(ctx context.Context) error {
+func (s *Setup) nearbyRemove(ctx context.Context, over bool) error {
 	if s.Nearby == nil {
 		return nil
 	}
-	return s.Nearby.Remove(ctx)
+	return s.Nearby.Remove(ctx, over)
 }
 
 // ErrSealedChanged means someone else wrote the object in between.

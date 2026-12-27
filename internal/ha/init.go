@@ -398,7 +398,7 @@ func (s *Setup) restoreSingle(ctx context.Context, server, tunnel, restore bool)
 			return err
 		}
 	}
-	if err := s.nearbyRemove(ctx); err != nil {
+	if err := s.nearbyRemove(ctx, true); err != nil {
 		return err
 	}
 	if err := s.removeUnits(ctx); err != nil {

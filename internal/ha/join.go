@@ -362,7 +362,7 @@ func (s *Setup) joinUndo(ctx context.Context, state *installation) error {
 // It can be repeated after any interruption.
 func (s *Setup) removeStandbyFiles(ctx context.Context, record installation) error {
 	// First, while the program that knows how is still here.
-	if err := s.nearbyRemove(ctx); err != nil {
+	if err := s.nearbyRemove(ctx, s.R2Lost); err != nil {
 		return err
 	}
 	for _, unit := range []string{daemonUnitName, serverUnitName} {

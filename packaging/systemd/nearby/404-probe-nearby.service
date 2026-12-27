@@ -1,0 +1,9 @@
+[Unit]
+Description=404-probe nearby panel sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/404-probe-server ha nearby sync
+TimeoutStartSec=120
