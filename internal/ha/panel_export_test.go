@@ -1,0 +1,339 @@
+//go:build linux
+
+package ha
+
+// The two-machine environment of the dual-daemon tests, for the panel tests in
+// package ha_test: a real Server and the panel programs cannot be built here,
+// as the Server package imports this one. Nothing here changes HA behaviour.
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"404-probe/internal/backup"
+	"404-probe/internal/storage"
+)
+
+// PanelPair is two HA machines with fake systemd, one fake R2 and the public
+// address that leads to whichever machine has the tunnel.
+type PanelPair struct {
+	t       *testing.T
+	Router  string
+	KeyFile string // the HA identity, as both machines hold it
+	Public  string // its age recipient
+
+	leases   *LeaseStore
+	tracker  *overlapTracker
+	machines map[string]*chaosMachine
+	restore  func()
+
+	mu     sync.Mutex
+	routed map[*context.CancelFunc]string // request through the router -> machine
+}
+
+// NewPanelPair starts nodeA on duty and nodeB as its standby. seed fills the
+// database before the first Server opens it.
+func NewPanelPair(t *testing.T, scale int, seed func(context.Context, *storage.Store) error) *PanelPair {
+	t.Helper()
+	ctx := context.Background()
+	p := &PanelPair{t: t, restore: applyChaosScale(scale), tracker: newOverlapTracker(), machines: map[string]*chaosMachine{},
+		routed: map[*context.CancelFunc]string{}}
+	t.Cleanup(p.restore) // registered first, so it runs after everything has stopped
+	base, err := os.MkdirTemp("", "gm-panel-*")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	r2 := newChaosR2()
+	endpoint := func(node string) string {
+		server := httptest.NewServer(r2.handlerFor(node))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	p.KeyFile = filepath.Join(base, "ha.key")
+	p.Public, err = Keygen(p.KeyFile)
+	must(t, err)
+
+	router := httptest.NewServer(http.HandlerFunc(p.route))
+	p.Router = router.URL
+	t.Cleanup(func() {
+		router.CloseClientConnections()
+		router.Close()
+	})
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go p.followTunnel(stop)
+
+	config := func(node, endpoint string) Config {
+		return Config{Node: node, R2: backup.R2Config{
+			Destination: backup.Destination{Endpoint: endpoint, Bucket: "test-bucket", Prefix: "ha"},
+			Credentials: backup.Credentials{AccessKey: "ak", SecretKey: "sk"}},
+			Recipients: []string{p.Public}, IdentityFile: p.KeyFile, PublicOrigin: p.Router}
+	}
+	for _, node := range []string{"nodeA", "nodeB"} {
+		m := newChaosMachine(t, node, base, config(node, endpoint(node)), scale, p.tracker)
+		m.faultKey = node
+		p.machines[node] = m
+	}
+	t.Cleanup(func() {
+		for _, m := range p.machines {
+			m.powerOff()
+		}
+	})
+	mA, mB := p.machines["nodeA"], p.machines["nodeB"]
+	store, err := storage.OpenHA(ctx, mA.dbPath)
+	must(t, err)
+	must(t, ensureChaosTable(ctx, store))
+	must(t, seed(ctx, store))
+	must(t, store.Close())
+	must(t, WriteDatabaseTerm(mA.dbPath, 1))
+	p.leases, err = OpenLeaseStore(config("nodeA", endpoint("lease")))
+	must(t, err)
+	must(t, p.leases.Create(ctx, fixtureVersion, storage.SupportedSchemaVersion(), true, time.Now()))
+	must(t, mA.startDaemon())
+	must(t, mB.startDaemon())
+	p.wait("the first Server", func() bool { active := p.tracker.activeNodes(); return len(active) == 1 && active[0] == "nodeA" })
+	p.wait("registration of the standby", func() bool {
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, err := Control(rctx, mB.runtime, ControlRequest{Action: "register"})
+		return err == nil
+	})
+	p.WaitSteady()
+	return p
+}
+
+func (p *PanelPair) wait(what string, ok func() bool) {
+	p.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			l, _, _ := p.leases.Read(context.Background())
+			p.t.Fatalf("timed out waiting for %s: lease %+v, active %v", what, l, p.tracker.activeNodes())
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+}
+
+func (p *PanelPair) route(w http.ResponseWriter, r *http.Request) {
+	active := p.tracker.activeNodes()
+	if len(active) != 1 {
+		w.WriteHeader(statusNoConnector)
+		return
+	}
+	node := active[0]
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	p.mu.Lock()
+	p.routed[&cancel] = node
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.routed, &cancel)
+		p.mu.Unlock()
+	}()
+	listen := p.machines[node].listen
+	proxy := &httputil.ReverseProxy{FlushInterval: -1, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", listen, pr.In.Host
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+	}
+	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// followTunnel drops what goes through a machine whose tunnel has stopped, as
+// a stopped cloudflared does.
+func (p *PanelPair) followTunnel(stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+		active := p.tracker.activeNodes()
+		p.mu.Lock()
+		for cancel, node := range p.routed {
+			if len(active) != 1 || active[0] != node {
+				(*cancel)()
+			}
+		}
+		p.mu.Unlock()
+	}
+}
+
+// Server is the loopback address of a machine's Server.
+func (p *PanelPair) Server(node string) string { return "http://" + p.machines[node].listen }
+
+// Lease reads who is on duty.
+func (p *PanelPair) Lease() (holder string, term uint64, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l, _, err := p.leases.Read(ctx)
+	return l.Holder, l.Term, err
+}
+
+// WaitSteady waits for one serving machine and a standby that has caught up.
+func (p *PanelPair) WaitSteady() {
+	p.t.Helper()
+	p.wait("a steady pair", func() bool {
+		l, _, err := p.leases.Read(context.Background())
+		if err != nil {
+			return false
+		}
+		active := p.tracker.activeNodes()
+		standby := p.machines[l.Standby]
+		if standby == nil || len(active) != 1 || active[0] != l.Holder {
+			return false
+		}
+		var replica progress
+		return readLocalJSON(filepath.Join(standby.work, "replica", "progress.json"), &replica) == nil &&
+			replica.Head.Term == l.Term && !replica.Rebuild && replica.Head.Generation != ""
+	})
+}
+
+// Takeover does a planned switch to the standby and waits until it has settled.
+func (p *PanelPair) Takeover() error {
+	l, _, err := p.leases.Read(context.Background())
+	if err != nil {
+		return err
+	}
+	standby := p.machines[l.Standby]
+	if standby == nil {
+		return errors.New("no standby")
+	}
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err = Control(ctx, standby.runtime, ControlRequest{Action: "takeover"})
+		cancel()
+		p.WaitSteady()
+		if holder, _, _ := p.Lease(); holder == l.Standby {
+			return nil
+		}
+	}
+	return errors.Join(errors.New("planned takeover did not happen"), err)
+}
+
+// KillServer ends a machine's Server process; its daemon starts it again.
+func (p *PanelPair) KillServer(node string) bool { return p.machines[node].systemd.killServerSIGKILL() }
+
+// PanelChild is what the fake systemd's Server process has in hand.
+type PanelChild struct {
+	Node         string
+	PublicOrigin string
+	Store        *storage.Store
+	Authority    *Authority
+	Primary      *Primary
+}
+
+// PanelChildSpec is set in the process the fake systemd starts as the Server.
+func PanelChildSpec() (string, bool) {
+	path := os.Getenv(chaosChildEnv)
+	return path, path != ""
+}
+
+// RunPanelServerChild does what "serve" does under HA, with the handler build
+// returns, and ends the process.
+func RunPanelServerChild(specPath string, build func(PanelChild) (http.Handler, func(), error)) {
+	exit := func(code int, what string, err error) {
+		_, _ = io.WriteString(os.Stderr, what+": "+err.Error()+"\n")
+		os.Exit(code)
+	}
+	var spec chaosServerSpec
+	if err := readLocalJSON(specPath, &spec); err != nil {
+		exit(1, "read spec", err)
+	}
+	applyChaosScale(spec.Scale)
+	if boot := os.Getenv(chaosBootEnv); boot != "" {
+		bootInstance = func() (string, error) { return boot, nil }
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	signals := make(chan os.Signal, 2)
+	registerChildSignal(signals)
+	go func() {
+		<-signals
+		cancel()
+	}()
+	authority, err := StartAuthority(ctx, spec.Config, spec.Database, spec.Runtime, fixtureVersion, storage.SupportedSchemaVersion())
+	if err != nil {
+		exit(chaosExitCode(err), "authority", err)
+	}
+	spec.Config.Term = authority.Lease().Term
+	store, err := storage.OpenHA(ctx, spec.Database)
+	if err != nil {
+		exit(1, "database", err)
+	}
+	if err := authority.WatchDatabase(ctx, store.LatestAgentReport); err != nil {
+		exit(chaosExitCode(err), "watch", err)
+	}
+	paths := map[string]string{backup.EnvironmentName: filepath.Join(spec.ConfigDir, backup.EnvironmentName)}
+	primary, err := StartPrimary(ctx, spec.Config, store, fixtureVersion, paths, slog.New(slog.DiscardHandler), authority)
+	if err != nil {
+		exit(1, "primary", err)
+	}
+	authority.SetSyncStatus(primary.Status)
+	if err := authority.ListenSettings(ctx); err != nil {
+		exit(1, "settings", err)
+	}
+	go authority.RunHandoffs(ctx, primary, func(c context.Context) error { return StopTunnel(c, spec.Runtime) })
+	handler, shutdown, err := build(PanelChild{Node: spec.Config.Node, PublicOrigin: spec.Config.PublicOrigin, Store: store,
+		Authority: authority, Primary: primary})
+	if err != nil {
+		exit(1, "server", err)
+	}
+	server := &http.Server{ReadHeaderTimeout: 2 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authority.Serving() {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})}
+	listener, err := net.Listen("tcp", spec.Listen)
+	if err != nil {
+		exit(1, "listen", err)
+	}
+	if err := authority.MarkServing(); err != nil {
+		exit(chaosExitCode(err), "serving", err)
+	}
+	if err := NotifySystemd("READY=1"); err != nil {
+		exit(1, "notify", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	stop := func() {
+		_ = authority.PauseServing()
+		shutdown()
+		grace, done := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer done()
+		_ = server.Shutdown(grace)
+	}
+	select {
+	case err := <-served:
+		exit(1, "serve", err)
+	case <-ctx.Done():
+		stop()
+	case <-authority.Done():
+		time.AfterFunc(250*time.Millisecond, func() { os.Exit(ExitFenced) })
+		stop()
+		cancel()
+		_ = primary.Close()
+		_ = store.Close()
+		authority.Close()
+		os.Exit(ExitFenced)
+	}
+	_ = primary.Close()
+	_ = store.Close()
+	authority.Close()
+	os.Exit(0)
+}

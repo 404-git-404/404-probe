@@ -183,6 +183,8 @@ async function loadMutationSession() {
   try {
     const session = await readJSON('/api/v1/web/session');
     mutationCSRFToken = session.csrf_token || '';
+    // Opened from the panel address, Agents still connect to the Agent address.
+    for(const node of document.querySelectorAll('[data-agent-server]'))node.textContent=session.agent_origin||location.origin;
     serverBuild = await readJSON('/api/v1/web/version');
     serverVersion.textContent = serverBuild.version || 'unknown';
     dashboardUI.updateVersion(serverBuild);
