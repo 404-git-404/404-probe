@@ -115,7 +115,6 @@ func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 	options := []appserver.Option{
 		appserver.WithHAAuthority(child.Authority), appserver.WithHAStatus(child.Primary.Status),
 		appserver.WithWebAuthentication(appserver.WebAuthenticationConfig{PasswordHash: setup.PasswordHash, PublicOrigin: child.PublicOrigin, AllowInsecureHTTP: true}),
-		appserver.WithPanelTiming(100*time.Millisecond, maxAge),
 	}
 	config := panelproto.Config{Node: child.Node, AgentOrigin: child.PublicOrigin, PanelOrigin: panelOrigin, PeerKey: setup.PeerKey}
 	if setup.NearbyRoots == nil {
@@ -124,6 +123,9 @@ func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 		// The addresses are those of the test network.
 		written.AgentOrigin = child.PublicOrigin
 		options = append(options, appserver.WithPanel(written))
+	}
+	if len(options) > 3 { // a panel was added, so its timing can be
+		options = append(options, appserver.WithPanelTiming(100*time.Millisecond, maxAge))
 	}
 	app, err := appserver.NewApp(child.Store, time.Minute, slog.New(slog.DiscardHandler), options...)
 	if err != nil {
