@@ -11,10 +11,11 @@
   const time = value => finite(value) ? new Date(value).toLocaleString() : '未知时间';
   const aborted = () => Object.assign(new Error('质量请求已取消'), {name:'AbortError'});
   const BATCH_LIMIT = 40;
-  // History reads (resource and latency) are large. Both kinds share one lane of small
-  // batches, only a couple at a time, so that each arrives inside the read timeout on a slow link.
-  const HISTORY_BATCH = 4, HISTORY_BATCHES = 2;
-  const historyPath = /\/(?:resources|network-quality\/v3)\/history\?/;
+  // History reads are large. Each kind travels in small batches of its own, and only a couple
+  // of them at a time in all, so that each arrives inside the read timeout on a slow link.
+  // A resource history is about twice a latency history, so its batch is half the size.
+  const HISTORY_BATCH = {latency: 8, resources: 4}, HISTORY_BATCHES = 2;
+  const historyKind = path => /\/network-quality\/v3\/history\?/.test(path) ? 'latency' : /\/resources\/history\?/.test(path) ? 'resources' : '';
   const batchPath = /^\/api\/v1\/web\/agents\/[0-9a-f]{32}\/(?:resources\/history\?hours=24|network-quality\/(?:v3\/history\?target_id=[0-9a-f]{32}&view=1day|v4\/config|v5\/card\?family=ipv[46]))$/;
   function batchFetcher(fetcher) {
     const waiting = new Set();
@@ -24,9 +25,9 @@
       timer = null;
       const items = [...waiting];
       waiting.clear();
-      for (const history of [false, true]) {
-        const list = items.filter(item => historyPath.test(item.path) === history);
-        const size = history ? HISTORY_BATCH : BATCH_LIMIT;
+      for (const kind of ['', 'latency', 'resources']) {
+        const list = items.filter(item => historyKind(item.path) === kind);
+        const size = HISTORY_BATCH[kind] || BATCH_LIMIT;
         for (let i = 0; i < list.length; i += size) void send(list.slice(i, i + size));
       }
     }
@@ -122,8 +123,10 @@
     function admitHistory() {
       historyTimer=null;
       while(!closed && historyGroups<HISTORY_BATCHES) {
-        const group=[...jobs].filter(([,job])=>ready(job)&&job.pending.history).slice(0,HISTORY_BATCH);
-        if(!group.length) return;
+        const waiting=[...jobs].filter(([,job])=>ready(job)&&job.pending.history);
+        if(!waiting.length) return;
+        const kind=waiting[0][1].pending.history;
+        const group=waiting.filter(([,job])=>job.pending.history===kind).slice(0,HISTORY_BATCH[kind]);
         historyGroups++;let left=group.length;
         for(const [key,job] of group) start(key,job,()=>{if(--left===0) historyGroups--;});
       }
@@ -153,7 +156,7 @@
       if(now()<job.retryAt) return Promise.reject(Object.assign(new Error('读取失败，等待退避重试'),{name:'BackoffError'}));
       let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
       const batched=batch&&batchPath.test(path);
-      job.pending={work,resolve,reject,promise,batched,history:batched&&historyPath.test(path)};pump();return promise;
+      job.pending={work,resolve,reject,promise,batched,history:batched?historyKind(path):''};pump();return promise;
     }
     function release(owner,keep=new Set()) {
       for(const [key,job] of jobs) {
