@@ -38,12 +38,12 @@ const (
 	nodeFRA       = "fra-0000000b"
 )
 
-type world struct {
+type nbWorld struct {
 	t        *testing.T
 	pair     *ha.NearbyPairing
 	cf       *nearbytest.Cloudflare
-	machines map[string]*box
-	primary  *box
+	machines map[string]*nbBox
+	primary  *nbBox
 
 	standbyIdle bool // its timer does not run
 	noLocation  bool
@@ -53,8 +53,8 @@ type world struct {
 }
 
 // box is one machine.
-type box struct {
-	w        *world
+type nbBox struct {
+	w        *nbWorld
 	node     string
 	root     string
 	listen   string // of its panel program
@@ -71,12 +71,12 @@ type box struct {
 	panelVersion string
 	failStart    string // a unit that does not start
 	oldFlag      bool   // cloudflared without --token-file
-	output       *script
+	output       *nbConsole
 	env          *nearby.Env
 }
 
-// script answers questions and keeps what was said.
-type script struct {
+// nbConsole answers questions and keeps what was said.
+type nbConsole struct {
 	mu      sync.Mutex
 	answers []string
 	asked   []string
@@ -84,12 +84,12 @@ type script struct {
 	secrets int
 }
 
-func (s *script) Printf(format string, args ...any) {
+func (s *nbConsole) Printf(format string, args ...any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fmt.Fprintf(&s.said, format+"\n", args...)
 }
-func (s *script) Ask(prompt string) (string, error) {
+func (s *nbConsole) Ask(prompt string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, prompt)
@@ -100,22 +100,22 @@ func (s *script) Ask(prompt string) (string, error) {
 	s.answers = s.answers[1:]
 	return answer, nil
 }
-func (s *script) Secret(string) (string, error) {
+func (s *nbConsole) Secret(string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.secrets++
 	return nearbytest.Token, nil
 }
-func (s *script) ShowSecret(string) error { return nil }
-func (s *script) text() string {
+func (s *nbConsole) ShowSecret(string) error { return nil }
+func (s *nbConsole) text() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.said.String()
 }
 
-func newWorld(t *testing.T) *world {
+func newNBWorld(t *testing.T) *nbWorld {
 	t.Helper()
-	w := &world{t: t, pair: ha.NewNearbyPairing(t), cf: nearbytest.New(), machines: map[string]*box{}}
+	w := &nbWorld{t: t, pair: ha.NewNearbyPairing(t), cf: nearbytest.New(), machines: map[string]*nbBox{}}
 	w.primary = w.addMachine(nodeLAX, "127.0.0.1:18974", "127.0.0.1:8080", 34.05, -118.24, "Los Angeles")
 	w.addMachine(nodeFRA, "127.0.0.1:18975", "127.0.0.1:8081", 50.11, 8.68, "Frankfurt")
 	w.pair.SetLease(nodeLAX, nodeFRA)
@@ -125,17 +125,17 @@ func newWorld(t *testing.T) *world {
 }
 
 // fresh writes both machines' reports as their daemons would.
-func (w *world) fresh() {
+func (w *nbWorld) fresh() {
 	for node := range w.machines {
 		w.pair.Report(node, nearbyVersion, 0, 0)
 	}
 }
 
-func (w *world) addMachine(node, listen, server string, lat, lon float64, city string) *box {
+func (w *nbWorld) addMachine(node, listen, server string, lat, lon float64, city string) *nbBox {
 	w.t.Helper()
-	m := &box{w: w, node: node, root: w.t.TempDir(), listen: listen, server: server, lat: lat, lon: lon, city: city,
+	m := &nbBox{w: w, node: node, root: w.t.TempDir(), listen: listen, server: server, lat: lat, lon: lon, city: city,
 		active: map[string]bool{}, enabled: map[string]bool{}, restarts: map[string]int{}, panelVersion: nearbyVersion,
-		output: &script{}}
+		output: &nbConsole{}}
 	w.machines[node] = m
 	w.pair.Install(m.root, node, agentOrigin)
 	m.write("/etc/systemd/system/cloudflared.service",
@@ -143,7 +143,7 @@ func (w *world) addMachine(node, listen, server string, lat, lon float64, city s
 	m.write("/etc/systemd/system/404-probe-server.service",
 		"[Service]\nExecStart=/usr/local/bin/404-probe-server serve --listen "+server+" --web-public-origin "+agentOrigin+"\n")
 	m.env = &nearby.Env{Paths: ha.Paths{Root: m.root}, Units: m, Console: m.output, Version: nearbyVersion, Listen: listen,
-		API: "https://api.cloudflare.test" + nearbytest.APIPrefix, HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		API: "https://api.cloudflare.test" + nearbytest.APIPrefix, HTTP: &http.Client{Transport: nbTransport(func(r *http.Request) (*http.Response, error) {
 			return w.serve(m, r)
 		})},
 		Helper: func(_ context.Context, args ...string) error {
@@ -174,9 +174,9 @@ func (w *world) addMachine(node, listen, server string, lat, lon float64, city s
 	return m
 }
 
-func (w *world) standby() *box { return w.machines[nodeFRA] }
+func (w *nbWorld) standby() *nbBox { return w.machines[nodeFRA] }
 
-func (w *world) tick(ctx context.Context, from *box) {
+func (w *nbWorld) tick(ctx context.Context, from *nbBox) {
 	w.pauses++
 	if w.ticking || w.standbyIdle || from != w.primary || w.pauses%3 != 0 {
 		return
@@ -186,13 +186,13 @@ func (w *world) tick(ctx context.Context, from *box) {
 	_ = w.standby().env.Sync(ctx)
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
+type nbTransport func(*http.Request) (*http.Response, error)
 
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (f nbTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func (m *box) path(path string) string { return filepath.Join(m.root, filepath.FromSlash(path)) }
+func (m *nbBox) path(path string) string { return filepath.Join(m.root, filepath.FromSlash(path)) }
 
-func (m *box) write(path, content string) {
+func (m *nbBox) write(path, content string) {
 	m.w.t.Helper()
 	if err := os.MkdirAll(filepath.Dir(m.path(path)), 0755); err != nil {
 		m.w.t.Fatal(err)
@@ -202,22 +202,22 @@ func (m *box) write(path, content string) {
 	}
 }
 
-func (m *box) read(path string) string {
+func (m *nbBox) read(path string) string {
 	data, _ := os.ReadFile(m.path(path))
 	return string(data)
 }
 
 // The fake systemd.
-func (m *box) State(_ context.Context, unit string) (ha.ServiceState, error) {
+func (m *nbBox) State(_ context.Context, unit string) (ha.ServiceState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return ha.ServiceState{Active: m.active[unit], Stopped: !m.active[unit]}, nil
 }
-func (m *box) Exists(_ context.Context, unit string) (bool, error) {
+func (m *nbBox) Exists(_ context.Context, unit string) (bool, error) {
 	_, err := os.Stat(m.path("/etc/systemd/system/" + unit))
 	return err == nil, nil
 }
-func (m *box) Start(ctx context.Context, unit string) error {
+func (m *nbBox) Start(ctx context.Context, unit string) error {
 	if ok, _ := m.Exists(ctx, unit); !ok {
 		return errors.New("unit not found")
 	}
@@ -233,13 +233,13 @@ func (m *box) Start(ctx context.Context, unit string) error {
 	}
 	return nil
 }
-func (m *box) Stop(_ context.Context, unit string) error {
+func (m *nbBox) Stop(_ context.Context, unit string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.active[unit] = false
 	return nil
 }
-func (m *box) Restart(ctx context.Context, unit string) error {
+func (m *nbBox) Restart(ctx context.Context, unit string) error {
 	if err := m.Stop(ctx, unit); err != nil {
 		return err
 	}
@@ -251,19 +251,19 @@ func (m *box) Restart(ctx context.Context, unit string) error {
 	m.mu.Unlock()
 	return m.Start(ctx, unit)
 }
-func (m *box) Enabled(_ context.Context, unit string) (bool, error) {
+func (m *nbBox) Enabled(_ context.Context, unit string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.enabled[unit], nil
 }
-func (m *box) SetEnabled(_ context.Context, unit string, on bool) error {
+func (m *nbBox) SetEnabled(_ context.Context, unit string, on bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.enabled[unit] = on
 	return nil
 }
-func (m *box) Reload(context.Context) error { return nil }
-func (m *box) Definition(_ context.Context, unit string) (string, error) {
+func (m *nbBox) Reload(context.Context) error { return nil }
+func (m *nbBox) Definition(_ context.Context, unit string) (string, error) {
 	text := m.read("/etc/systemd/system/" + unit)
 	if text == "" {
 		return "", errors.New("no such unit")
@@ -271,13 +271,13 @@ func (m *box) Definition(_ context.Context, unit string) (string, error) {
 	return text, nil
 }
 
-func (m *box) on(unit string) bool {
+func (m *nbBox) on(unit string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.active[unit]
 }
 
-func answer(status int, node, body string) *http.Response {
+func nbAnswer(status int, node, body string) *http.Response {
 	recorder := httptest.NewRecorder()
 	if node != "" {
 		recorder.Header().Set(panelproto.HeaderNode, node)
@@ -288,7 +288,7 @@ func answer(status int, node, body string) *http.Response {
 }
 
 // serve answers a request made on the machine from.
-func (w *world) serve(from *box, r *http.Request) (*http.Response, error) {
+func (w *nbWorld) serve(from *nbBox, r *http.Request) (*http.Response, error) {
 	host := r.URL.Host
 	switch {
 	case host == "api.cloudflare.test":
@@ -304,15 +304,15 @@ func (w *world) serve(from *box, r *http.Request) (*http.Response, error) {
 		from.mu.Lock()
 		defer from.mu.Unlock()
 		if r.URL.Path == panelproto.RevokePath && from.serverPanel && panelproto.Signed(r) {
-			return answer(204, "", ""), nil
+			return nbAnswer(204, "", ""), nil
 		}
-		return answer(404, "", ""), nil
+		return nbAnswer(404, "", ""), nil
 	}
 	return w.public(from, host, r)
 }
 
 // public follows DNS, Worker routes and tunnels as configured at Cloudflare.
-func (w *world) public(from *box, host string, r *http.Request) (*http.Response, error) {
+func (w *nbWorld) public(from *nbBox, host string, r *http.Request) (*http.Response, error) {
 	w.cf.Lock()
 	var target string
 	for _, record := range w.cf.Records {
@@ -356,11 +356,11 @@ func (w *world) public(from *box, host string, r *http.Request) (*http.Response,
 				return response, nil
 			}
 		}
-		return answer(503, "", "unavailable"), nil
+		return nbAnswer(503, "", "unavailable"), nil
 	}
 	id, ok := strings.CutSuffix(target, ".cfargotunnel.com")
 	if !ok {
-		return answer(522, "", ""), nil
+		return nbAnswer(522, "", ""), nil
 	}
 	w.cf.Lock()
 	service := ""
@@ -376,29 +376,29 @@ func (w *world) public(from *box, host string, r *http.Request) (*http.Response,
 	w.cf.Unlock()
 	switch {
 	case service == "":
-		return answer(530, "", ""), nil
+		return nbAnswer(530, "", ""), nil
 	case service == "http_status:404":
-		return answer(404, "", ""), nil
+		return nbAnswer(404, "", ""), nil
 	case id == nearbytest.ExistingID:
 		if host == nearbytest.AgentHost && w.agentDown != nil && w.agentDown() {
-			return answer(502, "", ""), nil
+			return nbAnswer(502, "", ""), nil
 		}
-		return answer(200, "", "main server"), nil
+		return nbAnswer(200, "", "main server"), nil
 	}
 	for _, m := range w.machines {
 		if m.on("404-probe-panel-tunnel.service") && m.read("/etc/404-probe-panel/tunnel.token") == nearbytest.TunnelToken(id)+"\n" {
 			response, err := m.panel(r)
 			if err != nil {
-				return answer(502, "", ""), nil
+				return nbAnswer(502, "", ""), nil
 			}
 			return response, nil
 		}
 	}
-	return answer(530, "", ""), nil
+	return nbAnswer(530, "", ""), nil
 }
 
 // panel is the machine's panel program, when its unit runs.
-func (m *box) panel(r *http.Request) (*http.Response, error) {
+func (m *nbBox) panel(r *http.Request) (*http.Response, error) {
 	if !m.on("404-probe-panel.service") {
 		return nil, errors.New("connection refused")
 	}
@@ -407,11 +407,11 @@ func (m *box) panel(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("connection refused")
 	}
 	if r.Header.Get(panelproto.HeaderWorkerKey) != panelproto.WorkerKeyText(config.WorkerKey) {
-		return answer(403, config.Node, ""), nil
+		return nbAnswer(403, config.Node, ""), nil
 	}
 	switch r.URL.Path {
 	case "/healthz":
-		return answer(204, config.Node, ""), nil
+		return nbAnswer(204, config.Node, ""), nil
 	case panel.InfoPath:
 		m.mu.Lock()
 		info := panel.Info{Node: config.Node, Version: m.panelVersion, Time: time.Now(), Connected: true}
@@ -420,15 +420,15 @@ func (m *box) panel(r *http.Request) (*http.Response, error) {
 			info.Location = &panel.Location{Latitude: m.lat, Longitude: m.lon, City: m.city}
 		}
 		data, _ := json.Marshal(info)
-		return answer(200, config.Node, string(data)), nil
+		return nbAnswer(200, config.Node, string(data)), nil
 	case "/login":
-		return answer(200, config.Node, "login"), nil
+		return nbAnswer(200, config.Node, "login"), nil
 	}
-	return answer(404, config.Node, ""), nil
+	return nbAnswer(404, config.Node, ""), nil
 }
 
 // files is every file on a machine but the HA configuration it started with.
-func (m *box) files() map[string]string {
+func (m *nbBox) files() map[string]string {
 	found := map[string]string{}
 	_ = filepath.WalkDir(m.root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -444,7 +444,7 @@ func (m *box) files() map[string]string {
 }
 
 // clean fails unless nothing of the panel program is left on the machine.
-func (m *box) clean() {
+func (m *nbBox) clean() {
 	m.w.t.Helper()
 	for path := range m.files() {
 		if strings.Contains(path, "404-probe-panel") || strings.Contains(path, "20-panel") || strings.Contains(path, "panel-server") {
@@ -457,7 +457,7 @@ func (m *box) clean() {
 }
 
 // on runs "nearby on" with the answers a user would give the first time.
-func (w *world) on(answers ...string) error {
+func (w *nbWorld) on(answers ...string) error {
 	w.t.Helper()
 	if answers == nil {
 		answers = []string{"panel.example.com", "洛杉矶", "法兰克福", "y", "", ""}
@@ -469,7 +469,7 @@ func (w *world) on(answers ...string) error {
 	return w.primary.env.On(context.Background(), nearby.Options{})
 }
 
-func (w *world) off(local bool) error {
+func (w *nbWorld) off(local bool) error {
 	w.t.Helper()
 	w.fresh()
 	w.primary.output.mu.Lock()
@@ -480,7 +480,7 @@ func (w *world) off(local bool) error {
 
 // secretsKept fails when the token or a connector token shows up anywhere it
 // must not.
-func (w *world) secretsKept() {
+func (w *nbWorld) secretsKept() {
 	w.t.Helper()
 	w.cf.Lock()
 	var connectors []string

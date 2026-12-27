@@ -14,7 +14,7 @@ import (
 	"404-probe/internal/nearby/nearbytest"
 )
 
-func onlyIngress(t *testing.T, w *world) []any {
+func onlyIngress(t *testing.T, w *nbWorld) []any {
 	t.Helper()
 	w.cf.Lock()
 	defer w.cf.Unlock()
@@ -22,13 +22,13 @@ func onlyIngress(t *testing.T, w *world) []any {
 }
 
 // account is what a snapshot of a finished setup must hold.
-func (w *world) account() (tunnels, records, workers, routes int) {
+func (w *nbWorld) account() (tunnels, records, workers, routes int) {
 	w.cf.Lock()
 	defer w.cf.Unlock()
 	return len(w.cf.Tunnels), len(w.cf.Records), len(w.cf.Workers), len(w.cf.Routes)
 }
 
-func (w *world) expectCounts(tunnels, records, workers, routes int) {
+func (w *nbWorld) expectCounts(tunnels, records, workers, routes int) {
 	w.t.Helper()
 	a, b, c, d := w.account()
 	if a != tunnels || b != records || c != workers || d != routes {
@@ -37,7 +37,7 @@ func (w *world) expectCounts(tunnels, records, workers, routes int) {
 	}
 }
 
-func (w *world) nothingSetUp(before string) {
+func (w *nbWorld) nothingSetUp(before string) {
 	w.t.Helper()
 	if after := w.cf.Snapshot(); after != before {
 		w.t.Errorf("Cloudflare was not put back:\n--- before\n%s\n--- after\n%s", before, after)
@@ -56,7 +56,7 @@ func (w *world) nothingSetUp(before string) {
 }
 
 func TestNearbyOnFreshThenAgain(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	before := onlyIngress(t, w)
 	if err := w.on(); err != nil {
 		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
@@ -183,7 +183,7 @@ func TestNearbyOnFreshThenAgain(t *testing.T) {
 
 // Every change Cloudflare refuses takes the run back completely.
 func TestNearbyOnUndoneAtEveryStep(t *testing.T) {
-	probe := newWorld(t)
+	probe := newNBWorld(t)
 	if err := probe.on(); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestNearbyOnUndoneAtEveryStep(t *testing.T) {
 		t.Fatalf("only %d changes", changes)
 	}
 	for step := 1; step <= changes; step++ {
-		w := newWorld(t)
+		w := newNBWorld(t)
 		before := w.cf.Snapshot()
 		var failed string
 		w.cf.Fault = func(method, path string, change int) nearbytest.Fault {
@@ -219,14 +219,14 @@ func TestNearbyOnUndoneAtEveryStep(t *testing.T) {
 
 // A change whose reply is lost, made or not, is looked up and never made twice.
 func TestNearbyOnUncertainReplies(t *testing.T) {
-	probe := newWorld(t)
+	probe := newNBWorld(t)
 	if err := probe.on(); err != nil {
 		t.Fatal(err)
 	}
 	changes := probe.cf.Changes()
 	for _, applied := range []bool{true, false} {
 		for step := 1; step <= changes; step++ {
-			w := newWorld(t)
+			w := newNBWorld(t)
 			before := w.cf.Snapshot()
 			var failed string
 			w.cf.Fault = func(method, path string, change int) nearbytest.Fault {
@@ -257,10 +257,10 @@ func TestNearbyOnUncertainReplies(t *testing.T) {
 }
 
 func TestNearbyOnLocalFailuresUndone(t *testing.T) {
-	for name, break_ := range map[string]func(*world){
-		"the standby never starts": func(w *world) { w.standbyIdle = true },
-		"the connector does not start": func(w *world) { w.primary.failStart = "404-probe-panel-tunnel.service" },
-		"the Agent address stops working": func(w *world) {
+	for name, break_ := range map[string]func(*nbWorld){
+		"the standby never starts": func(w *nbWorld) { w.standbyIdle = true },
+		"the connector does not start": func(w *nbWorld) { w.primary.failStart = "404-probe-panel-tunnel.service" },
+		"the Agent address stops working": func(w *nbWorld) {
 			w.agentDown = func() bool {
 				for _, rule := range w.cf.Tunnels[nearbytest.ExistingID].Config["ingress"].([]any) {
 					if rule.(map[string]any)["hostname"] == "panel.example.com" {
@@ -272,7 +272,7 @@ func TestNearbyOnLocalFailuresUndone(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newNBWorld(t)
 			before := w.cf.Snapshot()
 			break_(w)
 			err := w.on()
@@ -304,7 +304,7 @@ func TestNearbyOnRefusesWhatIsNotOurs(t *testing.T) {
 		}, "不是本程序加的"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newNBWorld(t)
 			test.setUp(w.cf)
 			before := w.cf.Snapshot()
 			err := w.on()
@@ -324,7 +324,7 @@ func TestNearbyOnSaysWhatIsWrongWithTheToken(t *testing.T) {
 		"zone": "区域 → 区域 → 读取", "dns": "区域 → DNS → 编辑", "routes": "区域 → Workers 路由 → 编辑",
 		"workers": "账户 → Workers 脚本 → 编辑", "tunnel": "账户 → Cloudflare Tunnel → 编辑",
 	} {
-		w := newWorld(t)
+		w := newNBWorld(t)
 		w.cf.Denied[denied] = true
 		before := w.cf.Snapshot()
 		err := w.on()
@@ -333,7 +333,7 @@ func TestNearbyOnSaysWhatIsWrongWithTheToken(t *testing.T) {
 		}
 		w.nothingSetUp(before)
 	}
-	w := newWorld(t)
+	w := newNBWorld(t)
 	w.cf.Fault = func(string, string, int) nearbytest.Fault {
 		return nearbytest.Fault{Status: 401, Code: 1000, Message: "Invalid API Token"}
 	}
@@ -343,7 +343,7 @@ func TestNearbyOnSaysWhatIsWrongWithTheToken(t *testing.T) {
 }
 
 func TestNearbyExistingTunnelChangedMeanwhile(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	reads := 0
 	theirs := map[string]any{"hostname": "new.example.com", "service": "http://127.0.0.1:2"}
 	w.cf.After = func(method, path string) {
@@ -369,7 +369,7 @@ func TestNearbyExistingTunnelChangedMeanwhile(t *testing.T) {
 }
 
 func TestNearbyLeavesALocallyManagedTunnelAlone(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	w.cf.Tunnels[nearbytest.ExistingID].Source = "local"
 	before := onlyIngress(t, w)
 	w.agentDown = func() bool { return false }
@@ -386,7 +386,7 @@ func TestNearbyLeavesALocallyManagedTunnelAlone(t *testing.T) {
 
 func TestNearbyRouteWithoutFailOpen(t *testing.T) {
 	for _, behaviour := range []string{"ignore", "reject"} {
-		w := newWorld(t)
+		w := newNBWorld(t)
 		w.cf.FailOpen = behaviour
 		if err := w.on(); err != nil {
 			t.Fatalf("%s: %v\n%s", behaviour, err, w.primary.output.text())
@@ -398,7 +398,7 @@ func TestNearbyRouteWithoutFailOpen(t *testing.T) {
 }
 
 func TestNearbyLocationTypedIn(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	if err := w.on("panel.example.com", "", "", "y", "not a place", "31.2,121.5", ""); err != nil {
 		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
 	}
@@ -413,18 +413,18 @@ func TestNearbyLocationTypedIn(t *testing.T) {
 
 func TestNearbyPreflight(t *testing.T) {
 	for name, test := range map[string]struct {
-		setUp func(*world)
+		setUp func(*nbWorld)
 		want  string
 	}{
-		"not on duty":  {func(w *world) { w.pair.SetLease(nodeFRA, nodeLAX) }, "这台不是当班机"},
-		"no standby":   {func(w *world) { w.pair.SetLease(nodeLAX, "") }, "还没有备机"},
-		"versions":     {func(w *world) { w.pair.Report(nodeFRA, "v1.9.0", 0, 0) }, "版本不同"},
-		"clocks":       {func(w *world) { w.pair.Report(nodeFRA, nearbyVersion, 15*time.Second, 0) }, "时钟差"},
-		"standby away": {func(w *world) { w.pair.Report(nodeFRA, nearbyVersion, 0, 10*time.Minute) }, "备机不在线"},
-		"old cloudflared": {func(w *world) { w.primary.oldFlag = true }, "版本太旧"},
+		"not on duty":  {func(w *nbWorld) { w.pair.SetLease(nodeFRA, nodeLAX) }, "这台不是当班机"},
+		"no standby":   {func(w *nbWorld) { w.pair.SetLease(nodeLAX, "") }, "还没有备机"},
+		"versions":     {func(w *nbWorld) { w.pair.Report(nodeFRA, "v1.9.0", 0, 0) }, "版本不同"},
+		"clocks":       {func(w *nbWorld) { w.pair.Report(nodeFRA, nearbyVersion, 15*time.Second, 0) }, "时钟差"},
+		"standby away": {func(w *nbWorld) { w.pair.Report(nodeFRA, nearbyVersion, 0, 10*time.Minute) }, "备机不在线"},
+		"old cloudflared": {func(w *nbWorld) { w.primary.oldFlag = true }, "版本太旧"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newNBWorld(t)
 			before := w.cf.Snapshot()
 			test.setUp(w)
 			w.primary.output.answers = []string{"panel.example.com", "", "", "y"}
@@ -441,7 +441,7 @@ func TestNearbyPreflight(t *testing.T) {
 }
 
 // joinAnother replaces the standby with a new machine.
-func (w *world) joinAnother(node string) *box {
+func (w *nbWorld) joinAnother(node string) *nbBox {
 	old := w.standby()
 	old.active = map[string]bool{}
 	m := w.addMachine(node, "127.0.0.1:18976", "127.0.0.1:8082", 35.68, 139.69, "Tokyo")
@@ -453,7 +453,7 @@ func (w *world) joinAnother(node string) *box {
 }
 
 func TestNearbyNewStandby(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	if err := w.on(); err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func TestNearbyNewStandby(t *testing.T) {
 
 // A failed repair leaves what was on before as it was.
 func TestNearbyFailedRepairKeepsItOn(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	if err := w.on(); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestNearbyFailedRepairKeepsItOn(t *testing.T) {
 }
 
 func TestNearbyOff(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	before := w.cf.Snapshot()
 	if err := w.on(); err != nil {
 		t.Fatal(err)
@@ -522,7 +522,7 @@ func TestNearbyOff(t *testing.T) {
 }
 
 func TestNearbyOffWithoutToken(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	before := w.cf.Snapshot()
 	if err := w.on(); err != nil {
 		t.Fatal(err)
@@ -553,7 +553,7 @@ func TestNearbyOffWithoutToken(t *testing.T) {
 }
 
 func TestNearbyTokenFile(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	file := w.primary.path("/root/token")
 	w.primary.write("/root/token", nearbytest.Token+"\n")
 	w.fresh()
@@ -565,7 +565,7 @@ func TestNearbyTokenFile(t *testing.T) {
 }
 
 func TestNearbySync(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	if err := w.on(); err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +610,7 @@ func TestNearbySync(t *testing.T) {
 }
 
 func TestNearbyRemoveWhenThePairEnds(t *testing.T) {
-	w := newWorld(t)
+	w := newNBWorld(t)
 	if err := w.on(); err != nil {
 		t.Fatal(err)
 	}
