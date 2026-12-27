@@ -104,6 +104,21 @@
     for(;;){date.setUTCFullYear(year,month,0);if(date.getUTCDate()>=day)break;if(--month===0){month=12;year--;}}
     return `${String(year).padStart(4,'0')}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
   }
+  const renewalDay=plan=>validPlanDate(plan?.renewal_date||'')?Number(plan.renewal_date.slice(-2)):0;
+  const everyMonth=(kind,count)=>kind==='monthly'&&Number(count||1)===1;
+  // Where a quota that never had a reset day starts: on the renewal day when
+  // the plan has one, otherwise today.
+  function quotaAnchorDefault(plan={},now=Date.now(),timezone='UTC'){
+    const day=(!plan.cycle_kind||everyMonth(plan.cycle_kind,plan.cycle_count))?renewalDay(plan):0;
+    return day?monthlyQuotaAnchor(day,now,timezone):planDate(now,timezone);
+  }
+  // The renewal day to offer when the saved quota and the form both reset every
+  // month and both on another day; 0 when there is nothing to offer.
+  function renewalDayOffer(plan={},form={}){
+    const day=renewalDay(plan),other=anchor=>Number(String(anchor||'').slice(-2))!==day;
+    if(!day||!plan.cycle_anchor||!everyMonth(plan.cycle_kind,plan.cycle_count)||!everyMonth(form.kind,form.count))return 0;
+    return other(plan.cycle_anchor)&&other(form.anchor)?day:0;
+  }
   // Both presentations edit a disjoint subset of one full PUT contract.
   function planSectionPayload(plan={},section,fields={},options={}) {
     const base=plan&&typeof plan==='object'&&!Array.isArray(plan)?plan:{};
@@ -129,7 +144,7 @@
     return payload;
   }
   const matchesDeviceName=(input,name)=>typeof name==='string'&&!!name.trim()&&typeof input==='string'&&input.trim()===name.trim();
-  const api = {validPlanDate,planDate,monthlyQuotaAnchor,planSectionPayload,matchesDeviceName,validName, write, countries, matches, countryPicker, planPayload, parseRenewalURL};
+  const api = {validPlanDate,planDate,monthlyQuotaAnchor,quotaAnchorDefault,renewalDayOffer,planSectionPayload,matchesDeviceName,validName, write, countries, matches, countryPicker, planPayload, parseRenewalURL};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Management = api;
 })(globalThis);
