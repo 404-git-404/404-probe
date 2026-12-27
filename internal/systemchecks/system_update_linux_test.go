@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -192,6 +193,72 @@ func TestSystemUpdateSimulationAndOutputLimits(t *testing.T) {
 			}
 			if !strings.HasSuffix(out, tc.sample) {
 				t.Fatalf("truncated log lost trailing suffix: %q", out[max(0, len(out)-32):])
+			}
+		})
+	}
+}
+
+func TestSystemUpdateRetriesOnlyDownloadFailure(t *testing.T) {
+	const failure = "E: Failed to fetch https://packages.sagernet.org/apt/pool/main/s/sing-box/sing-box_1.14.11_amd64.deb  404  Not Found"
+	for _, tc := range []struct {
+		name, otherError string
+		retry            bool
+		want             string
+	}{
+		{"download only", "", true, "upgrade_failed"},
+		{"download and lock", "E: Could not get lock /var/lib/dpkg/lock-frontend", false, "dpkg_locked"},
+		{"download and lock without error prefix", "Could not get lock /var/lib/dpkg/lock-frontend", false, "dpkg_locked"},
+		{"download and dpkg error", "dpkg: error processing package sudo (--configure):", false, "upgrade_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			upgrades, sims := 0, 0
+			var deadline time.Time
+			var result protocol.SystemUpdateResult
+			env := updateEnvironment{
+				now: time.Now(), major: 13, state: dir, root: dir,
+				hasFreeSpace: func(string) bool { return true },
+				upgrading:    func() bool { return false },
+				run: func(ctx context.Context, out io.Writer, args ...string) error {
+					switch args[0] {
+					case "-s":
+						sims++
+						fmt.Fprintln(out, "Inst sing-box [1.14.10] (1.14.11 SagerNet:stable [amd64])")
+						if sims == 1 {
+							fmt.Fprintln(out, "Inst sudo [1.9.16] (1.9.17 Debian:stable-security [amd64])")
+						}
+					case "-y":
+						upgrades++
+						at, ok := ctx.Deadline()
+						if !ok {
+							t.Fatal("upgrade has no time limit")
+						}
+						if upgrades == 1 {
+							deadline = at
+							fmt.Fprintln(out, failure)
+							fmt.Fprintln(out, tc.otherError)
+							return errors.New("exit status 100")
+						}
+						if !deadline.Equal(at) || !slices.Contains(args, "--fix-missing") {
+							t.Fatalf("retry arguments or shared deadline: %v %v %v", args, deadline, at)
+						}
+						fmt.Fprintln(out, strings.Repeat("installation output\n", 7000))
+					}
+					return nil
+				},
+			}
+			if code := executeSystemUpdate(t.Context(), &result, env); code != tc.want {
+				t.Fatalf("code=%q want %q", code, tc.want)
+			}
+			if tc.retry {
+				if upgrades != 2 || sims != 2 || result.UpgradedCount != 1 || !slices.Equal(result.Packages, []string{"sudo"}) {
+					t.Fatalf("commands: %d upgrades, %d simulations, result=%+v", upgrades, sims, result)
+				}
+				if !strings.HasSuffix(result.LogTail, failure+"\n") {
+					t.Fatal("download error was not replayed at the end of the log tail")
+				}
+			} else if upgrades != 1 || sims != 1 || result.UpgradedCount != 0 {
+				t.Fatalf("unexpected retry: %d upgrades, %d simulations, count=%d", upgrades, sims, result.UpgradedCount)
 			}
 		})
 	}

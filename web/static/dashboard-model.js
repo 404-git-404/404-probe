@@ -6,9 +6,8 @@
  const STARTUP_DISK_FAILURE_LABEL='磁盘故障 · Agent 无法启动';
  const ALL_GROUPS='__all_groups',UNGROUPED='__ungrouped',AD_FREE='ad-free';
  const OVERVIEW_FILTERS=['health','renewal','upgrade'];
- // Client display window: 10s telemetry throttle, 15s calibration, read latency
- // and margin. Two refresh cycles tolerate one failed read; the Server's 5s
- // computation TTL and resource max_age_ms remain independent.
+ // Two 15s full-summary refresh cycles tolerate one failed read. The Server's
+ // 5s computation TTL and resource max_age_ms remain independent.
  const NETWORK_SUMMARY_FRESH_MS=30000;
  const SORTS={name:'名称',system:'系统',cpu:'CPU',memory:'内存',disk:'磁盘',rate:'实时速率',traffic:'周期流量 %',latency:'延迟',price:'价格',renewal:'续费',upgrade:'待升级'};
  const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',sortDir:'asc',latencySlot:1});

@@ -30,6 +30,22 @@ async function start({n=28,handle=null}={}){
  const config=()=>{const value=load('v4-running');value.slots.forEach((s,i)=>{s.kind='custom';s.region=['上海','广州','北京'][i];s.isp=['电信','联通','移动'][i];});return value;};
  const server=http.createServer(async(req,res)=>{const url=new URL(req.url,'http://localhost'),method=req.method;let raw='';for await(const b of req)raw+=b;let body=null;try{body=raw?JSON.parse(raw):null;}catch{}requests.push({method,path:url.pathname,query:url.search,body,headers:req.headers});const json=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value));},fail=(code='invalid_request',status=400)=>json({error:{code}},status);
   if(handle&&await handle({req,res,url,body,json,fail}))return;
+  if(url.pathname==='/api/v1/web/batch'&&method==='GET'){
+   const paths=url.searchParams.getAll('p');
+   const allowed=/^\/api\/v1\/web\/agents\/[a-f0-9]{32}\/(?:resources\/history\?hours=24|network-quality\/(?:v4\/config|v5\/card\?family=ipv[46]|v3\/history\?target_id=[a-f0-9]{32}&view=1day))$/;
+   if(!paths.length||paths.length>40||paths.some(p=>!allowed.test(p)))return fail();
+   const origin='http://127.0.0.1:'+server.address().port;
+   const items=[];
+   for(let i=0;i<paths.length;i+=4){
+    items.push(...await Promise.all(paths.slice(i,i+4).map(async p=>{
+     try{
+      const response=await fetch(origin+p);
+      return {status:response.status,body:await response.json().catch(()=>null)};
+     }catch{return {status:503,body:null};}
+    })));
+   }
+   return json(items);
+  }
   if(url.pathname==='/api/v1/web/events'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('retry: 3000\n\n');streams.add(res);req.on('close',()=>streams.delete(res));return;}
   if(url.pathname==='/api/v1/web/session')return json({csrf_token:'synthetic-csrf'});if(url.pathname==='/api/v1/web/version')return json({version:'v1.0.10',upgrade_eligible:true});
   if(url.pathname==='/api/v1/web/organization/catalog')return json(catalog());
