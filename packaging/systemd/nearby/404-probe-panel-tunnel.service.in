@@ -1,0 +1,17 @@
+[Unit]
+Description=404-probe nearby panel connector
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=@CLOUDFLARED@ --no-autoupdate tunnel run --token-file /etc/404-probe-panel/tunnel.token
+Restart=always
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

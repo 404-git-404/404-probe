@@ -19,11 +19,12 @@ func installerRootCollectorPrelude(t *testing.T, source string) string {
 	t.Helper()
 	var prelude strings.Builder
 	for _, line := range strings.Split(source, "\n") {
-		if strings.HasPrefix(line, "readonly LOCAL_") || strings.HasPrefix(line, "readonly ROOT_COLLECTOR_") {
+		if strings.HasPrefix(line, "readonly LOCAL_") || strings.HasPrefix(line, "readonly ROOT_COLLECTOR_") || strings.HasPrefix(line, "readonly PANEL_") {
 			prelude.WriteString(line + "\n")
 		}
 	}
-	for _, name := range []string{"validate_local_agent_directory", "uninstall_root_collector", "disk_media_cleanup_supported", "remove_benchmark_temporary_files"} {
+	for _, name := range []string{"validate_local_agent_directory", "uninstall_root_collector", "disk_media_cleanup_supported", "remove_benchmark_temporary_files",
+		"nearby_account", "remove_nearby_leftovers"} {
 		signature := "\n" + name + "() {\n"
 		_, rest, found := strings.Cut(source, signature)
 		body, _, closed := strings.Cut(rest, "\n}\n")

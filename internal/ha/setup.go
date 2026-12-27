@@ -32,6 +32,8 @@ type Setup struct {
 	Command func(context.Context, string, ...string) (string, error)
 	// R2Lost makes Leave give up on R2: ha leave --r2-lost.
 	R2Lost bool
+	// Nearby is the nearby panel's part in these commands.
+	Nearby NearbyHooks
 	// The following have working defaults.
 	Probe     func(context.Context, string) bool // a pair serves the address
 	Alone     func(context.Context, string) bool // a single Server serves it

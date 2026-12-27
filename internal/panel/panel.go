@@ -35,6 +35,10 @@ type Options struct {
 	Tick           time.Duration // background refresh
 	PageWindow     time.Duration // after a page: kept results may be given
 	DetailFresh    time.Duration // a device detail may always be this old
+	WhereRetry     time.Duration // until the Worker has said where this machine is
+
+	// Public reaches the panel address; the default is the usual HTTPS.
+	Public http.RoundTripper
 }
 
 func defaults(o *Options) {
@@ -49,6 +53,7 @@ func defaults(o *Options) {
 	set(&o.Tick, time.Second)
 	set(&o.PageWindow, 10*time.Second)
 	set(&o.DetailFresh, time.Minute)
+	set(&o.WhereRetry, time.Minute)
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
@@ -67,8 +72,10 @@ type Program struct {
 	state  *stateFiles
 
 	client *http.Client // to a Server; follows no redirect
+	public *http.Client // to the panel address
 
 	mu       sync.Mutex
+	location *Location // as last told by the Worker
 	link     link
 	losses   uint64 // times the channel has been lost
 	auth     authState
@@ -109,6 +116,7 @@ func New(o Options) (*Program, error) {
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		cache:  newCache(o.Now), streams: make(map[*browserStream]struct{}), pageAt: make(map[string]time.Time), active: make(map[string]time.Time),
 		passwordSlots: make(chan struct{}, 2)}
+	p.public = &http.Client{Transport: o.Public, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	p.auth = authState{revoked: make(map[string]int64), changed: make(chan struct{})}
 	if err := p.loadState(); err != nil {
 		return nil, err
@@ -127,6 +135,7 @@ func (p *Program) Run(ctx context.Context) {
 	p.work.Go(p.channelLoop)
 	p.work.Go(p.pingLoop)
 	p.work.Go(p.refreshLoop)
+	p.work.Go(p.whereLoop)
 	<-p.background.Done()
 	p.mu.Lock()
 	p.closing = true
@@ -233,6 +242,11 @@ func (p *Program) serve(w http.ResponseWriter, r *http.Request) {
 	if ok && path == "/healthz" && read {
 		setNoStore(w)
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// As written only: the Worker drops this path by how it is spelled.
+	if ok && path == InfoPath && r.URL.EscapedPath() == InfoPath && read {
+		p.serveInfo(w)
 		return
 	}
 	if !ok || !panelproto.Web(path) {

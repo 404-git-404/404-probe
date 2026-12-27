@@ -1,0 +1,37 @@
+[Unit]
+Description=404-probe nearby panel
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=404-probe-panel
+Group=404-probe-panel
+UMask=0077
+ExecStart=/usr/local/bin/404-probe-server panel --config /etc/404-probe-panel/panel.json
+StateDirectory=404-probe-panel
+StateDirectoryMode=0700
+Restart=always
+RestartSec=5s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/etc/404-probe -/var/lib/404-probe -/var/lib/404-probe-ha -/var/lib/404-probe-upgrade -/var/lib/404-probe-backup-recovery -/etc/cloudflared
+# The existing connector keeps its token in its unit; neither the file nor systemd may show it.
+InaccessiblePaths=-/etc/systemd/system/cloudflared.service -/etc/systemd/system/cloudflared.service.d
+InaccessiblePaths=-/run/systemd/private -/run/dbus/system_bus_socket
+
+[Install]
+WantedBy=multi-user.target

@@ -398,6 +398,9 @@ func (s *Setup) restoreSingle(ctx context.Context, server, tunnel, restore bool)
 			return err
 		}
 	}
+	if err := s.nearbyRemove(ctx, true); err != nil {
+		return err
+	}
 	if err := s.removeUnits(ctx); err != nil {
 		return err
 	}
@@ -457,6 +460,7 @@ func (s *Setup) removeSyncState() error {
 }
 
 func (s *Setup) initFinish(ctx context.Context) error {
+	s.nearbyInstall(ctx)
 	s.Console.Printf("面板已经以主备模式运行。正在上传第一份完整数据")
 	runtime := s.Paths.at(RuntimeDirectory)
 	// A large database is given as long as its first copy and upload may take.

@@ -411,15 +411,22 @@ func serve(args []string) error {
 	if *webAllowInsecureHTTP && !webConfigured {
 		return errors.New("web-allow-insecure-http requires Web authentication configuration")
 	}
+	// The nearby panel's unit drop-in names the file here, so that it need not
+	// repeat ExecStart.
+	if *panelConfigPath == "" {
+		*panelConfigPath = os.Getenv("PROBE_404_PANEL_CONFIG")
+	}
 	if *panelConfigPath != "" {
-		if !webConfigured {
-			return errors.New("panel-config requires Web authentication configuration")
-		}
+		// Without it there is no nearby access; Agents and HA go on as they are.
 		panelConfig, err := panelproto.Load(*panelConfigPath)
-		if err != nil {
-			return err
+		if err == nil && !webConfigured {
+			err = errors.New("it needs Web authentication to be configured")
 		}
-		appOptions = append(appOptions, appserver.WithPanel(panelConfig))
+		if err != nil {
+			slog.Warn("nearby panel is off: its configuration cannot be used", "error", err)
+		} else {
+			appOptions = append(appOptions, appserver.WithPanel(panelConfig))
+		}
 	}
 	if webConfigured {
 		if _, err := readWebPasswordFile(*webPasswordHashFile); err != nil {

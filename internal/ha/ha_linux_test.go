@@ -38,6 +38,9 @@ type delayedPut struct {
 	object    fakeObject
 }
 
+// storedHeader keeps when the fake stored an object; R2 answers Last-Modified.
+const storedHeader = "X-Fake-Stored"
+
 type fakeR2 struct {
 	mu          sync.Mutex
 	objects     map[string]fakeObject
@@ -124,6 +127,9 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		w.Header().Set("ETag", current.etag)
+		if stored := current.headers.Get(storedHeader); stored != "" {
+			w.Header().Set("Last-Modified", stored)
+		}
 		w.Header().Set(contentSHAHeader, current.headers.Get(contentSHAHeader))
 		if term := current.headers.Get(sealHeader); term != "" {
 			w.Header().Set(sealHeader, term)
@@ -158,6 +164,7 @@ func (r *fakeR2) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		object := fakeObject{data, `"` + digest(data) + `"`, req.Header.Clone()}
+		object.headers.Set(storedHeader, time.Now().UTC().Format(http.TimeFormat))
 		if key == r.delayPutKey {
 			r.delayPutKey = ""
 			r.delayed = &delayedPut{key, req.Header.Clone(), object}

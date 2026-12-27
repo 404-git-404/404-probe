@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,8 @@ type PanelPair struct {
 	Public  string // its age recipient
 
 	leases   *LeaseStore
+	r2       *chaosR2
+	nearby   atomic.Bool // true: the nearby commands cannot reach R2
 	tracker  *overlapTracker
 	machines map[string]*chaosMachine
 	restore  func()
@@ -54,6 +57,7 @@ func NewPanelPair(t *testing.T, scale int, seed func(context.Context, *storage.S
 	must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	r2 := newChaosR2()
+	p.r2 = r2
 	endpoint := func(node string) string {
 		server := httptest.NewServer(r2.handlerFor(node))
 		t.Cleanup(server.Close)
@@ -170,6 +174,47 @@ func (p *PanelPair) followTunnel(stop <-chan struct{}) {
 		p.mu.Unlock()
 	}
 }
+
+// FixtureVersion is the version both daemons report.
+const FixtureVersion = fixtureVersion
+
+// Install writes a machine's HA configuration below root, for the nearby
+// commands: the same R2 and identity as the daemons, and origin as the public
+// address. SetOffline cuts only this view of R2.
+func (p *PanelPair) Install(root, node, origin string) {
+	p.t.Helper()
+	handler := p.r2.handlerFor("nearby-" + node)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.nearby.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	p.t.Cleanup(server.Close)
+	paths := Paths{Root: root}
+	must(p.t, os.MkdirAll(paths.at(haConfigDir), 0750))
+	identity, err := os.ReadFile(p.KeyFile)
+	must(p.t, err)
+	must(p.t, os.WriteFile(paths.at(haIdentityFile), identity, 0600))
+	must(p.t, writeLocalJSON(paths.at(haConfigFile), Config{Node: node, R2: backup.R2Config{
+		Destination: backup.Destination{Endpoint: server.URL, Bucket: "test-bucket", Prefix: "ha"},
+		Credentials: backup.Credentials{AccessKey: "ak", SecretKey: "sk"}},
+		Recipients: []string{p.Public}, IdentityFile: paths.at(haIdentityFile), PublicOrigin: origin}))
+}
+
+// SetOffline cuts the nearby commands off R2.
+func (p *PanelPair) SetOffline(offline bool) { p.nearby.Store(offline) }
+
+// SetLease, Report, Objects and Stored belong to the simulated pair; here the
+// daemons write all of it.
+func (p *PanelPair) SetLease(string, string) {}
+
+func (p *PanelPair) Report(string, string, time.Duration, time.Duration) {}
+
+func (p *PanelPair) Objects() []string { return nil }
+
+func (p *PanelPair) Stored() []byte { return nil }
 
 // Server is the loopback address of a machine's Server.
 func (p *PanelPair) Server(node string) string { return "http://" + p.machines[node].listen }

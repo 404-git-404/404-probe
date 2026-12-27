@@ -719,6 +719,9 @@ func (r *chaosR2) handlerFor(node string) http.Handler {
 				return
 			}
 			w.Header().Set("ETag", cur.etag)
+			if stored := cur.headers.Get(storedHeader); stored != "" {
+				w.Header().Set("Last-Modified", stored)
+			}
 			for k, vals := range cur.headers {
 				if strings.HasPrefix(strings.ToLower(k), "x-amz-meta-") {
 					w.Header()[k] = vals
@@ -729,6 +732,7 @@ func (r *chaosR2) handlerFor(node string) http.Handler {
 			}
 		case http.MethodPut:
 			obj := fakeObject{data: body, etag: `"` + digest(body) + `"`, headers: req.Header.Clone()}
+			obj.headers.Set(storedHeader, time.Now().UTC().Format(http.TimeFormat))
 			if f.delayPut {
 				// Capture into delayed queue (can be delivered seconds/minutes later, across terms!).
 				r.delayed = append(r.delayed, delayedPut{key: key, condition: req.Header.Clone(), object: obj})
