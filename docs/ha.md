@@ -238,6 +238,54 @@ sudo 404-probe-install ha forget-standby
 
 然后在新机器上 `ha join`。被移除的旧机器如果又开起来，需要在它上面运行 `ha leave` 才能重新加入。
 
+## 就近访问
+
+给面板换一个新网址，打开它的人会自动连到离自己近的那一台。两台机器上各多跑一个很小的面板程序，Cloudflare 上跑一个转发脚本（Worker）。原来的网址照常能用，Agent 仍向原来的网址上报。默认是关的。
+
+**要准备什么**
+
+- 主备已经开好，两台都在线、版本相同。
+- 一个新的面板网址，例如 `panel.example.com`：和现在的网址不同，在同一个 Cloudflare 域名下，域名前面只有一段。
+- 能登录 Cloudflare 网页，用来建一个令牌。
+- cloudflared 不能太旧，太旧时命令会提示升级。
+
+**开通**：只在当班机运行，备机不用操作。
+
+```sh
+sudo 404-probe-install ha nearby on
+```
+
+它依次问新网址、两台在面板上显示的名字、Cloudflare 令牌（会打印创建链接和要勾的权限，输入时不显示），列出要做的事，输入 `y` 才开始。中途问两台机器在哪里，不对就输入纬度和经度。第一次开通时面板会停几秒。最后打印面板网址，之后可以删掉令牌。
+
+第一次开通中途失败会撤销。重复运行是安全的：换了新备机、状态里写「Worker：需要更新」、机器位置要改，都是再运行一次。
+
+**查看**：两台都能运行，不需要令牌。
+
+```sh
+sudo 404-probe-install ha nearby status
+```
+
+**关闭**：在当班机运行，要再建一个令牌。它删掉开通时建的东西，两台的面板程序和连接器自动停掉。
+
+```sh
+sudo 404-probe-install ha nearby off
+```
+
+建不了令牌时用 `ha nearby off --local`：只停两台的程序，并列出要在 Cloudflare 网页上手动删的东西。`on` 和 `off` 也可以用 `--token-file 文件` 读令牌，文件权限必须是 0600。
+
+当班机要 `ha leave` 时，先关掉就近访问。
+
+**免费额度用完会怎样**：Cloudflare 免费版的 Worker 每天有请求次数上限（10 万次，北京时间早上 8 点清零）。用完后面板网址不再挑近的，直接连当班机，当天只是没有就近的效果。两种情况例外：开通结束时提示「还要手动做一步」的，要照做；提示「现有 Tunnel 没有改」的，用完那天新网址打不开，用原来的网址。
+
+**常见问题**
+
+| 现象 | 处理 |
+| --- | --- |
+| 刚开通，新网址打不开 | 等一两分钟再试 |
+| 状态里某一台「不正常」 | 在那台看 `sudo journalctl -u 404-probe-panel -u 404-probe-panel-tunnel -u 404-probe-nearby -n 50 --no-pager` |
+| 换了新备机 | `ha join` 之后，在当班机再运行一次 `ha nearby on` |
+| 想换一个面板网址 | 先 `ha nearby off`，再 `ha nearby on` |
+
 ## 开着主备时不能做的事
 
 | 操作 | 做法 |
@@ -245,6 +293,7 @@ sudo 404-probe-install ha forget-standby
 | 改面板密码 | 在面板里改，或在当班机运行 `sudo 404-probe-install web-password reset`（会重启 Server，面板停几秒）。一分钟内同步到备机 |
 | 添加设备、管理域名 | 在面板里做 |
 | 卸载 | 先 `ha leave` |
+| 当班机退出主备 | 开着就近访问时先 `ha nearby off` |
 | 恢复备份 | 先 `ha leave`，恢复后重新开通 |
 | 迁移 Server | 不用迁移步骤；用备机接手 |
 

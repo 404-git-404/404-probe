@@ -142,10 +142,10 @@ func TestNearbyOnFreshThenAgain(t *testing.T) {
 	}
 	w.secretsKept()
 
-	// Again: nothing is made twice, nothing is restarted, nothing is asked anew.
+	// Again: nothing is made twice and nothing is restarted.
 	snapshot := w.cf.Snapshot()
 	w.primary.output.said.Reset()
-	if err := w.on("", "", "", "y"); err != nil {
+	if err := w.on("", "", "", "y", "", ""); err != nil {
 		t.Fatalf("second on: %v\n%s", err, w.primary.output.text())
 	}
 	if w.cf.Snapshot() != snapshot {
@@ -468,7 +468,7 @@ func TestNearbyNewStandby(t *testing.T) {
 		t.Errorf("a new standby is not told: %s", m.output.text())
 	}
 	w.pair.Report(nodeLAX, nearbyVersion, 0, 0)
-	w.primary.output.answers = []string{"", "", "东京", "y", ""}
+	w.primary.output.answers = []string{"", "", "东京", "y", "", ""}
 	if err := w.primary.env.On(context.Background(), nearby.Options{}); err != nil {
 		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
 	}
@@ -490,7 +490,7 @@ func TestNearbyFailedRepairKeepsItOn(t *testing.T) {
 	w.joinAnother(node)
 	w.standbyIdle = true
 	w.pair.Report(nodeLAX, nearbyVersion, 0, 0)
-	w.primary.output.answers = []string{"", "", "", "y"}
+	w.primary.output.answers = []string{"", "", "", "y", "", ""}
 	if err := w.primary.env.On(context.Background(), nearby.Options{}); err == nil {
 		t.Fatal("the new standby never started, yet on succeeded")
 	}

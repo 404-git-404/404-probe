@@ -28,7 +28,10 @@ RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-InaccessiblePaths=-/etc/404-probe -/var/lib/404-probe -/var/lib/404-probe-ha -/etc/cloudflared
+InaccessiblePaths=-/etc/404-probe -/var/lib/404-probe -/var/lib/404-probe-ha -/var/lib/404-probe-upgrade -/var/lib/404-probe-backup-recovery -/etc/cloudflared
+# The existing connector keeps its token in its unit; neither the file nor systemd may show it.
+InaccessiblePaths=-/etc/systemd/system/cloudflared.service -/etc/systemd/system/cloudflared.service.d
+InaccessiblePaths=-/run/systemd/private -/run/dbus/system_bus_socket
 
 [Install]
 WantedBy=multi-user.target

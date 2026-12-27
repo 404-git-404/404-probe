@@ -1028,30 +1028,27 @@ func (c *change) locate(ctx context.Context) error {
 	e, state := c.e, c.state
 	for i := range state.Nodes[:2] {
 		node := &state.Nodes[i]
-		if node.Location != nil && node.Location.Manual {
-			e.say("  「%s」沿用你填过的位置（%.2f,%.2f）", node.Label, node.Location.Latitude, node.Location.Longitude)
-			continue
-		}
 		var seen *Location
-		e.wait(ctx, locateLimit, func() bool {
-			info, ok := e.info(ctx, "https://"+node.Host, c.p)
-			if ok && info.Location != nil {
-				seen = &Location{Location: *info.Location}
+		var prompt string
+		if node.Location != nil && node.Location.Manual {
+			prompt = fmt.Sprintf("  「%s」：用的是你填过的位置（%.2f,%.2f）。回车沿用，要改请输入「纬度,经度」：",
+				node.Label, node.Location.Latitude, node.Location.Longitude)
+		} else {
+			e.wait(ctx, locateLimit, func() bool {
+				info, ok := e.info(ctx, "https://"+node.Host, c.p)
+				if ok && info.Location != nil {
+					seen = &Location{Location: *info.Location}
+				}
+				return seen != nil
+			})
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			return seen != nil
-		})
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if seen != nil && node.Location != nil && distanceKm(seen.Latitude, seen.Longitude, node.Location.Latitude, node.Location.Longitude) < 100 {
-			e.say("  「%s」：位置没有变（%s 附近）", node.Label, firstNonEmpty(seen.City, seen.Country, "原处"))
-			node.Location = seen
-			continue
-		}
-		prompt := fmt.Sprintf("  「%s」：没有自动查到位置。请输入「纬度,经度」（例如 34.05,-118.24），直接回车先跳过：", node.Label)
-		if seen != nil {
-			prompt = fmt.Sprintf("  「%s」：在 %s 附近（%.2f,%.2f），对吗？回车表示对，不对请输入「纬度,经度」：",
-				node.Label, firstNonEmpty(seen.City, seen.Country, "下面这个位置"), seen.Latitude, seen.Longitude)
+			prompt = fmt.Sprintf("  「%s」：没有自动查到位置。请输入「纬度,经度」（例如 34.05,-118.24），直接回车先跳过：", node.Label)
+			if seen != nil {
+				prompt = fmt.Sprintf("  「%s」：在 %s 附近（%.2f,%.2f），对吗？回车表示对，不对请输入「纬度,经度」：",
+					node.Label, firstNonEmpty(seen.City, seen.Country, "下面这个位置"), seen.Latitude, seen.Longitude)
+			}
 		}
 		for attempt := 0; ; attempt++ {
 			answer, err := e.Console.Ask(prompt)
