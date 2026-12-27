@@ -380,3 +380,47 @@ func TestBatchCarriesAFullBatchOfLargeAnswers(t *testing.T) {
 		}
 	}
 }
+
+// Thirty devices have well over 64 MiB of histories as the Server writes them.
+// All of them must still be in hand when the Server on duty is gone.
+func TestKeepsEveryLargeHistoryForWhenTheServerIsGone(t *testing.T) {
+	c := newCluster(t)
+	a := c.panel("la", noRefresh)
+	b := c.browser()
+	b.mustLogin(a)
+	large := json.RawMessage(`"` + strings.Repeat("x", 1<<20) + `"`)
+	c.hook(func(w http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+		if r.URL.Path != panelproto.BatchPath || !panelproto.Signed(r) {
+			return false
+		}
+		entries := make([]batchEntry, len(r.URL.Query()["p"]))
+		for i := range entries {
+			entries[i] = batchEntry{http.StatusOK, large}
+		}
+		w.Header().Set(panelproto.HeaderServer, "1")
+		_ = json.NewEncoder(w).Encode(entries)
+		return true
+	})
+	var queries []string
+	for group := range 3 {
+		paths := make([]string, panelproto.BatchLimit)
+		for i := range paths {
+			paths[i] = fmt.Sprintf("/api/v1/web/agents/%032x/resources/history?hours=24", group*panelproto.BatchLimit+i+1)
+		}
+		queries = append(queries, batchURL(paths...))
+		b.batch(a, queries[group])
+	}
+	c.cut()
+	eventually(t, "lost", func() bool { upstream, _, _ := b.panelState(a); return upstream == "lost" })
+	for group, query := range queries {
+		_, entries := b.batch(a, query)
+		if len(entries) != panelproto.BatchLimit {
+			t.Fatalf("batch %d: %d entries", group, len(entries))
+		}
+		for i, entry := range entries {
+			if entry.Status != http.StatusOK || len(entry.Body) != len(large) {
+				t.Fatalf("batch %d entry %d after the Server is gone: %d, %d bytes", group, i, entry.Status, len(entry.Body))
+			}
+		}
+	}
+}
