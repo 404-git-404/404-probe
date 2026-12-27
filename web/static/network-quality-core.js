@@ -11,6 +11,10 @@
   const time = value => finite(value) ? new Date(value).toLocaleString() : '未知时间';
   const aborted = () => Object.assign(new Error('质量请求已取消'), {name:'AbortError'});
   const BATCH_LIMIT = 40;
+  // History reads are large. They travel in small batches of their own, only a
+  // couple at a time, so that each one arrives inside the read timeout on a slow link.
+  const HISTORY_BATCH = 8, HISTORY_BATCHES = 2;
+  const historyPath = /\/network-quality\/v3\/history\?/;
   const batchPath = /^\/api\/v1\/web\/agents\/[0-9a-f]{32}\/(?:resources\/history\?hours=24|network-quality\/(?:v3\/history\?target_id=[0-9a-f]{32}&view=1day|v4\/config|v5\/card\?family=ipv[46]))$/;
   function batchFetcher(fetcher) {
     const waiting = new Set();
@@ -20,8 +24,10 @@
       timer = null;
       const items = [...waiting];
       waiting.clear();
-      for (let i = 0; i < items.length; i += BATCH_LIMIT) {
-        void send(items.slice(i, i + BATCH_LIMIT));
+      for (const history of [false, true]) {
+        const list = items.filter(item => historyPath.test(item.path) === history);
+        const size = history ? HISTORY_BATCH : BATCH_LIMIT;
+        for (let i = 0; i < list.length; i += size) void send(list.slice(i, i + size));
       }
     }
 
@@ -86,33 +92,55 @@
     };
   }
   function coordinator({limit=4, batch=false, now=()=>Date.now()}={}) {
-    const jobs = new Map(); let active=0, regularActive=0, closed=false;
+    const jobs = new Map(); let active=0, regularActive=0, historyActive=0, historyGroups=0, historyTimer=null, closed=false;
+    const ready = job => !job.flight && job.pending && job.owners.size && now()>=job.retryAt;
+    function start(key,job,done) {
+      const intent=job.pending;job.pending=null;
+      const controller=new AbortController(); job.flight={controller,intent}; active++;
+      if(!intent.batched) regularActive++;
+      if(intent.history) historyActive++;
+      let operation;
+      try {operation=intent.work(controller.signal);}catch(error){operation=Promise.reject(error);}
+      const result=operation?.result||Promise.resolve(operation);
+      const settled=operation?.settled||result;
+      const delivered=Promise.resolve(result).then(value=>{
+        if(controller.signal.aborted) throw aborted();
+        job.failures=0;job.retryAt=0;intent.resolve(value);
+      }).catch(error=>{
+        if(error.name!=='AbortError') {job.failures=Math.min(4,job.failures+1);job.retryAt=now()+Math.min(300000,30000*2**(job.failures-1));}
+        intent.reject(error);
+      });
+      Promise.allSettled([delivered,settled]).finally(()=>{
+        active--;if(!intent.batched)regularActive--;if(intent.history)historyActive--;job.flight=null;
+        if(!job.owners.size && !job.pending) jobs.delete(key);
+        done?.();
+        pump();
+      });
+    }
+    // A history read waits here, before its timeout starts, until a whole batch
+    // may leave. The reads admitted together are sent together.
+    function admitHistory() {
+      historyTimer=null;
+      while(!closed && historyGroups<HISTORY_BATCHES) {
+        const group=[...jobs].filter(([,job])=>ready(job)&&job.pending.history).slice(0,HISTORY_BATCH);
+        if(!group.length) return;
+        historyGroups++;let left=group.length;
+        for(const [key,job] of group) start(key,job,()=>{if(--left===0) historyGroups--;});
+      }
+    }
     function pump() {
       if(closed) return;
       for(const [key,job] of jobs) {
-        if(active>=(batch?BATCH_LIMIT:limit)) break;
-        if(job.flight || !job.pending || !job.owners.size || now()<job.retryAt) continue;
+        if(!ready(job)) continue;
         const intent=job.pending;
+        if(intent.history) {
+          // Deferred, so that reads asked for in the same turn share a batch.
+          if(historyGroups<HISTORY_BATCHES && historyTimer===null) historyTimer=setTimeout(admitHistory,0);
+          continue;
+        }
+        if(active-historyActive>=(batch?BATCH_LIMIT:limit)) continue;
         if(!intent.batched && regularActive>=limit) continue;
-        job.pending=null;
-        const controller=new AbortController(); job.flight={controller,intent}; active++;
-        if(!intent.batched) regularActive++;
-        let operation;
-        try {operation=intent.work(controller.signal);}catch(error){operation=Promise.reject(error);}
-        const result=operation?.result||Promise.resolve(operation);
-        const settled=operation?.settled||result;
-        const delivered=Promise.resolve(result).then(value=>{
-          if(controller.signal.aborted) throw aborted();
-          job.failures=0;job.retryAt=0;intent.resolve(value);
-        }).catch(error=>{
-          if(error.name!=='AbortError') {job.failures=Math.min(4,job.failures+1);job.retryAt=now()+Math.min(300000,30000*2**(job.failures-1));}
-          intent.reject(error);
-        });
-        Promise.allSettled([delivered,settled]).finally(()=>{
-          active--;if(!intent.batched)regularActive--;job.flight=null;
-          if(!job.owners.size && !job.pending) jobs.delete(key);
-          pump();
-        });
+        start(key,job);
       }
     }
     function request(key,owner,work,path) {
@@ -124,7 +152,8 @@
       if(job.pending) return job.pending.promise;
       if(now()<job.retryAt) return Promise.reject(Object.assign(new Error('读取失败，等待退避重试'),{name:'BackoffError'}));
       let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
-      job.pending={work,resolve,reject,promise,batched:batch&&batchPath.test(path)};pump();return promise;
+      const batched=batch&&batchPath.test(path);
+      job.pending={work,resolve,reject,promise,batched,history:batched&&historyPath.test(path)};pump();return promise;
     }
     function release(owner,keep=new Set()) {
       for(const [key,job] of jobs) {
@@ -139,7 +168,7 @@
       }
       pump();
     }
-    return {request,release,pump,close(){closed=true;for(const job of jobs.values()){job.pending?.reject(aborted());job.flight?.controller.abort();}jobs.clear();},
+    return {request,release,pump,close(){closed=true;clearTimeout(historyTimer);for(const job of jobs.values()){job.pending?.reject(aborted());job.flight?.controller.abort();}jobs.clear();},
       snapshot:()=>({active,keys:jobs.size,queued:[...jobs.values()].filter(j=>j.pending).length})};
   }
   // Reuse the established JSON/CSRF helpers while retaining the actual fetch/body
