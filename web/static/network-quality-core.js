@@ -11,10 +11,10 @@
   const time = value => finite(value) ? new Date(value).toLocaleString() : '未知时间';
   const aborted = () => Object.assign(new Error('质量请求已取消'), {name:'AbortError'});
   const BATCH_LIMIT = 40;
-  // History reads are large. They travel in small batches of their own, only a
-  // couple at a time, so that each one arrives inside the read timeout on a slow link.
-  const HISTORY_BATCH = 8, HISTORY_BATCHES = 2;
-  const historyPath = /\/network-quality\/v3\/history\?/;
+  // History reads (resource and latency) are large. Both kinds share one lane of small
+  // batches, only a couple at a time, so that each arrives inside the read timeout on a slow link.
+  const HISTORY_BATCH = 4, HISTORY_BATCHES = 2;
+  const historyPath = /\/(?:resources|network-quality\/v3)\/history\?/;
   const batchPath = /^\/api\/v1\/web\/agents\/[0-9a-f]{32}\/(?:resources\/history\?hours=24|network-quality\/(?:v3\/history\?target_id=[0-9a-f]{32}&view=1day|v4\/config|v5\/card\?family=ipv[46]))$/;
   function batchFetcher(fetcher) {
     const waiting = new Set();
