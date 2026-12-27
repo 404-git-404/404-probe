@@ -85,10 +85,15 @@ func (s *batched) all() [][]string {
 	return slices.Clone(s.lists)
 }
 
-// qualityTarget gives agentA one configured target and returns its ID.
+// qualityTarget gives agentA one configured target and returns its ID. The
+// device reports once first: the history of one that never has is unavailable.
 func (c *cluster) qualityTarget() string {
 	c.t.Helper()
 	ctx, now := context.Background(), time.Now()
+	report := protocol.Report{AgentID: agentA, Epoch: 1, SessionID: "session", Sequence: 1, CollectedAt: now.UnixMilli(), Hostname: "host", OS: "linux", Arch: "amd64", BootID: "boot", Uptime: 1, CPUPercent: 1, Load1: 1, Load5: 1, Load15: 1, RAMUsed: 1, RAMTotal: 2, RAMPercent: 50, DiskUsed: 1, DiskTotal: 2, DiskPercent: 50, RXBytes: 100, TXBytes: 200}
+	if _, ok, reason, err := c.store.ProcessReport(ctx, agentA, report, now); err != nil || !ok {
+		c.t.Fatal("report", ok, reason, err)
+	}
 	current, err := c.store.GetQualityConfigV4(ctx, agentA, now)
 	if err != nil {
 		c.t.Fatal(err)
