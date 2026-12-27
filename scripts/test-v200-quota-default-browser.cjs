@@ -5,7 +5,8 @@ const {launch}=require('./lib/v11-panel-fixture.cjs'),{open}=require('./lib/v11-
 let browser;before(async()=>browser=await launch());after(async()=>browser?.close());
 async function ui(options,run){const f=await open(browser,options);try{await run(f);assert.deepEqual(f.errors,[]);}finally{await f.close();}}
 const shot=async(p,name)=>{if(process.env.V200_QUOTA_SCREENS){fs.mkdirSync(process.env.V200_QUOTA_SCREENS,{recursive:true});await p.locator('#plan-dialog').screenshot({path:path.join(process.env.V200_QUOTA_SCREENS,name+'.png')});}};
-const never={traffic_mode:'',quota_value:'',quota_unit:'',quota_bytes:0,cycle_kind:'',cycle_count:0,usage_bytes:null};
+// The Server leaves out what was never set.
+const never={traffic_mode:undefined,quota_value:undefined,quota_unit:undefined,quota_bytes:undefined,cycle_kind:undefined,cycle_count:undefined,cycle_anchor:undefined,usage_bytes:null};
 const openQuota=p=>p.locator('.c7-quota:visible,.c7-quota-empty:visible').click();
 const form=async p=>({kind:await p.locator('#plan-cycle-kind').inputValue(),count:await p.locator('#plan-cycle-count').inputValue(),day:await p.locator('#quota-cycle-day').inputValue(),anchor:await p.locator('#plan-cycle-anchor').inputValue()});
 const offer=p=>p.locator('#quota-renewal-day');
