@@ -47,6 +47,10 @@ func (w *nbWorld) nothingSetUp(before string) {
 			w.t.Errorf("the settings are still on R2")
 		}
 	}
+	// The other machine's timer fires once more, as it would within a minute.
+	if err := w.standby().env.Sync(context.Background()); err != nil {
+		w.t.Errorf("standby sync: %v", err)
+	}
 	for _, m := range w.machines {
 		m.clean()
 	}
@@ -535,6 +539,9 @@ func TestNearbyOffWithoutToken(t *testing.T) {
 	}
 	if w.cf.Snapshot() != full || w.primary.output.secrets != secrets {
 		t.Error("off --local touched Cloudflare or asked for a token")
+	}
+	if err := w.standby().env.Sync(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	said := w.primary.output.text()
 	for _, want := range []string{"panel.example.com/*", "404-probe-nearby-", "panel-lax.example.com", "404-probe-panel-", "公共主机名 panel.example.com"} {
