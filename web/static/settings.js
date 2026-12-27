@@ -4,6 +4,14 @@
   const settingsPath = '/api/v1/web/settings/';
   const genericSave = '保存失败，请重试。';
   const forbiddenSave = '保存被拒绝（CSRF 校验失败或页面已过期），请刷新后重试。';
+  const saveErrorMessage = (error, fallback = genericSave) => {
+    const details = error?.details || {};
+    if (details.code === 'panel_upstream_lost' || details.code === 'outcome_unknown' || details.code === 'request_expired') {
+      return details.message || fallback;
+    }
+    if (error?.status === 403) return forbiddenSave;
+    return details.message || fallback;
+  };
   let csrf = '';
   let locked = false;
 
@@ -59,7 +67,7 @@
       dashboardUI.refreshVersion(true);
     } catch (error) {
       check.checked = !desired;
-      updateError.textContent = error.status === 403 ? forbiddenSave : genericSave;
+      updateError.textContent = saveErrorMessage(error, genericSave);
     } finally {
       check.disabled = !csrf || locked;
     }
@@ -136,7 +144,7 @@
         setTimeout(() => location.assign('/login'), 3000);
         break;
       case 'busy': passwordStatus('服务器正忙，请稍后重试。'); break;
-      default: passwordStatus(error.status === 403 ? forbiddenSave : genericSave);
+      default: passwordStatus(saveErrorMessage(error, genericSave));
     }
   }
 
@@ -238,7 +246,7 @@
       regionStatus.textContent = '✓ 已保存';
       void dashboardData.reload();
     } catch (error) {
-      regionStatus.textContent = error.status === 403 ? forbiddenSave : genericSave;
+      regionStatus.textContent = saveErrorMessage(error, genericSave);
     } finally {
       saving = false;
       updateRegions();
@@ -521,7 +529,7 @@
       await loadSkins();
       setSkinMessage(`已使用皮肤「${skin.name}」`, true);
     } catch (error) {
-      setSkinMessage(error.status === 403 ? forbiddenSave : '切换皮肤失败，请重试。');
+      setSkinMessage(saveErrorMessage(error, '切换皮肤失败，请重试。'));
     } finally {
       skinBusy = false;
       updateSkinControls();
@@ -549,7 +557,7 @@
       await loadSkins();
       setSkinMessage(`已删除皮肤「${skin.name}」`, true);
     } catch (error) {
-      setSkinMessage(error.status === 403 ? forbiddenSave : '删除皮肤失败，请重试。');
+      setSkinMessage(saveErrorMessage(error, '删除皮肤失败，请重试。'));
     } finally {
       skinBusy = false;
       updateSkinControls();
@@ -976,12 +984,10 @@
             }
           }
           if (unmatched.length) showDialogError([...new Set(unmatched)].join('；'));
-        } else if (error.status === 503) {
+        } else if (error.status === 503 && details.code !== 'panel_upstream_lost' && !details.message) {
           showDialogError('地址检查繁忙，请稍后重试');
-        } else if (error.status === 403) {
-          showDialogError(forbiddenSave);
         } else {
-          showDialogError(genericSave);
+          showDialogError(saveErrorMessage(error, genericSave));
         }
       } finally {
         submitting = false;
@@ -1038,7 +1044,7 @@
         await loadTargets();
         setNtStatus('该目标已不存在，已刷新列表。');
       } else {
-        setNtStatus(error.status === 403 ? forbiddenSave : '删除目标失败，请重试。');
+        setNtStatus(saveErrorMessage(error, '删除目标失败，请重试。'));
       }
     } finally {
       ntBusy = false;
@@ -1167,7 +1173,7 @@
         submitting = false;
         errorBanner.textContent = error.status === 404
           ? '该目标已不存在，请关闭后刷新。'
-          : error.status === 403 ? forbiddenSave : '应用失败，请重试。';
+          : saveErrorMessage(error, '应用失败，请重试。');
         errorBanner.hidden = false;
         cancelBtn.disabled = false;
         syncApplyButton();

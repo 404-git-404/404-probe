@@ -94,7 +94,7 @@
     r.unknown=null;r.error='';r.message=`已${pending.kind==='undo'?'撤销':'登记'}：${labels[result.operation.field]} ${result.operation.from_date} → ${result.operation.to_date}`;
     if(live(key,serial)){preview=null;undoAsk=false;}
    }catch(error){if(dead||records.get(key)!==r||!agents.has(key))return;
-    const certain=[400,403,404,409,413,415,429].includes(error.status);
+    const certain=[400,403,404,409,413,415,429].includes(error.status)||error.code==='panel_upstream_lost';
     r.error=(error.message||'请求失败')+(certain?(error.status===409?' 请重新预览并明确确认。':error.status===429?' 请稍后再试，不自动重试。':''):' 结果未确认，请核实上次操作；不会重复登记。');
     if(certain){r.unknown=null;if([403,404,409].includes(error.status)){r.latest=null;r.serverUndo=null;}if(live(key,serial)){preview=null;undoAsk=false;}}
    }finally{

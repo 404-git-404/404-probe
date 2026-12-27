@@ -171,12 +171,27 @@ function formatManualInstallMessage(message) {
   return message;
 }
 
+let events = null;
+const panelStatus = globalThis.PanelStatus?.create({
+  doc: document,
+  fetcher: (...args) => fetch(...args),
+  onReconnect: () => { if (!suspended) connectEvents(); },
+});
+
+function observedFetch(url, options) {
+  const method = (options?.method || 'GET').toUpperCase();
+  return fetch(url, options).then(response => {
+    if (method === 'GET' || method === 'HEAD') panelStatus?.observeResponse(response);
+    return response;
+  });
+}
+
 async function readJSON(path, signal) {
-  return AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
+  return AgentState.fetchJSON(path, {fetcher: observedFetch, signal, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
 }
 
 async function readOptionalJSON(path, signal) {
-  return AgentState.fetchJSON(path, {fetcher: fetch, signal, optional: true, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
+  return AgentState.fetchJSON(path, {fetcher: observedFetch, signal, optional: true, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
 }
 
 async function loadMutationSession() {
@@ -360,7 +375,10 @@ addAgentForm.addEventListener('submit', async event => {
       location.assign('/login');
       return;
     }
-    if (!response.ok) throw new Error(response.statusText);
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail?.error?.message || detail?.message || response.statusText || '创建失败，请重试。');
+    }
     const enrollment = await response.json();
     if(generation!==manualEnrollmentGeneration||!addAgentDialog.open)return;
     createdInstallCommand.textContent = enrollment.install_available ? enrollment.install_command : formatManualInstallMessage(enrollment.install_message);
@@ -374,6 +392,7 @@ addAgentForm.addEventListener('submit', async event => {
     await refresh();
   } catch (error) {
     if(generation!==manualEnrollmentGeneration)return;
+    addAgentError.textContent = error.message || '创建失败，请重试。';
     addAgentError.classList.remove('hidden');
     addAgentSubmit.disabled = false;
   } finally {
@@ -477,12 +496,14 @@ async function executeRemoveAgent() {
       return;
     }
     if (!response.ok) {
-      const code = permanent ? (await response.json().catch(() => null))?.error?.code : '';
+      const detail = await response.json().catch(() => null);
+      const code = detail?.error?.code || '';
+      const message = detail?.error?.message || '';
       if (permanent && response.status === 409 && code === 'delete_mode_changed') {
         reopenWithModeChange = true;
-        throw new Error('delete_mode_changed');
+        throw Object.assign(new Error('delete_mode_changed'), {code: 'delete_mode_changed'});
       }
-      throw new Error(code);
+      throw Object.assign(new Error(message || code), {code});
     }
     let deletionRecord = null;
     if (permanent) {
@@ -534,7 +555,7 @@ async function executeRemoveAgent() {
         delete_mode_changed: '设备状态已变化，请刷新后重新确认。',
         agent_not_found: '设备已不存在。',
       };
-      removeAgentError.textContent = msgMap[error.message] || '移除失败，请重试。';
+      removeAgentError.textContent = msgMap[error.code || error.message] || error.message || '移除失败，请重试。';
       removeAgentError.classList.remove('hidden');
     }
   } finally {
@@ -1174,7 +1195,8 @@ const reattachController = (() => {
       if (res.status === 401) { location.assign('/login'); return; }
       if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
       if (!res.ok && res.status !== 204) {
-        errorText = '作废失败，请重试。';
+        const body = await res.json().catch(() => ({}));
+        errorText = body?.error?.message || '作废失败，请重试。';
         return;
       }
       generatedCommand = '';
@@ -1381,7 +1403,10 @@ async function setAgentDisabled(agent, disabled, button) {
       location.assign('/login');
       return;
     }
-    if (!response.ok) throw new Error(response.statusText);
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail?.error?.message || response.statusText || '操作失败，请重试');
+    }
     const changed = await response.json();
     if (!changed.agent || changed.agent.revoked || Boolean(changed.agent.disabled_at) !== disabled) {
       throw new Error('Agent state did not change');
@@ -1391,6 +1416,8 @@ async function setAgentDisabled(agent, disabled, button) {
     await refresh();
   } catch (error) {
     button.disabled = false;
+    const note = button.closest?.('.details-action-row')?.querySelector?.('.details-note');
+    if (note && error?.message) { note.textContent = error.message; note.hidden = false; }
   } finally {
     finishResource(mutation);
   }
@@ -1433,18 +1460,19 @@ async function rerunGoogleStatus(agent, button, feedback) {
     });
     if (response.status === 401) { location.assign('/login'); return; }
     if (!response.ok) {
+      let errObj = null;
       let message = 'YouTube 地区检测请求失败';
-      try { message = YouTubeStatus.errorText((await response.json()).error); } catch (error) { /* use safe fallback */ }
-      throw Object.assign(new Error(message),{status:response.status});
+      try { errObj = (await response.json()).error || null; message = YouTubeStatus.errorText(errObj); } catch (error) { /* use safe fallback */ }
+      throw Object.assign(new Error(message), {status: response.status, code: errObj?.code || '', serverMessage: errObj?.message || ''});
     }
     finishResource(mutation, {google_status: {...agents.get(agent.agent_id)?.google_status, pending: true}});
     render();
   } catch (error) {
     button.textContent = '重新检测';
     button.disabled = false;
-    const uncertain=!error.status||error.status>=500;
-    button.disabled=uncertain;
-    feedback.textContent = uncertain?'结果未确认':YouTubeStatus.errorText(error);
+    const uncertain = (!error.status || error.status >= 500) && error.code !== 'panel_upstream_lost';
+    button.disabled = uncertain;
+    feedback.textContent = error.serverMessage || (uncertain ? '结果未确认' : YouTubeStatus.errorText(error));
     agentActionErrors.set(`${agent.agent_id}/google`, feedback.textContent);
   } finally {
     finishResource(mutation);
@@ -2164,7 +2192,7 @@ async function acknowledgeSecurityBaseline(agentId, digest) {
       if (!suspended) renderDashboard(new Set([agentId]));
       return {ok: false, conflict: true, message};
     }
-    const message = '操作失败，请稍后重试';
+    const message = error?.serverMessage || '操作失败，请稍后重试';
     securityBaselineFeedbackMap.set(agentId, {digest: agents.get(agentId)?.security_baseline?.snapshot_digest || '', message});
     if (!suspended) renderDashboard(new Set([agentId]));
     return {ok: false, conflict: false, message};
@@ -2355,9 +2383,9 @@ async function saveSystemSettings(agent,settings){
       method:'PUT',csrf:mutationCSRFToken,payload:settings,unauthorized:()=>location.assign('/login')});
     finishResource(token,{system_check_settings:saved});
     return '';
-  }catch{
+  }catch(error){
     finishResource(token);
-    return '保存失败，请检查目录路径或服务名后重试';
+    return error?.serverMessage||'保存失败，请检查目录路径或服务名后重试';
   }
 }
 
@@ -2450,9 +2478,9 @@ async function setDetailCheck(agent,check,enabled){
     finishResource(token,patch);
     if(check==='benchmark'||check==='system-update')hydrateActiveDetail(id);
     return '';
-  }catch{
+  }catch(error){
     finishResource(token);
-    return '开关保存失败，请重试';
+    return error?.serverMessage||'开关保存失败，请重试';
   }
 }
 
@@ -2481,7 +2509,7 @@ async function acknowledgeDiskFault(agent){
     if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);
     return {ok:true};
   }catch(error){
-    const message=error.status===409?'磁盘状态已更新':'保存失败，请重试';
+    const message=error.status===409?'磁盘状态已更新':(error?.serverMessage||'保存失败，请重试');
     agentActionErrors.set(key,{faultAt:alertState.last?.started_at||0,message});
     finishResource(token);
     return {ok:false,message};
@@ -2504,8 +2532,8 @@ async function saveYouTubeRegion(agent, code) {
       unauthorized: () => location.assign('/login'),
     });
     agentState.finishMutation(mutation, {google_status: {...agents.get(id)?.google_status, manual_region: saved.region}});
-  } catch {
-    agentActionErrors.set(`${id}/youtube-region`, 'YouTube 地区保存失败');
+  } catch (error) {
+    agentActionErrors.set(`${id}/youtube-region`, error?.serverMessage || 'YouTube 地区保存失败');
   } finally {
     agentState.finishMutation(mutation);
     reconciliation.notify(id);
@@ -2977,7 +3005,7 @@ const dashboardData=DashboardData.create({state:agentState,read:readJSON,onchang
   const detail=deviceDetails.snapshot();
   if(detail.open)deviceDetails.update(agents.get(detail.id));
   render();
-},onsuccess:()=>{if(events.readyState===EventSource.OPEN){stream.textContent='实时连接';stream.classList.add('live');}},onerror:()=>{stream.textContent='部分资料读取失败';stream.classList.remove('live');}});
+},onsuccess:()=>{if(events?.readyState===EventSource.OPEN){if(panelStatus)panelStatus.setStreamState('live');else{stream.textContent='实时连接';stream.classList.add('live');}}},onerror:()=>{if(panelStatus)panelStatus.setStreamState('error');else{stream.textContent='部分资料读取失败';stream.classList.remove('live');}}});
 const reconciliation={
  notify(id){dashboardData.notify(id);if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);},
  retry(){dashboardData.retry();},cancel(id){detailJobs.get(id)?.controller.abort();detailJobs.delete(id);},
@@ -3064,24 +3092,12 @@ function refreshScores(){
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
-const events = new EventSource('/api/v1/web/events');
 let streamOpened=false;
-events.onopen = () => {
-  if (suspended) return;
-  stream.textContent = '实时连接';
-  stream.classList.add('live');
-  if(streamOpened||!agentState.refreshing())refresh();streamOpened=true;
- const active=deviceDetails.snapshot();if(active.open)hydrateActiveDetail(active.id);
-};
-events.onerror = () => {
-  stream.textContent = '正在重连';
-  stream.classList.remove('live');
-};
-events.addEventListener('agent', event => {
+function onAgentEvent(event){
  let update;try{update=JSON.parse(event.data);}catch{return;}
  const id=update.agent_id;if (revokedAgentIDs.has(update.agent_id)) return;
  const previous=agents.get(id),telemetry=!!previous&&!agentState.fullEvent(update)&&Object.keys(update).every(key=>['agent_id','state','last_seen','summary_version'].includes(key)||JSON.stringify(update[key])===JSON.stringify(previous[key]));
@@ -3091,6 +3107,30 @@ events.addEventListener('agent', event => {
  else dashboardData.telemetry(id);
  const detail=deviceDetails.snapshot();
  if(detail.open&&detail.id===id&&(agentState.fullEvent(update)||(['system','security'].includes(detail.tab)&&update.system_checked_at!==previous?.system_checked_at)))hydrateActiveDetail(id);
-});
-events.addEventListener('dashboard',event=>{try{const value=JSON.parse(event.data);dashboardData.metadata(value);if(value.kind==='delete'){void lifecycleToasts?.refreshDeletions();}if(value.kind==='reattach'&&value.agent_id){if(reattachController?.isOpenFor(value.agent_id)){hydrateActiveDetail(value.agent_id);}else{const targetName=agents.get(value.agent_id)?.name||'设备';lifecycleToasts?.showReattachToast(targetName);}}if(deviceDetails.snapshot().open&&(deviceDetails.snapshot().id===value.agent_id||value.kind==='server-local')&&!value.revoked&&value.kind!=='delete')hydrateActiveDetail(deviceDetails.snapshot().id);}catch{}});
-events.addEventListener('organization',event=>{try{const value=JSON.parse(event.data);dashboardData.organization(value);}catch{}});
+}
+function onDashboardEvent(event){try{const value=JSON.parse(event.data);dashboardData.metadata(value);if(value.kind==='delete'){void lifecycleToasts?.refreshDeletions();}if(value.kind==='reattach'&&value.agent_id){if(reattachController?.isOpenFor(value.agent_id)){hydrateActiveDetail(value.agent_id);}else{const targetName=agents.get(value.agent_id)?.name||'设备';lifecycleToasts?.showReattachToast(targetName);}}if(deviceDetails.snapshot().open&&(deviceDetails.snapshot().id===value.agent_id||value.kind==='server-local')&&!value.revoked&&value.kind!=='delete')hydrateActiveDetail(deviceDetails.snapshot().id);}catch{}}
+function onOrganizationEvent(event){try{const value=JSON.parse(event.data);dashboardData.organization(value);}catch{}}
+function onPanelEvent(event){try{panelStatus?.onPanelEvent(JSON.parse(event.data));}catch{}}
+function connectEvents(){
+  events?.close();
+  const source = new EventSource('/api/v1/web/events');
+  events = source;
+  source.onopen = () => {
+    if (suspended || events !== source) return;
+    if (panelStatus) panelStatus.setStreamState('live');
+    else { stream.textContent = '实时连接'; stream.classList.add('live'); }
+    if(streamOpened||!agentState.refreshing())refresh();streamOpened=true;
+    const active=deviceDetails.snapshot();if(active.open)hydrateActiveDetail(active.id);
+  };
+  source.onerror = () => {
+    if (suspended || events !== source) return;
+    if (panelStatus) panelStatus.setStreamState('reconnecting');
+    else { stream.textContent = '正在重连'; stream.classList.remove('live'); }
+  };
+  source.addEventListener('agent', onAgentEvent);
+  source.addEventListener('dashboard', onDashboardEvent);
+  source.addEventListener('organization', onOrganizationEvent);
+  source.addEventListener('panel', onPanelEvent);
+}
+connectEvents();
+void panelStatus?.load();

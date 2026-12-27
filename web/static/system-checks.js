@@ -1251,11 +1251,12 @@
       }
 
       if (rebootStatus) {
-        const rebootRow = element(doc, 'div', 'su-reboot-status', rebootStatus.text);
+        const valueText = rebootStatus.text.replace(/^上次重启(?:：)?/, '') || rebootStatus.text;
+        const rebootRow = fact(packages, '上次重启', valueText);
+        rebootRow.classList.add('su-reboot-status');
         rebootRow.dataset.tone = rebootStatus.tone;
         rebootRow.dataset.state = rebootStatus.state;
         if (rebootStatus.stale) rebootRow.dataset.stale = 'true';
-        packages.append(rebootRow);
       }
 
       if (lastResult?.kind === 'panel' && latest && latest.state !== 'running' && latest.state !== 'requested' && typeof latest.log_tail === 'string' && latest.log_tail.length > 0) {

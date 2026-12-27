@@ -71,7 +71,7 @@ test('PUT renewal summary drives deadline and overview immediately',async()=>{
     await dialog.waitFor({state:'hidden'});
     assert.equal(writes,1);
     assert.match(await card(page,0).locator('.renew-plan.warn').textContent(),/续费日已到/);
-    assert.equal(await page.locator('#overview-renewal-stat strong').textContent(),'1');
+    assert.equal(await page.locator('#overview-renewal-count').textContent(),'1 台');
     await page.locator('[data-view=list]').click();
     await settle(page);
     assert.equal(await row(page,0).locator('[data-due=due_soon]').textContent(),'余 0 天');

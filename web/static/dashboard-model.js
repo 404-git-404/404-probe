@@ -11,7 +11,8 @@
  // computation TTL and resource max_age_ms remain independent.
  const NETWORK_SUMMARY_FRESH_MS=30000;
  const SORTS={name:'名称',system:'系统',cpu:'CPU',memory:'内存',disk:'磁盘',rate:'实时速率',traffic:'周期流量 %',latency:'延迟',price:'价格',renewal:'续费',upgrade:'待升级'};
- const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',sortDir:'asc',latencySlot:1});
+ const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],panelOpenMain:'devices',panelOpenSub:'groups',expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',sortDir:'asc',latencySlot:1});
+ const MAIN_DRAWERS=['devices','network','outbounds','settings'],SUB_DRAWERS=['groups','countries','statuses'];
  function preferences(storage=()=>root.localStorage){
   let value=defaults();
   try {
@@ -27,6 +28,19 @@
     value.quick=[...new Set(value.quick.map(key=>['disk','network','resources','traffic'].includes(key)?'health':key))]
      .filter(key=>OVERVIEW_FILTERS.includes(key)).slice(0,1);
     if(Array.isArray(saved.youtubeRegions)&&saved.youtubeRegions.includes(AD_FREE)) value.youtubeRegions=[AD_FREE];
+    if(value.quick.length){value.groups=[];value.countries=[];value.statuses=[];value.youtubeRegions=[];}
+    if(typeof saved.panelOpenMain==='string'&&(saved.panelOpenMain===''||MAIN_DRAWERS.includes(saved.panelOpenMain))){
+     value.panelOpenMain=saved.panelOpenMain;
+    }else if(Array.isArray(saved.panelSectionsClosed)){
+     const openMain=['devices','settings'].find(k=>!value.panelSectionsClosed.includes(k));
+     value.panelOpenMain=openMain||'';
+    }
+    if(typeof saved.panelOpenSub==='string'&&(saved.panelOpenSub===''||SUB_DRAWERS.includes(saved.panelOpenSub))){
+     value.panelOpenSub=saved.panelOpenSub;
+    }else if(Array.isArray(saved.panelSectionsClosed)){
+     const openSub=SUB_DRAWERS.find(k=>!value.panelSectionsClosed.includes(k));
+     value.panelOpenSub=openSub||'';
+    }
     if(typeof saved.search==='string') value.search=saved.search.slice(0,256);
     if(Object.hasOwn(SORTS,saved.sort)) value.sort=saved.sort;
     if(['cards','list'].includes(saved.viewMode)) value.viewMode=saved.viewMode;

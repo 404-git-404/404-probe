@@ -57,22 +57,22 @@
     function update(agents,ready,{summary=null,catalog={},server={}}={}){
       if(!ready) return;
       const s=summary||M.aggregate(agents,server);
-      // "All normal" needs at least one monitored machine, every one online with current data.
-      const watched=[...agents.values()].filter(a=>!a.revoked&&a.disabled_at==null);
-      const allNormal=!s.health&&watched.length>0&&watched.every(a=>M.lifecycle(a)==='online'&&!C.dataStale(a));
-      const signature=JSON.stringify([s.registered,s.online,s.offline,s.paused,s.upgrade,s.health,s.insufficient,s.renewal,p.quick,catalog.expenses,allNormal]);
+      const signature=JSON.stringify([s.registered,s.online,s.offline,s.paused,s.upgrade,s.health,s.insufficient,s.renewal,p.quick,catalog.expenses]);
       if(signature===painted) return;
       painted=signature;
       get('scope').textContent='全部 '+s.registered+' 台';
       get('online').textContent=s.online+' / '+s.registered;
       get('offline').textContent='离线 '+s.offline+' · 暂停 '+s.paused;
-      get('upgrade').textContent='待升级 '+s.upgrade+' 台';
-      get('health-stat').textContent=s.health?s.health+' 台需要关注':!s.registered?'尚无设备':allNormal?'✓ 全部正常':'';
-      get('renewal-stat').querySelector('strong').textContent=s.renewal;
-      for(const id of ['health','renewal']) get(id+'-stat').classList.toggle('attention',s[id]>0);
       for(const id of filters){
-        get(id).disabled=!s[id];
-        get(id).setAttribute('aria-pressed',String(p.quick.includes(id)));
+        const btn=get(id);
+        const countEl=get(id+'-count')||btn?.querySelector?.('small');
+        if(countEl) countEl.textContent=s[id]+' 台';
+        const dot=btn?.querySelector?.('.dot');
+        if(dot) dot.classList?.toggle?.('warn',id==='health'&&s.health>0);
+        if(btn){
+          btn.disabled=!s[id];
+          btn.setAttribute('aria-pressed',String(p.quick.includes(id)));
+        }
       }
       if(compactOnlineEl) compactOnlineEl.textContent=s.online+'/'+s.registered;
       if(compactHealthNum){
