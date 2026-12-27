@@ -164,9 +164,11 @@ func (c *change) dropRoute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	workerName := firstNonEmpty(state.WorkerName, "404-probe-nearby-"+state.Owner)
 	for _, r := range routes {
-		ours := r.ID == state.RouteID || strings.EqualFold(r.Pattern, hostOf(state.PanelOrigin)+"/*")
-		if ours && state.WorkerName != "" && r.Script == state.WorkerName {
+		byID := state.RouteID != "" && r.ID == state.RouteID
+		byName := strings.EqualFold(r.Pattern, hostOf(state.PanelOrigin)+"/*") && workerName != "" && r.Script == workerName
+		if byID || byName {
 			if err := c.cf.deleteRoute(ctx, state.Zone, r.ID); err != nil {
 				return err
 			}

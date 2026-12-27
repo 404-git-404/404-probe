@@ -44,7 +44,10 @@ func (s *Setup) nearbyRemove(ctx context.Context, over bool) error {
 	if s.Nearby == nil {
 		return nil
 	}
-	return s.Nearby.Remove(ctx, over)
+	if err := s.Nearby.Remove(ctx, over); err != nil {
+		s.Console.Printf("清理就近访问时出错（不影响退出主备）：%v", err)
+	}
+	return nil
 }
 
 // ErrSealedChanged means someone else wrote the object in between.

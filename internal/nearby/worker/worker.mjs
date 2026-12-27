@@ -49,6 +49,10 @@ async function timedFetch(url, init, timeoutMs) {
   }
 }
 
+function discard(response) {
+  response.body?.cancel?.().catch?.(() => {});
+}
+
 function target(replica, from) {
   const url = new URL(replica.url);
   url.pathname = from.pathname;
@@ -73,7 +77,9 @@ async function healthy(replica, env) {
       { method: "GET", headers: { [KEY_HEADER]: env.WORKER_KEY }, redirect: "manual" },
       PROBE_TIMEOUT_MS,
     );
-    return response.status === 204 && response.headers.has(NODE_HEADER);
+    const ok = response.status === 204 && response.headers.has(NODE_HEADER);
+    discard(response);
+    return ok;
   } catch {
     return false;
   }
@@ -121,6 +127,7 @@ async function read(request, env, url, order) {
     try {
       const response = await timedFetch(target(replica, url), init, HEADER_TIMEOUT_MS);
       if (!notFromPanel(response)) return response;
+      discard(response);
     } catch {}
   }
   return unavailable(env, url.pathname);
@@ -129,7 +136,8 @@ async function read(request, env, url, order) {
 async function write(request, env, url, order) {
   let body = request.body;
   let resendable = !body;
-  const length = Number(request.headers.get("Content-Length") ?? NaN);
+  const lengthHeader = request.headers.get("Content-Length");
+  const length = lengthHeader !== null && /^\d+$/.test(lengthHeader) ? Number(lengthHeader) : NaN;
   if (body && Number.isFinite(length) && length <= RESEND_LIMIT) {
     body = await request.arrayBuffer();
     resendable = true;
@@ -158,14 +166,40 @@ async function write(request, env, url, order) {
       break;
     }
     if (!notFromPanel(response)) return response;
+    const status = response.status;
+    discard(response);
     // 530 是隧道没连上，请求肯定没送到，才换一台。
-    if (response.status !== 530 || !resendable) break;
+    if (status !== 530 || !resendable) break;
   }
   return errorJSON(504, "outcome_unknown", "没有确认成功，请刷新看一下");
 }
 
 function missing() {
   return new Response("404 page not found\n", { status: 404, headers: { "Cache-Control": "no-store" } });
+}
+
+// 解码并规整路径，挡住重复斜杠、转义字符、相对段和大小写绕过。
+function isInternalPath(rawPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return true;
+  }
+  const normalized = decoded.replace(/\\/g, "/");
+  const trailingSlash = normalized.endsWith("/");
+  const parts = [];
+  for (const part of normalized.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  const cleaned = "/" + parts.join("/") + (trailingSlash && parts.length > 0 ? "/" : "");
+  const lower = cleaned.toLowerCase();
+  if (lower.startsWith("/.404-probe") || lower.startsWith("/healthz/")) return true;
+  // 只放行字面精确的 /healthz（供自检确认选中的机器），其他写法一律挡掉。
+  if (lower === "/healthz" && rawPath !== "/healthz") return true;
+  return false;
 }
 
 export default {
@@ -186,7 +220,7 @@ export default {
       );
     }
     // 只给两台机器和本 Worker 用的地址，不对外。
-    if (url.pathname.startsWith("/.404-probe") || url.pathname.startsWith("/healthz/")) return missing();
+    if (isInternalPath(url.pathname)) return missing();
 
     let replicas = [];
     try {

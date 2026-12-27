@@ -32,3 +32,8 @@ func (e *Env) lock(name string, wait bool) (func(), error) {
 	}
 	return func() { _ = file.Close() }, nil
 }
+
+func sameOwner(info os.FileInfo, gid int) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Uid == 0 && int(stat.Gid) == gid
+}

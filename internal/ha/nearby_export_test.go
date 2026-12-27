@@ -123,3 +123,10 @@ func (p *NearbyPairing) Stored() []byte {
 	}
 	return all
 }
+
+// CorruptObject overwrites an object under the pair's prefix with broken bytes.
+func (p *NearbyPairing) CorruptObject(key string) {
+	p.r2.mu.Lock()
+	defer p.r2.mu.Unlock()
+	p.r2.objects["ha/"+key] = fakeObject{data: []byte("corrupt-not-age-ciphertext"), etag: `"corrupt"`, headers: http.Header{}}
+}

@@ -205,12 +205,39 @@ test('where answers only with the key; internal paths are not public', async () 
     ['/.404-probe/where', {}],
     ['/.404-probe/where', {'X-404-Probe-Worker-Key': 'x'.repeat(43)}],
     ['/.404-probe/other', {'X-404-Probe-Worker-Key': KEY}],
+    ['//.404-probe/where', {'X-404-Probe-Worker-Key': KEY}],
+    ['/%2e404-probe/where', {'X-404-Probe-Worker-Key': KEY}],
     ['/healthz/info', {}],
+    ['//healthz/info', {}],
+    ['///healthz/info', {}],
+    ['/%68ealthz/info', {}],
+    ['/healthz/%69nfo', {}],
+    ['/healthz%2finfo', {}],
+    ['/a/%2e%2e/healthz/info', {}],
+    ['/HEALTHZ/info', {}],
+    ['/healthz/', {}],
+    ['//healthz', {}],
+    ['/%ZZ/healthz/info', {}],
   ]) {
     const response = await visit(pathname, {headers});
     assert.equal(response.status, 404, pathname);
   }
   assert.equal(calls.length, 0);
+  // Exact /healthz remains reachable for Worker selection self-check.
+  const health = await visit('/healthz');
+  assert.equal(health.status, 204);
+  assert.equal(calls.length, 1);
+});
+
+test('a write with empty or non-numeric Content-Length is not buffered for resend', async () => {
+  machines['panel-nrt.example.com'] = (call) => (call.path === '/healthz' ? answer('nrt', call) : edgeError(530)());
+  for (const badLength of ['', '-1', 'abc']) {
+    calls = [];
+    const stream = new ReadableStream({start(c) { c.enqueue(new TextEncoder().encode('data')); c.close(); }});
+    const response = await visit('/api/v1/nodes', {method: 'POST', body: stream, headers: {'Content-Length': badLength}});
+    assert.equal(response.status, 504, `Content-Length=${badLength}`);
+    assert.equal(calls.filter((c) => c.method === 'POST').length, 1, `Content-Length=${badLength}`);
+  }
 });
 
 test('the Worker writes no logs', () => {

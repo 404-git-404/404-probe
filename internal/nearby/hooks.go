@@ -9,16 +9,18 @@ import (
 type Hooks struct{ Env *Env }
 
 // Guard stops the machine on duty from ending a pair whose nearby panel is on.
+// A broken or unreadable nearby state must not trap the pair in HA mode.
 func (h Hooks) Guard(ctx context.Context) error {
 	e := h.Env
 	e.defaults()
 	p, err := e.pair()
 	if err != nil {
-		return err
+		return nil
 	}
 	state, _, err := p.state(ctx)
 	if err != nil {
-		return err
+		e.say("读不到或看不懂 R2 上的就近访问设置（%v），不阻止退出主备；如果 Cloudflare 上还留着相关配置，请稍后手动删掉。", err)
+		return nil
 	}
 	if state != nil && state.Active {
 		return errors.New("就近访问还开着。先运行 sudo 404-probe-install ha nearby off，再运行 ha leave")

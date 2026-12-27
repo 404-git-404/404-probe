@@ -151,7 +151,15 @@ func (e *Env) serverAddress(ctx context.Context) (string, error) {
 // says whether anything changed.
 func (e *Env) writeFile(path string, data []byte, mode os.FileMode, group string) (bool, error) {
 	target := e.at(path)
-	if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() && info.Mode().Perm() == mode {
+	wantGID := 0
+	if group != "" && os.Geteuid() == 0 {
+		var err error
+		if wantGID, err = e.Group(group); err != nil {
+			return false, err
+		}
+	}
+	if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() && info.Mode().Perm() == mode &&
+		(os.Geteuid() != 0 || sameOwner(info, wantGID)) {
 		if old, err := os.ReadFile(target); err == nil && string(old) == string(data) {
 			return false, nil
 		}
@@ -166,11 +174,8 @@ func (e *Env) writeFile(path string, data []byte, mode os.FileMode, group string
 	defer os.Remove(file.Name())
 	_, writeErr := file.Write(data)
 	var groupErr error
-	if group != "" && os.Geteuid() == 0 {
-		var gid int
-		if gid, groupErr = e.Group(group); groupErr == nil {
-			groupErr = file.Chown(0, gid)
-		}
+	if os.Geteuid() == 0 {
+		groupErr = file.Chown(0, wantGID)
 	}
 	if err := errors.Join(writeErr, groupErr, file.Chmod(mode), file.Sync(), file.Close()); err != nil {
 		return false, err

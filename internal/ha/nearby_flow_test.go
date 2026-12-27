@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"404-probe/internal/ha"
 	"404-probe/internal/nearby"
 	"404-probe/internal/nearby/nearbytest"
 )
@@ -641,4 +642,270 @@ func TestNearbyRemoveWhenThePairEnds(t *testing.T) {
 			t.Errorf("not listed without R2: %s\n%s", want, w.primary.output.text())
 		}
 	}
+}
+
+// Regression test: Sync must restart the Server on duty at most once per
+// panel-server configuration digest, regardless of elapsed time; a changed
+// configuration may trigger one new restart; user-run "ha nearby on" is not
+// blocked by the marker.
+func TestNearbySyncRestartsServerOncePerConfig(t *testing.T) {
+	w := newNBWorld(t)
+	now := time.Now()
+	w.primary.env.Now = func() time.Time { return now }
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("initial restarts = %d, want 1", got)
+	}
+
+	// Simulate a persistent Server-side refusal with the same config.
+	w.primary.mu.Lock()
+	w.primary.serverRefusesPanel = true
+	w.primary.serverPanel = false
+	w.primary.mu.Unlock()
+
+	for _, jump := range []time.Duration{20 * time.Minute, 24 * time.Hour} {
+		now = now.Add(jump)
+		err := w.primary.env.Sync(context.Background())
+		if err == nil {
+			t.Fatalf("sync after +%v: expected error when Server refuses panel", jump)
+		}
+		if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+			t.Fatalf("sync after +%v restarted Server again (total %d, want 1)", jump, got)
+		}
+	}
+
+	// Status explains why auto-restart stopped and how to handle it.
+	w.primary.output.said.Reset()
+	if err := w.primary.env.Status(context.Background()); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	status := w.primary.output.text()
+	if !strings.Contains(status, "journalctl -u 404-probe-server") {
+		t.Errorf("status does not explain how to investigate:\n%s", status)
+	}
+
+	// Changing the Server-side configuration relative to the recorded digest
+	// allows one new auto-restart, and no more after that.
+	w.primary.write("/var/lib/404-probe-ha/nearby/server-restarted", "0000000000000000000000000000000000000000000000000000000000000000\n")
+	now = now.Add(20 * time.Minute)
+	if err := w.primary.env.Sync(context.Background()); err == nil {
+		t.Fatal("expected error while Server still refuses panel")
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 2 {
+		t.Fatalf("after config change, restarts = %d, want 2", got)
+	}
+	// Still refuses with the new config: must not restart a third time.
+	now = now.Add(24 * time.Hour)
+	if err := w.primary.env.Sync(context.Background()); err == nil {
+		t.Fatal("expected error on subsequent sync")
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 2 {
+		t.Fatalf("repeated sync with unchanged config restarted again: %d, want 2", got)
+	}
+
+	// User explicitly running "ha nearby on" is NOT restricted by the marker.
+	now = time.Now()
+	w.primary.mu.Lock()
+	w.primary.serverRefusesPanel = false
+	w.primary.serverPanel = false
+	w.primary.mu.Unlock()
+	if err := w.on("", "", "", "y", "", ""); err != nil {
+		t.Fatalf("user-run on should restart Server despite marker: %v\n%s", err, w.primary.output.text())
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 3 {
+		t.Fatalf("user-run on did not restart Server: restarts = %d, want 3", got)
+	}
+}
+
+// Existing tunnel: wildcard rules with paths are placed after our panel rule,
+// and user-added path-scoped rules for panelHost are preserved on repeat "on".
+func TestNearbyExistingTunnelPathAndWildcardRules(t *testing.T) {
+	w := newNBWorld(t)
+	w.cf.Lock()
+	cfg := w.cf.Tunnels[nearbytest.ExistingID].Config
+	wildPath := map[string]any{"hostname": "*.example.com", "path": "^/api/.*", "service": "http://127.0.0.1:9999"}
+	oldIngress := cfg["ingress"].([]any)
+	cfg["ingress"] = append([]any{wildPath}, oldIngress...)
+	w.cf.Unlock()
+
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
+	}
+	ingress := onlyIngress(t, w)
+	panelIdx, wildIdx := -1, -1
+	for i, rule := range ingress {
+		entry := rule.(map[string]any)
+		if entry["hostname"] == "panel.example.com" && entry["path"] == nil {
+			panelIdx = i
+		}
+		if entry["hostname"] == "*.example.com" && entry["path"] == "^/api/.*" {
+			wildIdx = i
+		}
+	}
+	if panelIdx < 0 || wildIdx < 0 || panelIdx > wildIdx {
+		t.Fatalf("panel rule (idx %d) should precede wildcard path rule (idx %d): %v", panelIdx, wildIdx, ingress)
+	}
+
+	// Add a user path-scoped rule for panel.example.com before our rule; repeat
+	// "on" must not overwrite it.
+	hookRule := map[string]any{"hostname": "panel.example.com", "path": "/hook", "service": "http://127.0.0.1:9876"}
+	w.cf.Lock()
+	cfg = w.cf.Tunnels[nearbytest.ExistingID].Config
+	cfg["ingress"] = append([]any{hookRule}, cfg["ingress"].([]any)...)
+	w.cf.Unlock()
+
+	if err := w.on("", "", "", "y", "", ""); err != nil {
+		t.Fatalf("repeat on: %v\n%s", err, w.primary.output.text())
+	}
+	after := onlyIngress(t, w)
+	hooks, catchalls := 0, 0
+	for _, rule := range after {
+		entry := rule.(map[string]any)
+		if entry["hostname"] == "panel.example.com" {
+			if entry["path"] == "/hook" && entry["service"] == "http://127.0.0.1:9876" {
+				hooks++
+			} else if entry["path"] == nil {
+				catchalls++
+			}
+		}
+	}
+	if hooks != 1 || catchalls != 1 {
+		t.Fatalf("expected 1 hook rule and 1 catchall panel rule, got hooks=%d catchalls=%d: %v", hooks, catchalls, after)
+	}
+}
+
+// A foreign panelHost rule inserted between plan() and ensureRule() must cause
+// ensureRule() to refuse without rollback deleting that foreign rule.
+func TestNearbyExistingTunnelForeignRuleNotDeletedOnRollback(t *testing.T) {
+	w := newNBWorld(t)
+	foreign := map[string]any{"hostname": "panel.example.com", "service": "http://127.0.0.1:7777"}
+	injected := false
+	w.cf.After = func(method, path string) {
+		if !injected && method == "POST" && strings.HasSuffix(path, "/subdomain") {
+			injected = true
+			w.cf.Lock()
+			cfg := w.cf.Tunnels[nearbytest.ExistingID].Config
+			cfg["ingress"] = append([]any{foreign}, cfg["ingress"].([]any)...)
+			w.cf.Unlock()
+		}
+	}
+	err := w.on()
+	if err == nil || !strings.Contains(err.Error(), "不是本程序加的") {
+		t.Fatalf("expected conflict error, got: %v", err)
+	}
+	found := false
+	for _, rule := range onlyIngress(t, w) {
+		entry := rule.(map[string]any)
+		if entry["hostname"] == "panel.example.com" && entry["service"] == "http://127.0.0.1:7777" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("rollback deleted someone else's rule: %v", onlyIngress(t, w))
+	}
+}
+
+// A concurrent edit to the existing Tunnel right after our PUT (or during the
+// post-PUT Agent probe) must not be clobbered by writing back before.Config.
+func TestNearbyExistingTunnelConcurrentEditNotClobbered(t *testing.T) {
+	t.Run("before read-back", func(t *testing.T) {
+		w := newNBWorld(t)
+		theirs := map[string]any{"hostname": "blog.example.com", "service": "http://127.0.0.1:5555"}
+		injected := false
+		w.cf.After = func(method, path string) {
+			if !injected && method == "PUT" && strings.Contains(path, nearbytest.ExistingID+"/configurations") {
+				injected = true
+				w.cf.Lock()
+				cfg := w.cf.Tunnels[nearbytest.ExistingID].Config
+				cfg["ingress"] = append([]any{theirs}, cfg["ingress"].([]any)...)
+				w.cf.Unlock()
+			}
+		}
+		err := w.on()
+		if err == nil || !strings.Contains(err.Error(), "被别处改过") {
+			t.Fatalf("expected concurrent-edit error, got: %v", err)
+		}
+		kept := false
+		for _, rule := range onlyIngress(t, w) {
+			if rule.(map[string]any)["hostname"] == "blog.example.com" {
+				kept = true
+			}
+		}
+		if !kept {
+			t.Fatalf("restore clobbered concurrent edit: %v", onlyIngress(t, w))
+		}
+	})
+
+	t.Run("during agent probe", func(t *testing.T) {
+		w := newNBWorld(t)
+		theirs := map[string]any{"hostname": "blog.example.com", "service": "http://127.0.0.1:5555"}
+		injected := false
+		w.agentDown = func() bool {
+			w.cf.Lock()
+			defer w.cf.Unlock()
+			cfg := w.cf.Tunnels[nearbytest.ExistingID].Config
+			ingress := cfg["ingress"].([]any)
+			hasPanel := false
+			for _, rule := range ingress {
+				if rule.(map[string]any)["hostname"] == "panel.example.com" {
+					hasPanel = true
+				}
+			}
+			if hasPanel && !injected {
+				injected = true
+				cfg["ingress"] = append([]any{theirs}, ingress...)
+			}
+			return hasPanel
+		}
+		err := w.on()
+		if err == nil || !strings.Contains(err.Error(), "被别处改过") {
+			t.Fatalf("expected concurrent-edit error during probe, got: %v", err)
+		}
+		kept := false
+		for _, rule := range onlyIngress(t, w) {
+			if rule.(map[string]any)["hostname"] == "blog.example.com" {
+				kept = true
+			}
+		}
+		if !kept {
+			t.Fatalf("restore after failed probe clobbered concurrent edit: %v", onlyIngress(t, w))
+		}
+	})
+}
+
+// Corrupt nearby/state on R2 must not block ha leave on the primary.
+func TestNearbyGuardAllowsLeaveOnCorruptR2State(t *testing.T) {
+	w := newNBWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	w.pair.(*ha.NearbyPairing).CorruptObject("nearby/state")
+	w.primary.output.said.Reset()
+	if err := (nearby.Hooks{Env: w.primary.env}).Guard(context.Background()); err != nil {
+		t.Fatalf("Guard blocked ha leave on corrupt nearby/state: %v", err)
+	}
+	if !strings.Contains(w.primary.output.text(), "不阻止退出主备") {
+		t.Errorf("expected warning in output, got: %s", w.primary.output.text())
+	}
+}
+
+// Partial "off" where Worker deletion succeeded while route deletion failed
+// must still delete the route by RouteID on retry.
+func TestNearbyOffDropsRouteAfterWorkerDeleted(t *testing.T) {
+	w := newNBWorld(t)
+	before := w.cf.Snapshot()
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	w.cf.Denied["routes"] = true
+	if err := w.off(false); err == nil {
+		t.Fatal("expected partial off failure when routes permission is denied")
+	}
+	delete(w.cf.Denied, "routes")
+	if err := w.off(false); err != nil {
+		t.Fatalf("retry off: %v\n%s", err, w.primary.output.text())
+	}
+	w.nothingSetUp(before)
 }

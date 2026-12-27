@@ -38,12 +38,11 @@ func ruleHost(rule any) (string, string) {
 	return strings.ToLower(host), path
 }
 
-// covers reports whether a rule would take requests for host.
+// covers reports whether a rule would take requests for host (including
+// wildcard or hostname-less rules with a path, which would intercept matching
+// paths of host if left ahead of our rule).
 func covers(rule any, host string) bool {
-	name, path := ruleHost(rule)
-	if path != "" {
-		return false
-	}
+	name, _ := ruleHost(rule)
 	if name == "" || name == "*" || name == host {
 		return true
 	}
@@ -77,11 +76,15 @@ func (c ruleChange) withRule(current tunnelConfig) (next map[string]any, changed
 	want := deepCopy(agent)
 	want["hostname"] = c.panelHost
 	for i, rule := range ingress {
-		if host, _ := ruleHost(rule); host != c.panelHost {
+		host, path := ruleHost(rule)
+		if host != c.panelHost {
 			continue
 		}
 		if !c.ours {
 			return nil, false, errors.New("现有 Tunnel 里已经有 " + c.panelHost + " 的入口，不是本程序加的。换一个面板网址，或先删掉那一条")
+		}
+		if path != "" {
+			continue
 		}
 		if reflect.DeepEqual(rule, any(want)) {
 			return nil, false, nil
@@ -169,8 +172,34 @@ func (e *Env) agentServing(ctx context.Context, origin string, limit time.Durati
 	})
 }
 
-// editTunnel applies change to the existing tunnel. It reports whether it wrote.
-func (e *Env) editTunnel(ctx context.Context, cf *cloudflare, c ruleChange, change func(tunnelConfig) (map[string]any, bool, error)) error {
+// hasForeignIngress reports whether after contains an ingress rule that could
+// not have come from before (or our panelHost rule), indicating another writer
+// changed the tunnel concurrently.
+func hasForeignIngress(after, before map[string]any, panelHost string) bool {
+	beforeRules := ingressOf(before)
+	for _, rule := range ingressOf(after) {
+		if host, path := ruleHost(rule); host == panelHost && path == "" {
+			continue
+		}
+		matched := false
+		for _, old := range beforeRules {
+			if holds(old, rule) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true
+		}
+	}
+	return false
+}
+
+// editTunnel applies change to the existing tunnel. beforeWrite, when non-nil,
+// runs after all pre-write checks succeed and immediately before PUT.
+func (e *Env) editTunnel(ctx context.Context, cf *cloudflare, c ruleChange,
+	change func(tunnelConfig) (map[string]any, bool, error),
+	beforeWrite func(context.Context) error) error {
 	before, err := cf.tunnelConfig(ctx, c.account, c.tunnel)
 	if notFound(err) {
 		return skipRule("现有的 Tunnel 不在这个账户里，或者没有网页上管理的配置")
@@ -203,6 +232,11 @@ func (e *Env) editTunnel(ctx context.Context, cf *cloudflare, c ruleChange, chan
 	if !reflect.DeepEqual(again.Config, before.Config) {
 		return errors.New("现有 Tunnel 的配置刚被别处改了，没有写入。请过一会儿重新运行")
 	}
+	if beforeWrite != nil {
+		if err := beforeWrite(ctx); err != nil {
+			return err
+		}
+	}
 
 	// From here on an interruption must not leave it half checked.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
@@ -220,6 +254,11 @@ func (e *Env) editTunnel(ctx context.Context, cf *cloudflare, c ruleChange, chan
 		return fmt.Errorf("%s，写回原配置也没有成功。原配置存在这台机器的 %s，请到 Cloudflare 网页上核对原网址 %s 的入口", why, name, c.agentHost)
 	}
 	putErr := cf.putTunnelConfig(ctx, c.account, c.tunnel, next)
+	// A definite refusal from Cloudflare means our PUT did not apply; do not
+	// risk restoring stale config over a concurrent change.
+	if putErr != nil && !errors.Is(putErr, errUncertain) {
+		return putErr
+	}
 	after, err := cf.tunnelConfig(ctx, c.account, c.tunnel)
 	for attempt := 0; err != nil && attempt < 3; attempt++ {
 		e.Pause(ctx, 2*time.Second)
@@ -235,9 +274,15 @@ func (e *Env) editTunnel(ctx context.Context, cf *cloudflare, c ruleChange, chan
 		}
 		return putErr
 	default:
+		if hasForeignIngress(after.Config, before.Config, c.panelHost) {
+			return fmt.Errorf("现有 Tunnel 的配置刚被别处改过，没有写回原配置以免覆盖。原配置存在这台机器的 %s，请到 Cloudflare 网页上核对原网址 %s 的入口", name, c.agentHost)
+		}
 		return restore("读回的现有 Tunnel 配置和写入的不一样")
 	}
 	if !e.agentServing(ctx, c.agentOrigin, 30*time.Second) {
+		if latest, readErr := cf.tunnelConfig(ctx, c.account, c.tunnel); readErr == nil && !reflect.DeepEqual(latest.Config, after.Config) {
+			return fmt.Errorf("写入后原网址访问不正常，但现有 Tunnel 的配置刚被别处改过，没有写回原配置以免覆盖。原配置存在这台机器的 %s，请到 Cloudflare 网页上核对原网址 %s 的入口", name, c.agentHost)
+		}
 		return restore("写入后原网址访问不正常")
 	}
 	return nil

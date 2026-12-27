@@ -221,12 +221,14 @@ func (e *Env) run(ctx context.Context, unit string, stale bool) error {
 
 // remove takes away the panel program and connector; with all, the timer and
 // what was remembered too. The Server keeps running: without the file the
-// setting points at, its next start simply offers no nearby access.
+// setting points at, its next start simply offers no nearby access. Every step
+// is attempted even if an earlier one fails so nothing is left behind.
 func (e *Env) remove(ctx context.Context, all bool) error {
 	units := []string{panelUnit, tunnelUnit}
 	if all {
 		units = append(units, syncTimer, syncUnit)
 	}
+	var errs []error
 	reload := false
 	for _, unit := range units {
 		if !e.exists(systemdDir + "/" + unit) {
@@ -235,44 +237,47 @@ func (e *Env) remove(ctx context.Context, all bool) error {
 		// The sync unit is the one running this.
 		if unit != syncUnit {
 			if err := e.Units.Stop(ctx, unit); err != nil {
-				return fmt.Errorf("停不掉 %s：%w", unit, err)
+				errs = append(errs, fmt.Errorf("停不掉 %s：%w", unit, err))
 			}
 			if err := e.Units.SetEnabled(ctx, unit, false); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 		if _, err := e.removeFile(systemdDir + "/" + unit); err != nil {
-			return err
+			errs = append(errs, err)
+		} else {
+			reload = true
 		}
-		reload = true
 	}
 	removed, err := e.removeFile(dropIn)
 	if err != nil {
-		return err
+		errs = append(errs, err)
 	}
 	if reload || removed {
 		if err := e.Units.Reload(ctx); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	for _, path := range []string{serverConfig, panelConfig, tokenFile} {
+	for _, path := range []string{serverConfig, panelConfig, tokenFile, cacheDir + "/server-restarted"} {
 		if _, err := e.removeFile(path); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	_ = os.Remove(e.at(systemdDir + "/404-probe-server.service.d"))
 	if err := errors.Join(os.RemoveAll(e.at(panelDir)), os.RemoveAll(e.at(panelState))); err != nil {
-		return err
+		errs = append(errs, err)
 	}
 	if _, err := e.Group(panelAccount); err == nil {
 		if err := e.Helper(ctx, "internal-nearby-account", "remove"); err != nil {
-			return fmt.Errorf("删不掉账户 %s：%w", panelAccount, err)
+			errs = append(errs, fmt.Errorf("删不掉账户 %s：%w", panelAccount, err))
 		}
 	}
 	if all {
-		return os.RemoveAll(e.at(cacheDir))
+		if err := os.RemoveAll(e.at(cacheDir)); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // serverHasPanel asks the local Server whether it accepts the panel program,

@@ -417,7 +417,8 @@ func (c *change) plan(ctx context.Context, agent *url.URL, panelHost string, lab
 		return err
 	}
 	for _, r := range routes {
-		if pattern, _, _ := strings.Cut(r.Pattern, "/"); strings.EqualFold(pattern, panelHost) && r.Script != workerName {
+		stripped := strings.TrimPrefix(strings.TrimPrefix(r.Pattern, "https://"), "http://")
+		if pattern, _, _ := strings.Cut(stripped, "/"); strings.EqualFold(pattern, panelHost) && r.Script != workerName {
 			return fmt.Errorf("Workers 路由里已经有 %s（指向 %s），不是本程序建的。换一个面板网址，或先删掉它", r.Pattern, firstNonEmpty(r.Script, "无"))
 		}
 	}
@@ -865,23 +866,26 @@ func (c *change) ensureRule(ctx context.Context) error {
 	state := c.state
 	added := state.RuleAdded
 	rule := c.rule
-	if !added {
-		c.later(func(ctx context.Context) error { return c.removeRule(ctx) })
-	}
-	// On record first: a rule of ours must be known as ours after a cut.
-	state.RuleAdded = true
-	if err := c.save(ctx); err != nil {
-		return err
-	}
 	rule.ours = added
-	err := c.e.editTunnel(ctx, c.cf, rule, rule.withRule)
+	wrote := false
+	err := c.e.editTunnel(ctx, c.cf, rule, rule.withRule, func(ctx context.Context) error {
+		wrote = true
+		if !added {
+			c.later(func(ctx context.Context) error { return c.removeRule(ctx) })
+		}
+		// On record right before PUT: a rule we actually attempt to write must
+		// be known as ours after a cut, while a pre-write refusal never marks
+		// someone else's rule as ours.
+		state.RuleAdded = true
+		return c.save(ctx)
+	})
 	if errors.Is(err, errSkipRule) {
 		state.RuleAdded = added
 		c.ruleWhy = strings.TrimPrefix(err.Error(), errSkipRule.Error()+"：")
 		c.e.say("  跳过：%s", c.ruleWhy)
 		return c.save(ctx)
 	}
-	if err != nil && !added {
+	if err != nil && !added && wrote {
 		// Unless the tunnel still holds it, there is nothing of ours to take back.
 		if current, readErr := c.cf.tunnelConfig(ctx, rule.account, rule.tunnel); readErr == nil {
 			if _, present := rule.withoutRule(current); !present {
@@ -901,7 +905,7 @@ func (c *change) removeRule(ctx context.Context) error {
 	err := c.e.editTunnel(ctx, c.cf, rule, func(current tunnelConfig) (map[string]any, bool, error) {
 		next, changed := rule.withoutRule(current)
 		return next, changed, nil
-	})
+	}, nil)
 	if err != nil && !errors.Is(err, errSkipRule) {
 		return err
 	}
@@ -1001,7 +1005,7 @@ func (c *change) activate(ctx context.Context) error {
 	if err := e.apply(ctx, state, node, c.p); err != nil {
 		return err
 	}
-	return e.enableServer(ctx, c.p)
+	return e.enableServer(ctx, c.p, true)
 }
 
 func (c *change) awaitBackend(ctx context.Context, node Node) error {

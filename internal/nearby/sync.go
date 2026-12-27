@@ -2,10 +2,13 @@ package nearby
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"404-probe/internal/ha"
@@ -80,7 +83,7 @@ func (e *Env) syncPair(ctx context.Context, p *pair) error {
 	report := Report{Node: me, Version: e.Version, Running: true, OKAt: previous.OKAt}
 	err = e.apply(ctx, state, node, p)
 	if err == nil && lease.Holder == me {
-		err = e.enableServer(ctx, p)
+		err = e.enableServer(ctx, p, false)
 	}
 	if err == nil {
 		err = e.checkPanel(ctx, p, node, &report)
@@ -95,9 +98,26 @@ func (e *Env) syncPair(ctx context.Context, p *pair) error {
 	return errors.Join(err, p.putReport(ctx, report))
 }
 
-// enableServer restarts the Server on duty once if it does not take the panel
-// program yet. Stopped Servers read the file when they start.
-func (e *Env) enableServer(ctx context.Context, p *pair) error {
+// serverConfigDigest fingerprints the Server-side nearby configuration so that
+// Sync restarts the Server on duty at most once for the same configuration.
+func (e *Env) serverConfigDigest() (string, error) {
+	cfg, err := os.ReadFile(e.at(serverConfig))
+	if err != nil {
+		return "", err
+	}
+	drop, _ := os.ReadFile(e.at(dropIn))
+	sum := sha256.New()
+	sum.Write(cfg)
+	sum.Write([]byte{0})
+	sum.Write(drop)
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// enableServer restarts the Server on duty if it does not take the panel
+// program yet. Stopped Servers read the file when they start. When force is
+// false (timer sync), it restarts at most once for a given configuration
+// digest; user-run "ha nearby on" passes force=true.
+func (e *Env) enableServer(ctx context.Context, p *pair, force bool) error {
 	status, err := e.Units.State(ctx, serverUnit)
 	if err != nil || !status.Active {
 		return err
@@ -113,18 +133,20 @@ func (e *Env) enableServer(ctx context.Context, p *pair) error {
 	if has {
 		return nil
 	}
+	digest, err := e.serverConfigDigest()
+	if err != nil {
+		return errors.New("读不到给 Server 准备的面板配置（" + serverConfig + "），请先运行 sudo 404-probe-install ha nearby on")
+	}
 	const marker = cacheDir + "/server-restarted"
-	if info, err := os.Stat(e.at(marker)); err == nil && e.Now().Sub(info.ModTime()) < 10*time.Minute {
-		return errors.New("Server 还没有接受面板程序（看 journalctl -u 404-probe-server 里和 panel 有关的警告）")
+	if !force {
+		if data, err := os.ReadFile(e.at(marker)); err == nil && strings.TrimSpace(string(data)) == digest {
+			return errors.New("本机 Server 还没有接受面板程序（已为这份配置自动重启过一次，不再重复重启）。请查看 journalctl -u 404-probe-server 里和 nearby panel 有关的警告，处理后重启 404-probe-server 或重新运行 sudo 404-probe-install ha nearby on")
+		}
 	}
 	if err := os.MkdirAll(e.at(cacheDir), 0700); err != nil {
 		return err
 	}
-	now := e.Now()
-	if _, err := e.writeFile(marker, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0600, ""); err != nil {
-		return err
-	}
-	if err := os.Chtimes(e.at(marker), now, now); err != nil {
+	if _, err := e.writeFile(marker, []byte(digest+"\n"), 0600, ""); err != nil {
 		return err
 	}
 	e.say("重启 Server 让它接受面板程序（面板会停几秒）")
@@ -135,7 +157,7 @@ func (e *Env) enableServer(ctx context.Context, p *pair) error {
 		has, err := e.serverHasPanel(ctx, server, p)
 		return err == nil && has
 	}) {
-		return errors.New("Server 重启后还没有接受面板程序（看 journalctl -u 404-probe-server）")
+		return errors.New("Server 重启后还没有接受面板程序，已停止自动重启。请查看 journalctl -u 404-probe-server 里和 nearby panel 有关的警告，处理后重启 404-probe-server 或重新运行 sudo 404-probe-install ha nearby on")
 	}
 	return nil
 }

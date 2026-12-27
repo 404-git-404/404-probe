@@ -383,6 +383,9 @@ func (s *Setup) leaveLocal(ctx context.Context, state leaveState) error {
 	// The connector stays off: this machine has no Server to back it.
 	record := state.Record
 	record.Tunnel = false
+	if state.R2Lost {
+		s.R2Lost = true
+	}
 	if err := s.removeStandbyFiles(ctx, record); err != nil {
 		return fmt.Errorf("清理没有完成：%w。处理后重新运行 404-probe-install ha leave", err)
 	}

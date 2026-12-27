@@ -78,9 +78,10 @@ type nbBox struct {
 	active       map[string]bool
 	enabled      map[string]bool
 	restarts     map[string]int
-	account      bool
-	serverPanel  bool
-	panelVersion string
+	account            bool
+	serverPanel        bool
+	serverRefusesPanel bool
+	panelVersion       string
 	failStart    string // a unit that does not start
 	real         nbReal // nil: nothing really runs
 	oldFlag      bool   // cloudflared without --token-file
@@ -265,7 +266,8 @@ func (m *nbBox) Start(ctx context.Context, unit string) error {
 	}
 	m.active[unit] = true
 	if unit == "404-probe-server.service" {
-		m.serverPanel = m.read("/etc/systemd/system/404-probe-server.service.d/20-panel.conf") != "" &&
+		m.serverPanel = !m.serverRefusesPanel &&
+			m.read("/etc/systemd/system/404-probe-server.service.d/20-panel.conf") != "" &&
 			m.read("/etc/404-probe/panel-server.json") != ""
 	}
 	return nil
