@@ -1186,11 +1186,11 @@ nearby_account() {
 }
 # "ha leave" already cleans up; this catches what an unfinished one left.
 remove_nearby_leftovers() {
-  local unit_dir="${SERVER_UNIT%/*}" unit found=0
-  for unit in 404-probe-nearby.timer 404-probe-panel-tunnel.service 404-probe-panel.service; do
-    [[ -e "${unit_dir}/${unit}" ]] || continue
+  local unit_dir="${SERVER_UNIT%/*}" leftover found=0
+  for leftover in 404-probe-nearby.timer 404-probe-panel-tunnel.service 404-probe-panel.service; do
+    [[ -e "${unit_dir}/${leftover}" ]] || continue
     found=1
-    systemctl disable --now "${unit}" >/dev/null 2>&1 || die "could not stop ${unit}"
+    systemctl disable --now "${leftover}" >/dev/null 2>&1 || die "could not stop ${leftover}"
   done
   rm -f -- "${unit_dir}/404-probe-nearby.timer" "${unit_dir}/404-probe-nearby.service" \
     "${unit_dir}/404-probe-panel-tunnel.service" "${unit_dir}/404-probe-panel.service" \
