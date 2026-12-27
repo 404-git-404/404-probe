@@ -137,6 +137,68 @@ async function openPanel(browserInstance, {width = 1440, height = 960, theme = '
   };
 }
 
+test('review regression: live DOM updates do not recalculate back-to-top visibility', async () => {
+  const session = await openPanel(browser);
+  const {page} = session;
+  try {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForFunction(() => document.querySelector('#back-top').classList.contains('show'));
+    const reads = await page.evaluate(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'scrollY');
+      let scrollReads = 0;
+      Object.defineProperty(window, 'scrollY', {configurable: true, get() {
+        scrollReads++;
+        return descriptor.get.call(window);
+      }});
+      const counter = document.querySelector('#dashboard-devices-count');
+      const original = counter.textContent;
+      try {
+        counter.textContent = '29';
+        await Promise.resolve();
+        return scrollReads;
+      } finally {
+        Object.defineProperty(window, 'scrollY', descriptor);
+        counter.textContent = original;
+      }
+    });
+    assert.equal(reads, 0, 'a live text update must not check the scroll position');
+
+    // Cover a dialog created after the dashboard was initialized.
+    await page.evaluate(() => {
+      const dialog = document.createElement('dialog');
+      dialog.id = 'test-dynamic-dialog';
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+    await page.waitForFunction(() => !document.querySelector('#back-top').classList.contains('show'));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('#back-top').classList.contains('show'));
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
+test('review regression: cancelling a filter chip moves keyboard focus within the dashboard', async () => {
+  const session = await openPanel(browser, {preferences: {countries: ['JP', 'US']}});
+  const {page} = session;
+  try {
+    const chips = page.locator('#filter-chips button');
+    assert.equal(await chips.count(), 2);
+    const secondLabel = await chips.nth(1).getAttribute('aria-label');
+    await chips.first().press('Enter');
+    await settle(page);
+    assert.equal(await page.locator(':focus').getAttribute('aria-label'), secondLabel);
+    await page.keyboard.press('Enter');
+    await settle(page);
+    assert.equal(await chips.count(), 0);
+    assert.equal(await page.locator(':focus').getAttribute('id'), 'agents');
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('v2.0.0 filtering: upper/lower mutual exclusion, stacking, tags+search preservation, filter bar, summaries, and old storage state', async () => {
   const session = await openPanel(browser, {
     width: 1440,
