@@ -22,6 +22,10 @@ func TestV107CardAndMarksEndpoints(t *testing.T) {
 	defer s.Close()
 	defer a.Shutdown()
 	qualityServerConfig(t, a, s, id, token)
+	// One clock for the card and its marks: the judged window moves once a
+	// minute, and the two requests must not straddle that step.
+	fixed := a.now()
+	a.now = func() time.Time { return fixed }
 
 	w := qualityWebRequest(t, a, http.MethodGet, v5Path(id, "card?family=ipv4"), "")
 	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
