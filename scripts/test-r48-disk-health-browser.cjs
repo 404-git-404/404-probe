@@ -85,7 +85,7 @@ for (const theme of ['dark', 'light']) {
       assert.equal(await select(1, ringAlert).getAttribute('data-tone'), 'warn');
       assert.match(await select(1, '.c7-ring').nth(2).getAttribute('aria-label'), /磁盘曾出错.*\d\d-\d\d \d\d:\d\d/);
       for (const i of [2, 3, 4, 5]) assert.equal(await select(i, ringAlert).isVisible(), false);
-      assert.match(await page.locator('#overview-health').textContent(), /1 台需要关注/);
+      assert.match(await page.locator('#overview-health').textContent(), /需要关注\s*1 台/);
       await capture('01-cards');
 
       await page.locator('#overview-health').click();

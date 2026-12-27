@@ -50,7 +50,14 @@ async function audit({source=path.resolve(__dirname,'../..'),onResult=()=>{}}={}
  await run('theme','#appearance-mode [data-appearance-mode=light],#appearance-mode [data-appearance-mode=dark]','theme');
  await p.evaluate(()=>dashboardUI.clear());
  await run('quick','#overview-health','quick');await p.evaluate(()=>dashboardUI.clear());
- for(const [name,selector]of [['settings','#dashboard-settings > summary'],['logout','#logout'],['add','#add-agent'],['view cards','[data-view=cards]'],['view list','[data-view=list]'],['group','#dashboard-groups .dashboard-option'],['tag filter','#dashboard-tags .dashboard-options .dashboard-option'],['details','.score-stamp-card'],['edit name','.agent-name-display button'],['edit plan','.edit-plan'],['outbound','.selector-trigger'],['traffic','.c7-quota'],['renew','.renew-plan'],['sort','#dashboard-sort']])await run(name,selector);
+ for(const [name,selector]of [['settings','#dashboard-settings > summary'],['logout','#logout'],['add','#add-agent'],['view cards','[data-view=cards]'],['view list','[data-view=list]'],['group','#dashboard-groups .dashboard-option'],['tag filter','#dashboard-tags .dashboard-options .dashboard-option'],['details','.score-stamp-card'],['edit name','.agent-name-display button'],['edit plan','.edit-plan'],['outbound','.selector-trigger'],['traffic','.c7-quota'],['renew','.renew-plan'],['sort','#dashboard-sort']]){
+  if(name==='logout'&&!await p.locator('#dashboard-settings').evaluate(n=>n.open))await p.locator('#dashboard-settings > summary').click();
+  if(name==='group'){
+   if(!await p.locator('#dashboard-devices').evaluate(n=>n.open))await p.locator('#dashboard-devices > summary').click();
+   if(!await p.locator('#dashboard-groups').evaluate(n=>n.open))await p.locator('#dashboard-groups > summary').click();
+  }
+  await run(name,selector);
+ }
  // Audit every other enabled sidebar button as well, including the collapsed
  // panel, more filters, health/renewal summaries, expenses and management entry points.
  const known='[data-appearance-mode],#logout,#overview-health,#dashboard-groups .dashboard-option';

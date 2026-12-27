@@ -547,7 +547,7 @@ test('v1.8.0 GM-S1 complete frontend contract (disk alerts, hardware, bench, del
   assert.match(await card3.locator('.status-row-faults').textContent(), /根分区只读/);
 
   // Overview "需要关注": 3 devices with disk_alert.needs_attention + card0 capacity alert = 4
-  assert.match(await page.locator('#overview-health').textContent(), /4 台需要关注/);
+  assert.match(await page.locator('#overview-health').textContent(), /需要关注\s*4 台/);
 
   // List view: 2 块（1 块未用）+ amber/red ⚠ icons, no old text
   await page.locator('[data-view="list"]').click();
@@ -1098,6 +1098,7 @@ test('v1.8.0 Fix 3: leaving System Updates stops cooldown countdown & aborts/ign
 
   // 2. Navigate to System Updates while load is in-flight, immediately navigate away, then release response -> no timer started
   holdSystemUpdates = true;
+  if (!await page.locator('#dashboard-settings').evaluate(d => d.open)) await page.locator('#dashboard-settings > summary').click();
   await page.locator('[data-settings="system-updates"]').click();
   await page.waitForTimeout(150);
   await page.locator('#dashboard-devices > summary').click();
@@ -1112,6 +1113,7 @@ test('v1.8.0 Fix 3: leaving System Updates stops cooldown countdown & aborts/ign
 
   // 3. Returning recomputes from server absolute next_allowed_at
   serverNextAllowed = Date.now() + 90000;
+  if (!await page.locator('#dashboard-settings').evaluate(d => d.open)) await page.locator('#dashboard-settings > summary').click();
   await page.locator('[data-settings="system-updates"]').click();
   await page.waitForFunction(() => {
     const btn = document.querySelector('#system-updates .su-row-install[disabled]');

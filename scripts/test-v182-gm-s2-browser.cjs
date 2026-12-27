@@ -517,6 +517,9 @@ test('v1.8.2 GM-S2 browser: 20 copy items, canvas right drawer, left panel selec
       assert.equal(netOverview.devBg, 'rgba(0, 0, 0, 0)', `${theme}: merely-expanded devices title transparent`);
 
       // 3. Navigate to Outbounds child machine -> #dashboard-outbounds expanded & transparent; child item selected with same gray & text!
+      if (await page.locator('#dashboard-outbounds').getAttribute('aria-expanded') !== 'true') {
+        await page.locator('#dashboard-outbounds').click();
+      }
       await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(0)}"]`).click();
       await page.locator('#outbound-canvas-page .ob-node').first().waitFor({state: 'visible'});
       await page.mouse.move(10, 10);

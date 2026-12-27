@@ -134,6 +134,7 @@ for(const theme of ['dark','light']){
       assert(await card(page,2).locator('.renew-plan.danger').isVisible());
       await page.locator('#dashboard-countries > summary').click();
       await shot(page,theme+'-cards-flat');
+      await page.locator('#dashboard-groups > summary').click();
       await page.locator('#dashboard-all-groups').click();
       await settle(page);
       await shot(page,theme+'-cards-groups');
@@ -150,6 +151,7 @@ for(const theme of ['dark','light']){
       assert(await row(page,1).locator('.banner-network-warning').isVisible());
       assert(await row(page,2).locator('[data-due=overdue]').isVisible());
       await shot(page,theme+'-list-flat');
+      if(!await page.locator('#dashboard-groups').evaluate(n=>n.open)) await page.locator('#dashboard-groups > summary').click();
       await page.locator('#dashboard-all-groups').click();
       await settle(page);
       await shot(page,theme+'-list-groups');
@@ -157,6 +159,7 @@ for(const theme of ['dark','light']){
       await settle(page);
       await shot(page,theme+'-list-single-group');
       await resetDevices();
+      if(!await page.locator('#dashboard-countries').evaluate(n=>n.open)) await page.locator('#dashboard-countries > summary').click();
       await page.locator('#dashboard-youtube-free').check();
       const country=page.locator('#dashboard-countries .dashboard-option').filter({hasText:'德国'}).locator('input');
       await country.check();

@@ -340,6 +340,7 @@ test('v2.0.0 two-level accordion drawers, page switching, collapsed machine name
     assert.ok(align < 2, `Device detail name should left-align with subtitle (delta=${align}px)`);
     await page.keyboard.press('Escape');
     await details.waitFor({state: 'hidden'});
+    await page.mouse.move(10, 10);
     await page.waitForFunction(() => document.getElementById('back-top').classList.contains('show'));
 
     // Click back-to-top -> scrolls to top

@@ -696,6 +696,13 @@ test('v1.8.4 GM-S1 browser: sidebar single-select items select & jump from non-d
   const settle = async () => { await page.waitForFunction(() => !renderFrame); };
   const hash = () => new URL(page.url()).hash;
 
+  const ensureGroupsOpen = async () => {
+    // Expand devices drawer directly if closed (without clearing active filter when returning from another page)
+    await page.evaluate(() => {
+      document.getElementById('dashboard-devices').open = true;
+      document.getElementById('dashboard-groups').open = true;
+    });
+  };
   // Open 自定义分组 drawer
   if (!await page.locator('#dashboard-groups').evaluate(d => d.open)) {
     await page.locator('#dashboard-groups > summary').click();
@@ -715,6 +722,7 @@ test('v1.8.4 GM-S1 browser: sidebar single-select items select & jump from non-d
   assert.match(hash(), /^#network\//);
 
   // Click 全部分组 while on #network/<id>: must jump to devices AND keep 全部分组 selected!
+  await ensureGroupsOpen();
   await page.locator('#dashboard-all-groups').click();
   await settle();
   assert.equal(hash(), '');
@@ -726,6 +734,7 @@ test('v1.8.4 GM-S1 browser: sidebar single-select items select & jump from non-d
   await page.locator('#dashboard-network').click();
   await settle();
   assert.equal(hash(), '#network');
+  await ensureGroupsOpen();
   await page.locator('#dashboard-all-groups').click();
   await settle();
   assert.equal(hash(), '');
@@ -746,6 +755,7 @@ test('v1.8.4 GM-S1 browser: sidebar single-select items select & jump from non-d
 
   await page.locator('#dashboard-network').click();
   await settle();
+  await ensureGroupsOpen();
   await commonBtn.click();
   await settle();
   assert.equal(hash(), '');
@@ -789,6 +799,7 @@ test('v1.8.4 GM-S1 browser: sidebar single-select items select & jump from non-d
   if (!await settings.evaluate(d => d.open)) await settings.locator('summary').click();
   await page.locator('[data-settings="appearance"]').click();
   await page.waitForURL('**/#appearance');
+  await ensureGroupsOpen();
   await page.locator('#dashboard-all-groups').click();
   await settle();
   assert.equal(hash(), '');

@@ -217,6 +217,9 @@ test('device filters switch back to the devices page and leave the other drawers
     f.state.items[0].plan.renewal_date = new Date(NOW + 2 * DAY).toISOString().slice(0, 10);
   }});
   const openDevices = async selector => {
+    if (!await page.locator('#dashboard-devices').evaluate(d => d.open)) {
+      await page.locator('#dashboard-devices > summary').click();
+    }
     const details = page.locator(selector);
     if (!await details.evaluate(d => d.open)) await details.locator(':scope > summary').click();
   };
@@ -238,7 +241,8 @@ test('device filters switch back to the devices page and leave the other drawers
       await settle(page);
       assert.ok(!/^#(network|outbounds)/.test(hash(page)), `${view} ${label}: back on devices, got ${hash(page)}`);
       assert.deepEqual(await shownView(), before, `${view} ${label}: same device view as before`);
-      assert.deepEqual(await drawerNames(page, 'network'), FLAT, `${label}: network drawer untouched`);
+      assert.equal(await page.locator('#dashboard-devices').evaluate(d => d.open), true, `${label}: devices drawer open`);
+      assert.deepEqual(await drawerNames(page, 'network'), FLAT, `${label}: network drawer list untouched`);
     }
   }
   // Bottom overview entries do the same.
@@ -249,6 +253,7 @@ test('device filters switch back to the devices page and leave the other drawers
     await button.click();
     await settle(page);
     assert.ok(!/^#(network|outbounds)/.test(hash(page)), `${id}: back on devices`);
+    assert.equal(await page.locator('#dashboard-devices').evaluate(d => d.open), true, `${id}: devices drawer open`);
     assert.deepEqual(await drawerNames(page, 'outbounds'), FLAT);
   }
   assert.equal(await page.locator('#overview-renewal').isDisabled(), false, 'the renewal entry was exercised');
