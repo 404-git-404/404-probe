@@ -47,13 +47,29 @@ type session struct {
 	Credential string `json:"v"`
 }
 
-func (p *Program) loadState() error {
-	if err := p.state.load(credentialFile, &p.auth.credential); err != nil {
+// discardDamaged throws away a damaged state file whose content comes back by
+// itself, so that it does not keep the program from starting.
+func (p *Program) discardDamaged(name string, err error) error {
+	if !errors.Is(err, errStateDamaged) {
 		return err
 	}
-	if p.auth.credential != (panelproto.Credential{}) &&
-		(p.auth.credential.Version == "" || auth.ParsePasswordHash(p.auth.credential.Hash) != nil) {
-		return errors.New("panel state file credential.json is damaged")
+	p.log.Warn("discarding a damaged panel state file", "file", name)
+	return p.state.remove(name)
+}
+
+func (p *Program) loadState() error {
+	// The password hash comes over the channel and the card list from the
+	// browsers' reads. Logouts exist nowhere else: a damaged list stops the start.
+	var credential panelproto.Credential
+	err := p.state.load(credentialFile, &credential)
+	if err == nil && credential != (panelproto.Credential{}) &&
+		(credential.Version == "" || auth.ParsePasswordHash(credential.Hash) != nil) {
+		err = errStateDamaged
+	}
+	if err == nil {
+		p.auth.credential = credential
+	} else if err = p.discardDamaged(credentialFile, err); err != nil {
+		return err
 	}
 	var revoked []panelproto.Revocation
 	if err := p.state.load(revokedFile, &revoked); err != nil {
@@ -66,10 +82,11 @@ func (p *Program) loadState() error {
 		}
 	}
 	cards := map[string]int64{}
-	if err := p.state.load(cardsFile, &cards); err != nil {
+	if err := p.state.load(cardsFile, &cards); err == nil {
+		p.cache.restoreCards(cards)
+	} else if err = p.discardDamaged(cardsFile, err); err != nil {
 		return err
 	}
-	p.cache.restoreCards(cards)
 	return nil
 }
 

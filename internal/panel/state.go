@@ -34,8 +34,11 @@ func openState(dir string) (*stateFiles, error) {
 	return &stateFiles{dir: dir}, nil
 }
 
-// load leaves value alone when the file is not there; an unreadable or damaged
-// one is an error, as it may hold logouts.
+var errStateDamaged = errors.New("damaged")
+
+// load leaves value alone when the file is not there. An unreadable file is an
+// error; one whose content is broken is errStateDamaged, and value is then not
+// to be used.
 func (s *stateFiles) load(name string, value any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -52,9 +55,16 @@ func (s *stateFiles) load(name string, value any) error {
 		return err
 	}
 	if len(data) > stateLimit || json.Unmarshal(data, value) != nil {
-		return fmt.Errorf("panel state file %s is damaged", name)
+		return fmt.Errorf("panel state file %s is %w", name, errStateDamaged)
 	}
 	return nil
+}
+
+// remove throws a file away.
+func (s *stateFiles) remove(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return os.Remove(filepath.Join(s.dir, name))
 }
 
 // save replaces the file in one step, readable by this user only.

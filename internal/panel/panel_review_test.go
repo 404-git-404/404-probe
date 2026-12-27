@@ -518,17 +518,7 @@ func TestReviewAuditFixes(t *testing.T) {
 		}
 	}
 
-	// 2) Damaged credential.json with invalid password hash is refused at startup.
-	badDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(badDir, "credential.json"), []byte(`{"version":"0-bad","hash":"not-a-valid-hash"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	badCfg := c.restartConfig("bad", badDir)
-	if _, err := panel.New(panel.Options{Config: badCfg, Logger: quiet()}); err == nil {
-		t.Fatal("damaged credential.json was accepted")
-	}
-
-	// 3) Password change on session b (whose cookie is 6m old and triggers renewal
+	// 2) Password change on session b (whose cookie is 6m old and triggers renewal
 	// inside authenticate) must emit only one clearing Set-Cookie header.
 	got := b.change(a, http.MethodPost, "/api/v1/web/settings/password", map[string]string{
 		"current_password": password, "new_password": newPassword, "confirm_password": newPassword,
