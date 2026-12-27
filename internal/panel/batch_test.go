@@ -344,3 +344,39 @@ func TestBatchEntryOutOfTimeIsNotKept(t *testing.T) {
 		t.Fatalf("after the refresh that ran out of time: %+v", entries)
 	}
 }
+
+// Forty histories of a full day are tens of megabytes. The limit on one answer
+// must not turn a batch of them into forty failures.
+func TestBatchCarriesAFullBatchOfLargeAnswers(t *testing.T) {
+	c := newCluster(t)
+	a := c.panel("la", noRefresh)
+	b := c.browser()
+	b.mustLogin(a)
+	// Each entry the size of the largest history the Server gives.
+	large := json.RawMessage(`"` + strings.Repeat("x", 1<<20) + `"`)
+	c.hook(func(w http.ResponseWriter, r *http.Request, _ http.Handler) bool {
+		if r.URL.Path != panelproto.BatchPath || !panelproto.Signed(r) {
+			return false
+		}
+		entries := make([]batchEntry, len(r.URL.Query()["p"]))
+		for i := range entries {
+			entries[i] = batchEntry{http.StatusOK, large}
+		}
+		w.Header().Set(panelproto.HeaderServer, "1")
+		_ = json.NewEncoder(w).Encode(entries)
+		return true
+	})
+	paths := make([]string, panelproto.BatchLimit)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/api/v1/web/agents/%032x/resources/history?hours=24", i+1)
+	}
+	got, entries := b.batch(a, batchURL(paths...))
+	if got.status != http.StatusOK || len(entries) != len(paths) {
+		t.Fatalf("batch: %d, %d entries", got.status, len(entries))
+	}
+	for i, entry := range entries {
+		if entry.Status != http.StatusOK || len(entry.Body) != len(large) {
+			t.Fatalf("entry %d: %d, %d bytes", i, entry.Status, len(entry.Body))
+		}
+	}
+}
