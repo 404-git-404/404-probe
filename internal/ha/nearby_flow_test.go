@@ -1,0 +1,637 @@
+//go:build linux
+
+package ha_test
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"404-probe/internal/nearby"
+	"404-probe/internal/nearby/nearbytest"
+)
+
+func onlyIngress(t *testing.T, w *world) []any {
+	t.Helper()
+	w.cf.Lock()
+	defer w.cf.Unlock()
+	return w.cf.Tunnels[nearbytest.ExistingID].Config["ingress"].([]any)
+}
+
+// account is what a snapshot of a finished setup must hold.
+func (w *world) account() (tunnels, records, workers, routes int) {
+	w.cf.Lock()
+	defer w.cf.Unlock()
+	return len(w.cf.Tunnels), len(w.cf.Records), len(w.cf.Workers), len(w.cf.Routes)
+}
+
+func (w *world) expectCounts(tunnels, records, workers, routes int) {
+	w.t.Helper()
+	a, b, c, d := w.account()
+	if a != tunnels || b != records || c != workers || d != routes {
+		w.t.Fatalf("account has %d tunnels, %d records, %d workers, %d routes; want %d %d %d %d\n%s",
+			a, b, c, d, tunnels, records, workers, routes, w.cf.Snapshot())
+	}
+}
+
+func (w *world) nothingSetUp(before string) {
+	w.t.Helper()
+	if after := w.cf.Snapshot(); after != before {
+		w.t.Errorf("Cloudflare was not put back:\n--- before\n%s\n--- after\n%s", before, after)
+	}
+	for _, name := range w.pair.Objects() {
+		if strings.Contains(name, "nearby/state") {
+			w.t.Errorf("the settings are still on R2")
+		}
+	}
+	for _, m := range w.machines {
+		m.clean()
+	}
+	if !w.primary.on("404-probe-server.service") {
+		w.t.Error("the Server on duty was left stopped")
+	}
+}
+
+func TestNearbyOnFreshThenAgain(t *testing.T) {
+	w := newWorld(t)
+	before := onlyIngress(t, w)
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
+	}
+	said := w.primary.output.text()
+	for _, want := range []string{"https://panel.example.com", "现在可以删掉这个 Cloudflare 令牌", "会重启一次", "permissionGroupKeys=", "Cloudflare Tunnel → 编辑"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	w.expectCounts(3, 4, 2, 2)
+	w.cf.Lock()
+	hosts := map[string]nearbytest.Record{}
+	for _, r := range w.cf.Records {
+		hosts[r.Name] = *r
+	}
+	var worker nearbytest.Worker
+	for name, found := range w.cf.Workers {
+		if strings.HasPrefix(name, "404-probe-nearby-") {
+			worker = *found
+		}
+	}
+	var route nearbytest.Route
+	for _, found := range w.cf.Routes {
+		if found.Pattern == "panel.example.com/*" {
+			route = *found
+		}
+	}
+	w.cf.Unlock()
+	for _, host := range []string{"panel.example.com", "panel-lax.example.com", "panel-fra.example.com"} {
+		if record := hosts[host]; record.Type != "CNAME" || !record.Proxied || !strings.HasPrefix(record.Comment, "404-probe-nearby ") {
+			t.Errorf("record of %s: %+v", host, record)
+		}
+	}
+	if hosts["panel.example.com"].Content != nearbytest.ExistingID+".cfargotunnel.com" {
+		t.Errorf("the panel address does not lead to the existing tunnel")
+	}
+	if !worker.Hidden || worker.Var("AGENT_ORIGIN") != agentOrigin || !strings.Contains(worker.Var("REPLICAS"), `"lat":34.05`) {
+		t.Errorf("worker: hidden %v, %+v", worker.Hidden, worker.Bindings)
+	}
+	if route.FailOpen == nil || !*route.FailOpen {
+		t.Error("the route does not fail open")
+	}
+
+	// The existing tunnel has one rule more and nothing else changed.
+	after := onlyIngress(t, w)
+	if len(after) != len(before)+1 {
+		t.Fatalf("ingress: %v", after)
+	}
+	added := after[2].(map[string]any)
+	if added["hostname"] != "panel.example.com" || added["service"] != "http://127.0.0.1:8080" || added["originRequest"] == nil {
+		t.Errorf("the added rule: %v", added)
+	}
+	if !reflect.DeepEqual(append(append([]any{}, after[:2]...), after[3:]...), before) {
+		t.Errorf("other rules changed: %v", after)
+	}
+	w.cf.Lock()
+	config, _ := json.Marshal(w.cf.Tunnels[nearbytest.ExistingID].Config)
+	w.cf.Unlock()
+	for _, kept := range []string{`"warp-routing":{"enabled":false}`, `12345678901234567890`, `"future":{"x":1}`} {
+		if !strings.Contains(string(config), kept) {
+			t.Errorf("lost %s", kept)
+		}
+	}
+
+	for _, m := range w.machines {
+		for _, unit := range []string{"404-probe-panel.service", "404-probe-panel-tunnel.service", "404-probe-nearby.timer"} {
+			if !m.on(unit) {
+				t.Errorf("%s: %s does not run", m.node, unit)
+			}
+		}
+		side := m.read("/etc/404-probe/panel-server.json")
+		if !strings.Contains(side, "peer_key") || strings.Contains(side, "session_key") || strings.Contains(side, "worker_key") {
+			t.Errorf("%s: the Server's copy holds too much: %s", m.node, side)
+		}
+	}
+	if w.primary.restarts["404-probe-server.service"] != 1 || w.standby().on("404-probe-server.service") {
+		t.Errorf("Server restarts %d; standby Server running %v", w.primary.restarts["404-probe-server.service"], w.standby().on("404-probe-server.service"))
+	}
+	w.secretsKept()
+
+	// Again: nothing is made twice, nothing is restarted, nothing is asked anew.
+	snapshot := w.cf.Snapshot()
+	w.primary.output.said.Reset()
+	if err := w.on("", "", "", "y"); err != nil {
+		t.Fatalf("second on: %v\n%s", err, w.primary.output.text())
+	}
+	if w.cf.Snapshot() != snapshot {
+		t.Errorf("a second run changed Cloudflare:\n%s\n---\n%s", snapshot, w.cf.Snapshot())
+	}
+	for _, m := range w.machines {
+		if m.restarts["404-probe-panel.service"]+m.restarts["404-probe-panel-tunnel.service"] != 0 {
+			t.Errorf("%s: restarted without a change: %v", m.node, m.restarts)
+		}
+	}
+	if w.primary.restarts["404-probe-server.service"] != 1 {
+		t.Errorf("the Server was restarted again")
+	}
+
+	// Status needs no token and works on either machine.
+	for _, m := range w.machines {
+		if err := m.env.Sync(context.Background()); err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+	}
+	w.standby().output.said.Reset()
+	if err := w.standby().env.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	status := w.standby().output.text()
+	for _, want := range []string{"https://panel.example.com", "「洛杉矶」（当班机）：正常", "「法兰克福」（备机）：正常", "时钟差：0 秒", "Worker：不需要更新"} {
+		if !strings.Contains(status, want) {
+			t.Errorf("status lacks %q:\n%s", want, status)
+		}
+	}
+	line, err := w.primary.env.Summary(context.Background())
+	if err != nil || !strings.Contains(line, "已开启 https://panel.example.com") {
+		t.Errorf("summary %q: %v", line, err)
+	}
+	if w.standby().output.secrets != 0 {
+		t.Error("status asked for a token")
+	}
+}
+
+// Every change Cloudflare refuses takes the run back completely.
+func TestNearbyOnUndoneAtEveryStep(t *testing.T) {
+	probe := newWorld(t)
+	if err := probe.on(); err != nil {
+		t.Fatal(err)
+	}
+	changes := probe.cf.Changes()
+	if changes < 12 {
+		t.Fatalf("only %d changes", changes)
+	}
+	for step := 1; step <= changes; step++ {
+		w := newWorld(t)
+		before := w.cf.Snapshot()
+		var failed string
+		w.cf.Fault = func(method, path string, change int) nearbytest.Fault {
+			if change == step {
+				failed = method + " " + path
+				return nearbytest.Fault{Status: 403, Code: 10000, Message: "Authentication error"}
+			}
+			return nearbytest.Fault{}
+		}
+		err := w.on()
+		if err == nil {
+			t.Errorf("step %d (%s): no error", step, failed)
+			continue
+		}
+		if !strings.Contains(err.Error(), "权限") {
+			t.Errorf("step %d (%s): %v", step, failed, err)
+		}
+		w.nothingSetUp(before)
+		if t.Failed() {
+			t.Fatalf("after step %d (%s):\n%s", step, failed, w.primary.output.text())
+		}
+	}
+}
+
+// A change whose reply is lost, made or not, is looked up and never made twice.
+func TestNearbyOnUncertainReplies(t *testing.T) {
+	probe := newWorld(t)
+	if err := probe.on(); err != nil {
+		t.Fatal(err)
+	}
+	changes := probe.cf.Changes()
+	for _, applied := range []bool{true, false} {
+		for step := 1; step <= changes; step++ {
+			w := newWorld(t)
+			before := w.cf.Snapshot()
+			var failed string
+			w.cf.Fault = func(method, path string, change int) nearbytest.Fault {
+				if change == step {
+					failed = method + " " + path
+					return nearbytest.Fault{Status: 504, Message: "timeout", Applied: applied}
+				}
+				return nearbytest.Fault{}
+			}
+			err := w.on()
+			// The existing tunnel is written once only: not applied, the run fails.
+			if strings.Contains(failed, nearbytest.ExistingID) && !applied {
+				if err == nil {
+					t.Errorf("step %d: a lost write of the existing tunnel was not noticed", step)
+				}
+				w.nothingSetUp(before)
+				continue
+			}
+			if err != nil {
+				t.Fatalf("step %d (%s, applied %v): %v\n%s", step, failed, applied, err, w.primary.output.text())
+			}
+			w.expectCounts(3, 4, 2, 2)
+			if t.Failed() {
+				t.FailNow()
+			}
+		}
+	}
+}
+
+func TestNearbyOnLocalFailuresUndone(t *testing.T) {
+	for name, break_ := range map[string]func(*world){
+		"the standby never starts": func(w *world) { w.standbyIdle = true },
+		"the connector does not start": func(w *world) { w.primary.failStart = "404-probe-panel-tunnel.service" },
+		"the Agent address stops working": func(w *world) {
+			w.agentDown = func() bool {
+				for _, rule := range w.cf.Tunnels[nearbytest.ExistingID].Config["ingress"].([]any) {
+					if rule.(map[string]any)["hostname"] == "panel.example.com" {
+						return true
+					}
+				}
+				return false
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			before := w.cf.Snapshot()
+			break_(w)
+			err := w.on()
+			if err == nil {
+				t.Fatalf("no error:\n%s", w.primary.output.text())
+			}
+			t.Log(err)
+			w.nothingSetUp(before)
+		})
+	}
+}
+
+func TestNearbyOnRefusesWhatIsNotOurs(t *testing.T) {
+	proxied := func(name string) *nearbytest.Record {
+		return &nearbytest.Record{ID: "theirs", Type: "A", Name: name, Content: "192.0.2.1", Proxied: true}
+	}
+	for name, test := range map[string]struct {
+		setUp func(*nearbytest.Cloudflare)
+		want  string
+	}{
+		"panel record":   {func(c *nearbytest.Cloudflare) { c.Records["theirs"] = proxied("panel.example.com") }, "panel.example.com 已经有一条 A 记录"},
+		"backend record": {func(c *nearbytest.Cloudflare) { c.Records["theirs"] = proxied("panel-fra.example.com") }, "panel-fra.example.com 已经有一条"},
+		"route": {func(c *nearbytest.Cloudflare) {
+			c.Routes["theirs"] = &nearbytest.Route{ID: "theirs", Pattern: "panel.example.com/*", Script: "someone-elses"}
+		}, "panel.example.com/*"},
+		"tunnel rule": {func(c *nearbytest.Cloudflare) {
+			config := c.Tunnels[nearbytest.ExistingID].Config
+			config["ingress"] = append([]any{map[string]any{"hostname": "panel.example.com", "service": "http://127.0.0.1:1"}}, config["ingress"].([]any)...)
+		}, "不是本程序加的"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			test.setUp(w.cf)
+			before := w.cf.Snapshot()
+			err := w.on()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("got %v", err)
+			}
+			if w.cf.Changes() != 0 {
+				t.Errorf("made %d changes", w.cf.Changes())
+			}
+			w.nothingSetUp(before)
+		})
+	}
+}
+
+func TestNearbyOnSaysWhatIsWrongWithTheToken(t *testing.T) {
+	for denied, want := range map[string]string{
+		"zone": "区域 → 区域 → 读取", "dns": "区域 → DNS → 编辑", "routes": "区域 → Workers 路由 → 编辑",
+		"workers": "账户 → Workers 脚本 → 编辑", "tunnel": "账户 → Cloudflare Tunnel → 编辑",
+	} {
+		w := newWorld(t)
+		w.cf.Denied[denied] = true
+		before := w.cf.Snapshot()
+		err := w.on()
+		if err == nil || !strings.Contains(err.Error(), want) || w.cf.Changes() != 0 {
+			t.Errorf("without %s: %v (%d changes)", denied, err, w.cf.Changes())
+		}
+		w.nothingSetUp(before)
+	}
+	w := newWorld(t)
+	w.cf.Fault = func(string, string, int) nearbytest.Fault {
+		return nearbytest.Fault{Status: 401, Code: 1000, Message: "Invalid API Token"}
+	}
+	if err := w.on(); err == nil || !strings.Contains(err.Error(), "令牌不对") {
+		t.Errorf("wrong token: %v", err)
+	}
+}
+
+func TestNearbyExistingTunnelChangedMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	reads := 0
+	theirs := map[string]any{"hostname": "new.example.com", "service": "http://127.0.0.1:2"}
+	w.cf.After = func(method, path string) {
+		if method == "GET" && strings.Contains(path, nearbytest.ExistingID+"/configurations") {
+			// The third read is the one that writes; change it just before.
+			if reads++; reads == 2 {
+				w.cf.Lock()
+				config := w.cf.Tunnels[nearbytest.ExistingID].Config
+				config["ingress"] = append([]any{theirs}, config["ingress"].([]any)...)
+				w.cf.Unlock()
+			}
+		}
+	}
+	err := w.on()
+	if err == nil || !strings.Contains(err.Error(), "刚被别处改了") {
+		t.Fatalf("got %v", err)
+	}
+	ingress := onlyIngress(t, w)
+	if len(ingress) != 4 || ingress[0].(map[string]any)["hostname"] != "new.example.com" {
+		t.Errorf("their change was not kept: %v", ingress)
+	}
+	w.expectCounts(1, 1, 1, 1)
+}
+
+func TestNearbyLeavesALocallyManagedTunnelAlone(t *testing.T) {
+	w := newWorld(t)
+	w.cf.Tunnels[nearbytest.ExistingID].Source = "local"
+	before := onlyIngress(t, w)
+	w.agentDown = func() bool { return false }
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
+	}
+	if !reflect.DeepEqual(onlyIngress(t, w), before) {
+		t.Error("the tunnel was written")
+	}
+	if !strings.Contains(w.primary.output.text(), "免费额度用完那天面板网址会打不开") {
+		t.Error("the user was not told")
+	}
+}
+
+func TestNearbyRouteWithoutFailOpen(t *testing.T) {
+	for _, behaviour := range []string{"ignore", "reject"} {
+		w := newWorld(t)
+		w.cf.FailOpen = behaviour
+		if err := w.on(); err != nil {
+			t.Fatalf("%s: %v\n%s", behaviour, err, w.primary.output.text())
+		}
+		if !strings.Contains(w.primary.output.text(), "失败时开放") {
+			t.Errorf("%s: no instructions", behaviour)
+		}
+	}
+}
+
+func TestNearbyLocationTypedIn(t *testing.T) {
+	w := newWorld(t)
+	if err := w.on("panel.example.com", "", "", "y", "not a place", "31.2,121.5", ""); err != nil {
+		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
+	}
+	w.cf.Lock()
+	defer w.cf.Unlock()
+	for _, worker := range w.cf.Workers {
+		if list := worker.Var("REPLICAS"); list != "" && !strings.Contains(list, `"lat":31.2,"lon":121.5`) {
+			t.Errorf("replicas: %s", list)
+		}
+	}
+}
+
+func TestNearbyPreflight(t *testing.T) {
+	for name, test := range map[string]struct {
+		setUp func(*world)
+		want  string
+	}{
+		"not on duty":  {func(w *world) { w.pair.SetLease(nodeFRA, nodeLAX) }, "这台不是当班机"},
+		"no standby":   {func(w *world) { w.pair.SetLease(nodeLAX, "") }, "还没有备机"},
+		"versions":     {func(w *world) { w.pair.Report(nodeFRA, "v1.9.0", 0, 0) }, "版本不同"},
+		"clocks":       {func(w *world) { w.pair.Report(nodeFRA, nearbyVersion, 15*time.Second, 0) }, "时钟差"},
+		"standby away": {func(w *world) { w.pair.Report(nodeFRA, nearbyVersion, 0, 10*time.Minute) }, "备机不在线"},
+		"old cloudflared": {func(w *world) { w.primary.oldFlag = true }, "版本太旧"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			before := w.cf.Snapshot()
+			test.setUp(w)
+			w.primary.output.answers = []string{"panel.example.com", "", "", "y"}
+			err := w.primary.env.On(context.Background(), nearby.Options{})
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("got %v", err)
+			}
+			if len(w.primary.output.asked) != 0 || w.cf.Changes() != 0 {
+				t.Errorf("asked %v", w.primary.output.asked)
+			}
+			w.nothingSetUp(before)
+		})
+	}
+}
+
+// joinAnother replaces the standby with a new machine.
+func (w *world) joinAnother(node string) *box {
+	old := w.standby()
+	old.active = map[string]bool{}
+	m := w.addMachine(node, "127.0.0.1:18976", "127.0.0.1:8082", 35.68, 139.69, "Tokyo")
+	delete(w.machines, nodeFRA)
+	w.machines[nodeFRA] = m // standby() and its timer
+	w.pair.SetLease(nodeLAX, node)
+	w.pair.Report(node, nearbyVersion, 0, 0)
+	return m
+}
+
+func TestNearbyNewStandby(t *testing.T) {
+	w := newWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatal(err)
+	}
+	const node = "nrt-0000000c"
+	m := w.joinAnother(node)
+	nearby.Hooks{Env: m.env}.Joined(context.Background())
+	if !strings.Contains(m.output.text(), "ha nearby on") {
+		t.Errorf("a new standby is not told: %s", m.output.text())
+	}
+	w.pair.Report(nodeLAX, nearbyVersion, 0, 0)
+	w.primary.output.answers = []string{"", "", "东京", "y", ""}
+	if err := w.primary.env.On(context.Background(), nearby.Options{}); err != nil {
+		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
+	}
+	w.expectCounts(3, 4, 2, 2)
+	snapshot := w.cf.Snapshot()
+	if strings.Contains(snapshot, "panel-fra") || !strings.Contains(snapshot, "panel-nrt.example.com") {
+		t.Errorf("the old standby's things were not replaced:\n%s", snapshot)
+	}
+}
+
+// A failed repair leaves what was on before as it was.
+func TestNearbyFailedRepairKeepsItOn(t *testing.T) {
+	w := newWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatal(err)
+	}
+	before := w.cf.Snapshot()
+	const node = "nrt-0000000c"
+	w.joinAnother(node)
+	w.standbyIdle = true
+	w.pair.Report(nodeLAX, nearbyVersion, 0, 0)
+	w.primary.output.answers = []string{"", "", "", "y"}
+	if err := w.primary.env.On(context.Background(), nearby.Options{}); err == nil {
+		t.Fatal("the new standby never started, yet on succeeded")
+	}
+	if after := w.cf.Snapshot(); after != before {
+		t.Errorf("Cloudflare was not put back:\n%s\n---\n%s", before, after)
+	}
+	if !w.primary.on("404-probe-panel.service") || !w.primary.on("404-probe-panel-tunnel.service") {
+		t.Error("the machine on duty stopped serving")
+	}
+}
+
+func TestNearbyOff(t *testing.T) {
+	w := newWorld(t)
+	before := w.cf.Snapshot()
+	if err := w.on(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (nearby.Hooks{Env: w.primary.env}).Guard(context.Background()); err == nil || !strings.Contains(err.Error(), "ha nearby off") {
+		t.Errorf("ha leave was not refused: %v", err)
+	}
+	if err := w.off(false); err != nil {
+		t.Fatalf("off: %v\n%s", err, w.primary.output.text())
+	}
+	w.nothingSetUp(before)
+	if err := (nearby.Hooks{Env: w.primary.env}).Guard(context.Background()); err != nil {
+		t.Errorf("ha leave still refused: %v", err)
+	}
+	for _, name := range w.pair.Objects() {
+		if strings.Contains(name, "nearby/") {
+			t.Errorf("left on R2: %s", name)
+		}
+	}
+}
+
+func TestNearbyOffWithoutToken(t *testing.T) {
+	w := newWorld(t)
+	before := w.cf.Snapshot()
+	if err := w.on(); err != nil {
+		t.Fatal(err)
+	}
+	full := w.cf.Snapshot()
+	secrets := w.primary.output.secrets
+	w.primary.output.said.Reset()
+	if err := w.off(true); err != nil {
+		t.Fatalf("off --local: %v", err)
+	}
+	if w.cf.Snapshot() != full || w.primary.output.secrets != secrets {
+		t.Error("off --local touched Cloudflare or asked for a token")
+	}
+	said := w.primary.output.text()
+	for _, want := range []string{"panel.example.com/*", "404-probe-nearby-", "panel-lax.example.com", "404-probe-panel-", "公共主机名 panel.example.com"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("not listed: %s\n%s", want, said)
+		}
+	}
+	for _, m := range w.machines {
+		m.clean()
+	}
+	// Later, with a token, the rest goes too.
+	if err := w.off(false); err != nil {
+		t.Fatalf("off: %v\n%s", err, w.primary.output.text())
+	}
+	w.nothingSetUp(before)
+}
+
+func TestNearbyTokenFile(t *testing.T) {
+	w := newWorld(t)
+	file := w.primary.path("/root/token")
+	w.primary.write("/root/token", nearbytest.Token+"\n")
+	w.fresh()
+	w.primary.output.answers = []string{"panel.example.com", "", "", "y", "", ""}
+	err := w.primary.env.On(context.Background(), nearby.Options{TokenFile: file})
+	if err == nil || !strings.Contains(err.Error(), "0600") {
+		t.Fatalf("a readable token file: %v", err)
+	}
+}
+
+func TestNearbySync(t *testing.T) {
+	w := newWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatal(err)
+	}
+	m := w.standby()
+	before := m.files()["/etc/404-probe-panel/panel.json"]
+	w.pair.SetOffline(true)
+	if err := m.env.Sync(context.Background()); err == nil {
+		t.Error("no error while R2 cannot be read")
+	}
+	if !m.on("404-probe-panel.service") || m.files()["/etc/404-probe-panel/panel.json"] != before {
+		t.Error("things changed while R2 could not be read")
+	}
+	w.pair.SetOffline(false)
+	// Taken over: nothing on the machines needs doing.
+	w.pair.SetLease(nodeFRA, nodeLAX)
+	m.active["404-probe-server.service"] = true
+	m.serverPanel = true
+	w.fresh()
+	if err := m.env.Sync(context.Background()); err != nil {
+		t.Fatalf("sync after takeover: %v", err)
+	}
+	if m.restarts["404-probe-server.service"] != 0 || m.restarts["404-probe-panel.service"] != 0 {
+		t.Errorf("restarted on takeover: %v", m.restarts)
+	}
+	// A panel program of the version before is restarted.
+	m.panelVersion = "v1.9.0"
+	if err := m.env.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.restarts["404-probe-panel.service"] != 1 {
+		t.Errorf("an old panel program was not restarted")
+	}
+	// A standby that was forgotten cleans up.
+	w.pair.SetLease(nodeFRA, "")
+	if err := w.primary.env.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.primary.clean()
+	if !w.primary.on("404-probe-nearby.timer") {
+		t.Error("the timer should stay")
+	}
+}
+
+func TestNearbyRemoveWhenThePairEnds(t *testing.T) {
+	w := newWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatal(err)
+	}
+	m := w.standby()
+	m.output.said.Reset()
+	if err := (nearby.Hooks{Env: m.env}).Remove(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	m.clean()
+	if m.on("404-probe-nearby.timer") || !strings.Contains(m.output.text(), "panel-fra.example.com") || strings.Contains(m.output.text(), "panel-lax.example.com") {
+		t.Errorf("a leaving standby: %s", m.output.text())
+	}
+	w.pair.SetOffline(true)
+	w.primary.output.said.Reset()
+	if err := (nearby.Hooks{Env: w.primary.env}).Remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	w.primary.clean()
+	for _, want := range []string{"panel-lax.example.com", "panel-fra.example.com", "panel.example.com/*"} {
+		if !strings.Contains(w.primary.output.text(), want) {
+			t.Errorf("not listed without R2: %s\n%s", want, w.primary.output.text())
+		}
+	}
+}
