@@ -55,20 +55,22 @@ func (s *Store) TrafficRange(ctx context.Context, id string, start, end int64, n
 	return out, tx.Commit()
 }
 
-// Materialize the valid minute rows once so the grouped points and the two
-// range peaks share one scan of minute_metrics. Compare unrounded averages
-// when selecting peak times, breaking ties in favor of the earliest minute.
+// Materialize the valid minute rows overlapping [Start, End) once so the
+// grouped points and the two range peaks share one scan of minute_metrics and
+// never disagree on the partial first or last segment. Compare unrounded
+// averages when selecting peak times, breaking ties in favor of the earliest
+// minute.
 const trafficRangeRates = `WITH minutes AS MATERIALIZED (
 	SELECT bucket, rx_rate_sum AS rx, tx_rate_sum AS tx,
 		COALESCE(rate_samples,samples) AS n
 	FROM minute_metrics
 	WHERE agent_id=?1 AND bucket>=?2 AND bucket<?3 AND COALESCE(rate_samples,samples)>0
 ), rx_peak AS (
-	SELECT bucket, rx/n AS rate FROM minutes WHERE bucket>=?4 ORDER BY rate DESC, bucket LIMIT 1
+	SELECT bucket, rx/n AS rate FROM minutes ORDER BY rate DESC, bucket LIMIT 1
 ), tx_peak AS (
-	SELECT bucket, tx/n AS rate FROM minutes WHERE bucket>=?4 ORDER BY rate DESC, bucket LIMIT 1
+	SELECT bucket, tx/n AS rate FROM minutes ORDER BY rate DESC, bucket LIMIT 1
 )
-SELECT (bucket-?2)/?5, CAST(ROUND(SUM(rx)/SUM(n)) AS INTEGER), CAST(ROUND(SUM(tx)/SUM(n)) AS INTEGER),
+SELECT (bucket-?4)/?5, CAST(ROUND(SUM(rx)/SUM(n)) AS INTEGER), CAST(ROUND(SUM(tx)/SUM(n)) AS INTEGER),
 	CAST(ROUND(MAX(rx/n)) AS INTEGER), CAST(ROUND(MAX(tx/n)) AS INTEGER)
 FROM minutes GROUP BY 1
 UNION ALL
@@ -77,7 +79,8 @@ SELECT NULL,
 	(SELECT CAST(ROUND(rate) AS INTEGER) FROM tx_peak), (SELECT bucket FROM tx_peak)`
 
 func (out *TrafficRange) readRates(ctx context.Context, tx *sql.Tx, id string) error {
-	rows, err := tx.QueryContext(ctx, trafficRangeRates, id, out.First, out.End, out.Start, out.ResolutionMS)
+	startBucket := out.Start / qualityMinuteMS * qualityMinuteMS
+	rows, err := tx.QueryContext(ctx, trafficRangeRates, id, startBucket, out.End, out.First, out.ResolutionMS)
 	if err != nil {
 		return err
 	}

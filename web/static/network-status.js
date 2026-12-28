@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const charts=root.NetworkStatusCharts;
-  const HOUR=3600000, DAY=24*HOUR, BEIJING=8*HOUR;
+  const HOUR=3600000, DAY=24*HOUR, BEIJING=8*HOUR, TRAFFIC_FRESH_MS=60000;
   const windows={'1h':HOUR,'24h':DAY,'7d':7*DAY,'30d':30*DAY};
   const labels={normal:'正常',slow:'偏慢或失败多',alert:'告警',no_data:'没数据',disabled:'未启用',offline:'离线',paused:'暂停'};
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -128,7 +128,7 @@
       state.heatSlot=null;state.alertTarget='all';state.alertLimit=20;lastResult=null;
       renderNav();
       if(id==null){pageRead?.abort();heatRead?.abort();cancelTraffic();chartView?.dispose();chartView=null;return;}
-      void load();
+      void load(true);
     }
 
     function controls(){
@@ -498,6 +498,7 @@
       const hasRates=Boolean(data?.points.some(Boolean));
       const resolution=data?.resolution_ms;
       panel.querySelector('.net-traffic-resolution').textContent=resolution?'分辨率 '+charts.resolutionLabel(resolution):'';
+      if(!hasRates)panel.querySelector('.net-traffic-unit').textContent='';
       panel.querySelector('[data-net-traffic-plot]').hidden=!hasRates;
       const message=panel.querySelector('.net-traffic-message');
       if(trafficRead?.error){
@@ -522,24 +523,35 @@
     }
 
     function cancelTraffic(){
-      trafficRead?.controller.abort();
+      trafficRead?.controller?.abort();
       trafficRead=null;
     }
 
     async function loadTraffic(id,range,force=false){
       const search=query(range);
-      if(!force&&trafficRead?.id===id&&trafficRead.search===search)return;
+      if(!id){cancelTraffic();return;}
+      const same=Boolean(trafficRead&&trafficRead.id===id&&trafficRead.search===search);
+      if(!force&&same){
+        if(!Object.hasOwn(range,'window'))return;
+        if(trafficRead.controller&&!trafficRead.controller.signal.aborted)return;
+        if(!trafficRead.error&&trafficRead.loadedAt!=null&&Date.now()-trafficRead.loadedAt<TRAFFIC_FRESH_MS)return;
+      }
+      const keepData=same&&!trafficRead.error?trafficRead.data:null;
       cancelTraffic();
-      if(!id)return;
-      const request=trafficRead={id,search,controller:new AbortController(),data:null,error:false};
-      const {signal}=request.controller;
-      if(force)paintTraffic();
+      const controller=new AbortController();
+      const request=trafficRead={id,search,controller,data:keepData,error:false,loadedAt:null};
+      const {signal}=controller;
+      if(force&&!keepData)paintTraffic();
       try{
         const data=await read('/api/v1/web/agents/'+encodeURIComponent(id)+'/traffic/range?'+search,signal);
         if(trafficRead!==request||signal.aborted)return;
+        request.controller=null;
         request.data=data;
+        request.loadedAt=Date.now();
       }catch{
         if(trafficRead!==request||signal.aborted)return;
+        request.controller=null;
+        request.data=null;
         request.error=true;
       }
       paintTraffic();
@@ -605,7 +617,7 @@
         start:range.start,end:range.end,lines:boxes.length?objectLines(result):[],
         metric:state.chart==='jitter'?'jitter_ms':state.metric,lossKey:lossKey(state.protocol),smooth:state.smooth,
         threshold:result?.machines[0].slow_threshold_ms,
-        onZoom:([start,end])=>{state.zoom=[Math.max(start,Math.floor(now()-30*DAY+3000)),end];void load();},
+        onZoom:([start,end])=>{const lo=Math.max(start,Math.floor(now()-30*DAY+3000));if(lo>=end)return;state.zoom=[lo,end];void load(true);},
         tooltip,
         rail:host.querySelector('.net-legend-rail'),
         tooltipEl:host.querySelector('.net-tooltip'),
@@ -631,10 +643,10 @@
       if(state.agent)paintTraffic();
     }
 
-    async function load(){
+    async function load(refreshTraffic=false){
       pageRead?.abort();heatRead?.abort();
       const request=pageRead=new AbortController(),signal=request.signal,id=state.agent,range=timeParams(),params={...baseParams(),...range};
-      void loadTraffic(id,range);
+      void loadTraffic(id,range,refreshTraffic);
       loading=true;loadError='';heatResult=null;heatError='';repaint();
       try{
         const result=await read(fleetURL+'?'+query({...params,...(id?{agent_id:id}:{view:'card'})}),signal);
@@ -698,7 +710,7 @@
         state[key]=value;
         if(key==='protocol'&&state.heatMetric!=='p50_ms')state.heatMetric=lossKey(state.protocol);
         if(['metric','chart','heatMetric'].includes(key)){repaint();return;}
-        void load();return;
+        void load(key==='window');return;
       }
       const legend=e.target.closest('[data-net-legend]');
       if(legend){
@@ -721,8 +733,8 @@
       }
       if(e.target.closest('[data-net-heat-retry]')){void loadHeat();return;}
       if(e.target.closest('[data-net-traffic-retry]')){void loadTraffic(state.agent,timeParams(),true);return;}
-      if(e.target.closest('[data-net-reset]')){state.zoom=null;void load();return;}
-      if(e.target.closest('[data-net-retry]'))void load();
+      if(e.target.closest('[data-net-reset]')){state.zoom=null;void load(true);return;}
+      if(e.target.closest('[data-net-retry]'))void load(true);
     }
 
     host.addEventListener('click',handleClick,{signal:events.signal});
@@ -753,7 +765,7 @@
         e.target.querySelector('.net-custom-error').textContent=customError;
         return;
       }
-      customError='';state.custom=[Math.max(start,at-30*DAY+3000),end];state.zoom=null;void load();
+      customError='';state.custom=[Math.max(start,at-30*DAY+3000),end];state.zoom=null;void load(true);
     },{signal:events.signal});
     return {show,updateAgents,close(){show(null);events.abort();}};
   }

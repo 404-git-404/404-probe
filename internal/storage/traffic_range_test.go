@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -50,7 +52,7 @@ func TestTrafficRangeRatesAndTotals(t *testing.T) {
 		rxSum, txSum    float64
 		rx, tx          int
 	}{
-		{0, 1, 1, 2500, 500, 100, 200}, // aligned prefix is chart-only
+		{0, 1, 1, 2500, 500, 100, 200}, // before at(1), overlaps at(0)+1
 		{1, 3, nil, 90, 60, 110, 220},  // fallback to samples
 		{2, 3, 1, 100.4, 10, 120, 240},
 		{3, 2, 0, 9999, 9999, 130, 260}, // counters still usable
@@ -76,15 +78,35 @@ func TestTrafficRangeRatesAndTotals(t *testing.T) {
 		}
 		return got
 	}
+	// Partial first 5m segment starting at minute 1 excludes minute 0 from both chart and peaks.
+	trimmed := get(at(1), at(13), base.Add(48*time.Hour))
+	if len(trimmed.Points) != 3 || trimmed.Points[0] == nil || *trimmed.Points[0] != (TrafficPoint{48, 18, 100, 20}) ||
+		trimmed.Points[1] != nil || trimmed.Points[2] == nil || *trimmed.Points[2] != (TrafficPoint{50, 100, 100, 200}) {
+		t.Fatalf("bad trimmed partial first segment: %+v", trimmed)
+	}
+	if trimmed.RXPeak == nil || *trimmed.RXPeak != (TrafficPeak{100, at(11)}) ||
+		trimmed.TXPeak == nil || *trimmed.TXPeak != (TrafficPeak{200, at(11)}) ||
+		trimmed.RXTotal == nil || *trimmed.RXTotal != 60 || trimmed.TXTotal == nil || *trimmed.TXTotal != 120 {
+		t.Fatalf("bad trimmed range summary: %+v", trimmed)
+	}
+	// When start overlaps minute 0, both chart point and range peak include minute 0.
 	traffic := get(at(0)+1, at(13), base.Add(48*time.Hour))
 	if len(traffic.Points) != 3 || traffic.Points[0] == nil || *traffic.Points[0] != (TrafficPoint{538, 114, 2500, 500}) ||
 		traffic.Points[1] != nil || traffic.Points[2] == nil || *traffic.Points[2] != (TrafficPoint{50, 100, 100, 200}) {
 		t.Fatalf("bad weighted points: %+v", traffic)
 	}
-	if traffic.RXPeak == nil || *traffic.RXPeak != (TrafficPeak{100, at(11)}) ||
-		traffic.TXPeak == nil || *traffic.TXPeak != (TrafficPeak{200, at(11)}) ||
+	if traffic.RXPeak == nil || *traffic.RXPeak != (TrafficPeak{2500, at(0)}) ||
+		traffic.TXPeak == nil || *traffic.TXPeak != (TrafficPeak{500, at(0)}) ||
 		traffic.RXTotal == nil || *traffic.RXTotal != 60 || traffic.TXTotal == nil || *traffic.TXTotal != 120 {
 		t.Fatalf("bad range summary: %+v", traffic)
+	}
+	// Range containing only a partial first minute still populates both chart and peaks.
+	single := get(at(0)+1, at(1), base.Add(time.Hour))
+	if len(single.Points) != 1 || single.Points[0] == nil || *single.Points[0] != (TrafficPoint{2500, 500, 2500, 500}) ||
+		single.RXPeak == nil || *single.RXPeak != (TrafficPeak{2500, at(0)}) ||
+		single.TXPeak == nil || *single.TXPeak != (TrafficPeak{500, at(0)}) ||
+		single.RXTotal != nil || single.TXTotal != nil {
+		t.Fatalf("bad single partial minute: %+v", single)
 	}
 	fine := get(at(0), at(13), base.Add(time.Hour))
 	if fine.Points[3] != nil || fine.Points[4] != nil || fine.Points[10] == nil || *fine.Points[10] != (TrafficPoint{}) {
@@ -113,5 +135,47 @@ func TestTrafficRangeErrors(t *testing.T) {
 	cancel()
 	if _, err := s.TrafficRange(ctx, id, start, end, now); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled range: %v", err)
+	}
+}
+
+func TestTrafficRangeReadConnectionAllowsWALCheckpointAndCleanClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "traffic-wal.db")
+	s, id, _ := testStore(t, path)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = s.Close()
+		}
+	})
+	now := time.Unix(1800000000, 0).Truncate(time.Minute)
+	if _, accepted, reason, err := s.ProcessReport(t.Context(), id, validReport(id, 1, "s1", "b1", 1, 100, 200), now); err != nil || !accepted {
+		t.Fatalf("report 1: accepted=%v reason=%s err=%v", accepted, reason, err)
+	}
+	if _, accepted, reason, err := s.ProcessReport(t.Context(), id, validReport(id, 1, "s1", "b1", 2, 400, 800), now.Add(time.Minute)); err != nil || !accepted {
+		t.Fatalf("report 2: accepted=%v reason=%s err=%v", accepted, reason, err)
+	}
+	start, end := now.UnixMilli(), now.Add(2*time.Minute).UnixMilli()
+	got, err := s.TrafficRange(t.Context(), id, start, end, now.Add(2*time.Minute))
+	if err != nil || got.RXTotal == nil || *got.RXTotal != 300 {
+		t.Fatalf("traffic range on WAL store: %+v err=%v", got, err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.TrafficRange(canceled, id, start, end, now.Add(2*time.Minute)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled WAL traffic range: %v", err)
+	}
+	if _, accepted, reason, err := s.ProcessReport(t.Context(), id, validReport(id, 1, "s1", "b1", 3, 900, 1200), now.Add(2*time.Minute)); err != nil || !accepted {
+		t.Fatalf("report 3: accepted=%v reason=%s err=%v", accepted, reason, err)
+	}
+	health, err := s.CheckpointWAL(t.Context())
+	if err != nil || health.CheckpointBusy != 0 || health.RemainingFrames != 0 {
+		t.Fatalf("WAL checkpoint blocked after traffic reads: %+v err=%v", health, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	closed = true
+	if _, err := os.Stat(path + "-wal"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("WAL remained after close: %v", err)
 	}
 }

@@ -82,8 +82,8 @@ function trafficData(id, r) {
     rx_peak: peak(2), tx_peak: peak(3)};
 }
 
-async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficResponse, lateResponses = false} = {}) {
-  const midnight = Math.floor((NOW + 8 * HOUR) / DAY) * DAY - 8 * HOUR;
+async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficResponse, lateResponses = false, now = NOW} = {}) {
+  const midnight = Math.floor((now + 8 * HOUR) / DAY) * DAY - 8 * HOUR;
   const fixture = await start({n: names.length, async handle({url, res, json}) {
     const q = url.searchParams;
     const r = range(q);
@@ -100,12 +100,12 @@ async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficRespo
     if (url.pathname === '/api/v1/web/network-quality/fleet') {
       const machines = names.map((name, i) => {
         const targets = i === 0 ? objects : [];
-        return {agent_id: ID(i), name, server_local: i === 0, status: 'online', last_seen: NOW,
+        return {agent_id: ID(i), name, server_local: i === 0, status: 'online', last_seen: now,
           slow_threshold_ms: 200, alerts_30d: 0, current_alerts: 0, objects: targets,
-          lines: targets.map((o, j) => ({slot: o.slot, status: 'normal', stats: quality(j, NOW),
-            latest_p50_ms: quality(j, NOW).p50_ms, evening_p50_ms: quality(j, NOW).p50_ms * 1.28, latest_bucket_at: NOW - MINUTE}))};
+          lines: targets.map((o, j) => ({slot: o.slot, status: 'normal', stats: quality(j, now),
+            latest_p50_ms: quality(j, now).p50_ms, evening_p50_ms: quality(j, now).p50_ms * 1.28, latest_bucket_at: now - MINUTE}))};
       });
-      json({start: r.start, end: r.end, now: NOW, machines: machines.filter(m => !q.has('agent_id') || q.get('agent_id') === m.agent_id)});
+      json({start: r.start, end: r.end, now, machines: machines.filter(m => !q.has('agent_id') || q.get('agent_id') === m.agent_id)});
       return true;
     }
     const match = /^\/api\/v1\/web\/agents\/([0-9a-f]{32})\/(traffic\/range|network-quality\/(?:range|heatmap|alerts))$/.exec(url.pathname);
@@ -144,6 +144,10 @@ async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficRespo
   await context.route('**/*', route => new URL(route.request().url()).origin === fixture.base ? route.continue() : route.abort());
   await page.addInitScript(({theme, lateResponses}) => {
     localStorage.setItem('404-probe.theme.v1', theme);
+    let clockShift = 0;
+    const realDateNow = Date.now.bind(Date);
+    Date.now = () => realDateNow() + clockShift;
+    window.__advanceClock = ms => { clockShift += ms; };
     window.trafficCalls = [];
     const fetchOriginal = window.fetch.bind(window);
     window.fetch = (url, options) => {
@@ -259,6 +263,17 @@ for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark'], [3
     await selectMachine(page, 0);
     await ready(page);
     await alignment(page);
+    if (width === 1440) {
+      const heights = await traffic(page).evaluate(panel => {
+        const plot = panel.querySelector('.net-chart-traffic').getBoundingClientRect();
+        const stats = panel.querySelector('.net-traffic-stats').getBoundingClientRect();
+        const head = panel.querySelector('.net-traffic-head').getBoundingClientRect();
+        const firstDt = panel.querySelector('.net-traffic-stats dt').getBoundingClientRect();
+        return {plotH: plot.height, statsH: stats.height, headGap: firstDt.top - head.bottom};
+      });
+      assert(heights.statsH <= heights.plotH + 0.5, `right stats taller than chart: ${JSON.stringify(heights)}`);
+      assert(heights.headGap >= 6, `right stats too close to header: ${JSON.stringify(heights)}`);
+    }
     assert.equal(await traffic(page).locator('h3').textContent(), '流量 · MB/s');
     await waitText(traffic(page).locator('dl'), '482.36 GB');
     assert(await traffic(page).locator('.net-traffic-line').first().evaluate(el =>
@@ -443,4 +458,180 @@ test('traffic can be hovered, zoomed and reset without monitoring targets', asyn
   await reset.click();
   await chart(page, 'traffic').locator('svg').waitFor();
   assert.equal(await reset.count(), 0);
+});
+
+test('traffic refreshes on range actions and after one minute on relative windows without flashing', async t => {
+  let callIndex = 0;
+  let pending = null;
+  let nextOverride = null;
+  const holdNext = (override) => {
+    let release;
+    const promise = new Promise(resolve => { release = resolve; });
+    nextOverride = {promise, override};
+    return () => release(override);
+  };
+  const {page} = await harness(t, {trafficResponse: async ({data}) => {
+    callIndex++;
+    if (nextOverride) {
+      const current = nextOverride;
+      nextOverride = null;
+      pending = current;
+      const result = await current.promise;
+      pending = null;
+      return typeof result === 'function' ? result(data) : result;
+    }
+    return {body: data};
+  }});
+  const waitCalls = count => page.waitForFunction(n => trafficCalls.length === n, count);
+  await selectMachine(page, 0);
+  await ready(page);
+  await waitCalls(1);
+  await waitText(traffic(page).locator('dl'), '482.36 GB');
+
+  // Within 1 minute on relative 24h window: switching protocol does not re-read traffic.
+  await control(page, 'protocol', 'icmp').click();
+  await ready(page);
+  assert.equal(await page.evaluate(() => trafficCalls.length), 1);
+
+  // After 1 minute on relative 24h window: switching family re-reads silently without flashing loading text.
+  await page.evaluate(() => window.__advanceClock(61000));
+  const releaseStale = holdNext(data => ({body: {...data, rx_total: 610e9}}));
+  await control(page, 'family', 'ipv6').click();
+  await waitCalls(2);
+  await chart(page, 'main').locator('svg').waitFor();
+  assert.doesNotMatch(await traffic(page).textContent(), /正在读取流量/);
+  await waitText(traffic(page).locator('dl'), '482.36 GB');
+  releaseStale();
+  await waitText(traffic(page).locator('dl'), '610 GB');
+
+  // Re-clicking the active 24h button within 1 minute MUST still re-read silently.
+  const releaseWindow = holdNext(data => ({body: {...data, rx_total: 720e9}}));
+  await control(page, 'window', '24h').click();
+  await waitCalls(3);
+  await chart(page, 'main').locator('svg').waitFor();
+  assert.doesNotMatch(await traffic(page).textContent(), /正在读取流量/);
+  await waitText(traffic(page).locator('dl'), '610 GB');
+  releaseWindow();
+  await waitText(traffic(page).locator('dl'), '720 GB');
+
+  // Silent re-read failure clears the stale chart/unit and shows failure + retry.
+  const releaseFail = holdNext({status: 503, body: {error: {code: 'unavailable'}}});
+  await control(page, 'window', '24h').click();
+  await waitCalls(4);
+  assert.doesNotMatch(await traffic(page).textContent(), /正在读取流量/);
+  releaseFail();
+  await waitText(traffic(page), '流量读取失败');
+  assert.equal(await traffic(page).locator('h3').textContent(), '流量');
+  await chart(page, 'traffic').waitFor({state: 'hidden'});
+  await traffic(page).getByRole('button', {name: '重试'}).click();
+  await waitCalls(5);
+  await ready(page);
+
+  // Applying a fixed custom range re-reads; switching protocol after > 1 minute does NOT re-read;
+  // clicking Apply again on the same custom range DOES re-read silently.
+  await control(page, 'window', 'custom').click();
+  const apply = page.locator('.net-custom button[type="submit"]');
+  await apply.click();
+  await waitCalls(6);
+  await ready(page, '5 分钟');
+  await page.evaluate(() => window.__advanceClock(120000));
+  await control(page, 'protocol', 'tcp').click();
+  await ready(page, '5 分钟');
+  assert.equal(await page.evaluate(() => trafficCalls.length), 6);
+  const releaseApply = holdNext(data => ({body: {...data, rx_total: 800e9}}));
+  await apply.click();
+  await waitCalls(7);
+  await chart(page, 'main').locator('svg').waitFor();
+  assert.doesNotMatch(await traffic(page).textContent(), /正在读取流量/);
+  releaseApply();
+  await waitText(traffic(page).locator('dl'), '800 GB');
+
+  // Zooming and resetting both re-read and show loading on range change.
+  const releaseZoom = holdNext(data => ({body: {...data, rx_total: 333e9}}));
+  await startDrag(page, 'main');
+  await page.mouse.up();
+  await waitCalls(8);
+  await waitText(traffic(page), '正在读取流量…');
+  releaseZoom();
+  await waitText(traffic(page).locator('dl'), '333 GB');
+  const releaseReset = holdNext(data => ({body: {...data, rx_total: 444e9}}));
+  await page.locator('[data-net-reset]').click();
+  await waitCalls(9);
+  await waitText(traffic(page), '正在读取流量…');
+  releaseReset();
+  await waitText(traffic(page).locator('dl'), '444 GB');
+});
+
+test('alignment holds across all resolutions, zoom, custom range, sidebar toggle and window resize', async t => {
+  const {page} = await harness(t, {width: 1440, theme: 'dark'});
+  await selectMachine(page, 0);
+  await ready(page, '1 分钟');
+  await alignment(page);
+
+  await control(page, 'window', '7d').click();
+  await ready(page, '5 分钟');
+  await alignment(page);
+
+  await control(page, 'window', '30d').click();
+  await ready(page, '1 小时');
+  await alignment(page);
+
+  // Zoomed range alignment
+  await startDrag(page, 'main');
+  await page.mouse.up();
+  await page.locator('[data-net-reset]').waitFor();
+  await chart(page, 'main').locator('svg').waitFor();
+  await chart(page, 'loss').locator('svg').waitFor();
+  await chart(page, 'traffic').locator('svg').waitFor();
+  await alignment(page);
+
+  // Custom range alignment
+  await control(page, 'window', 'custom').click();
+  await page.locator('.net-custom button[type="submit"]').click();
+  await chart(page, 'main').locator('svg').waitFor();
+  await chart(page, 'loss').locator('svg').waitFor();
+  await chart(page, 'traffic').locator('svg').waitFor();
+  await alignment(page);
+
+  // Sidebar collapse and expand
+  const collapseBtn = page.locator('#panel-collapse');
+  if (await collapseBtn.isVisible()) {
+    await collapseBtn.click();
+    await page.waitForTimeout(150);
+    await alignment(page);
+    await collapseBtn.click();
+    await page.waitForTimeout(150);
+    await alignment(page);
+  }
+
+  // Window resize across narrow and wide breakpoints
+  for (const w of [1120, 860, 1440]) {
+    await page.setViewportSize({width: w, height: 960});
+    await page.waitForTimeout(150);
+    await alignment(page);
+  }
+});
+
+test('freshly installed and paused/offline machines render partial traffic safely', async t => {
+  const {page} = await harness(t, {trafficResponse: ({id, data}) => {
+    if (id === ID(1)) {
+      // Newly installed: only last 3 minutes have samples.
+      const points = data.points.map((p, i) => i >= data.points.length - 3 ? [120000, 40000, 120000, 40000] : null);
+      return {body: {...data, points, rx_total: 14400000, tx_total: 4800000, rx_peak: {rate: 120000, at: data.end - MINUTE}, tx_peak: {rate: 40000, at: data.end - MINUTE}}};
+    }
+    if (id === ID(0)) {
+      // Paused/offline for the trailing third of the window.
+      const cut = Math.floor(data.points.length * 0.65);
+      const points = data.points.map((p, i) => i >= cut ? null : p);
+      return {body: {...data, points}};
+    }
+    return {body: data};
+  }});
+  await selectMachine(page, 0);
+  await ready(page);
+  assert(await chart(page, 'traffic').locator('.net-gap').count() >= 1);
+  await selectMachine(page, 1);
+  await chart(page, 'traffic').locator('svg').waitFor();
+  await waitText(traffic(page).locator('dl'), '14.4 MB');
+  assert.equal(await chart(page, 'traffic').locator('.net-gap').count(), 1);
 });

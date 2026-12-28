@@ -48,6 +48,16 @@ func TestTrafficRangeIsForwardedWithoutCaching(t *testing.T) {
 	if count := c.reached(http.MethodGet, path) - before; count != 2 {
 		t.Fatalf("on-duty server got %d requests, want 2", count)
 	}
+	// When the on-duty Server is unavailable, traffic/range fails identically to network-quality/range.
+	c.cut()
+	eventually(t, "lost", func() bool { upstream, _, _ := b.panelState(node); return upstream == "lost" })
+	trafficLost := b.get(node, path+query)
+	qualityLost := b.get(node, "/api/v1/web/agents/"+agentA+"/network-quality/range?slot=telecom&family=ipv4&protocol=tcp&window=24h")
+	if trafficLost.status != http.StatusServiceUnavailable || trafficLost.code() != "panel_upstream_lost" ||
+		trafficLost.header.Get("Cache-Control") != "no-store" ||
+		trafficLost.status != qualityLost.status || string(trafficLost.body) != string(qualityLost.body) {
+		t.Fatalf("lost behavior mismatch: traffic=%d/%s quality=%d/%s", trafficLost.status, trafficLost.body, qualityLost.status, qualityLost.body)
+	}
 }
 
 func TestEntranceAndLogin(t *testing.T) {

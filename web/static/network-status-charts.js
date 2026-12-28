@@ -694,7 +694,13 @@
     return {
       setTraffic(data){
         traffic=data;
-        if(!traffic)return;
+        if(!traffic){
+          if(trafficBox)trafficBox.innerHTML='';
+          if(geo){geo.trafficCross=null;geo.trafficBrush=null;}
+          if(hoverPlot==='traffic')clearHover();
+          else if(trafficTip)trafficTip.hidden=true;
+          return;
+        }
         if(mainBox)drawTraffic();
         else draw();
       },
