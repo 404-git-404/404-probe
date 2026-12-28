@@ -35,7 +35,8 @@ func registerStandby(t *testing.T, config Config) {
 	}
 }
 
-func fixtureAuthority(t *testing.T, f fixture, auto bool, offset *atomic.Int64) (*Authority, *LeaseStore) {
+// prepare changes the store before the Authority's background work reads it.
+func fixtureAuthority(t *testing.T, f fixture, auto bool, offset *atomic.Int64, prepare ...func(*LeaseStore)) (*Authority, *LeaseStore) {
 	t.Helper()
 	leases, err := OpenLeaseStore(f.primary)
 	must(t, err)
@@ -43,6 +44,9 @@ func fixtureAuthority(t *testing.T, f fixture, auto bool, offset *atomic.Int64) 
 	registerStandby(t, f.replica)
 	l, etag, err := leases.Read(f.ctx)
 	must(t, err)
+	for _, change := range prepare {
+		change(leases)
+	}
 	a, err := startAuthority(f.ctx, leases, l, etag, f.db, f.dir, fixtureVersion, l.Schema, clockAt(offset))
 	must(t, err)
 	t.Cleanup(a.Close)

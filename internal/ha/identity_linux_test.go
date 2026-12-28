@@ -407,30 +407,34 @@ func (s *interceptObjectStore) Put(ctx context.Context, key string, headers http
 func TestForgetRetriesAfter412AndStillClearsStandby(t *testing.T) {
 	f := newFixture(t)
 	var offset atomic.Int64
-	a, _ := fixtureAuthority(t, f, true, &offset)
-	must(t, a.Confirm(f.ctx))
-
 	// Inject a concurrent ETag change right before Forget's first lease PUT
 	// (simulating a standby write that bumped ETag while Standby is still set).
 	leases, err := OpenLeaseStore(f.primary)
 	must(t, err)
-	var bumped atomic.Bool
-	a.store.objects = &interceptObjectStore{
-		objectStore: a.store.objects,
-		onPut: func(key string) {
-			if key == "lease" && bumped.CompareAndSwap(false, true) {
-				cur, tag, rerr := leases.Read(f.ctx)
-				if rerr == nil {
-					cur.Counter++
-					_ = leases.writeLease(f.ctx, tag, cur)
+	var armed, bumped atomic.Bool
+	a, _ := fixtureAuthority(t, f, true, &offset, func(store *LeaseStore) {
+		store.objects = &interceptObjectStore{
+			objectStore: store.objects,
+			onPut: func(key string) {
+				if key == "lease" && armed.Load() && bumped.CompareAndSwap(false, true) {
+					cur, tag, rerr := leases.Read(f.ctx)
+					if rerr == nil {
+						cur.Counter++
+						_ = leases.writeLease(f.ctx, tag, cur)
+					}
 				}
-			}
-		},
-	}
+			},
+		}
+	})
+	must(t, a.Confirm(f.ctx))
+	armed.Store(true)
 
 	must(t, a.Forget(f.ctx, f.replica.Node))
 	after, _, err := leases.Read(f.ctx)
 	must(t, err)
+	if !bumped.Load() {
+		t.Fatal("the concurrent change was never made")
+	}
 	if after.Standby != "" || after.AutoFailover {
 		t.Fatalf("Forget returned nil after 412 but Standby was not cleared: %+v", after)
 	}
