@@ -109,6 +109,9 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 var renamePath = regexp.MustCompile(`^/api/v1/web/agents/([0-9a-f]{32})/name$`)
 
+// renameOrder holds one lock per device in each Server process.
+var renameOrder sync.Map
+
 func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 	var setup serverSetup
 	readFile(os.Getenv(envServerChild), &setup)
@@ -157,6 +160,13 @@ func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 		_ = json.Unmarshal(body, &request)
 		sent, _ := strconv.ParseInt(r.Header.Get(panelproto.HeaderSentAt), 10, 64)
 		writer := &statusWriter{ResponseWriter: w}
+		// The log is what a later read is judged against, so it must be in the
+		// order the Server saved: two changes of one device wait for each other
+		// from saving until they are written down.
+		order, _ := renameOrder.LoadOrStore(found[1], new(sync.Mutex))
+		lock := order.(*sync.Mutex)
+		lock.Lock()
+		defer lock.Unlock()
 		handler.ServeHTTP(writer, r)
 		if writer.status == http.StatusOK {
 			// Written before the answer leaves, which is when this returns.
