@@ -44,6 +44,7 @@ func (s *Store) SaveQualityBatch(ctx context.Context, id string, b protocol.Qual
 		return out, err
 	}
 	defer tx.Rollback()
+	dirty := make(qualityDirtyHours)
 	if err := requireActiveAgentTx(ctx, tx, id); err != nil {
 		return out, err
 	}
@@ -304,7 +305,7 @@ func (s *Store) SaveQualityBatch(ctx context.Context, id string, b protocol.Qual
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM quality_raw WHERE agent_id=? AND epoch=? AND session_id=? AND seq=?`, id, epoch, b.SessionID, seq).Scan(&rawID); err != nil {
 			return protocol.QualityBatchResponse{}, err
 		}
-		if err := qualityRollupTx(ctx, tx, id, epoch, b.SessionID, rawID, sample, target, digest[:], len(payloadBytes), now); err != nil {
+		if err := qualityRollupTx(ctx, tx, dirty, id, epoch, b.SessionID, rawID, sample, target, digest[:], len(payloadBytes)); err != nil {
 			return protocol.QualityBatchResponse{}, err
 		}
 		rawLocal++
@@ -357,7 +358,7 @@ func (s *Store) SaveQualityBatch(ctx context.Context, id string, b protocol.Qual
 			if gap.Dropped != nil {
 				dropped = *gap.Dropped
 			}
-			if err := qualityGapRollupTx(ctx, tx, id, gap); err != nil {
+			if err := qualityGapRollupTx(ctx, tx, dirty, id, gap); err != nil {
 				return protocol.QualityBatchResponse{}, err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO quality_gaps(agent_id,epoch,session_id,start_at,end_at,reason,dropped) VALUES(?,?,?,?,?,?,?)`, id, epoch, b.SessionID, gap.Start, gap.End, gap.Reason, dropped); err != nil {
@@ -382,7 +383,7 @@ func (s *Store) SaveQualityBatch(ctx context.Context, id string, b protocol.Qual
 			return out, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitQualityRollupTx(ctx, tx, dirty); err != nil {
 		return protocol.QualityBatchResponse{}, err
 	}
 	return out, nil

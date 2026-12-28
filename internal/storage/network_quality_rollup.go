@@ -418,35 +418,23 @@ func qualityFactPair(a, b *qualityFact) (float64, bool) {
 	}
 	return math.Abs(a.RTT.Float64 - b.RTT.Float64), true
 }
-func qualityEdgeTx(ctx context.Context, tx *sql.Tx, a, b *qualityFact, sign int, ignoreGap bool) error {
+func qualityEdgeTx(ctx context.Context, tx *sql.Tx, dirty qualityDirtyHours, a, b *qualityFact, sign int) error {
 	diff, ok := qualityFactPair(a, b)
 	if !ok {
 		return nil
 	}
-	if !ignoreGap {
-		var gap bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM quality_gaps g JOIN quality_sessions s ON s.agent_id=g.agent_id WHERE s.id=? AND g.start_at<=? AND g.end_at>=? AND g.reason NOT LIKE 'storage_pruned:%')`, b.Session, b.Time, a.Time).Scan(&gap); err != nil {
-			return err
-		}
-		if gap {
-			return nil
-		}
+	var gap bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM quality_gaps g JOIN quality_sessions s ON s.agent_id=g.agent_id WHERE s.id=? AND g.start_at<=? AND g.end_at>=? AND g.reason NOT LIKE 'storage_pruned:%')`, b.Session, b.Time, a.Time).Scan(&gap); err != nil || gap {
+		return err
 	}
-	for _, res := range qualityResolutions {
-		if a.Time/res != b.Time/res {
-			if err := qualityIncomingEdgeTx(ctx, tx, b.Series, res, b.Time, a, b, diff, sign); err != nil {
-				return err
-			}
-			continue
-		}
-		d := qualityNewBucket()
-		d.JitterSum = float64(sign) * diff
-		d.Stats.JitterPairs = sign
-		if err := qualityBucketUpdateTx(ctx, tx, b.Series, res, b.Time, d); err != nil {
-			return err
-		}
+	dirty.mark(b.Series, b.Time)
+	if a.Time/qualityMinuteMS != b.Time/qualityMinuteMS {
+		return qualityIncomingEdgeTx(ctx, tx, b.Series, qualityMinuteMS, b.Time, a, b, diff, sign)
 	}
-	return nil
+	d := qualityNewBucket()
+	d.JitterSum = float64(sign) * diff
+	d.Stats.JitterPairs = sign
+	return qualityBucketUpdateTx(ctx, tx, b.Series, qualityMinuteMS, b.Time, d)
 }
 
 func qualityIncomingEdgeTx(ctx context.Context, tx *sql.Tx, series, res, t int64, a, b *qualityFact, diff float64, sign int) error {
@@ -477,7 +465,7 @@ func qualityIncomingEdgeTx(ctx context.Context, tx *sql.Tx, series, res, t int64
 	_, err = tx.ExecContext(ctx, `UPDATE quality_buckets SET data=? WHERE series_id=? AND resolution=? AND bucket_start=?`, wire, series, res, t/res*res)
 	return err
 }
-func qualityRollupTx(ctx context.Context, tx *sql.Tx, id string, epoch int64, session string, rawID int64, sample protocol.QualitySample, target protocol.QualityTarget, digest []byte, length int, now time.Time) error {
+func qualityRollupTx(ctx context.Context, tx *sql.Tx, dirty qualityDirtyHours, id string, epoch int64, session string, rawID int64, sample protocol.QualitySample, target protocol.QualityTarget, digest []byte, length int) error {
 	sem := qualitySampleSemantics(sample)
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO quality_series(agent_id,target_id,semantics) VALUES(?,?,?)`, id, target.ID, sem); err != nil {
 		return err
@@ -532,7 +520,7 @@ func qualityRollupTx(ctx context.Context, tx *sql.Tx, id string, epoch int64, se
 	if err != nil {
 		return err
 	}
-	if err = qualityEdgeTx(ctx, tx, prev, next, -1, false); err != nil {
+	if err = qualityEdgeTx(ctx, tx, dirty, prev, next, -1); err != nil {
 		return err
 	}
 	factResult, err := tx.ExecContext(ctx, `INSERT INTO quality_facts(raw_id,target_id,series_id,session_key,seq,sample_time,config_revision,slot_revision,resolved_ip,eligible,rtt,interval_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, f.RawID, f.Target, f.Series, f.Session, f.Seq, f.Time, f.Config, f.Slot, f.IP, f.Eligible, f.RTT, f.Interval)
@@ -553,21 +541,20 @@ func qualityRollupTx(ctx context.Context, tx *sql.Tx, id string, epoch int64, se
 	contribution.ConfigMax = f.Config
 	contribution.SlotMin = f.Slot
 	contribution.SlotMax = f.Slot
-	for _, res := range qualityResolutions {
-		var gap bool
-		start := sample.StartedAt / res * res
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM quality_gaps WHERE agent_id=? AND start_at<? AND (end_at>? OR (start_at=end_at AND start_at>=?)) AND reason NOT LIKE 'storage_pruned:%')`, id, start+res, start, start).Scan(&gap); err != nil {
-			return err
-		}
-		contribution.Gaps = boolInt(gap)
-		if err = qualityBucketUpdateTx(ctx, tx, series, res, sample.StartedAt, contribution); err != nil {
-			return err
-		}
-	}
-	if err = qualityEdgeTx(ctx, tx, prev, f, 1, false); err != nil {
+	start := sample.StartedAt / qualityMinuteMS * qualityMinuteMS
+	var gap bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM quality_gaps WHERE agent_id=? AND start_at<? AND (end_at>? OR (start_at=end_at AND start_at>=?)) AND reason NOT LIKE 'storage_pruned:%')`, id, start+qualityMinuteMS, start, start).Scan(&gap); err != nil {
 		return err
 	}
-	return qualityEdgeTx(ctx, tx, f, next, 1, false)
+	contribution.Gaps = boolInt(gap)
+	if err = qualityBucketUpdateTx(ctx, tx, series, qualityMinuteMS, start, contribution); err != nil {
+		return err
+	}
+	dirty.mark(series, start)
+	if err = qualityEdgeTx(ctx, tx, dirty, prev, f, 1); err != nil {
+		return err
+	}
+	return qualityEdgeTx(ctx, tx, dirty, f, next, 1)
 }
 
 // qualityHistogramQuantile reads a percentile from a minute histogram: n is the number of valid RTTs, bins are

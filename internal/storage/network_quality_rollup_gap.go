@@ -8,7 +8,7 @@ import (
 
 // Called before inserting the new gap, so overlapping old gaps cannot subtract
 // an edge twice. All corrections and the gap ACK share the upload transaction.
-func qualityGapRollupTx(ctx context.Context, tx *sql.Tx, id string, gap protocol.QualityGap) error {
+func qualityGapRollupTx(ctx context.Context, tx *sql.Tx, dirty qualityDirtyHours, id string, gap protocol.QualityGap) error {
 	rows, err := tx.QueryContext(ctx, `SELECT f.id,f.raw_id,f.target_id,f.series_id,f.session_key,f.seq,f.sample_time,f.config_revision,f.slot_revision,f.resolved_ip,f.eligible,f.rtt,f.interval_ms FROM quality_facts f JOIN quality_sessions s ON s.id=f.session_key WHERE s.agent_id=? AND f.sample_time>=? AND f.sample_time<=? ORDER BY f.target_id,f.sample_time,f.seq,f.id`, id, gap.Start-450000, gap.End+450000)
 	if err != nil {
 		return err
@@ -45,7 +45,7 @@ func qualityGapRollupTx(ctx context.Context, tx *sql.Tx, id string, gap protocol
 	if err != nil {
 		return err
 	}
-	type key struct{ series, res, t int64 }
+	type key struct{ series, t int64 }
 	deltas := map[key]qualityBucketData{}
 	for i := 1; i < len(facts); i++ {
 		a, b := facts[i-1], facts[i]
@@ -63,29 +63,36 @@ func qualityGapRollupTx(ctx context.Context, tx *sql.Tx, id string, gap protocol
 		if blocked {
 			continue
 		}
-		for _, res := range qualityResolutions {
-			if a.Time/res != b.Time/res {
-				if err = qualityIncomingEdgeTx(ctx, tx, b.Series, res, b.Time, a, b, diff, -1); err != nil {
-					return err
-				}
-				continue
+		dirty.mark(b.Series, b.Time)
+		if a.Time/qualityMinuteMS != b.Time/qualityMinuteMS {
+			if err = qualityIncomingEdgeTx(ctx, tx, b.Series, qualityMinuteMS, b.Time, a, b, diff, -1); err != nil {
+				return err
 			}
-			k := key{b.Series, res, b.Time / res * res}
-			d, ok := deltas[k]
-			if !ok {
-				d = qualityNewBucket()
-			}
-			d.JitterSum -= diff
-			d.Stats.JitterPairs--
-			deltas[k] = d
+			continue
 		}
+		k := key{b.Series, b.Time / qualityMinuteMS * qualityMinuteMS}
+		d, ok := deltas[k]
+		if !ok {
+			d = qualityNewBucket()
+		}
+		d.JitterSum -= diff
+		d.Stats.JitterPairs--
+		deltas[k] = d
 	}
 	for k, d := range deltas {
-		if err = qualityBucketUpdateTx(ctx, tx, k.series, k.res, k.t, d); err != nil {
+		if err = qualityBucketUpdateTx(ctx, tx, k.series, qualityMinuteMS, k.t, d); err != nil {
 			return err
 		}
 	}
-	sr, err := tx.QueryContext(ctx, `SELECT s.id FROM quality_series s WHERE s.agent_id=? AND (EXISTS(SELECT 1 FROM quality_intervals i WHERE i.target_id=s.target_id AND i.start_at<=? AND (i.end_at IS NULL OR i.end_at>=?)) OR EXISTS(SELECT 1 FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=3600000 AND b.bucket_start<=? AND b.bucket_start+3600000>=?))`, id, gap.End, gap.Start, gap.End, gap.Start)
+	// A new hourly bucket may still be queued. Its minute rows make the
+	// series eligible under the same hour-overlap test as a stored hour.
+	hourFirst := (gap.Start - 1) / qualityHourMS * qualityHourMS
+	hourEnd := (gap.End/qualityHourMS + 1) * qualityHourMS
+	sr, err := tx.QueryContext(ctx, `SELECT s.id FROM quality_series s WHERE s.agent_id=?
+		AND (EXISTS(SELECT 1 FROM quality_intervals i WHERE i.target_id=s.target_id AND i.start_at<=? AND (i.end_at IS NULL OR i.end_at>=?))
+			OR EXISTS(SELECT 1 FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=3600000 AND b.bucket_start>=? AND b.bucket_start<?)
+			OR EXISTS(SELECT 1 FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=60000 AND b.bucket_start>=? AND b.bucket_start<?))`,
+		id, gap.End, gap.Start, hourFirst, hourEnd, hourFirst, hourEnd)
 	if err != nil {
 		return err
 	}
@@ -103,19 +110,15 @@ func qualityGapRollupTx(ctx context.Context, tx *sql.Tx, id string, gap protocol
 	if err != nil {
 		return err
 	}
+	last := max(gap.Start, gap.End-1) / qualityMinuteMS * qualityMinuteMS
+	d := qualityNewBucket()
+	d.Gaps = 1
 	for _, sid := range ids {
-		for _, res := range qualityResolutions {
-			last := gap.Start / res * res
-			if gap.End > gap.Start {
-				last = (gap.End - 1) / res * res
+		for t := gap.Start / qualityMinuteMS * qualityMinuteMS; t <= last; t += qualityMinuteMS {
+			if err = qualityBucketUpdateTx(ctx, tx, sid, qualityMinuteMS, t, d); err != nil {
+				return err
 			}
-			for t := gap.Start / res * res; t <= last; t += res {
-				d := qualityNewBucket()
-				d.Gaps = 1
-				if err = qualityBucketUpdateTx(ctx, tx, sid, res, t, d); err != nil {
-					return err
-				}
-			}
+			dirty.mark(sid, t)
 		}
 	}
 	return nil

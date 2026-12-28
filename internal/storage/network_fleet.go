@@ -185,6 +185,9 @@ func (s *Store) NetworkFleet(ctx context.Context, agentID, family, proto string,
 	}
 	defer rollup.Close()
 	buckets := networkFleetBucketReader{raw: raw, rollup: rollup, staleBefore: networkFleetStaleBefore()}
+	if res == qualityMinuteMS {
+		buckets.live = &networkFleetLiveReader{tx: tx, recentFrom: out.Now - 10*qualityMinuteMS}
+	}
 	for i := range out.Machines {
 		if err := fillNetworkMachine(ctx, tx, &out.Machines[i], NetworkLine{Family: family, Protocol: proto},
 			sparkStart, end, step, spans, out.Now, buckets, len(cardOnly) != 0 && cardOnly[0]); err != nil {
@@ -267,7 +270,8 @@ func fillNetworkMachine(ctx context.Context, tx *sql.Tx, machine *NetworkMachine
 	}
 	recent := map[NetworkLine]qualityBucketData{}
 	if machine.Status == "online" && len(current) > 0 {
-		err := buckets.scanRaw(ctx, machine.ID, filter, networkBucketSpan{now - 15*qualityMinuteMS, now, 5 * qualityMinuteMS},
+		const five = 5 * qualityMinuteMS
+		err := buckets.scanRaw(ctx, machine.ID, filter, networkBucketSpan{(now - 15*qualityMinuteMS) / five * five, ceilDiv64(now, five) * five, qualityMinuteMS},
 			func(line NetworkLine, target string, _ int64, b qualityBucketData) {
 				if current[line] == nil || current[line].ID != target {
 					return

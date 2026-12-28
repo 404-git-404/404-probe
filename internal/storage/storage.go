@@ -57,6 +57,8 @@ type Store struct {
 	qualityBudgetCache  qualityBudget
 	qualityBudgetAt     time.Time
 	qualityDiskObserve  func() (qualityDisk, error)
+	qualityRollupMu     sync.Mutex
+	qualityRollupHours  qualityDirtyHours
 }
 
 type DatabaseVerification struct {

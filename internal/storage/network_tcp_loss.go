@@ -131,11 +131,14 @@ func qualityCellColor(stats NetworkStats, threshold int) (QualityCardState, stri
 }
 
 func networkTCPSemanticsChange(ctx context.Context, tx *sql.Tx, id string, line NetworkLine, start, end int64) (*int64, error) {
-	// Seek the earliest retained hour per target and compare the exact sample times.
+	// A newly committed series may have no retained hour yet.
 	rows, err := tx.QueryContext(ctx, `SELECT s.semantics,(
   SELECT b.data FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=3600000
   ORDER BY b.bucket_start LIMIT 1
+ ),(
+  SELECT MIN(b.bucket_start) FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=60000
  )
+ ,s.id
  FROM quality_series s JOIN quality_targets t ON t.id=s.target_id
  WHERE s.agent_id=? AND s.semantics IN (?,?)
   AND json_extract(t.payload,'$.slot')=? AND json_extract(t.payload,'$.family')=?
@@ -149,15 +152,26 @@ func networkTCPSemanticsChange(ctx context.Context, tx *sql.Tx, id string, line 
 	for rows.Next() {
 		var sem string
 		var wire []byte
-		if err := rows.Scan(&sem, &wire); err != nil {
+		var minute sql.NullInt64
+		var series int64
+		if err := rows.Scan(&sem, &wire, &minute, &series); err != nil {
 			return nil, err
 		}
-		if len(wire) == 0 {
-			continue
+		var b qualityBucketData
+		if len(wire) > 0 {
+			b, err = qualityDecodeBucket(wire)
+			if err != nil {
+				return nil, err
+			}
 		}
-		b, err := qualityDecodeBucket(wire)
-		if err != nil {
-			return nil, err
+		if minute.Valid && (len(wire) == 0 || b.FirstTime > 0 && minute.Int64 <= b.FirstTime) {
+			hour, err := readQualityMinuteHour(ctx, tx, series, minute.Int64/qualityHourMS*qualityHourMS)
+			if err != nil {
+				return nil, err
+			}
+			if len(wire) == 0 || hour.hour.FirstTime > 0 && hour.hour.FirstTime < b.FirstTime {
+				b = hour.hour
+			}
 		}
 		if b.FirstTime <= 0 {
 			continue

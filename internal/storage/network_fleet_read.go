@@ -48,6 +48,7 @@ type networkFleetBucketReader struct {
 	raw, rollup *sql.Stmt
 	staleBefore int64
 	newTCPOnly  bool
+	live        *networkFleetLiveReader
 }
 
 func (r networkFleetBucketReader) scanRaw(ctx context.Context, id string, filter NetworkLine, span networkBucketSpan,
@@ -58,6 +59,9 @@ func (r networkFleetBucketReader) scanRaw(ctx context.Context, id string, filter
 
 func (r networkFleetBucketReader) scan(ctx context.Context, id string, filter NetworkLine, span networkBucketSpan,
 	consume func(NetworkLine, networkFleetBucket)) error {
+	if r.live != nil && span.resolution > qualityMinuteMS {
+		return r.live.scan(ctx, id, filter, span, consume)
+	}
 	if span.resolution <= qualityHourMS {
 		return r.scanRaw(ctx, id, filter, span, func(line NetworkLine, targetID string, at int64, b qualityBucketData) {
 			row := networkFleetBucket{at: at, lastAt: at, targetID: targetID, whole: b}

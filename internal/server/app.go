@@ -965,8 +965,13 @@ func (a *App) CleanupLoop() {
 		a.updateCheck.Start(a.shutdown)
 	}
 	a.startDashboardNetworkWarmup()
+	fleetRollupsDone := make(chan struct{})
+	go func() {
+		defer close(fleetRollupsDone)
+		a.maintainNetworkFleetRollups()
+	}()
+	defer func() { <-fleetRollupsDone }()
 	if a.webAuth != nil {
-		go a.maintainNetworkFleetRollups()
 		go a.maintainDeviceScores()
 		weatherDone := make(chan struct{})
 		go func() {

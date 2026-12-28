@@ -84,7 +84,11 @@ func (s *Store) qualityRollupWindow(ctx context.Context, id, targetID, view stri
 	}
 	out.MigrationPending = !complete
 	out.WindowStart = out.Now/out.ResolutionMS*out.ResolutionMS - int64(n-1)*out.ResolutionMS
-	buckets, err := s.qualityStoredBuckets(ctx, id, targetID, out.ResolutionMS, out.WindowStart, out.Now)
+	sourceResolution := res
+	if view == "1hour-card" {
+		sourceResolution = qualityMinuteMS
+	}
+	buckets, err := s.qualityReadBuckets(ctx, id, targetID, sourceResolution, res, out.WindowStart, out.Now)
 	if err != nil {
 		return out, err
 	}
@@ -163,11 +167,15 @@ func qualityMetric(proto, sem string) string {
 }
 
 func (s *Store) qualityStoredBuckets(ctx context.Context, id, target string, res, start, end int64) (map[string]map[int64]qualityBucketData, error) {
+	return s.qualityReadBuckets(ctx, id, target, res, res, start, end)
+}
+
+func (s *Store) qualityReadBuckets(ctx context.Context, id, target string, sourceRes, res, start, end int64) (map[string]map[int64]qualityBucketData, error) {
 	out := map[string]map[int64]qualityBucketData{}
 	// CROSS JOIN fixes this small-to-large join order: at most the target's two
 	// semantic series, then their primary-key bucket ranges. The global expiry
 	// index must not turn a per-target view into a scan of every agent's history.
-	rows, err := s.db.QueryContext(ctx, `SELECT s.semantics,b.bucket_start,b.data FROM quality_series s CROSS JOIN quality_buckets b ON b.series_id=s.id WHERE s.agent_id=? AND s.target_id=? AND b.resolution=? AND b.bucket_start>=? AND b.bucket_start<=? ORDER BY b.bucket_start`, id, target, res, start, end)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.semantics,b.bucket_start,b.data FROM quality_series s CROSS JOIN quality_buckets b ON b.series_id=s.id WHERE s.agent_id=? AND s.target_id=? AND b.resolution=? AND b.bucket_start>=? AND b.bucket_start<=? ORDER BY b.bucket_start`, id, target, sourceRes, start, end)
 	if err != nil {
 		return out, err
 	}
@@ -185,6 +193,12 @@ func (s *Store) qualityStoredBuckets(ctx context.Context, id, target string, res
 		}
 		if out[sem] == nil {
 			out[sem] = map[int64]qualityBucketData{}
+		}
+		t = t / res * res
+		prior, ok := out[sem][t]
+		if ok {
+			qualityMergeBucket(&prior, b)
+			b = prior
 		}
 		out[sem][t] = b
 	}
