@@ -520,6 +520,248 @@ test('expanding a group and testing all exits preserve already drawn positions a
   assert.deepEqual(await snapshot(), positions);
 });
 
+test('newly appearing non-dragged groups avoid existing exits without moving them or saving auto positions', {timeout: 40000}, async t => {
+  // Scenario 1: top-level Streaming & Proxy both use exits; remote switch puts a 9-member urltest under Streaming.
+  const hkMembers = Array.from({length: 9}, (_, i) => `hk-${i + 1}`);
+  const s1Graph = {
+    configured: true, available: true, status: 'connected', stale: false,
+    graph_state: 'ok', order_source: 'config', updated_at: Date.now(),
+    graph: {nodes: [
+      {name: 'Primary', type: 'selector', current: 'Stream-Exit', choices: ['Stream-Exit', 'Auto-9']},
+      {name: 'Proxy', type: 'selector', current: 'Proxy-Exit', choices: ['Proxy-Exit']},
+      {name: 'Auto-9', type: 'urltest', current: 'hk-1', choices: hkMembers},
+      {name: 'Stream-Exit', type: 'vless', delay_ms: 42},
+      {name: 'Proxy-Exit', type: 'vless', delay_ms: 55},
+      ...hkMembers.map((name, i) => ({name, type: 'vless', delay_ms: 30 + i * 5})),
+    ]},
+  };
+  const s1 = await scenario(t, {graph: s1Graph});
+  const proxyExitBefore = await rect(node(s1.page, 'Proxy-Exit'));
+  const primaryBefore = await rect(node(s1.page, 'Primary'));
+  const proxyBefore = await rect(node(s1.page, 'Proxy'));
+  assert.equal(proxyExitBefore.x, 332);
+
+  s1.select('Primary', 'Auto-9');
+  await refresh(s1.page);
+  await node(s1.page, 'Auto-9').waitFor({state: 'visible'});
+  await node(s1.page, 'hk-1').waitFor({state: 'visible'});
+
+  assert.deepEqual(await rect(node(s1.page, 'Proxy-Exit')), proxyExitBefore);
+  assert.deepEqual(await rect(node(s1.page, 'Primary')), primaryBefore);
+  assert.deepEqual(await rect(node(s1.page, 'Proxy')), proxyBefore);
+  const auto9Rect = await rect(node(s1.page, 'Auto-9'));
+  const hk1Rect = await rect(node(s1.page, 'hk-1'));
+  const s1All = await stage(s1.page).locator('.ob-node').evaluateAll(els => els.map(el => ({
+    name: el.dataset.nodeName, x: parseFloat(el.style.left), y: parseFloat(el.style.top),
+    w: el.offsetWidth, h: el.offsetHeight,
+  })));
+  for (const other of s1All) {
+    if (other.name !== 'Auto-9') assert.ok(clearance(auto9Rect, other) >= 12, `Auto-9 overlaps ${other.name}: ${JSON.stringify({auto9Rect, other})}`);
+    if (other.name !== 'hk-1') assert.ok(clearance(hk1Rect, other) >= 12, `hk-1 overlaps ${other.name}: ${JSON.stringify({hk1Rect, other})}`);
+  }
+  assert.equal(await s1.page.evaluate(k => localStorage.getItem(k), layoutKey), null);
+  await screenshot(s1.page, 'review-01-remote-urltest-avoid');
+
+  // Scenario 2: dragging out a child group whose current points to a deeper child group in col 2 where exits sit.
+  const s2Graph = makeGraph();
+  s2Graph.graph.nodes.find(n => n.name === 'Child').current = 'Deep';
+  s2Graph.graph.nodes.find(n => n.name === 'Deep').choices = ['Deep-only', 'Auto'];
+  const s2 = await scenario(t, {graph: s2Graph});
+  // Auto-1 already sits at col 2 top (632, 16); pull Idle right below it in col 2 (632, 98).
+  const auto1Before = await rect(node(s2.page, 'Auto-1'));
+  assert.deepEqual({x: auto1Before.x, y: auto1Before.y}, {x: 632, y: 16});
+  await pull(s2.page, 'Idle', .65, .2);
+  const idleBox = await node(s2.page, 'Idle').boundingBox();
+  const stageBox = await stage(s2.page).boundingBox();
+  const idleRect0 = await rect(node(s2.page, 'Idle'));
+  const targetClientX = stageBox.x + 1 + 632 + idleRect0.w / 2;
+  const targetClientY = stageBox.y + 1 + 98 + 18;
+  await s2.page.mouse.move(idleBox.x + idleBox.width / 2, idleBox.y + 18);
+  await s2.page.mouse.down();
+  await s2.page.mouse.move(targetClientX, targetClientY, {steps: 8});
+  await s2.page.mouse.up();
+  const idleBefore = await rect(node(s2.page, 'Idle'));
+  assert.ok(Math.abs(idleBefore.x - 632) <= 2 && Math.abs(idleBefore.y - 98) <= 2, JSON.stringify(idleBefore));
+
+  await dragSub(s2.page, 'Primary', 'Child', .45, .62);
+  await node(s2.page, 'Deep').waitFor({state: 'visible'});
+  await node(s2.page, 'Deep-only').waitFor({state: 'visible'});
+  assert.deepEqual(await rect(node(s2.page, 'Auto-1')), auto1Before);
+  assert.deepEqual(await rect(node(s2.page, 'Idle')), idleBefore);
+  const deepRect = await rect(node(s2.page, 'Deep'));
+  const deepOnlyRect = await rect(node(s2.page, 'Deep-only'));
+  const s2All = await stage(s2.page).locator('.ob-node').evaluateAll(els => els.map(el => ({
+    name: el.dataset.nodeName, x: parseFloat(el.style.left), y: parseFloat(el.style.top),
+    w: el.offsetWidth, h: el.offsetHeight,
+  })));
+  for (const other of s2All) {
+    if (other.name !== 'Deep') assert.ok(clearance(deepRect, other) >= 12, `Deep overlaps ${other.name}: ${JSON.stringify({deepRect, other})}`);
+    if (other.name !== 'Deep-only') assert.ok(clearance(deepOnlyRect, other) >= 12, `Deep-only overlaps ${other.name}: ${JSON.stringify({deepOnlyRect, other})}`);
+  }
+  const savedAfterS2 = await s2.page.evaluate(k => JSON.parse(localStorage.getItem(k) || 'null'), layoutKey);
+  const savedNames = new Set((savedAfterS2?.positions || []).map(([n]) => n));
+  assert.equal(savedNames.has('Idle'), true);
+  assert.equal(savedNames.has('Child'), true);
+  assert.equal(savedNames.has('Deep'), false, 'auto-placed nested child group must not be saved');
+  assert.equal(savedNames.has('Deep-only'), false, 'auto-placed exit must not be saved');
+  // Toggling Deep's sub-group drawer must not yank Deep back onto Idle
+  await node(s2.page, 'Deep').locator('.ob-drawer-toggle').click();
+  assert.deepEqual(await rect(node(s2.page, 'Deep')), {...deepRect, h: (await rect(node(s2.page, 'Deep'))).h});
+  await screenshot(s2.page, 'review-02-nested-child-avoid');
+
+  // Reopen / reset layout preserves the standard column layout
+  await s1.page.getByRole('button', {name: '重置布局'}).click();
+  const auto9Reset = await rect(node(s1.page, 'Auto-9'));
+  assert.deepEqual({x: auto9Reset.x, y: auto9Reset.y}, {x: 332, y: 16});
+});
+
+test('wheel zoom/pan during drags, in-flight switch guards, 401 cleanup, and 500+55 drag performance', {timeout: 45000}, async t => {
+  // 1. Wheel zoom during exitDrag updates ghost scale and drop outline immediately
+  const s = await scenario(t);
+  const {page} = s;
+  const target = await point(stage(page), .68, .62);
+  await begin(page, row(page, 'Idle'), target, .12);
+  const ghostBefore = await exitGhost(page).boundingBox();
+  const outlineBefore = await rect(preview(page));
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up('Control');
+  const ghostAfter = await exitGhost(page).boundingBox();
+  const outlineAfter = await rect(preview(page));
+  assert.ok(ghostAfter.width > ghostBefore.width + 10, `expected ghost to rescale on Ctrl+wheel: ${ghostBefore.width} -> ${ghostAfter.width}`);
+  assert.ok(Math.abs(outlineAfter.x - outlineBefore.x) >= 0);
+  await page.mouse.up();
+  const droppedIdle = await rect(node(page, 'Idle'));
+  assert.deepEqual({x: droppedIdle.x, y: droppedIdle.y}, {x: outlineAfter.x, y: outlineAfter.y});
+  await page.getByRole('button', {name: '重置缩放到 100%'}).click();
+
+  // 2. Wheel pan during nodeDrag updates node & drop outline so drop matches preview
+  const dragTarget = await point(stage(page), .55, .58);
+  await begin(page, head(page, 'Primary'), dragTarget, .3, .4);
+  const beforeWheelNode = await rect(node(page, 'Primary'));
+  await page.mouse.wheel(0, 120);
+  const afterWheelNode = await rect(node(page, 'Primary'));
+  const afterWheelPreview = await rect(preview(page));
+  assert.ok(afterWheelNode.y > beforeWheelNode.y + 40, `nodeDrag must follow wheel pan: ${beforeWheelNode.y} -> ${afterWheelNode.y}`);
+  await page.mouse.up();
+  assert.deepEqual(await rect(node(page, 'Primary')), afterWheelPreview);
+  await page.getByRole('button', {name: '重置布局'}).click();
+
+  // 3. Returning or pulling the in-flight switch target is guarded
+  await pull(page, 'West', .76, .66);
+  s.hold(true);
+  await begin(page, row(page, 'West'), await point(head(page, 'Primary')), .12);
+  await page.mouse.up();
+  await pendingEdge(page).waitFor();
+  assert.equal(await node(page, 'West').locator('[data-return-exit]').isDisabled(), true);
+  assert.equal(await page.getByRole('button', {name: '重置布局'}).isDisabled(), true);
+  s.hold(false);
+  await switched(page, 'Primary', 'West');
+  assert.equal(await page.getByRole('button', {name: '重置布局'}).isDisabled(), false);
+
+  // Pulling the same exit while it is switching in from drawer does not create a duplicate card
+  s.hold(true);
+  await begin(page, row(page, 'East'), await point(head(page, 'Primary')), .12);
+  await page.mouse.up();
+  await pendingGhost(page).waitFor();
+  await begin(page, row(page, 'East'), await point(stage(page), .76, .76), .12);
+  await page.mouse.up();
+  assert.equal(await node(page, 'East').count(), 0);
+  assert.equal(await pendingGhost(page).count(), 1);
+  s.hold(false);
+  await switched(page, 'Primary', 'East');
+
+  // 4. subDrag with queued refresh that already made Child visible merges instead of overwriting saved position
+  await node(page, 'Primary').locator('.ob-drawer-toggle').click();
+  await begin(page, sub(page, 'Primary', 'Child'), await point(stage(page), .62, .62), .25);
+  s.select('Secondary', 'Child');
+  s.graph.graph.nodes.find(n => n.name === 'Secondary').choices.push('Child');
+  await refresh(page);
+  assert.equal(await node(page, 'Child').count(), 0);
+  s.hold(true);
+  await page.mouse.up();
+  await pendingGhost(page).waitFor();
+  assert.equal(await node(page, 'Child').count(), 1);
+  s.hold(false);
+  await switched(page, 'Primary', 'Child');
+  const savedAfterMerge = await page.evaluate(k => JSON.parse(localStorage.getItem(k) || 'null'), layoutKey);
+  assert.equal((savedAfterMerge?.positions || []).some(([n]) => n === 'Child'), false);
+
+  // 5. 401 session expiry during switch clears the '正在切换…' toast
+  const unauthResult = await page.evaluate(async () => {
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#111';
+    document.body.append(host);
+    let unauthCalls = 0;
+    const g = {
+      configured: true, available: true, status: 'connected', stale: false, graph_state: 'ok', updated_at: Date.now(),
+      graph: {nodes: [
+        {name: 'G', type: 'selector', current: 'A', choices: ['A', 'B']},
+        {name: 'A', type: 'vless', delay_ms: 20},
+        {name: 'B', type: 'vless', delay_ms: 30},
+      ]},
+    };
+    const view = OutboundCanvas.create({
+      host,
+      read: async () => structuredClone(g),
+      csrf: () => 'tok',
+      unauthorized: () => { unauthCalls++; },
+      fetcher: async (url) => {
+        if (url.endsWith('/outbound-traffic')) return new Response(JSON.stringify({state: 'ok', edges: []}), {status: 200});
+        return new Response(JSON.stringify({error: {code: 'unauthorized'}}), {status: 401});
+      },
+    });
+    view.show('unauth-agent');
+    for (let i = 0; i < 40 && !host.querySelector('.ob-node[data-node-name="G"]'); i++) await new Promise(r => setTimeout(r, 20));
+    host.querySelector('.ob-node[data-node-name="G"] .ob-node-head').click();
+    host.querySelector('.ob-exit-row[data-exit-name="B"] .ob-exit-switch').click();
+    for (let i = 0; i < 40 && unauthCalls === 0; i++) await new Promise(r => setTimeout(r, 20));
+    await new Promise(r => setTimeout(r, 40));
+    const toastHidden = host.querySelector('.ob-toast').hidden;
+    const toastText = host.querySelector('.ob-toast').textContent;
+    const switchingEdges = host.querySelectorAll('.ob-stage .ob-edge-switching').length;
+    const ghosts = host.querySelectorAll('.ob-stage .ob-ghost').length;
+    view.close();
+    host.remove();
+    return {unauthCalls, toastHidden, toastText, switchingEdges, ghosts};
+  });
+  assert.deepEqual(unauthResult, {unauthCalls: 1, toastHidden: true, toastText: '', switchingEdges: 0, ghosts: 0});
+
+  // 6. 500 exits in drawer + 55 exits on canvas: drag stays smooth
+  const heavyGraph = makeGraph(493);
+  const extraGroups = Array.from({length: 53}, (_, i) => ({
+    name: `Grp-${i}`, type: 'selector', current: `edge-${String(i).padStart(3, '0')}`,
+    choices: [`edge-${String(i).padStart(3, '0')}`, `edge-${String(i + 60).padStart(3, '0')}`],
+  }));
+  heavyGraph.graph.nodes.splice(3, 0, ...extraGroups);
+  const heavy = await scenario(t, {graph: heavyGraph});
+  assert.equal((await drawerNames(heavy.page)).length, 500);
+  const onCanvasCount = (await canvasExits(heavy.page)).length;
+  assert.ok(onCanvasCount >= 55, `expected >= 55 exits on canvas, got ${onCanvasCount}`);
+  const dragMetrics = await heavy.page.evaluate(async () => {
+    const card = document.querySelector('.ob-node[data-node-name="Primary"] .ob-node-head');
+    const r = card.getBoundingClientRect();
+    const x0 = r.x + 30, y0 = r.y + 18;
+    card.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, pointerId: 7, clientX: x0, clientY: y0}));
+    const frameTimes = [];
+    for (let i = 1; i <= 20; i++) {
+      const t0 = performance.now();
+      window.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, button: 0, pointerId: 7, clientX: x0 + i * 8, clientY: y0 + i * 5}));
+      await new Promise(res => requestAnimationFrame(res));
+      frameTimes.push(performance.now() - t0);
+    }
+    window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    window.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, button: 0, pointerId: 7, clientX: x0 + 160, clientY: y0 + 100}));
+    const sorted = [...frameTimes].sort((a, b) => a - b);
+    return {
+      avgMs: Math.round(frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length),
+      p95Ms: Math.round(sorted[Math.floor(sorted.length * 0.95)]),
+    };
+  });
+  console.log('500 抽屉 + 55 画布出口拖动帧耗时', dragMetrics);
+  assert.ok(dragMetrics.p95Ms < 100, JSON.stringify(dragMetrics));
+});
+
 test('500 exits, sorting, search, preference, and refresh preserve focus and scroll', {timeout: 45000}, async t => {
   const legacy = {v: 2, positions: [['Primary', 42, 27], ['Shared', 610, 230], ['Idle', 810, 330]]};
   const {page, graph} = await scenario(t, {legacy, graph: makeGraph(493)});

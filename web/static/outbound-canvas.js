@@ -250,53 +250,88 @@
  function resolvePositions(layout,heights,savedMap,prevPositions=null,widths=null,placement=null){
   const positions=new Map(),saved=savedMap instanceof Map?savedMap:new Map(),prev=prevPositions instanceof Map?prevPositions:null;
   const wFor=n=>(widths instanceof Map&&widths.get(n.name))||nodeWidthFor(n);
-  // 1. Place all group columns first so exits can align relative to their owning group.
-  for(let c=0;c<layout.columns.length;c++){
-   if(c===layout.exitCol)continue;
-   const autoX=PAD_X+c*COL_STEP,colNodes=layout.columns[c],pinned=new Map();
-   for(const n of colNodes){
-    if(placement?.name===n.name)continue;
-    if(saved.has(n.name)){
-     const v=saved.get(n.name);
-     if(typeof v==='number'&&Number.isFinite(v)){pinned.set(n.name,{x:autoX,y:Math.max(8,v)});continue;}
-     if(v&&typeof v==='object'&&Number.isFinite(v.y)){
-      pinned.set(n.name,{x:typeof v.x==='number'&&Number.isFinite(v.x)?Math.max(8,v.x):autoX,y:Math.max(8,v.y)});
-      continue;
-     }
-    }
-    if(prev?.has(n.name)){
-     const p=prev.get(n.name);
-     if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))pinned.set(n.name,{x:Math.max(8,p.x),y:Math.max(8,p.y)});
-    }
+  const readSavedPoint=(name,autoX)=>{
+   if(!saved.has(name))return null;
+   const v=saved.get(name);
+   if(typeof v==='number'&&Number.isFinite(v))return {x:autoX,y:Math.max(8,v)};
+   if(v&&typeof v==='object'&&Number.isFinite(v.y)){
+    return {x:typeof v.x==='number'&&Number.isFinite(v.x)?Math.max(8,v.x):autoX,y:Math.max(8,v.y)};
    }
-   if(!pinned.size){
-    let y=PAD_Y;
-    for(const n of colNodes){if(placement?.name===n.name)continue;const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y,col:c});y+=h+NODE_GAP;}
-   }else{
-    let maxBottom=PAD_Y-NODE_GAP;
-    for(const n of colNodes)if(pinned.has(n.name)){
-     const pt=pinned.get(n.name),h=heights.get(n.name)||88;
-     positions.set(n.name,{x:pt.x,y:pt.y,col:c});maxBottom=Math.max(maxBottom,pt.y+h);
-    }
-    let nextY=Math.max(PAD_Y,maxBottom+NODE_GAP);
-    for(const n of colNodes)if(!positions.has(n.name)&&placement?.name!==n.name){
-     const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y:nextY,col:c});nextY+=h+NODE_GAP;
-    }
-   }
-  }
+   return null;
+  };
   const place=(n,point,col)=>{
    const spot=nearestOpenSpot(point,wFor(n),placementHeight(n,heights.get(n.name)),positions,
     name=>wFor(layout.nodes.get(name)),name=>placementHeight(layout.nodes.get(name),heights.get(name)),n.name);
    positions.set(n.name,{...spot,col});
+   return spot;
   };
-  const c=layout.exitCol,deferred=[];
-  for(const n of layout.columns[c]||[]){
-   if(prev?.has(n.name))positions.set(n.name,{...prev.get(n.name),col:c});
-   else deferred.push(n);
+
+  if(!prev||!prev.size){
+   // Fresh render / reopen / reset layout: keep the original column-based arrangement.
+   for(let c=0;c<layout.columns.length;c++){
+    if(c===layout.exitCol)continue;
+    const autoX=PAD_X+c*COL_STEP,colNodes=layout.columns[c],pinned=new Map();
+    for(const n of colNodes){
+     if(placement?.name===n.name)continue;
+     const sp=readSavedPoint(n.name,autoX);
+     if(sp)pinned.set(n.name,sp);
+    }
+    if(!pinned.size){
+     let y=PAD_Y;
+     for(const n of colNodes){if(placement?.name===n.name)continue;const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y,col:c});y+=h+NODE_GAP;}
+    }else{
+     let maxBottom=PAD_Y-NODE_GAP;
+     for(const n of colNodes)if(pinned.has(n.name)){
+      const pt=pinned.get(n.name),h=heights.get(n.name)||88;
+      positions.set(n.name,{x:pt.x,y:pt.y,col:c});maxBottom=Math.max(maxBottom,pt.y+h);
+     }
+     let nextY=Math.max(PAD_Y,maxBottom+NODE_GAP);
+     for(const n of colNodes)if(!positions.has(n.name)&&placement?.name!==n.name){
+      const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y:nextY,col:c});nextY+=h+NODE_GAP;
+     }
+    }
+   }
+   const placedNode=layout.nodes.get(placement?.name);
+   if(isGroupNode(placedNode))place(placedNode,placement.point,layout.columnOf.get(placedNode.name));
+  }else{
+   // Live update: keep all already-drawn blocks fixed, place newly appearing groups
+   // at the nearest open spot, and then place newly appearing exits.
+   for(let c=0;c<layout.columns.length;c++){
+    for(const n of layout.columns[c]){
+     if(!prev.has(n.name))continue;
+     const p=prev.get(n.name);
+     if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))positions.set(n.name,{x:Math.max(8,p.x),y:Math.max(8,p.y),col:c});
+    }
+   }
+   const placedNode=layout.nodes.get(placement?.name);
+   if(isGroupNode(placedNode)&&!positions.has(placedNode.name)){
+    place(placedNode,placement.point,layout.columnOf.get(placedNode.name));
+   }
+   for(let c=0;c<layout.columns.length;c++){
+    if(c===layout.exitCol)continue;
+    const autoX=PAD_X+c*COL_STEP,colNodes=layout.columns[c];
+    let maxBottom=PAD_Y-NODE_GAP;
+    for(const n of colNodes){
+     const pt=positions.get(n.name);
+     if(pt&&pt.x<autoX+GROUP_WIDTH+CLEARANCE&&pt.x+wFor(n)+CLEARANCE>autoX){
+      maxBottom=Math.max(maxBottom,pt.y+(heights.get(n.name)||88));
+     }
+    }
+    let nextY=Math.max(PAD_Y,maxBottom+NODE_GAP);
+    for(const n of colNodes){
+     if(positions.has(n.name))continue;
+     const sp=readSavedPoint(n.name,autoX);
+     const spot=place(n,sp||{x:autoX,y:nextY},c);
+     if(!sp&&spot.x<autoX+GROUP_WIDTH+CLEARANCE&&spot.x+wFor(n)+CLEARANCE>autoX){
+      nextY=Math.max(nextY,spot.y+(heights.get(n.name)||88)+NODE_GAP);
+     }
+    }
+   }
   }
-  const placedNode=layout.nodes.get(placement?.name);
-  if(isGroupNode(placedNode))place(placedNode,placement.point,layout.columnOf.get(placedNode.name));
-  for(const n of deferred){
+
+  const c=layout.exitCol;
+  for(const n of layout.columns[c]||[]){
+   if(positions.has(n.name))continue;
    const preferred=saved.get(n.name);
    let point={x:PAD_X+c*COL_STEP,y:PAD_Y};
    const owner=layout.exits.get(n.name).usedBy[0];
@@ -769,7 +804,7 @@
    trafficNoteEl.hidden=trafficState!=='unsupported';
    const canStep=orderedIds.some(id=>id!==activeId);
    prevBtn.disabled=!canStep;nextBtn.disabled=!canStep;
-   tourBtn.disabled=!ok;candidatesBtn.disabled=!ok;resetBtn.disabled=!ok;
+   tourBtn.disabled=!ok;candidatesBtn.disabled=!ok;resetBtn.disabled=!ok||Boolean(switching);
    zoomOutBtn.disabled=!ok||zoom<=MIN_ZOOM+1e-6;zoomInBtn.disabled=!ok||zoom>=MAX_ZOOM-1e-6;zoomLabelBtn.disabled=!ok;
    setText(zoomLabelBtn,`${Math.round(zoom*100)}%`);
    candidatesBtn.setAttribute('aria-pressed',String(showAllCandidates));
@@ -870,6 +905,11 @@
    for(const n of layout.nodes.values())if(n.type==='selector')updateSelectorVisual(n);
    const enabled=canSwitch();
    for(const {button} of exitRows.values())button.disabled=!enabled;
+   for(const [name,elNode] of nodeEls){
+    const ret=elNode.querySelector('.ob-exit-return');
+    if(ret)ret.disabled=switching?.choice===name;
+   }
+   resetBtn.disabled=!Boolean(data&&data.graph_state==='ok'&&layout?.hasGroups)||Boolean(switching);
   }
 
   function updateSingleFlowVisual(k,st){
@@ -1030,26 +1070,41 @@
 
   const exitSubtitleText=n=>{const d=formatDelay(n);return d?`${n.type||'outbound'} · ${d}`:(n.type||'outbound');};
 
-  function reflowColumnAfterDrawerToggle(colIdx){
+  function reflowColumnAfterDrawerToggle(colIdx,toggledName,prevHeight){
    const colNodes=layout?.columns?.[colIdx];if(!colNodes)return;
-   let nextY=PAD_Y;
-   for(const n of colNodes){
-    const pos=positions.get(n.name),h=nodeHeights.get(n.name)||88;if(!pos)continue;
-    if(savedPositions.has(n.name)){nextY=Math.max(nextY,pos.y+h+NODE_GAP);continue;}
-    if(pos.y!==nextY){pos.y=nextY;const card=nodeEls.get(n.name);if(card)card.style.top=`${nextY}px`;updateEdgesForNode(n.name);}
+   const startIdx=colNodes.findIndex(n=>n.name===toggledName);
+   if(startIdx<0)return;
+   const toggledPos=positions.get(toggledName);if(!toggledPos)return;
+   const newHeight=nodeHeights.get(toggledName)||88;
+   let prevOldBottom=toggledPos.y+prevHeight;
+   let nextY=toggledPos.y+newHeight+NODE_GAP;
+   for(let i=startIdx+1;i<colNodes.length;i++){
+    const n=colNodes[i],pos=positions.get(n.name),h=nodeHeights.get(n.name)||88;
+    if(!pos||pos.x!==toggledPos.x)continue;
+    if(savedPositions.has(n.name)){
+     prevOldBottom=Math.max(prevOldBottom,pos.y+h);
+     nextY=Math.max(nextY,pos.y+h+NODE_GAP);
+     continue;
+    }
+    const oldY=pos.y;
+    const tightlyStacked=oldY===prevOldBottom+NODE_GAP;
+    prevOldBottom=Math.max(prevOldBottom,oldY+h);
+    const targetY=oldY<nextY?nextY:(tightlyStacked?nextY:oldY);
+    if(targetY!==oldY){pos.y=targetY;const card=nodeEls.get(n.name);if(card)card.style.top=`${targetY}px`;updateEdgesForNode(n.name);}
     nextY=pos.y+h+NODE_GAP;
    }
   }
 
   function toggleDrawer(groupName){
    const dr=drawerRefs.get(groupName),card=nodeEls.get(groupName);if(!dr||!card)return;
+   const prevHeight=nodeHeights.get(groupName)||card.offsetHeight||88;
    const isOpen=!openDrawers.has(groupName);
    if(isOpen)openDrawers.add(groupName);else openDrawers.delete(groupName);
    dr.list.hidden=!isOpen;dr.toggle.setAttribute('aria-expanded',String(isOpen));
    setText(dr.arrow,isOpen?'⌃':'⌄');card.classList.toggle('has-open-drawer',isOpen);
    const h=card.offsetHeight||88;nodeHeights.set(groupName,h);
    const pos=positions.get(groupName);
-   if(pos){reflowColumnAfterDrawerToggle(pos.col);ensureSvgBounds(pos.x+(nodeWidths.get(groupName)||GROUP_WIDTH)+PAD_X,pos.y+h+PAD_Y);}
+   if(pos){reflowColumnAfterDrawerToggle(pos.col,groupName,prevHeight);ensureSvgBounds(pos.x+(nodeWidths.get(groupName)||GROUP_WIDTH)+PAD_X,pos.y+h+PAD_Y);}
   }
 
   function syncPullOrder(previousLayout){
@@ -1119,7 +1174,9 @@
    const badge=nodeNumbers.get(name);
    if(badge){
     setText(badge,String(number));badge.dataset.tone=tone;
-    nodeEls.get(name).querySelector('.ob-exit-return').hidden=!pulledExits.has(name);
+    const ret=nodeEls.get(name).querySelector('.ob-exit-return');
+    ret.hidden=!pulledExits.has(name);
+    ret.disabled=switching?.choice===name;
    }
   }
 
@@ -1600,7 +1657,7 @@
    updateAllSelectorInteractivity();
    queuedGraph=null;
    const re=edgeByKey.get(`${groupName}\0${choiceName}`);if(re)updateHighlights({edgesToUpdate:[re]});
-   if(failErr?.name==='AbortError')return false;
+   if(failErr?.name==='AbortError'){if(toast?.kind==='switching')setToast('','');return false;}
    if(failErr?.definite)setToast('error',`切换失败：${failErr.message||'切换失败'}（已保持原出站）`,{kind:'switch-error'});
    else if(failErr?.code==='outcome_unknown')setToast('warning',failErr.message||'没有确认成功，请刷新看一下',{kind:'switch-unknown'});
    else setToast('warning','切换结果确认中…',{kind:'switch-unknown'});
@@ -2061,14 +2118,17 @@
    void triggerSwitch(group.name,name,{point,preview});
   }
 
-  function canvasHit(e){
-   const under=doc.elementFromPoint(e.clientX,e.clientY);
-   return under&&stage.contains(under)&&!under.closest('.ob-toast,.ob-state-box');
+  function hitTestCanvasAt(cx,cy){
+   const under=doc.elementFromPoint(cx,cy);
+   if(!under||!stage.contains(under)||under.closest('.ob-toast,.ob-state-box'))return {inCanvas:false,nodeName:null};
+   const domHit=under.closest('.ob-node');
+   return {inCanvas:true,nodeName:domHit&&nodesLayer.contains(domHit)?domHit.dataset.nodeName:null};
   }
 
   function exitDrop(e,drag){
-   if(!canvasHit(e))return null;
-   const hit=layout.nodes.get(hitTestNodeAt(e.clientX,e.clientY));
+   const {inCanvas,nodeName}=hitTestCanvasAt(e.clientX,e.clientY);
+   if(!inCanvas)return null;
+   const hit=layout.nodes.get(nodeName);
    const height=EXIT_PLACEMENT_HEIGHT,onCanvas=layout.nodes.has(drag.name);
    if(isGroupNode(hit)){
     if(!drag.targets.has(hit.name))return null;
@@ -2103,6 +2163,50 @@
   function hitTestNodeAt(cx,cy){
    const domHit=doc.elementFromPoint(cx,cy)?.closest?.('.ob-node');
    return domHit&&nodesLayer.contains(domHit)?domHit.dataset.nodeName:null;
+  }
+
+  function updateExitDragVisual(e){
+   const drag=exitDrag;if(!drag?.moved)return;
+   const drop=exitDrop(e,drag),group=drop?.group;
+   const hovered=group?.name??null;
+   movePointerGhost(drag.ghost,e,72,22);
+   if(hovered!==drag.hoveredGroup){
+    nodeEls.get(drag.hoveredGroup)?.classList.remove('is-drop-hover');
+    nodeEls.get(hovered)?.classList.add('is-drop-hover');
+    drag.hoveredGroup=hovered;
+   }
+   previewDrop(drop?.spot,EXIT_WIDTH,EXIT_PLACEMENT_HEIGHT);
+  }
+
+  function updateWireDragVisual(e){
+   if(!wireDrag||!dragPathEl)return;
+   const pt=clientToWorld(e.clientX,e.clientY);
+   const hit=hitTestNodeAt(e.clientX,e.clientY);
+   dragPathEl.setAttribute('d',bezierPath(wireDrag.startX,wireDrag.startY,pt.x,pt.y));
+   const nextH=hit&&wireDrag.validTargets.has(hit)?hit:null;
+   if(nextH!==wireDrag.hoveredTarget){
+    nodeEls.get(wireDrag.hoveredTarget)?.classList.remove('is-drop-hover');
+    nodeEls.get(nextH)?.classList.add('is-drop-hover');
+    wireDrag.hoveredTarget=nextH;
+   }
+  }
+
+  function updateSubDragVisual(e){
+   if(!subDrag?.moved)return;
+   const point=subGhostPoint(e);
+   const {inCanvas}=hitTestCanvasAt(e.clientX,e.clientY);
+   const drop=inCanvas?subDrop(point,subDrag):null;
+   movePointerGhost(subDrag.ghost,e,GROUP_WIDTH/2,22);
+   previewDrop(drop?.point,GROUP_WIDTH,subDrag.height);
+   dragPathEl.setAttribute('d',bezierPath(subDrag.portX,subDrag.portY,point.x,point.y+22));
+  }
+
+  function updateNodeDragVisual(e){
+   const drag=nodeDrag;if(!drag?.moved)return;
+   drag.point=draggedNodePoint(e,drag);
+   const spot=freeSpot(drag.name,drag.point,drag.width,drag.height);
+   drawNodePosition(drag.name,drag.nodeEl,drag.point);
+   previewDrop(spot,drag.width,drag.height);
   }
 
   // ---- Events ----
@@ -2140,13 +2244,14 @@
    if(e.button!==0||(e.pointerType==='touch'&&e.isPrimary===false)||narrowScreen.matches||isDragging()||e.target.closest('button'))return;
    const row=e.target.closest('[data-exit-name]');if(!row)return;
    const name=row.dataset.exitName;
+   if(switching&&switching.choice===name&&switching.ghostPos)return;
    exitDrag={name,pointerId:e.pointerId,startClientX:e.clientX,startClientY:e.clientY,moved:false,targets:new Set(),hoveredGroup:null};
   },sig);
   tourBackdrop.addEventListener('click',()=>nextTour(),sig);
   tourNextBtn.addEventListener('click',()=>nextTour(),sig);
   tourSkipBtn.addEventListener('click',()=>closeTour(true),sig);
   candidatesBtn.addEventListener('click',()=>{showAllCandidates=!showAllCandidates;candidatesBtn.setAttribute('aria-pressed',String(showAllCandidates));updateHighlights();},sig);
-  resetBtn.addEventListener('click',()=>{if(!activeId)return;clearSavedLayout(getStorage(),activeId);pulledExits.clear();savedPositions=new Map();positions=new Map();selectedGroup=null;panX=0;panY=0;zoom=1;renderGraph({preservePositions:false});},sig);
+  resetBtn.addEventListener('click',()=>{if(!activeId||switching)return;clearSavedLayout(getStorage(),activeId);pulledExits.clear();savedPositions=new Map();positions=new Map();selectedGroup=null;panX=0;panY=0;zoom=1;renderGraph({preservePositions:false});},sig);
   zoomOutBtn.addEventListener('click',()=>setZoom(zoom-ZOOM_STEP),sig);
   zoomInBtn.addEventListener('click',()=>setZoom(zoom+ZOOM_STEP),sig);
   zoomLabelBtn.addEventListener('click',()=>setZoom(1),sig);
@@ -2175,10 +2280,18 @@
 
   stage.addEventListener('wheel',e=>{
    if(!layout?.hasGroups)return;e.preventDefault();
-   if(e.ctrlKey||e.metaKey){setZoom(zoom+(e.deltaY<0?ZOOM_STEP:-ZOOM_STEP),e.clientX,e.clientY);return;}
-   if(e.shiftKey)panX-=(e.deltaX!==0?e.deltaX:e.deltaY);
-   else{panX-=e.deltaX;panY-=e.deltaY;}
-   applyTransform();
+   const prevPanX=panX,prevPanY=panY;
+   if(e.ctrlKey||e.metaKey){setZoom(zoom+(e.deltaY<0?ZOOM_STEP:-ZOOM_STEP),e.clientX,e.clientY);}
+   else{
+    if(e.shiftKey)panX-=(e.deltaX!==0?e.deltaX:e.deltaY);
+    else{panX-=e.deltaX;panY-=e.deltaY;}
+    applyTransform();
+   }
+   if(panDrag){panDrag.startPanX+=panX-prevPanX;panDrag.startPanY+=panY-prevPanY;}
+   if(exitDrag?.moved)updateExitDragVisual(e);
+   else if(wireDrag&&dragPathEl)updateWireDragVisual(e);
+   else if(subDrag?.moved)updateSubDragVisual(e);
+   else if(nodeDrag?.moved)updateNodeDragVisual(e);
   },{passive:false,signal:events.signal});
 
   stage.addEventListener('pointerdown',e=>{
@@ -2252,27 +2365,11 @@
       card.classList.toggle('is-drag-dimmed',!drag.targets.has(name));
      }
     }
-    movePointerGhost(drag.ghost,e,72,22);
-    const drop=exitDrop(e,drag),group=drop?.group;
-    const hovered=group?.name??null;
-    if(hovered!==drag.hoveredGroup){
-     nodeEls.get(drag.hoveredGroup)?.classList.remove('is-drop-hover');
-     nodeEls.get(hovered)?.classList.add('is-drop-hover');
-     drag.hoveredGroup=hovered;
-    }
-    previewDrop(drop?.spot,EXIT_WIDTH,EXIT_PLACEMENT_HEIGHT);
+    updateExitDragVisual(e);
     return;
    }
    if(wireDrag?.pointerId===e.pointerId&&dragPathEl){
-    const pt=clientToWorld(e.clientX,e.clientY);
-    dragPathEl.setAttribute('d',bezierPath(wireDrag.startX,wireDrag.startY,pt.x,pt.y));
-    const hit=hitTestNodeAt(e.clientX,e.clientY);
-    const nextH=hit&&wireDrag.validTargets.has(hit)?hit:null;
-    if(nextH!==wireDrag.hoveredTarget){
-     nodeEls.get(wireDrag.hoveredTarget)?.classList.remove('is-drop-hover');
-     nodeEls.get(nextH)?.classList.add('is-drop-hover');
-     wireDrag.hoveredTarget=nextH;
-    }
+    updateWireDragVisual(e);
     return;
    }
    if(subDrag?.pointerId===e.pointerId){
@@ -2282,13 +2379,7 @@
      subDrag.ghost.setAttribute('aria-hidden','true');
      stage.classList.add('is-sub-dragging');dragPathEl=svgEl('path',{class:'ob-edge ob-edge-drag'});edgesBaseGroup.append(dragPathEl);
     }
-    if(subDrag.moved){
-     const point=subGhostPoint(e);
-     movePointerGhost(subDrag.ghost,e,GROUP_WIDTH/2,22);
-     const drop=canvasHit(e)?subDrop(point,subDrag):null;
-     previewDrop(drop?.point,GROUP_WIDTH,subDrag.height);
-     dragPathEl.setAttribute('d',bezierPath(subDrag.portX,subDrag.portY,point.x,point.y+22));
-    }
+    if(subDrag.moved)updateSubDragVisual(e);
     return;
    }
    if(nodeDrag?.pointerId===e.pointerId){
@@ -2296,12 +2387,7 @@
      nodeDrag.moved=true;try{stage.setPointerCapture?.(nodeDrag.pointerId);}catch{}
      nodeDrag.nodeEl.classList.add('is-dragging');stage.classList.add('is-node-dragging');
     }
-    if(nodeDrag.moved){
-     const drag=nodeDrag;
-     drag.point=draggedNodePoint(e,drag);
-     drawNodePosition(drag.name,drag.nodeEl,drag.point);
-     previewDrop(freeSpot(drag.name,drag.point,drag.width,drag.height),drag.width,drag.height);
-    }
+    if(nodeDrag.moved)updateNodeDragVisual(e);
     return;
    }
    if(panDrag?.pointerId===e.pointerId){
@@ -2335,10 +2421,12 @@
     if(hit&&validTargets.has(hit)&&layout?.nodes.has(hit))void triggerSwitch(group,hit);
     return;
    }else if(subDrag?.pointerId===e.pointerId){
-    const {group,choice,moved}=subDrag,drop=moved&&canvasHit(e)?subDrop(subGhostPoint(e),subDrag):null;
+    const {group,choice,height,moved}=subDrag;
+    const inCanvas=moved&&hitTestCanvasAt(e.clientX,e.clientY).inCanvas;
+    const pt=inCanvas?subGhostPoint(e):null;
     cancelSubDrag();finishDrag();
     if(!moved)setToast('info','拖到画布上松开才会切换',{autoHideMs:2200,kind:'sub-hint'});
-    else if(drop)void triggerSwitch(group,choice,drop);
+    else if(inCanvas&&layout?.nodes.has(group))void triggerSwitch(group,choice,subDrop(pt,{choice,height}));
     return;
    }else if(nodeDrag?.pointerId===e.pointerId){
     const {name,width,height,moved}=nodeDrag;
@@ -2376,7 +2464,7 @@
    const testBtn=e.target.closest('.ob-test-btn');
    if(testBtn){e.stopPropagation();if(testBtn.dataset.testNode)triggerDelayTest([testBtn.dataset.testNode]);return;}
    const putBack=e.target.closest('[data-return-exit]');
-   if(putBack&&pulledExits.delete(putBack.dataset.returnExit)){renderGraph({preservePositions:true});return;}
+   if(putBack&&switching?.choice!==putBack.dataset.returnExit&&pulledExits.delete(putBack.dataset.returnExit)){renderGraph({preservePositions:true});return;}
    if(e.target.closest('.ob-out-port')||e.target.closest('.ob-sub-item'))return;
    const drBtn=e.target.closest('.ob-drawer-toggle');
    if(drBtn){if(drBtn.dataset.drawerGroup)toggleDrawer(drBtn.dataset.drawerGroup);return;}
