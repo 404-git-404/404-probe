@@ -147,6 +147,18 @@ func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 		if r.URL.Path == "/api/v1/report" || strings.HasPrefix(r.URL.Path, "/api/v1/agent/") {
 			record(execution{Agent: "report", Name: r.URL.Path, Node: child.Node})
 		}
+		// A write a handover test marks as late has passed the request gate and
+		// is still on its way until this Server is as far as the test says.
+		if until := r.Header.Get(headerLate); until != "" {
+			writer := &statusWriter{ResponseWriter: w}
+			record(execution{Agent: passedGate, Name: r.URL.Path, Node: child.Node})
+			defer func() { // also when the gate drops the answer
+				record(execution{Agent: carriedOut, Name: r.URL.Path, Sent: int64(writer.status), Node: child.Node})
+			}()
+			r.Body = &lateBody{ReadCloser: r.Body, wait: func() { holdBack(child.Authority, until) }}
+			handler.ServeHTTP(writer, r)
+			return
+		}
 		found := renamePath.FindStringSubmatch(r.URL.Path)
 		if r.Method != http.MethodPut || found == nil {
 			handler.ServeHTTP(w, r)
@@ -158,6 +170,16 @@ func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 			Name string `json:"name"`
 		}
 		_ = json.Unmarshal(body, &request)
+		if strings.HasPrefix(request.Name, latePrefix) {
+			record(execution{Agent: passedGate, Name: r.URL.Path, Node: child.Node})
+			holdBack(child.Authority, untilNotServing)
+			status := &statusWriter{ResponseWriter: w}
+			defer func() {
+				record(execution{Agent: carriedOut, Name: r.URL.Path, Sent: int64(status.status), Node: child.Node})
+			}()
+			handler.ServeHTTP(status, r)
+			return
+		}
 		sent, _ := strconv.ParseInt(r.Header.Get(panelproto.HeaderSentAt), 10, 64)
 		writer := &statusWriter{ResponseWriter: w}
 		// The log is what a later read is judged against, so it must be in the
