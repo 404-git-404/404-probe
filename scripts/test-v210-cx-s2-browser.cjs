@@ -1,9 +1,9 @@
 'use strict';
 const {test, before, after} = require('node:test');
 const assert = require('node:assert/strict');
+const {setTimeout: delay} = require('node:timers/promises');
 const fs = require('node:fs');
 const path = require('node:path');
-const {expect} = require(path.join(process.env.M02_PLAYWRIGHT, 'test'));
 const {launch} = require('./lib/v11-panel-fixture.cjs');
 const {start, ID} = require('./lib/v110-dashboard-fixture.cjs');
 
@@ -136,7 +136,12 @@ async function harness(t, {width = 1440, theme = 'dark', trafficResponse, lateRe
       options?.signal?.addEventListener('abort', () => { call.aborted = true; });
       // Simulate a transport that delivers a response despite cancellation.
       return fetchOriginal(url, lateResponses ? {...options, signal: undefined} : options).then(response => {
-        call.completed = true;
+        const readJSON = response.json.bind(response);
+        response.json = async () => {
+          const data = await readJSON();
+          call.completed = true;
+          return data;
+        };
         return response;
       });
     };
@@ -165,7 +170,11 @@ async function ready(page, label = '1 分钟') {
   await chart(page, 'main').locator('svg').waitFor();
   await chart(page, 'loss').locator('svg').waitFor();
   await chart(page, 'traffic').locator('svg').waitFor();
-  await expect(traffic(page).locator('.net-traffic-resolution')).toHaveText('分辨率 ' + label);
+  await waitText(traffic(page).locator('.net-traffic-resolution'), '分辨率 ' + label);
+}
+
+async function waitText(locator, text) {
+  await locator.filter({hasText: text}).waitFor();
 }
 
 async function alignment(page) {
@@ -198,7 +207,7 @@ async function hover(page, name, fraction = .35) {
 }
 
 async function allCrosses(page) {
-  await expect(cross(page)).toHaveCount(3);
+  assert.equal(await cross(page).count(), 3);
   const xs = await cross(page).evaluateAll(els => els.map(el => el.getAttribute('x1')));
   assert.equal(new Set(xs).size, 1, `crosshair x values ${xs}`);
   return xs[0];
@@ -226,8 +235,8 @@ for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark'], [3
     await selectMachine(page, 0);
     await ready(page);
     await alignment(page);
-    await expect(traffic(page).locator('h3')).toHaveText('流量 · MB/s');
-    await expect(traffic(page).locator('dl')).toContainText('482.36 GB');
+    assert.equal(await traffic(page).locator('h3').textContent(), '流量 · MB/s');
+    await waitText(traffic(page).locator('dl'), '482.36 GB');
     assert(await traffic(page).locator('.net-traffic-line').first().evaluate(el =>
       getComputedStyle(el).stroke === getComputedStyle(el).color &&
       getComputedStyle(el).getPropertyValue('--color-net-traffic-down').trim() === getComputedStyle(el).getPropertyValue('--color-chart-down').trim()));
@@ -242,11 +251,11 @@ for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark'], [3
       await ready(page, '1 小时');
       await alignment(page);
       await page.locator('.net-heat-cell').first().waitFor();
-      await expect(traffic(page).locator('[title="最高的一分钟"]')).toHaveCount(2);
+      assert.equal(await traffic(page).locator('[title="最高的一分钟"]').count(), 2);
       await screenshot(page, `${theme}-${width}-30d`);
       if (theme === 'dark') {
         await hover(page, 'traffic');
-        await expect(page.locator('.net-traffic-tip')).toContainText('最高一分钟');
+        await waitText(page.locator('.net-traffic-tip'), '最高一分钟');
         await screenshot(page, 'dark-1440-30d-hover');
       }
     }
@@ -261,10 +270,11 @@ test('all three plots drive hover, keyboard and range selection', async t => {
     await hover(page, name);
     const initial = await allCrosses(page);
     if (name === 'traffic') {
-      await expect(page.locator('.net-traffic-tip')).toContainText(/↓ .*↑ /);
-      await expect(page.locator('.net-traffic-tip')).not.toContainText('最高一分钟');
+      const tip = page.locator('.net-traffic-tip');
+      await waitText(tip, /↓ .*↑ /);
+      assert.doesNotMatch(await tip.textContent(), /最高一分钟/);
     } else {
-      await expect(page.locator('.net-tooltip')).toContainText('ms');
+      await waitText(page.locator('.net-tooltip'), 'ms');
       assert.equal(await page.locator('.net-tooltip').evaluate(tip => tip.style.top), '10px');
     }
     await chart(page, name).focus();
@@ -274,9 +284,9 @@ test('all three plots drive hover, keyboard and range selection', async t => {
     await page.keyboard.press('ArrowLeft');
     assert.equal(await allCrosses(page), initial);
     await page.keyboard.press('Escape');
-    await expect(cross(page)).toHaveCount(0);
+    assert.equal(await cross(page).count(), 0);
     await startDrag(page, name);
-    await expect(brush(page)).toHaveCount(3);
+    assert.equal(await brush(page).count(), 3);
     const selections = await brush(page).evaluateAll(els => els.map(el => el.getAttribute('x') + '/' + el.getAttribute('width')));
     assert.equal(new Set(selections).size, 1);
     await page.mouse.up();
@@ -286,7 +296,7 @@ test('all three plots drive hover, keyboard and range selection', async t => {
     assert(new URL(await page.evaluate(() => trafficCalls.at(-1).url), page.url()).searchParams.has('start'));
     await reset.click();
     await ready(page);
-    await expect(reset).toHaveCount(0);
+    assert.equal(await reset.count(), 0);
     assert.match(await page.evaluate(() => trafficCalls.at(-1).url), /window=24h$/);
   }
 });
@@ -303,7 +313,7 @@ test('quality controls and target isolation leave the traffic series and request
   await target.hover();
   assert.equal(await getPath(), original);
   await target.click();
-  await expect(target).toHaveAttribute('aria-pressed', 'false');
+  assert.equal(await target.getAttribute('aria-pressed'), 'false');
   await control(page, 'protocol', 'icmp').click();
   await ready(page);
   await control(page, 'family', 'ipv6').click();
@@ -322,19 +332,19 @@ test('traffic loads independently, fails, retries and handles no samples', async
     if (id === ID(0) && attempts++ === 0) return first;
   }});
   await selectMachine(page, 0);
-  await expect(traffic(page)).toContainText('正在读取流量…');
+  await waitText(traffic(page), '正在读取流量…');
   await chart(page, 'main').locator('svg').waitFor();
   await page.locator('.net-heat-cell').first().waitFor();
   await page.locator('.net-alerts').waitFor();
   const upperPlot = await chart(page, 'main').locator('svg').elementHandle();
   release({status: 503, body: {error: {code: 'unavailable'}}});
-  await expect(traffic(page)).toContainText('流量读取失败');
+  await waitText(traffic(page), '流量读取失败');
   await traffic(page).getByRole('button', {name: '重试'}).click();
   await ready(page);
   assert(await upperPlot.evaluate(el => el.isConnected), 'traffic retry leaves the upper chart mounted');
   await selectMachine(page, 2);
-  await expect(traffic(page)).toContainText('这段时间没有流量数据');
-  await expect(chart(page, 'traffic')).toBeHidden();
+  await waitText(traffic(page), '这段时间没有流量数据');
+  await chart(page, 'traffic').waitFor({state: 'hidden'});
 });
 
 test('late results are ignored on machine, range and page changes', async t => {
@@ -350,47 +360,48 @@ test('late results are ignored on machine, range and page changes', async t => {
   }
   async function ignored(index, name) {
     await page.waitForFunction(index => trafficCalls[index].aborted, index);
-    await expect.poll(() => release.has(name)).toBe(true);
+    for (let i = 0; !release.has(name) && i < 80; i++) await delay(25);
+    assert(release.has(name), 'old request reached the server');
     release.get(name)();
     await page.waitForFunction(index => trafficCalls[index].completed, index);
-    if (await traffic(page).count()) await expect(traffic(page)).not.toContainText('999 GB');
+    if (await traffic(page).count()) assert.doesNotMatch(await traffic(page).textContent(), /999 GB/);
   }
   await selectMachine(page, 0);
-  await expect(traffic(page)).toContainText('正在读取流量…');
+  await waitText(traffic(page), '正在读取流量…');
   await chart(page, 'main').locator('svg').waitFor();
   await waitCall(0);
   await selectMachine(page, 1);
-  await expect(traffic(page)).toContainText('222 GB');
+  await waitText(traffic(page), '222 GB');
   await ignored(0, ID(0) + '/24h');
   await control(page, 'window', '7d').click();
   await waitCall(2);
   await control(page, 'window', '30d').click();
-  await expect(traffic(page).locator('.net-traffic-resolution')).toHaveText('分辨率 1 小时');
+  await waitText(traffic(page).locator('.net-traffic-resolution'), '分辨率 1 小时');
   await ignored(2, ID(1) + '/7d');
   await control(page, 'window', '1h').click();
   await waitCall(4);
   await page.locator('#dashboard-network').click();
   await page.locator('.net-fleet tbody tr').first().waitFor();
   await ignored(4, ID(1) + '/1h');
-  await expect(traffic(page)).toHaveCount(0);
+  assert.equal(await traffic(page).count(), 0);
 });
 
 test('traffic can be hovered, zoomed and reset without monitoring targets', async t => {
   const {page} = await harness(t);
   await selectMachine(page, 1);
-  await expect(page.locator('#network-placeholder')).toContainText('还没有监测目标');
-  await expect(page.locator('.net-charts')).toHaveCount(0);
+  await waitText(page.locator('#network-placeholder'), '还没有监测目标');
+  assert.equal(await page.locator('.net-charts').count(), 0);
   await chart(page, 'traffic').locator('svg').waitFor();
   await hover(page, 'traffic');
-  await expect(cross(page)).toHaveCount(1);
-  await expect(page.locator('.net-traffic-tip')).toBeVisible();
+  assert.equal(await cross(page).count(), 1);
+  await page.locator('.net-traffic-tip').waitFor();
   await startDrag(page, 'traffic');
-  await expect(brush(page)).toHaveCount(1);
+  assert.equal(await brush(page).count(), 1);
   await page.mouse.up();
   const reset = traffic(page).locator('[data-net-reset]');
   await reset.waitFor();
   await chart(page, 'traffic').locator('svg').waitFor();
   await reset.click();
   await chart(page, 'traffic').locator('svg').waitFor();
-  await expect(reset).toHaveCount(0);
+  assert.equal(await reset.count(), 0);
 });
