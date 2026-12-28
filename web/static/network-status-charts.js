@@ -206,11 +206,11 @@
         areaGrads+'</defs>';
 
       for(const [ex1,ex2] of evBands){
-          svg+='<rect class="net-evening" x="'+ex1.toFixed(1)+'" y="'+top+'" width="'+Math.max(1,ex2-ex1).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-ev-main-'+uid+')"/>';
-          svg+='<line x1="'+ex1.toFixed(1)+'" x2="'+ex2.toFixed(1)+'" y1="'+top+'" y2="'+top+'" stroke="'+esc(cEvStroke)+'" stroke-width="1.5"/>';
-          if(ex2-ex1>44){
-            svg+='<text class="net-ev-label" x="'+((ex1+ex2)/2).toFixed(1)+'" y="'+(top+14)+'" text-anchor="middle">晚高峰</text>';
-          }
+        svg+='<rect class="net-evening" x="'+ex1.toFixed(1)+'" y="'+top+'" width="'+Math.max(1,ex2-ex1).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-ev-main-'+uid+')"/>';
+        svg+='<line x1="'+ex1.toFixed(1)+'" x2="'+ex2.toFixed(1)+'" y1="'+top+'" y2="'+top+'" stroke="'+esc(cEvStroke)+'" stroke-width="1.5"/>';
+        if(ex2-ex1>44){
+          svg+='<text class="net-ev-label" x="'+((ex1+ex2)/2).toFixed(1)+'" y="'+(top+14)+'" text-anchor="middle">晚高峰</text>';
+        }
       }
 
       const refPoints=visible[0]?.points||[];
@@ -607,7 +607,7 @@
       const interactive=()=>geo&&(isTraffic?traffic:visible.length);
       const listen=(name,fn)=>box.addEventListener(name,fn,{signal:events.signal});
       listen('pointermove',e=>{
-        if(!interactive())return;
+        if(!interactive()||(drag&&e.pointerId!==drag.pointer))return;
         const rect=box.getBoundingClientRect();
         const px=e.clientX-rect.left, py=e.clientY-rect.top;
         const topB=topBound(), lowB=lowBound();
@@ -625,7 +625,7 @@
         if(drag)renderBrush(at);
       });
       listen('pointerdown',e=>{
-        if(!interactive()||e.button!==0)return;
+        if(!interactive()||drag||e.button!==0)return;
         const rect=box.getBoundingClientRect();
         const px=e.clientX-rect.left, py=e.clientY-rect.top;
         const topB=topBound(), lowB=lowBound();
@@ -647,8 +647,8 @@
         renderBrush();
         clearHover();
       });
-      listen('pointerleave',()=>{if(!drag)clearHover();});
-      listen('blur',clearHover);
+      listen('pointerleave',()=>{if(!drag&&hoverPlot===kind)clearHover();});
+      listen('blur',()=>{if(hoverPlot===kind)clearHover();});
       listen('keydown',e=>{
         if(!interactive())return;
         if(e.key==='Escape'){clearHover();return;}

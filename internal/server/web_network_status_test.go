@@ -151,7 +151,9 @@ func TestTrafficRangeWebRoute(t *testing.T) {
 	app.now = func() time.Time { return now }
 	path := webAgentPathPrefix + id + "/traffic/range"
 	response := httptest.NewRecorder()
-	app.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+"?window=24h", nil))
+	request := httptest.NewRequest(http.MethodGet, path+"?window=24h", nil)
+	request.Host = "probe.test"
+	app.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated: %d", response.Code)
 	}
