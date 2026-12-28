@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -116,7 +117,17 @@ func New(o Options) (*Program, error) {
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		cache:  newCache(o.Now), streams: make(map[*browserStream]struct{}), pageAt: make(map[string]time.Time), active: make(map[string]time.Time),
 		passwordSlots: make(chan struct{}, 2)}
-	p.public = &http.Client{Transport: o.Public, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	public := o.Public
+	if public == nil {
+		// Never looked up: the program starts seconds after the panel address is made.
+		panelURL, err := url.Parse(o.Config.PanelOrigin)
+		if err != nil {
+			return nil, err
+		}
+		names := []string{panelURL.Hostname()}
+		public = panelproto.EdgeTransport(func() (string, []string) { return o.Config.AgentOrigin, names })
+	}
+	p.public = &http.Client{Transport: public, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	p.auth = authState{revoked: make(map[string]int64), changed: make(chan struct{})}
 	if err := p.loadState(); err != nil {
 		return nil, err

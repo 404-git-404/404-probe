@@ -261,9 +261,18 @@ func (e *Env) ask(c *change, agentHost string) (string, map[string]string, error
 
 // tokenLink opens Cloudflare's page with the permissions it can fill in.
 func tokenLink() string {
-	keys := `[{"key":"workers_scripts","type":"edit"},{"key":"workers_routes","type":"edit"},{"key":"dns","type":"edit"},{"key":"zone","type":"read"}]`
+	keys := `[{"key":"argotunnel","type":"edit"},{"key":"workers_scripts","type":"edit"},{"key":"workers_routes","type":"edit"},{"key":"dns","type":"edit"},{"key":"zone","type":"read"}]`
 	return "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" + url.QueryEscape(keys) +
 		"&accountId=*&zoneId=all&name=404-probe-nearby"
+}
+
+// link wraps an address so that a terminal opens all of it, however many lines
+// it takes. Terminals without this show the address as it is.
+func (e *Env) link(address string) string {
+	if !e.Links {
+		return address
+	}
+	return "\x1b]8;;" + address + "\x1b\\" + address + "\x1b]8;;\x1b\\"
 }
 
 var tokenText = regexp.MustCompile(`^[A-Za-z0-9_.-]{20,512}$`)
@@ -287,8 +296,9 @@ func (e *Env) token(file string) (string, error) {
 	} else {
 		e.say("")
 		e.say("需要一个 Cloudflare 令牌（只在这次命令里用，不会保存）：")
-		e.say("1. 浏览器打开：%s", tokenLink())
-		e.say("2. 页面上已经勾好了几项。链接填不了 Tunnel 这一项，请点「添加更多」手动加上。最后要有这五项：")
+		e.say("1. 浏览器打开下面这个链接（点开是空白页，就把整段链接选中，复制到地址栏）：")
+		e.say("%s", e.link(tokenLink()))
+		e.say("2. 页面上应该已经有这五项，缺了再点「添加更多」手动加上：")
 		for _, permission := range []string{permTunnel, permWorkers, permDNS, permRoutes, permZone} {
 			e.say("     %s", permission)
 		}
@@ -500,6 +510,8 @@ func (c *change) later(undo func(context.Context) error) { c.undo = append(c.und
 // long as possible.
 func (c *change) run(ctx context.Context) error {
 	e, state := c.e, c.state
+	// Nothing on this machine may look up the names made below.
+	e.reach(state)
 	if c.before == nil {
 		state.Active = false
 	}
@@ -1010,9 +1022,20 @@ func (c *change) activate(ctx context.Context) error {
 
 func (c *change) awaitBackend(ctx context.Context, node Node) error {
 	e := c.e
+	last := ""
 	if e.wait(ctx, healthLimit, func() bool {
 		status, header, _, err := e.get(ctx, "https://"+node.Host+"/healthz", c.p.workerKey())
-		return err == nil && status == http.StatusNoContent && header.Get(panelproto.HeaderNode) == node.ID
+		switch {
+		case err != nil:
+			last = unreachable(err)
+		case status != http.StatusNoContent:
+			last = answered(status, header)
+		case header.Get(panelproto.HeaderNode) != node.ID:
+			last = "答复的是另一台机器"
+		default:
+			return true
+		}
+		return false
 	}) {
 		return nil
 	}
@@ -1023,7 +1046,7 @@ func (c *change) awaitBackend(ctx context.Context, node Node) error {
 	if report, ok := c.p.report(ctx, node.ID); ok && report.Problem != "" {
 		why = report.Problem
 	}
-	return fmt.Errorf("「%s」的后台网址 https://%s 一直打不开：%s", node.Label, node.Host, why)
+	return fmt.Errorf("「%s」的后台网址 https://%s 一直打不开（最后一次：%s）：%s", node.Label, node.Host, last, why)
 }
 
 // locate takes each machine's position from its own panel program and lets the
@@ -1104,27 +1127,44 @@ func distanceKm(lat1, lon1, lat2, lon2 float64) float64 {
 // check looks at the whole path once, as a visitor and as each machine.
 func (c *change) check(ctx context.Context) error {
 	e, state := c.e, c.state
-	step := func(what string, ok func() bool) error {
-		if e.wait(ctx, checkLimit, ok) {
+	// step repeats a look until it finds nothing wrong, and says the last thing that was.
+	step := func(what string, limit time.Duration, look func() string) error {
+		last := ""
+		if e.wait(ctx, limit, func() bool { last = look(); return last == "" }) {
 			e.say("  ✓ %s", what)
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("自检没有通过：" + what)
+		return fmt.Errorf("自检没有通过：%s（最后一次：%s）", what, last)
 	}
-	if err := step("经面板网址能打开登录页", func() bool {
-		status, header, _, err := e.get(ctx, state.PanelOrigin+"/login", "")
-		return err == nil && status == http.StatusOK && header.Get(panelproto.HeaderNode) != ""
+	// wrong says how an answer differs from the status wanted, from the panel
+	// program when panel is set.
+	wrong := func(address, key string, status int, panel bool) string {
+		got, header, _, err := e.get(ctx, address, key)
+		if err != nil {
+			return unreachable(err)
+		}
+		if got != status || panel && header.Get(panelproto.HeaderNode) == "" {
+			return answered(got, header)
+		}
+		return ""
+	}
+	if err := step("经面板网址能打开登录页", checkLimit, func() string {
+		return wrong(state.PanelOrigin+"/login", "", http.StatusOK, true)
 	}); err != nil {
 		return err
 	}
 	for _, node := range state.Nodes[:2] {
-		if err := step("「"+node.Label+"」的后台网址带密钥能通、不带密钥被拒绝", func() bool {
-			with, _, _, err := e.get(ctx, "https://"+node.Host+"/healthz", c.p.workerKey())
-			without, _, _, errWithout := e.get(ctx, "https://"+node.Host+"/healthz", "")
-			return err == nil && errWithout == nil && with == http.StatusNoContent && without == http.StatusForbidden
+		if err := step("「"+node.Label+"」的后台网址带密钥能通、不带密钥被拒绝", checkLimit, func() string {
+			if problem := wrong("https://"+node.Host+"/healthz", c.p.workerKey(), http.StatusNoContent, false); problem != "" {
+				return "带密钥时" + problem
+			}
+			if problem := wrong("https://"+node.Host+"/healthz", "", http.StatusForbidden, false); problem != "" {
+				return "不带密钥时" + problem
+			}
+			return ""
 		}); err != nil {
 			return err
 		}
@@ -1144,16 +1184,27 @@ func (c *change) check(ctx context.Context) error {
 			delete(want, farther)
 		}
 	}
-	if err := step("Worker 选中的机器正确", func() bool {
+	if err := step("Worker 选中的机器正确", checkLimit, func() string {
 		status, header, _, err := e.get(ctx, state.PanelOrigin+"/healthz", "")
-		return err == nil && status == http.StatusNoContent && want[header.Get(panelproto.HeaderNode)]
+		if err != nil {
+			return unreachable(err)
+		}
+		chosen := header.Get(panelproto.HeaderNode)
+		switch {
+		case status != http.StatusNoContent || chosen == "":
+			return answered(status, header)
+		case want[chosen]:
+			return ""
+		case state.node(chosen) != nil:
+			return "选中了较远的「" + state.node(chosen).Label + "」"
+		}
+		return "选中了不认识的机器"
 	}); err != nil {
 		return err
 	}
-	if !e.agentServing(ctx, state.AgentOrigin, 30*time.Second) {
-		return errors.New("自检没有通过：原网址访问不正常")
-	}
-	return nil
+	return step("原网址访问正常", 30*time.Second, func() string {
+		return wrong(state.AgentOrigin+"/api/v1/ha/ping", "", http.StatusOK, false)
+	})
 }
 
 // sweep deletes what belonged to machines that left the pair.

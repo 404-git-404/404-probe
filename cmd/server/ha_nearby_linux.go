@@ -15,6 +15,8 @@ import (
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/ha"
 	"404-probe/internal/nearby"
+
+	"golang.org/x/term"
 )
 
 const nearbyUsage = "用法 404-probe-server ha nearby on [--token-file <文件>] | status | off [--local] [--token-file <文件>]"
@@ -74,6 +76,7 @@ func haNearbyCommand(args []string, output io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	env := nearbyEnv(console, output)
+	env.Links = term.IsTerminal(int(os.Stdout.Fd()))
 	switch name {
 	case "on":
 		return env.On(ctx, options)

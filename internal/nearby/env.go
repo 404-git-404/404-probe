@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"404-probe/internal/ha"
+	"404-probe/internal/panelproto"
 )
 
 // Env is this machine and the ways out of it.
@@ -37,6 +39,11 @@ type Env struct {
 	OpenStore func(ha.Config) (*ha.LeaseStore, error)
 	// Listen is where the panel program of this machine listens.
 	Listen string
+	// Links says the output is a terminal, which may open a whole link from any
+	// of the lines it is wrapped onto.
+	Links bool
+
+	edge atomic.Pointer[edgeNames]
 }
 
 func (e *Env) defaults() {
@@ -65,8 +72,7 @@ func (e *Env) defaults() {
 		e.API = defaultAPI
 	}
 	if e.HTTP == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		e.HTTP = &http.Client{Transport: transport}
+		e.HTTP = &http.Client{Transport: panelproto.EdgeTransport(e.through)}
 	}
 	if e.HTTP.CheckRedirect == nil {
 		client := *e.HTTP

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -79,6 +80,7 @@ func (e *Env) syncPair(ctx context.Context, p *pair) error {
 		return nil
 	}
 
+	e.reach(state)
 	previous := e.cachedReport()
 	report := Report{Node: me, Version: e.Version, Running: true, OKAt: previous.OKAt}
 	err = e.apply(ctx, state, node, p)
@@ -180,9 +182,15 @@ func (e *Env) checkPanel(ctx context.Context, p *pair, node *Node, report *Repor
 		}
 	}
 	report.Location = info.Location
-	status, _, _, err := e.get(ctx, "https://"+node.Host+"/healthz", p.workerKey())
-	if err != nil || status != http.StatusNoContent {
-		return errors.New("后台网址还打不开（journalctl -u 404-probe-panel-tunnel）")
+	status, header, _, err := e.get(ctx, "https://"+node.Host+"/healthz", p.workerKey())
+	problem := ""
+	if err != nil {
+		problem = unreachable(err)
+	} else if status != http.StatusNoContent {
+		problem = answered(status, header)
+	}
+	if problem != "" {
+		return fmt.Errorf("后台网址还打不开：%s（journalctl -u 404-probe-panel-tunnel）", problem)
 	}
 	if !info.Connected {
 		return errors.New("面板程序还没连上当班机")

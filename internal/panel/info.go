@@ -3,6 +3,8 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -45,15 +47,26 @@ func (p *Program) serveInfo(w http.ResponseWriter) {
 }
 
 // whereLoop asks the Worker where this machine is: at the start until it has an
-// answer, then once a day.
+// answer, then once a day. The first tries are close together, because the
+// program starts seconds after the Worker's route is made.
 func (p *Program) whereLoop() {
+	first := min(5*time.Second, p.o.WhereRetry)
+	retry, told := first, false
 	for {
-		wait := p.o.WhereRetry
-		if location, ok := p.askWhere(p.background); ok {
+		wait := retry
+		location, err := p.askWhere(p.background)
+		switch {
+		case err == nil:
 			p.mu.Lock()
 			p.location = location
 			p.mu.Unlock()
-			wait = 24 * time.Hour
+			wait, retry, told = 24*time.Hour, first, false
+		case p.background.Err() == nil:
+			if !told && retry >= p.o.WhereRetry {
+				p.log.Warn("cannot ask the Worker where this machine is", "error", err)
+				told = true
+			}
+			retry = min(2*retry, p.o.WhereRetry)
 		}
 		select {
 		case <-p.background.Done():
@@ -63,30 +76,30 @@ func (p *Program) whereLoop() {
 	}
 }
 
-func (p *Program) askWhere(ctx context.Context) (*Location, bool) {
+func (p *Program) askWhere(ctx context.Context) (*Location, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.o.Config.PanelOrigin+WherePath, nil)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	request.Header.Set(panelproto.HeaderWorkerKey, panelproto.WorkerKeyText(p.o.Config.WorkerKey))
 	response, err := p.public.Do(request)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, false
+		return nil, fmt.Errorf("status %d", response.StatusCode)
 	}
 	var answer struct{ Latitude, Longitude, City, Country string }
 	if json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&answer) != nil {
-		return nil, false
+		return nil, errors.New("the answer is not JSON")
 	}
 	latitude, errLatitude := strconv.ParseFloat(answer.Latitude, 64)
 	longitude, errLongitude := strconv.ParseFloat(answer.Longitude, 64)
 	if errLatitude != nil || errLongitude != nil || !(latitude >= -90 && latitude <= 90) || !(longitude >= -180 && longitude <= 180) {
-		return nil, false
+		return nil, errors.New("the answer has no position")
 	}
-	return &Location{Latitude: latitude, Longitude: longitude, City: answer.City, Country: answer.Country}, true
+	return &Location{Latitude: latitude, Longitude: longitude, City: answer.City, Country: answer.Country}, nil
 }
