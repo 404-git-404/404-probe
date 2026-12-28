@@ -18,6 +18,10 @@ const wire = (page, name) => node(page, name).locator('.ob-out-port');
 const sub = (page, group, choice) => node(page, group).locator('[data-sub-choice="' + choice + '"]');
 const caption = (page, name) => node(page, name).locator('.ob-selector-current-val');
 const preview = page => page.locator('.ob-drop-outline');
+const exitGhost = page => page.locator('.ob-pointer-exit');
+const subGhost = page => page.locator('.ob-pointer-sub');
+const pendingEdge = page => stage(page).locator('.ob-edge-switching');
+const pendingGhost = page => stage(page).locator('.ob-ghost.is-switching');
 const canvasExits = page => stage(page).locator('.ob-node:has(.ob-exit-number)').evaluateAll(els => els.map(el => el.dataset.nodeName));
 const drawerNames = page => list(page).locator('[data-exit-name]').evaluateAll(els => els.map(el => el.dataset.exitName));
 const refresh = page => page.evaluate(() => window.canvasFixture.refresh());
@@ -38,7 +42,7 @@ function makeGraph(extraCount = 0) {
     graph_state: 'ok', order_source: 'config', updated_at: Date.now(),
     graph: {nodes: [
       {name: 'Primary', type: 'selector', current: 'Shared', choices: ['West', 'East', 'Shared', 'Idle', 'Offline', 'Child', ...extra]},
-      {name: 'Secondary', type: 'selector', current: 'Shared', choices: ['Shared', 'Auto']},
+      {name: 'Secondary', type: 'selector', current: 'Shared', choices: ['Shared', 'Auto', 'West']},
       {name: 'Monitor', type: 'selector', current: 'Auto', choices: ['Auto']},
       {name: 'Auto', type: 'urltest', current: 'Auto-1', choices: ['Auto-1', 'Auto-2']},
       {name: 'Child', type: 'selector', current: 'Child-only', choices: ['Child-only', 'Shared', 'Deep']},
@@ -50,11 +54,22 @@ function makeGraph(extraCount = 0) {
 
 async function scenario(t, {width = 1440, theme = 'dark', graph = makeGraph(), legacy = null} = {}) {
   const jobs = [];
+  const delayBatches = [];
   let responseMode = 'success';
   let hold = false;
   const fixture = await open(browser, {n: 2, width, height: 920, theme, handle({req, url, body, json}) {
     if (url.pathname.endsWith('/outbound-graph')) { json(graph); return true; }
     if (url.pathname.endsWith('/outbound-traffic')) { json({state: 'ok', edges: []}); return true; }
+    if (req.method === 'POST' && url.pathname.endsWith('/outbound-delay')) {
+      delayBatches.push(body.names);
+      json({request_id: 'delay-' + delayBatches.length}, 202);
+      return true;
+    }
+    const batch = url.pathname.match(/\/outbound-delay\/delay-(\d+)$/)?.[1];
+    if (batch) {
+      json({state: 'done', results: delayBatches[Number(batch) - 1].map(name => ({name, delay_ms: 88}))});
+      return true;
+    }
     if (req.method === 'POST' && url.pathname.endsWith('/outbounds/switch')) {
       jobs.push({group: body.selector, name: body.choice, mode: responseMode});
       json({job_id: String(jobs.length)}, 201);
@@ -106,7 +121,7 @@ async function scenario(t, {width = 1440, theme = 'dark', graph = makeGraph(), l
   await page.reload({waitUntil: 'domcontentloaded'});
   await node(page, 'Primary').waitFor({state: 'visible'});
   return {
-    page, graph, jobs,
+    page, graph, jobs, delayBatches,
     select(group, name) { graph.graph.nodes.find(item => item.name === group).current = name; },
     switchMode(mode) { responseMode = mode; },
     hold(value) { hold = value; },
@@ -125,6 +140,7 @@ async function begin(page, source, end, x = .5, y = .5) {
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(end.x, end.y, {steps: 9});
+  return start;
 }
 
 async function pull(page, name, x = .78, y = .7) {
@@ -216,9 +232,9 @@ test('drawer switches keep the old path until confirmation and restore failed or
   assert.equal(await node(page, 'Primary').evaluate(el => el.classList.contains('is-drop-hover')), true);
   assert.equal(await node(page, 'Auto').evaluate(el => el.classList.contains('is-drag-dimmed')), true);
   await page.mouse.up();
-  await page.locator('.ob-ghost.is-switching').waitFor();
-  assert.match(await page.locator('.ob-ghost.is-switching').textContent(), /West · 切换中/);
-  assert.equal(await stage(page).locator('.ob-edge-switching[data-to="West"]').count(), 1);
+  await pendingEdge(page).waitFor();
+  assert.equal(await pendingEdge(page).getAttribute('data-to'), 'West');
+  assert.equal(await pendingGhost(page).count(), 0);
   assert.deepEqual(await rect(node(page, 'Shared')), shared);
   assert.deepEqual(await rect(node(page, 'West')), original);
   s.hold(false);
@@ -230,7 +246,10 @@ test('drawer switches keep the old path until confirmation and restore failed or
   s.hold(true);
   await begin(page, row(page, 'East'), await point(head(page, 'Primary')), .1);
   await page.mouse.up();
-  await page.locator('.ob-ghost.is-switching').waitFor();
+  await pendingGhost(page).waitFor();
+  assert.match(await pendingGhost(page).textContent(), /East · 切换中/);
+  assert.equal(await pendingEdge(page).count(), 1);
+  assert.equal(await pendingEdge(page).getAttribute('data-to'), 'East');
   assert.equal(await node(page, 'East').count(), 0);
   s.hold(false);
   await page.waitForFunction(() => !document.querySelector('.ob-ghost.is-switching'));
@@ -240,19 +259,51 @@ test('drawer switches keep the old path until confirmation and restore failed or
 
   s.switchMode('success');
   s.hold(true);
-  // The selector button uses exactly the same pending and confirmation flow.
   await head(page, 'Primary').click({position: {x: 24, y: 12}});
   await row(page, 'West').locator('button').click();
-  await page.locator('.ob-ghost.is-switching').waitFor();
+  await pendingEdge(page).waitFor();
+  assert.equal(await pendingGhost(page).count(), 0);
+  assert.deepEqual(await rect(node(page, 'West')), original);
   assert.equal(await row(page, 'East').locator('button').isDisabled(), true);
   s.hold(false);
   await switched(page, 'Primary', 'West');
-  const settled = await rect(node(page, 'West'));
+  assert.deepEqual(await rect(node(page, 'West')), original);
+  assert.deepEqual(await rect(node(page, 'Shared')), shared);
+  assert.equal(await node(page, 'West').evaluate(el => el.getAnimations().some(animation => animation.effect.getTiming().iterations === 2)), true);
+
+  await drawer(page).locator('.ob-exit-clear').click();
+  await begin(page, row(page, 'West'), await point(head(page, 'Primary')), .1);
+  await page.mouse.up();
+  assert.equal(jobs.length, 3);
+
+  s.hold(true);
+  await begin(page, row(page, 'West'), await point(head(page, 'Secondary')), .1);
+  assert.equal(await preview(page).count(), 0);
+  await page.mouse.up();
+  await pendingEdge(page).waitFor();
+  assert.equal(await pendingEdge(page).getAttribute('data-from'), 'Secondary');
+  assert.equal(await pendingGhost(page).count(), 0);
+  assert.deepEqual(await rect(node(page, 'West')), original);
+  s.hold(false);
+  await switched(page, 'Secondary', 'West');
+  assert.deepEqual(await rect(node(page, 'West')), original);
+  assert.equal(await stage(page).locator('.ob-edge-current[data-to="West"]').count(), 2);
+
+  s.hold(true);
+  await begin(page, row(page, 'East'), await point(head(page, 'Primary')), .1);
+  const exitHeight = await preview(page).evaluate(el => el.offsetHeight);
+  await page.mouse.up();
+  await pendingGhost(page).waitFor();
+  assert.equal(await pendingEdge(page).count(), 1);
+  s.hold(false);
+  await switched(page, 'Primary', 'East');
+  const settled = {...await rect(node(page, 'East')), h: exitHeight};
   const group = await rect(node(page, 'Primary'));
   const desired = {x: group.x + group.w + 80, y: group.y};
-  const blockers = await stage(page).locator('.ob-node:not([data-node-name="West"])').evaluateAll(els => els.map(el => ({
-    x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: el.offsetWidth, h: el.offsetHeight,
-  })));
+  const blockers = await stage(page).locator('.ob-node:not([data-node-name="East"])').evaluateAll((els, reserved) => els.map(el => ({
+    x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: el.offsetWidth,
+    h: el.querySelector('.ob-exit-number') ? Math.max(reserved, el.offsetHeight) : el.offsetHeight,
+  })), exitHeight);
   const distance = (settled.x - desired.x) ** 2 + (settled.y - desired.y) ** 2;
   const radius = Math.ceil(Math.sqrt(distance));
   assert.ok(blockers.every(other => clearance(settled, other) >= 12));
@@ -263,32 +314,27 @@ test('drawer switches keep the old path until confirmation and restore failed or
         'automatic placement must be the closest open position to the selector');
     }
   }
-  assert.notDeepEqual(settled, original);
-  assert.equal(await node(page, 'Shared').count(), 1);
-  await drawer(page).locator('.ob-exit-clear').click();
-  await begin(page, row(page, 'West'), await point(head(page, 'Primary')), .1);
-  await page.mouse.up();
-  assert.equal(jobs.length, 3);
-  assert.equal(await node(page, 'West').evaluate(el => el.getAnimations().some(animation => animation.effect.getTiming().iterations === 2)), true);
+  assert.deepEqual(await rect(node(page, 'West')), original);
+  const sent = jobs.length;
 
-  await begin(page, row(page, 'East'), await point(head(page, 'Primary')), .1);
+  await begin(page, row(page, 'Idle'), await point(head(page, 'Primary')), .1);
   s.graph.stale = true;
   await refresh(page);
   assert.equal(await page.locator('.ob-stale-banner').isHidden(), true);
   await page.mouse.up();
-  assert.equal(jobs.length, 3);
+  assert.equal(jobs.length, sent);
   assert.equal(await page.locator('.ob-stale-banner').isVisible(), true);
   await head(page, 'Primary').click({position: {x: 25, y: 12}});
-  assert.equal(await row(page, 'East').locator('button').isDisabled(), true);
-  await pull(page, 'East', .8, .52);
-  assert.equal(jobs.length, 3);
+  assert.equal(await row(page, 'Idle').locator('button').isDisabled(), true);
+  await pull(page, 'Idle', .8, .52);
+  assert.equal(jobs.length, sent);
   s.graph.stale = false;
   await page.evaluate(() => { window.canvasTestSession = false; });
   await refresh(page);
-  assert.equal(await row(page, 'East').locator('button').isDisabled(), true);
+  assert.equal(await row(page, 'Idle').locator('button').isDisabled(), true);
 });
 
-test('placement at 50% and 150%, nearest clearance and drop-only movement, cancellation and refresh buffering', {timeout: 45000}, async t => {
+test('placement at 50% and 150%, live movement, clearance, cancellation and refresh buffering', {timeout: 45000}, async t => {
   const s = await scenario(t);
   const {page, jobs, select} = s;
   const afterPan = async (zoomButton, repeat) => {
@@ -326,10 +372,14 @@ test('placement at 50% and 150%, nearest clearance and drop-only movement, cance
   assert.equal(await page.locator('.ob-zoom-label').textContent(), '150%');
   const source = await rect(node(page, 'Primary'));
   const neighbor = await rect(node(page, 'Secondary'));
-  await begin(page, head(page, 'Primary'), await point(head(page, 'Secondary'), .2, .4), .22, .4);
+  const end150 = await point(head(page, 'Secondary'), .2, .4);
+  const start150 = await begin(page, head(page, 'Primary'), end150, .22, .4);
   const relocated = await rect(preview(page));
+  const moving = await rect(node(page, 'Primary'));
   assert.ok(clearance(relocated, neighbor) >= 12);
-  assert.deepEqual(await rect(node(page, 'Primary')), source);
+  assert.ok(Math.abs(moving.x - source.x - (end150.x - start150.x) / 1.5) < 1);
+  assert.ok(Math.abs(moving.y - source.y - (end150.y - start150.y) / 1.5) < 1);
+  assert.notDeepEqual(moving, relocated);
   await page.keyboard.press('Escape');
   await page.mouse.up();
   assert.deepEqual(await rect(node(page, 'Primary')), source);
@@ -363,6 +413,111 @@ test('placement at 50% and 150%, nearest clearance and drop-only movement, cance
   assert.equal(await node(page, 'Auto-2').count(), 1);
   assert.equal(await node(page, 'Auto-1').count(), 0);
   assert.equal(await node(page, 'Idle').count(), 1);
+});
+
+test('canvas cards, exit shadows and child shadows follow the pointer and keep the connection live', {timeout: 35000}, async t => {
+  const fixture = await scenario(t);
+  const {page, jobs} = fixture;
+  const source = await rect(node(page, 'Primary'));
+  const line = stage(page).locator('.ob-edge-current[data-from="Primary"][data-to="Shared"]');
+  const originalPath = await line.getAttribute('d');
+  const target = await point(stage(page), .62, .51);
+  const start = await begin(page, head(page, 'Primary'), target, .3, .4);
+  const moved = await rect(node(page, 'Primary'));
+  assert.ok(Math.abs(moved.x - source.x - (target.x - start.x)) < 1);
+  assert.ok(Math.abs(moved.y - source.y - (target.y - start.y)) < 1);
+  const endpoint = await line.evaluate(el => ({x: el.getPointAtLength(0).x, y: el.getPointAtLength(0).y}));
+  assert.ok(Math.abs(endpoint.x - (moved.x + moved.w)) < 1);
+  assert.notEqual(await line.getAttribute('d'), originalPath);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.deepEqual(await rect(node(page, 'Primary')), source);
+  assert.equal(await line.getAttribute('d'), originalPath);
+
+  const invalid = await point(head(page, 'Auto'), .2, .38);
+  const insideDrawer = await point(row(page, 'Idle'), .56, .5);
+  await begin(page, row(page, 'Idle'), insideDrawer, .1);
+  assert.equal(await preview(page).count(), 0);
+  const drawerShadow = await exitGhost(page).boundingBox();
+  assert.equal(drawerShadow.width, 184);
+  assert.match(await exitGhost(page).textContent(), /^4Idlevless$/);
+  await page.mouse.move(invalid.x, invalid.y, {steps: 6});
+  const rejectedShadow = await exitGhost(page).boundingBox();
+  assert.ok(Math.abs((rejectedShadow.x - drawerShadow.x) - (invalid.x - insideDrawer.x)) < 1);
+  assert.ok(Math.abs((rejectedShadow.y - drawerShadow.y) - (invalid.y - insideDrawer.y)) < 1);
+  assert.equal(await preview(page).count(), 0);
+  assert.equal(await page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('.ob-node')?.dataset.nodeName, invalid), 'Auto');
+  await page.mouse.up();
+  assert.equal(await exitGhost(page).count(), 0);
+  assert.equal(await node(page, 'Idle').count(), 0);
+  assert.equal(jobs.length, 0);
+
+  for (let i = 0; i < 5; i++) await page.getByRole('button', {name: '放大', exact: true}).click();
+  const first = await point(stage(page), .74, .75);
+  const second = {x: first.x + 45, y: first.y + 28};
+  await begin(page, row(page, 'Idle'), first, .1);
+  const scaled = await exitGhost(page).boundingBox();
+  assert.equal(scaled.width, 184 * 1.5);
+  await page.mouse.move(second.x, second.y);
+  const updated = await exitGhost(page).boundingBox();
+  assert.ok(Math.abs(updated.x - scaled.x - 45) < 1);
+  assert.ok(Math.abs(updated.y - scaled.y - 28) < 1);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  assert.equal(await exitGhost(page).count(), 0);
+
+  await page.getByRole('button', {name: '重置布局'}).click();
+  await node(page, 'Secondary').locator('.ob-drawer-toggle').click();
+  await begin(page, sub(page, 'Secondary', 'Auto'), await point(stage(page), .62, .6), .2);
+  assert.equal(await preview(page).count(), 0);
+  assert.equal(await subGhost(page).textContent(), 'Auto · 松开切换');
+  const before = await subGhost(page).boundingBox();
+  const finalPoint = await point(stage(page), .73, .63);
+  await page.mouse.move(finalPoint.x, finalPoint.y);
+  const childShadow = await subGhost(page).boundingBox();
+  assert.ok(Math.abs(childShadow.x + childShadow.width / 2 - finalPoint.x) < 1);
+  assert.ok(Math.abs(childShadow.y + childShadow.height / 2 - finalPoint.y) < 1);
+  assert.notEqual(childShadow.x, before.x);
+  const joined = await stage(page).locator('.ob-edge-drag').evaluate(el => {
+    const end = el.getPointAtLength(el.getTotalLength());
+    const screen = new DOMPoint(end.x,end.y).matrixTransform(el.getScreenCTM());
+    return {x: screen.x, y: screen.y};
+  });
+  assert.ok(Math.abs(joined.x - childShadow.x) < 1);
+  assert.ok(Math.abs(joined.y - finalPoint.y) < 1);
+  fixture.hold(true);
+  await page.mouse.up();
+  await pendingGhost(page).waitFor();
+  assert.equal(await pendingEdge(page).count(), 1);
+  assert.equal(await subGhost(page).count(), 0);
+  fixture.hold(false);
+  await stage(page).locator('.ob-ghost.is-merge').waitFor();
+  await switched(page, 'Secondary', 'Auto');
+  assert.equal(await node(page, 'Auto').count(), 1);
+});
+
+test('expanding a group and testing all exits preserve already drawn positions across a full refresh', {timeout: 30000}, async t => {
+  const {page, graph, delayBatches} = await scenario(t);
+  await begin(page, head(page, 'Primary'), await point(stage(page), .65, .55), .37, .36);
+  await page.mouse.up();
+  const primary = await node(page, 'Primary').boundingBox();
+  await begin(page, row(page, 'Idle'), {x: primary.x + primary.width / 2, y: primary.y + primary.height + 50}, .12);
+  await page.mouse.up();
+  await node(page, 'Idle').waitFor();
+  const snapshot = () => stage(page).locator('.ob-node:has(.ob-exit-number)').evaluateAll(els => Object.fromEntries(els.map(el =>
+    [el.dataset.nodeName, {x: parseFloat(el.style.left), y: parseFloat(el.style.top)}])));
+  const positions = await snapshot();
+  const oldHeight = (await rect(node(page, 'Idle'))).h;
+  await node(page, 'Primary').locator('.ob-drawer-toggle').click();
+  assert.ok(clearance(await rect(node(page, 'Idle')), await rect(node(page, 'Primary'))) < 12,
+    'expanding the group must reach the space reserved next to this exit');
+  await page.locator('[data-ob-test-all]').click();
+  await page.waitForFunction(() => document.querySelector('[data-exit-name="Idle"] .ob-exit-delay')?.textContent === '88 ms');
+  assert.equal(delayBatches.length, 1);
+  assert.ok((await rect(node(page, 'Idle'))).h > oldHeight);
+  graph.graph.nodes.find(node => node.name === 'Secondary').choices.push('Auto-2');
+  await refresh(page);
+  assert.deepEqual(await snapshot(), positions);
 });
 
 test('500 exits, sorting, search, preference, and refresh preserve focus and scroll', {timeout: 45000}, async t => {
@@ -474,12 +629,16 @@ for (const theme of ['dark', 'light']) {
       const stage = document.querySelector('.ob-stage').getBoundingClientRect();
       const drawer = document.querySelector('.ob-exit-drawer').getBoundingClientRect();
       const legend = document.querySelector('.ob-aside').getBoundingClientRect();
+      const header = document.querySelector('.ob-exit-drawer-head').getBoundingClientRect();
       const icon = document.querySelector('.ob-out-port');
       return {height: stage.height, drawerHeight: drawer.height, stageRight: stage.right, drawerX: drawer.left,
-        drawerRight: drawer.right, legendX: legend.left, portSize: icon.offsetWidth, portBackground: getComputedStyle(icon).backgroundColor};
+        drawerRight: drawer.right, legendX: legend.left, headerLeft: header.left, headerRight: header.right,
+        portSize: icon.offsetWidth, portBackground: getComputedStyle(icon).backgroundColor};
     });
     assert.deepEqual(dimensions.drawerHeight, dimensions.height);
     assert.ok(dimensions.stageRight < dimensions.drawerX && dimensions.drawerRight < dimensions.legendX);
+    assert.equal(dimensions.headerLeft, dimensions.drawerX + 1);
+    assert.equal(dimensions.headerRight, dimensions.drawerRight - 1);
     assert.equal(dimensions.portSize, 16);
     assert.notEqual(dimensions.portBackground, 'rgba(0, 0, 0, 0)');
     await screenshot(page, theme + '-1440-01-open');
@@ -488,16 +647,36 @@ for (const theme of ['dark', 'light']) {
     await drawer(page).locator('.ob-exit-clear').click();
     await begin(page, row(page, 'East'), await point(stage(page), .7, .58), .12);
     assert.equal(await preview(page).count(), 1);
+    assert.equal(await exitGhost(page).isVisible(), true);
     await screenshot(page, theme + '-1440-03-drag-to-space');
     await page.mouse.up();
     await begin(page, row(page, 'West'), await point(head(page, 'Primary')), .12);
     assert.equal(await preview(page).count(), 1);
+    assert.equal(await exitGhost(page).isVisible(), true);
     await screenshot(page, theme + '-1440-04-drag-to-selector');
     await page.mouse.up();
     await switched(page, 'Primary', 'West');
     assert.equal(jobs.length, 1);
     await drawer(page).locator('.ob-exit-toggle').click();
+    const compactHead = await drawer(page).locator('.ob-exit-drawer-head').boundingBox();
+    const compactDrawer = await drawer(page).boundingBox();
+    assert.equal(compactHead.width, compactDrawer.width - 2);
     await screenshot(page, theme + '-1440-05-collapsed');
+    if (theme === 'dark') {
+      await begin(page, head(page, 'Primary'), await point(head(page, 'Secondary'), .46, .45), .46, .45);
+      assert.equal(await node(page, 'Primary').evaluate(el => el.classList.contains('is-dragging')), true);
+      assert.equal(await preview(page).count(), 1);
+      await screenshot(page, 'dark-1440-06-drag-canvas-group');
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await node(page, 'Primary').locator('.ob-drawer-toggle').click();
+      await begin(page, sub(page, 'Primary', 'Child'), await point(stage(page), .68, .55), .26);
+      assert.equal(await subGhost(page).isVisible(), true);
+      assert.equal(await preview(page).count(), 1);
+      await screenshot(page, 'dark-1440-07-drag-child-group');
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+    }
   });
 }
 

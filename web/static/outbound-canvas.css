@@ -78,7 +78,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-node.has-open-drawer{z-index:8}
 .ob-node.is-selected{border-color:var(--color-outbound-canvas-node-selected);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-outbound-canvas-node-selected) 30%,transparent),0 6px 18px var(--color-shadow-02)}
 .ob-node.is-dimmed,.ob-node.is-drag-dimmed{opacity:.35}
-.ob-node.is-dragging{opacity:.55;z-index:20;box-shadow:0 10px 26px var(--color-shadow-03)}
+.ob-node.is-dragging{z-index:20;pointer-events:none;box-shadow:0 10px 26px var(--color-shadow-03)}
 .ob-node.is-drop-target{border-color:var(--color-outbound-canvas-drop-border);box-shadow:0 0 0 2px color-mix(in srgb,var(--color-outbound-canvas-drop-border) 42%,transparent)}
 .ob-node.is-drop-hover{background:var(--color-outbound-canvas-drop-bg);box-shadow:0 0 0 3px color-mix(in srgb,var(--color-outbound-canvas-drop-border) 62%,transparent)}
 
@@ -149,6 +149,9 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-ghost.is-switching{border-color:var(--color-outbound-canvas-edge-switching);background:var(--color-outbound-canvas-ghost-switching-bg);color:var(--color-outbound-canvas-edge-switching)}
 .ob-ghost.is-merge{border-style:solid;border-color:var(--color-outbound-canvas-edge-current);background:var(--color-outbound-canvas-ghost-bg);transition:left .35s ease,top .35s ease,opacity .35s ease}
 .ob-ghost.is-merge.is-moving{opacity:.2}
+.ob-pointer-ghost{position:fixed;top:0;left:0;z-index:910;transform-origin:top left;pointer-events:none;box-shadow:0 8px 24px var(--color-shadow-03)}
+.ob-pointer-exit .ob-node-head{gap:.42rem;padding-inline:.48rem}
+.ob-pointer-sub{border-style:solid}
 
 /* Centered state box & bottom-left toast */
 .ob-state-box{position:absolute;inset:0;z-index:10;display:grid;place-content:center;justify-items:center;gap:.75rem;padding:1.5rem;text-align:center;pointer-events:auto}
@@ -200,7 +203,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 /* Final exits drawer */
 .ob-exit-drawer{box-sizing:border-box;display:grid;grid-template-rows:auto auto minmax(0,1fr);height:var(--ob-stage-height);min-width:0;border:1px solid var(--color-line);border-radius:.75rem;background:var(--color-card);overflow:hidden}
 .ob-exit-drawer[hidden],.ob-exit-drawer [hidden]{display:none!important}
-.ob-exit-drawer-head{display:flex;align-items:center;gap:.3rem;min-height:2.65rem;padding:.45rem .6rem;border-bottom:1px solid var(--color-line-soft)}
+.ob-exit-drawer-head{box-sizing:border-box;width:100%;margin:0;display:flex;align-items:center;gap:.3rem;min-height:2.65rem;padding:.45rem .45rem;border-bottom:1px solid var(--color-line-soft)}
 .ob-exit-title{flex:1;min-width:0;margin:0;font-size:.86rem;color:var(--color-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #outbound-canvas-page .ob-exit-icon{display:inline-grid;place-items:center;flex:none;width:1.55rem;height:1.55rem;padding:0;border:1px solid var(--color-line);border-radius:.38rem;background:var(--color-card);color:var(--color-text-secondary);font:inherit;font-size:1.05rem;line-height:1;cursor:pointer}
 #outbound-canvas-page .ob-exit-icon:is(:hover,:focus-visible),#outbound-canvas-page .ob-exit-switch:is(:hover,:focus-visible):not(:disabled){background:var(--color-surface-hover);color:var(--color-text)}
@@ -236,8 +239,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-node:has(.ob-exit-number) .ob-node-head{padding-inline:.48rem}
 .ob-node:has(.ob-exit-number) .ob-node-head-text{flex:1;min-width:0}
 .ob-node:has(.ob-exit-number) .ob-node-head-right{gap:.15rem}
-.ob-drop-outline{position:absolute;box-sizing:border-box;display:flex;align-items:flex-start;border:2px dashed var(--color-accent);border-radius:.65rem;background:var(--color-outbound-canvas-ghost-bg);color:var(--color-text);pointer-events:none}
-.ob-drop-outline.ob-ghost{padding-top:.65rem}
+.ob-drop-outline{position:absolute;box-sizing:border-box;border:2px dashed var(--color-accent);border-radius:.65rem;background:color-mix(in srgb,var(--color-accent) 10%,transparent);pointer-events:none}
 
 @media (max-width:68rem){
   .ob-body,.ob-body:has(.ob-exit-drawer[hidden]){--ob-stage-height:clamp(25rem,62dvh,40rem);grid-template-columns:minmax(0,1fr)}

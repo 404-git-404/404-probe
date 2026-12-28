@@ -10,7 +10,8 @@
  const ASIDE_COLLAPSED_KEY='probe.outboundCanvas.asideCollapsed';
  const LAYOUT_SCHEMA_VERSION=3;
  const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,EXIT_GAP=COL_STEP-GROUP_WIDTH,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
- const CLEARANCE=12;
+ // Reserve the height of an exit card with its connectivity result visible.
+ const CLEARANCE=12,EXIT_PLACEMENT_HEIGHT=70;
  const MIN_ZOOM=0.5,MAX_ZOOM=2.0,ZOOM_STEP=0.1,DRAG_THRESHOLD=4;
  const DEFAULT_REFRESH_MS=30000,DEFAULT_SWITCH_BUDGET_MS=30000,DEFAULT_SWITCH_POLL_MS=250;
  const MAX_DELAY_BATCH_NAMES=64;
@@ -19,6 +20,7 @@
  const compareExitNames=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'}).compare;
  const isGroupNode=n=>Boolean(n&&(n.type==='selector'||n.type==='urltest'));
  const nodeWidthFor=n=>isGroupNode(n)?GROUP_WIDTH:EXIT_WIDTH;
+ const placementHeight=(node,height)=>isGroupNode(node)?height||88:Math.max(EXIT_PLACEMENT_HEIGHT,height||0);
 
  function formatAgo(ts,nowMs){
   if(!Number.isFinite(ts)||ts<=0)return '';
@@ -283,16 +285,14 @@
    }
   }
   const place=(n,point,col)=>{
-   const spot=nearestOpenSpot(point,wFor(n),heights.get(n.name)||(isGroupNode(n)?88:52),
-    positions,name=>wFor(layout.nodes.get(name)),name=>heights.get(name)||52,n.name);
+   const spot=nearestOpenSpot(point,wFor(n),placementHeight(n,heights.get(n.name)),positions,
+    name=>wFor(layout.nodes.get(name)),name=>placementHeight(layout.nodes.get(name),heights.get(name)),n.name);
    positions.set(n.name,{...spot,col});
   };
   const c=layout.exitCol,deferred=[];
   for(const n of layout.columns[c]||[]){
-   if(placement?.name!==n.name&&prev?.has(n.name)){
-    const {x,y}=prev.get(n.name);
-    place(n,{x,y},c);
-   }else deferred.push(n);
+   if(prev?.has(n.name))positions.set(n.name,{...prev.get(n.name),col:c});
+   else deferred.push(n);
   }
   const placedNode=layout.nodes.get(placement?.name);
   if(isGroupNode(placedNode))place(placedNode,placement.point,layout.columnOf.get(placedNode.name));
@@ -917,7 +917,7 @@
 
   function updateSingleEdgeVisual(edge,sel,dragTargets){
    const k=`${edge.from}\0${edge.to}`,p=edgePaths.get(k);if(!p)return;
-   const isSw=Boolean(switching&&!switching.drop&&switching.group===edge.from&&switching.choice===edge.to);
+   const isSw=Boolean(switching&&!switching.ghostPos&&switching.group===edge.from&&switching.choice===edge.to);
    const showCand=edge.groupType==='selector'&&!edge.isCurrent&&(showAllCandidates||selectedGroup===edge.from);
    const visible=edge.isCurrent||isSw||showCand;
    const kind=isSw?'switching':edge.isCurrent?'current':'candidate';
@@ -975,12 +975,14 @@
    updateHighlights({edgesToUpdate});
   }
 
+  const drawingPosition=name=>nodeDrag?.name===name&&nodeDrag.point?nodeDrag.point:positions.get(name);
+
   function getOutPortWorldCoords(name){
-   const pos=positions.get(name);if(!pos)return null;
+   const pos=drawingPosition(name);if(!pos)return null;
    const o=outPortOffsets.get(name);
    return o?{x:pos.x+o.dx,y:pos.y+o.dy}:{x:pos.x+(nodeWidths.get(name)||GROUP_WIDTH),y:pos.y+(headMidY.get(name)??22)};
   }
-  function getTargetWorldCoords(name){const pos=positions.get(name);return pos?{x:pos.x,y:pos.y+(headMidY.get(name)??22)}:null;}
+  function getTargetWorldCoords(name){const pos=drawingPosition(name);return pos?{x:pos.x,y:pos.y+(headMidY.get(name)??22)}:null;}
 
   function updateEdgePath(edge){
    const k=`${edge.from}\0${edge.to}`,p=edgePaths.get(k);if(!p)return;
@@ -1019,7 +1021,7 @@
   }
 
   function updateEdgesForNode(name){
-   const pos=positions.get(name);
+   const pos=drawingPosition(name);
    if(pos)ensureSvgBounds(pos.x+(nodeWidths.get(name)||GROUP_WIDTH)+PAD_X,pos.y+(nodeHeights.get(name)||88)+PAD_Y);
    const outs=edgesByFrom.get(name);if(outs)for(const e of outs)updateEdgePath(e);
    const ins=edgesByTo.get(name);if(ins)for(const e of ins)updateEdgePath(e);
@@ -1589,8 +1591,8 @@
     updateAllSelectorInteractivity();
     if(ghostPos&&wasVisible&&!placement?.point){
      const tp=positions.get(confirmed);if(tp)startMergeAnimation(ghostPos.x,ghostPos.y,tp.x,tp.y,confirmed);
-     setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
-    }else setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
+    }else if(placement?.flash&&nodeEls.has(confirmed))flashOutline(nodeEls.get(confirmed));
+    setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
     onSwitched(targetId);void refreshAfterConfirmedSwitch(targetId,groupName,confirmed);
     return true;
    }
@@ -1971,18 +1973,23 @@
    stage.classList.remove('is-wire-dragging');clearWireDragNodeClasses();updateHighlights();
   }
   function cancelSubDrag(){
-   if(!subDrag)return;releaseCap(subDrag.pointerId);subDrag=null;
+   if(!subDrag)return;releaseCap(subDrag.pointerId);subDrag.ghost?.remove();subDrag=null;
    if(dragPathEl){dragPathEl.remove();dragPathEl=null;}
    stage.classList.remove('is-sub-dragging');dropOutline.remove();
   }
-  function cancelNodeDrag(){
+  function finishNodeDrag(spot=null){
    if(!nodeDrag)return;
-   releaseCap(nodeDrag.pointerId);nodeDrag.nodeEl.classList.remove('is-dragging');
-   stage.classList.remove('is-node-dragging');nodeDrag=null;dropOutline.remove();
+   const {name,nodeEl,moved,pointerId}=nodeDrag;
+   nodeDrag=null;releaseCap(pointerId);nodeEl.classList.remove('is-dragging');
+   stage.classList.remove('is-node-dragging');dropOutline.remove();
+   if(!moved)return;
+   const pos=positions.get(name);
+   if(spot)Object.assign(pos,spot);
+   drawNodePosition(name,nodeEl,pos);
   }
   function cancelExitDrag(){
    if(!exitDrag)return;
-   releaseCap(exitDrag.pointerId);exitDrag=null;dropOutline.remove();
+   releaseCap(exitDrag.pointerId);exitDrag.ghost?.remove();exitDrag=null;dropOutline.remove();
    exitDrawer.classList.remove('is-dragging-exit');stage.classList.remove('is-exit-dragging');clearWireDragNodeClasses();
   }
   function cancelPanDrag(restore=true){
@@ -1990,19 +1997,44 @@
    if(restore&&panDrag.moved){panX=panDrag.startPanX;panY=panDrag.startPanY;applyTransform();}
    releaseCap(panDrag.pointerId);stage.classList.remove('is-panning');panDrag=null;
   }
-  function cancelAllDrags(){cancelWireDrag();cancelSubDrag();cancelNodeDrag();cancelExitDrag();cancelPanDrag();}
+  function cancelAllDrags(){cancelWireDrag();cancelSubDrag();finishNodeDrag();cancelExitDrag();cancelPanDrag();}
 
   function freeSpot(name,point,width,height){
-   return nearestOpenSpot(point,width,height,positions,n=>nodeWidths.get(n)||GROUP_WIDTH,n=>nodeHeights.get(n)||88,name);
+   return nearestOpenSpot(point,width,height,positions,n=>nodeWidths.get(n)||GROUP_WIDTH,
+    n=>placementHeight(layout.nodes.get(n),nodeHeights.get(n)),name);
   }
 
-  function previewDrop(spot,width,height,label=''){
+  function drawNodePosition(name,card,point){
+   card.style.left=`${point.x}px`;card.style.top=`${point.y}px`;
+   updateEdgesForNode(name);
+  }
+
+  function previewDrop(spot,width,height){
    if(!spot){dropOutline.remove();return;}
-   dropOutline.classList.toggle('ob-ghost',Boolean(label));
    dropOutline.style.left=`${spot.x}px`;dropOutline.style.top=`${spot.y}px`;
    dropOutline.style.width=`${width}px`;dropOutline.style.height=`${height}px`;
-   setText(dropOutline,label);
    if(!dropOutline.isConnected)dropLayer.append(dropOutline);
+  }
+
+  function movePointerGhost(ghost,e,offsetX,offsetY){
+   ghost.style.transform=`translate(${e.clientX-offsetX*zoom}px, ${e.clientY-offsetY*zoom}px) scale(${zoom})`;
+   if(!ghost.isConnected)doc.body.append(ghost);
+  }
+
+  function createExitGhost(name){
+   const {node,usedBy}=layout.exits.get(name),delay=delayForExit(node);
+   const result=delayResults.get(name);
+   const card=el('div','ob-node ob-pointer-ghost ob-pointer-exit');card.setAttribute('aria-hidden','true');
+   card.dataset.nodeType=node.type;card.style.width=`${EXIT_WIDTH}px`;
+   const head=el('div','ob-node-head');
+   const number=el('span','ob-exit-number',String(exitNumbers.get(name)));
+   number.dataset.tone=delay.tone==='bad'?'bad':usedBy.length?'active':'';
+   const details=el('div','ob-node-head-text');
+   const latency=el('div','ob-node-sub ob-exit-delay',result?.state==='testing'?result.text:delay.text);
+   latency.dataset.tone=delay.tone;
+   details.append(el('div','ob-node-title',name),latency);
+   head.append(number,details);card.append(head);
+   return card;
   }
 
   function flashCanvasExit(name){
@@ -2023,8 +2055,9 @@
    if(group?.type!=='selector'||!(group.choices||[]).includes(name))return;
    if(group.current===name){flashCanvasExit(name);return;}
    if(!canSwitch())return;
+   if(layout.nodes.has(name)){void triggerSwitch(group.name,name,{flash:true});return;}
    const point=rightOf(positions.get(group.name),nodeWidths.get(group.name));
-   const preview=freeSpot(name,point,EXIT_WIDTH,nodeHeights.get(name)||52);
+   const preview=freeSpot(name,point,EXIT_WIDTH,EXIT_PLACEMENT_HEIGHT);
    void triggerSwitch(group.name,name,{point,preview});
   }
 
@@ -2036,23 +2069,28 @@
   function exitDrop(e,drag){
    if(!canvasHit(e))return null;
    const hit=layout.nodes.get(hitTestNodeAt(e.clientX,e.clientY));
+   const height=EXIT_PLACEMENT_HEIGHT,onCanvas=layout.nodes.has(drag.name);
    if(isGroupNode(hit)){
     if(!drag.targets.has(hit.name))return null;
     const point=rightOf(positions.get(hit.name),nodeWidths.get(hit.name));
-    return {group:hit,spot:freeSpot(drag.name,point,EXIT_WIDTH,drag.height)};
+    return {group:hit,spot:onCanvas?null:freeSpot(drag.name,point,EXIT_WIDTH,height)};
    }
+   if(onCanvas)return {spot:null};
    const pt=clientToWorld(e.clientX,e.clientY);
-   return {spot:freeSpot(drag.name,{x:pt.x-EXIT_WIDTH/2,y:pt.y-drag.height/2},EXIT_WIDTH,drag.height)};
+   return {spot:freeSpot(drag.name,{x:pt.x-EXIT_WIDTH/2,y:pt.y-height/2},EXIT_WIDTH,height)};
   }
 
-  function nodeDrop(e,drag){
-   const {name,startX,startY,startClientX,startClientY,width,height}=drag;
-   return freeSpot(name,{x:startX+(e.clientX-startClientX)/zoom,y:startY+(e.clientY-startClientY)/zoom},width,height);
+  function draggedNodePoint(e,drag){
+   const pt=clientToWorld(e.clientX,e.clientY);
+   return {x:pt.x-drag.grabX,y:pt.y-drag.grabY};
   }
 
-  function subDrop(e,drag){
+  function subGhostPoint(e){
    const pt=clientToWorld(e.clientX,e.clientY);
-   const point={x:pt.x-GROUP_WIDTH/2,y:pt.y-22};
+   return {x:pt.x-GROUP_WIDTH/2,y:pt.y-22};
+  }
+
+  function subDrop(point,drag){
    if(layout.nodes.has(drag.choice))return {preview:point};
    return {point:freeSpot(drag.choice,point,GROUP_WIDTH,drag.height),remember:true};
   }
@@ -2102,8 +2140,7 @@
    if(e.button!==0||(e.pointerType==='touch'&&e.isPrimary===false)||narrowScreen.matches||isDragging()||e.target.closest('button'))return;
    const row=e.target.closest('[data-exit-name]');if(!row)return;
    const name=row.dataset.exitName;
-   exitDrag={name,pointerId:e.pointerId,startClientX:e.clientX,startClientY:e.clientY,moved:false,
-    height:nodeHeights.get(name)||(delayResults.has(name)?66:52),targets:new Set(),hoveredGroup:null};
+   exitDrag={name,pointerId:e.pointerId,startClientX:e.clientX,startClientY:e.clientY,moved:false,targets:new Set(),hoveredGroup:null};
   },sig);
   tourBackdrop.addEventListener('click',()=>nextTour(),sig);
   tourNextBtn.addEventListener('click',()=>nextTour(),sig);
@@ -2182,7 +2219,9 @@
    if(head){
     const nodeEl=head.closest('.ob-node'),name=nodeEl?.dataset.nodeName,pos=name?positions.get(name):null;
     if(!pos)return;e.stopPropagation();
-    nodeDrag={name,nodeEl,startClientX:e.clientX,startClientY:e.clientY,startX:pos.x,startY:pos.y,width:nodeWidths.get(name),height:nodeHeights.get(name),moved:false,pointerId:e.pointerId};
+    const pt=clientToWorld(e.clientX,e.clientY);
+    nodeDrag={name,nodeEl,startClientX:e.clientX,startClientY:e.clientY,grabX:pt.x-pos.x,grabY:pt.y-pos.y,
+     width:nodeWidths.get(name),height:placementHeight(layout.nodes.get(name),nodeHeights.get(name)),moved:false,pointerId:e.pointerId};
     return;
    }
 
@@ -2201,6 +2240,7 @@
      }
      if(Math.abs(dx)<DRAG_THRESHOLD&&(e.pointerType==='touch'||Math.abs(dy)<DRAG_THRESHOLD))return;
      drag.moved=true;try{stage.setPointerCapture?.(drag.pointerId);}catch{}
+     drag.ghost=createExitGhost(drag.name);
      hideEdgeTip();exitDrawer.classList.add('is-dragging-exit');stage.classList.add('is-exit-dragging');
      for(const name of layout.exits.get(drag.name).groups){
       const group=layout.nodes.get(name);
@@ -2212,6 +2252,7 @@
       card.classList.toggle('is-drag-dimmed',!drag.targets.has(name));
      }
     }
+    movePointerGhost(drag.ghost,e,72,22);
     const drop=exitDrop(e,drag),group=drop?.group;
     const hovered=group?.name??null;
     if(hovered!==drag.hoveredGroup){
@@ -2219,8 +2260,7 @@
      nodeEls.get(hovered)?.classList.add('is-drop-hover');
      drag.hoveredGroup=hovered;
     }
-    const duplicate=group?group.current===drag.name:layout.nodes.has(drag.name);
-    previewDrop(duplicate?null:drop?.spot,EXIT_WIDTH,drag.height);
+    previewDrop(drop?.spot,EXIT_WIDTH,EXIT_PLACEMENT_HEIGHT);
     return;
    }
    if(wireDrag?.pointerId===e.pointerId&&dragPathEl){
@@ -2238,13 +2278,16 @@
    if(subDrag?.pointerId===e.pointerId){
     if(!subDrag.moved&&Math.hypot(e.clientX-subDrag.startClientX,e.clientY-subDrag.startClientY)>=DRAG_THRESHOLD){
      subDrag.moved=true;try{stage.setPointerCapture?.(subDrag.pointerId);}catch{}
+     subDrag.ghost=el('div','ob-ghost ob-pointer-ghost ob-pointer-sub',`${subDrag.choice} · 松开切换`);
+     subDrag.ghost.setAttribute('aria-hidden','true');
      stage.classList.add('is-sub-dragging');dragPathEl=svgEl('path',{class:'ob-edge ob-edge-drag'});edgesBaseGroup.append(dragPathEl);
     }
     if(subDrag.moved){
-     const drop=subDrop(e,subDrag);
-     previewDrop(canvasHit(e)?drop.point:null,GROUP_WIDTH,subDrag.height,`${subDrag.choice} · 松开切换`);
-     const end=getTargetWorldCoords(subDrag.choice)||{x:drop.point.x,y:drop.point.y+22};
-     dragPathEl.setAttribute('d',bezierPath(subDrag.portX,subDrag.portY,end.x,end.y));
+     const point=subGhostPoint(e);
+     movePointerGhost(subDrag.ghost,e,GROUP_WIDTH/2,22);
+     const drop=canvasHit(e)?subDrop(point,subDrag):null;
+     previewDrop(drop?.point,GROUP_WIDTH,subDrag.height);
+     dragPathEl.setAttribute('d',bezierPath(subDrag.portX,subDrag.portY,point.x,point.y+22));
     }
     return;
    }
@@ -2253,7 +2296,12 @@
      nodeDrag.moved=true;try{stage.setPointerCapture?.(nodeDrag.pointerId);}catch{}
      nodeDrag.nodeEl.classList.add('is-dragging');stage.classList.add('is-node-dragging');
     }
-    if(nodeDrag.moved)previewDrop(nodeDrop(e,nodeDrag),nodeDrag.width,nodeDrag.height);
+    if(nodeDrag.moved){
+     const drag=nodeDrag;
+     drag.point=draggedNodePoint(e,drag);
+     drawNodePosition(drag.name,drag.nodeEl,drag.point);
+     previewDrop(freeSpot(drag.name,drag.point,drag.width,drag.height),drag.width,drag.height);
+    }
     return;
    }
    if(panDrag?.pointerId===e.pointerId){
@@ -2287,19 +2335,18 @@
     if(hit&&validTargets.has(hit)&&layout?.nodes.has(hit))void triggerSwitch(group,hit);
     return;
    }else if(subDrag?.pointerId===e.pointerId){
-    const {group,choice,moved}=subDrag,drop=moved&&canvasHit(e)?subDrop(e,subDrag):null;
+    const {group,choice,moved}=subDrag,drop=moved&&canvasHit(e)?subDrop(subGhostPoint(e),subDrag):null;
     cancelSubDrag();finishDrag();
     if(!moved)setToast('info','拖到画布上松开才会切换',{autoHideMs:2200,kind:'sub-hint'});
     else if(drop)void triggerSwitch(group,choice,drop);
     return;
    }else if(nodeDrag?.pointerId===e.pointerId){
-    const {name,nodeEl,moved}=nodeDrag,spot=moved?nodeDrop(e,nodeDrag):null;
-    cancelNodeDrag();
+    const {name,width,height,moved}=nodeDrag;
+    const spot=moved?freeSpot(name,draggedNodePoint(e,nodeDrag),width,height):null;
+    finishNodeDrag(spot);
     if(spot){
      suppressNextHeaderClick=true;setTimeout(()=>{suppressNextHeaderClick=false;},0);
-     Object.assign(positions.get(name),spot);
-     nodeEl.style.left=`${spot.x}px`;nodeEl.style.top=`${spot.y}px`;
-     updateEdgesForNode(name);savePoint(name,spot);
+     savePoint(name,spot);
     }
    }else if(panDrag?.pointerId===e.pointerId){
     const wasPan=panDrag.moved;cancelPanDrag(false);
