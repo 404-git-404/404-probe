@@ -249,8 +249,20 @@ test('drawer switches keep the old path until confirmation and restore failed or
   await switched(page, 'Primary', 'West');
   const settled = await rect(node(page, 'West'));
   const group = await rect(node(page, 'Primary'));
-  assert.ok(clearance(settled, shared) >= 12);
-  assert.ok(Math.hypot(settled.x - (group.x + group.w + 80), settled.y - group.y) <= shared.h + 12);
+  const desired = {x: group.x + group.w + 80, y: group.y};
+  const blockers = await stage(page).locator('.ob-node:not([data-node-name="West"])').evaluateAll(els => els.map(el => ({
+    x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: el.offsetWidth, h: el.offsetHeight,
+  })));
+  const distance = (settled.x - desired.x) ** 2 + (settled.y - desired.y) ** 2;
+  const radius = Math.ceil(Math.sqrt(distance));
+  assert.ok(blockers.every(other => clearance(settled, other) >= 12));
+  for (let x = Math.max(8, desired.x - radius); x <= desired.x + radius; x++) {
+    for (let y = Math.max(8, desired.y - radius); y <= desired.y + radius; y++) {
+      if ((x - desired.x) ** 2 + (y - desired.y) ** 2 >= distance) continue;
+      assert.ok(blockers.some(other => clearance({...settled, x, y}, other) < 12),
+        'automatic placement must be the closest open position to the selector');
+    }
+  }
   assert.notDeepEqual(settled, original);
   assert.equal(await node(page, 'Shared').count(), 1);
   await drawer(page).locator('.ob-exit-clear').click();
@@ -278,8 +290,18 @@ test('placement at 50% and 150%, nearest clearance and drop-only movement, cance
     for (let i = 0; i < repeat; i++) await page.getByRole('button', {name: zoomButton, exact: true}).click();
     const panAt = await point(stage(page), .65, .6);
     await page.mouse.move(panAt.x, panAt.y);
-    await page.keyboard.down('Shift');await page.mouse.wheel(0, 65);await page.keyboard.up('Shift');
-    await page.mouse.wheel(0, 55);
+    const pan = await page.locator('.ob-world').evaluate(el => {
+      const {m41, m42} = new DOMMatrix(el.style.transform);
+      return {x: m41, y: m42};
+    });
+    await page.keyboard.down('Shift');
+    await page.mouse.wheel(0, Math.round(pan.x - 38));
+    await page.keyboard.up('Shift');
+    await page.mouse.wheel(0, Math.round(pan.y - 25));
+    await page.waitForFunction(() => {
+      const {m41, m42} = new DOMMatrix(document.querySelector('.ob-world').style.transform);
+      return Math.abs(m41 - 38) < 1 && Math.abs(m42 - 25) < 1;
+    });
   };
   await afterPan('缩小', 5);
   assert.equal(await page.locator('.ob-zoom-label').textContent(), '50%');

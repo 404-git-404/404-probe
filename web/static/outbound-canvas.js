@@ -16,6 +16,7 @@
  const MAX_DELAY_BATCH_NAMES=64;
  const DEFAULT_TRAFFIC_POLL_MS=2000,DEFAULT_DELAY_POLL_MS=1000,OVERVIEW_MAX_CONCURRENT=4;
 
+ const compareExitNames=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'}).compare;
  const isGroupNode=n=>Boolean(n&&(n.type==='selector'||n.type==='urltest'));
  const nodeWidthFor=n=>isGroupNode(n)?GROUP_WIDTH:EXIT_WIDTH;
 
@@ -178,12 +179,13 @@
 
   const exits=new Map();
   for(const g of groupCols.flat()){
-   for(const name of new Set([...(g.choices||[]),g.current])){
+   const choices=new Set(g.choices||[]);
+   for(const name of new Set([...choices,g.current])){
     const node=allNodes.get(name);
     if(!node||isGroupNode(node))continue;
     if(!exits.has(name))exits.set(name,{node,groups:[],usedBy:[]});
     const exit=exits.get(name);
-    exit.groups.push(g.name);
+    if(choices.has(name))exit.groups.push(g.name);
     if(g.current===name)exit.usedBy.push(g.name);
    }
   }
@@ -1051,6 +1053,15 @@
   function syncPullOrder(previousLayout){
    const prior=new Set(pullOrder),repeated=new Set();
    pullOrder=pullOrder.filter(name=>layout.exits.has(name));
+   if(!prior.size){
+    for(const column of layout.columns){
+     const groups=column.filter(isGroupNode).sort((a,b)=>positions.get(a.name).y-positions.get(b.name).y);
+     for(const group of groups){
+      for(const name of [...(group.choices||[]),group.current])if(layout.exits.has(name))prior.add(name);
+     }
+    }
+    pullOrder=[...prior];
+   }
    for(const [name,exit] of layout.exits){
     if(!prior.has(name))pullOrder.push(name);
     else if(previousLayout&&exit.groups.some(group=>!previousLayout.nodes.has(group)))repeated.add(name);
@@ -1125,7 +1136,7 @@
    }else{
     exitOrder=[...pullOrder];
     if(exitSort==='used')exitOrder.sort((a,b)=>Number(Boolean(layout.exits.get(b).usedBy.length))-Number(Boolean(layout.exits.get(a).usedBy.length)));
-    if(exitSort==='name')exitOrder.sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true,sensitivity:'base'}));
+    if(exitSort==='name')exitOrder.sort(compareExitNames);
     if(exitSort==='delay'){
      const metrics=new Map(exitOrder.map(name=>[name,delayForExit(layout.exits.get(name).node)]));
      exitOrder.sort((a,b)=>{const aa=metrics.get(a),bb=metrics.get(b);return aa.rank-bb.rank||(aa.ms??0)-(bb.ms??0);});
@@ -1253,7 +1264,6 @@
    stateBox.hidden=true;
    if(!preservePositions)savedPositions=readSavedLayout(getStorage(),activeId,layout.allNodes);
    else for(const name of savedPositions.keys())if(!layout.allNodes.has(name))savedPositions.delete(name);
-   const repeated=syncPullOrder(previousLayout);
    clearCaches();
 
    const nodesFrag=doc.createDocumentFragment();
@@ -1346,6 +1356,7 @@
     if(pos){savedPositions.set(switchingPlacement.name,{x:pos.x,y:pos.y});writeSavedLayout(getStorage(),activeId,savedPositions);}
    }
    switchingPlacement=null;
+   const repeated=syncPullOrder(previousLayout);
    for(const [name,pos] of positions){const n=nodeEls.get(name);if(n){n.style.left=`${pos.x}px`;n.style.top=`${pos.y}px`;}}
 
    const baseFrag=doc.createDocumentFragment(),flowFrag=doc.createDocumentFragment(),hitFrag=doc.createDocumentFragment();
