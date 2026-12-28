@@ -195,6 +195,20 @@ test('v1.8.2 GM-S5 unit: traffic flow mapping, rate formatting, exit positioning
 // 2. Browser test: Outbound Canvas (on-demand exits + memory + reset, traffic flow,
 //    stale/unsupported/stop polling, connectivity tests + all error codes)
 // ---------------------------------------------------------------------------
+async function pullCanvasExit(page, name, x = .75, y = .72) {
+  const canvasNode = page.locator('.ob-node[data-node-name="' + name + '"]');
+  if (await canvasNode.count()) return;
+  const stage = await page.locator('.ob-stage').boundingBox();
+  const row = page.locator('.ob-exit-row[data-exit-name="' + name + '"]');
+  await row.scrollIntoViewIfNeeded();
+  const box = await row.boundingBox();
+  await page.mouse.move(box.x + Math.min(15, box.width / 2), box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stage.x + stage.width * x, stage.y + stage.height * y, {steps: 8});
+  await page.mouse.up();
+  await canvasNode.waitFor({state: 'visible'});
+}
+
 test('v1.8.2 GM-S5 browser: outbound canvas on-demand exits, traffic flow, and connectivity tests', {timeout: 180000}, async t => {
   const graphState = new Map([
     [ID(0), makeRichGraph()],
@@ -286,7 +300,7 @@ test('v1.8.2 GM-S5 browser: outbound canvas on-demand exits, traffic flow, and c
   page.setDefaultTimeout(15000);
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
-  await page.addInitScript(() => localStorage.setItem('probe.outboundCanvas.tourDone', '1'));
+  await page.addInitScript(() => localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1'));
 
   await page.goto(`${server.base}/#outbounds/${ID(0)}`, {waitUntil: 'domcontentloaded'});
   await page.locator('#outbound-canvas-page .ob-node[data-node-name="Streaming"]').waitFor({state: 'visible'});
@@ -394,6 +408,7 @@ test('v1.8.2 GM-S5 browser: outbound canvas on-demand exits, traffic flow, and c
   assert.ok(rememberedPos.left >= firstPlace.sLeft + 50, `expected sg-only to move right: ${JSON.stringify(firstPlace)} -> ${JSON.stringify(rememberedPos)}`);
 
   // Switch Streaming -> direct via wire drag -> Backup-Sub & sg-only collapse
+  await pullCanvasExit(page, 'direct');
   const outPort = await page.locator('.ob-out-port[data-out-port-group="Streaming"]').boundingBox();
   const directBox = await page.locator('.ob-node[data-node-name="direct"]').boundingBox();
   await page.mouse.move(outPort.x + outPort.width / 2, outPort.y + outPort.height / 2);
@@ -433,7 +448,7 @@ test('v1.8.2 GM-S5 browser: outbound canvas on-demand exits, traffic flow, and c
   await page.waitForFunction(() => document.querySelector('.ob-node[data-node-name="Streaming"] .ob-node-delay')?.textContent === '182 ms');
   assert.deepEqual(delayPosts.at(-1).names, ['Streaming']);
 
-  // 2. Test all visible exits: mix of ok + timeout + failed
+  // 2. Test every drawer exit: mix of ok + timeout + failed
   delayPollQueue = [
     {
       state: 'done',
@@ -446,15 +461,17 @@ test('v1.8.2 GM-S5 browser: outbound canvas on-demand exits, traffic flow, and c
     },
   ];
   await page.locator('#outbound-canvas-page [data-ob-test-all]').click();
-  await page.waitForFunction(() => document.querySelector('.ob-node[data-node-name="us-vless"] .ob-node-delay')?.textContent === '不通');
+  await page.waitForFunction(() => document.querySelector('.ob-exit-row[data-exit-name="us-vless"] .ob-exit-delay')?.textContent === '不通');
   assert.equal(await page.locator('.ob-node[data-node-name="jp-vless"] .ob-node-delay').textContent(), '64 ms');
   assert.equal(await page.locator('.ob-node[data-node-name="sg-only"] .ob-node-delay').textContent(), '不通');
-  assert.equal(await page.locator('.ob-node[data-node-name="us-vless"] .ob-node-delay').getAttribute('data-delay-state'), 'error');
+  assert.equal(await page.locator('.ob-exit-row[data-exit-name="us-vless"]').getAttribute('data-delay-state'), 'error');
+  assert.equal(await page.locator('.ob-exit-row[data-exit-name="jp-vless"] .ob-exit-delay').textContent(), '64 ms');
   // Previous Streaming result stays intact
   assert.equal(await page.locator('.ob-node[data-node-name="Streaming"] .ob-node-delay').textContent(), '182 ms');
 
   // 3. Batch failed (with error_code: timeout) -> marks tested node(s) as 测试失败
   delayPollQueue = [{state: 'failed', error_code: 'timeout'}];
+  await pullCanvasExit(page, 'direct');
   await page.locator('.ob-node[data-node-name="direct"] .ob-test-btn').click();
   await page.waitForFunction(() => document.querySelector('.ob-node[data-node-name="direct"] .ob-node-delay')?.textContent === '测试失败');
 
@@ -488,7 +505,7 @@ test('v1.8.2 GM-S5 browser: outbound canvas on-demand exits, traffic flow, and c
 });
 
 
-test('v1.8.2 GM-S5 browser: test all 70 visible exits in order and pause or discard outstanding delay requests', {timeout: 30000}, async t => {
+test('v1.8.2 GM-S5 browser: test all 70 drawer exits in pull order and pause or discard outstanding delay requests', {timeout: 30000}, async t => {
   const groups = Array.from({length: 7}, (_, group) => {
     const choices = Array.from({length: 10}, (_, index) => `exit-${group}-${index}`);
     return {name: `group-${group}`, type: 'selector', current: choices[0], choices};
@@ -535,7 +552,7 @@ test('v1.8.2 GM-S5 browser: test all 70 visible exits in order and pause or disc
   t.after(() => context.close());
   await context.route('**/*', route => new URL(route.request().url()).origin === server.base ? route.continue() : route.abort());
   await context.addInitScript(() => {
-    localStorage.setItem('probe.outboundCanvas.tourDone', '1');
+    localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
     window.showTestTab = visible => {
       Object.defineProperty(document, 'hidden', {configurable: true, value: !visible});
       document.dispatchEvent(new Event('visibilitychange'));
@@ -553,15 +570,20 @@ test('v1.8.2 GM-S5 browser: test all 70 visible exits in order and pause or disc
   page.setDefaultTimeout(5000);
   const canvasURL = id => `${server.base}/#outbounds/${id}`;
   await page.goto(canvasURL(ID(0)));
-  await page.waitForFunction(() => document.querySelectorAll('.ob-node[data-node-type="vless"]').length === 70);
-  const visibleOrder = await page.locator('.ob-node[data-node-type="vless"]').evaluateAll(nodes => nodes
-    .sort((a,b) => parseFloat(a.style.top) - parseFloat(b.style.top) || parseFloat(a.style.left) - parseFloat(b.style.left))
-    .map(node => node.dataset.nodeName));
+  await page.waitForFunction(() => document.querySelectorAll('.ob-exit-row').length === 70);
+  const pullOrder = groups.flatMap(group => group.choices);
+  assert.equal(await page.locator('.ob-node[data-node-type="vless"]').count(), 7);
+  assert.deepEqual(await page.locator('.ob-exit-row').evaluateAll(rows => rows.map(row => row.dataset.exitName)), pullOrder);
+  await page.locator('.ob-exit-sort').selectOption('name');
+  await page.locator('.ob-exit-search').fill('exit-6');
+  assert.equal(await page.locator('.ob-exit-row').count(), 10);
+  assert.equal(await page.locator('[data-ob-test-all]').getAttribute('title'), '测试抽屉里的全部出口');
 
   const firstRequest = page.waitForRequest(req => req.url().endsWith('/outbound-delay/batch-1'));
   await page.locator('[data-ob-test-all]').click();
   await firstRequest;
-  await page.waitForFunction(() => document.querySelectorAll('.ob-node-delay[data-delay-state="testing"]').length === 64);
+  await page.locator('.ob-exit-search').clear();
+  await page.waitForFunction(() => document.querySelectorAll('.ob-exit-row[data-delay-state="testing"]').length === 64);
   // Wait until the HTTP fixture holds the status request, then cancel it by hiding.
   for (let n = 0; !releaseFirstPoll && n < 40; n++) await page.waitForTimeout(25);
   assert.equal(typeof releaseFirstPoll, 'function');
@@ -573,9 +595,10 @@ test('v1.8.2 GM-S5 browser: test all 70 visible exits in order and pause or disc
   assert.equal(polls.length, beforeHidden, 'hidden tab issues zero status GETs');
   assert.equal(requests.length, 1, 'hidden tab may not start the next batch');
   await page.evaluate(() => showTestTab(true));
-  await page.waitForFunction(() => document.querySelectorAll('.ob-node-delay[data-delay-state="ok"]').length === 70);
+  await page.waitForFunction(() => document.querySelectorAll('.ob-exit-row[data-delay-state="ok"]').length === 70);
+  assert.equal(await page.locator('.ob-node-delay[data-delay-state="ok"]').count(), 7);
   assert.deepEqual(requests.map(entry => entry.names.length), [64,6]);
-  assert.deepEqual(requests.flatMap(entry => entry.names), visibleOrder);
+  assert.deepEqual(requests.flatMap(entry => entry.names), pullOrder);
   assert.deepEqual(polls, ['batch-1','batch-1','batch-2']);
   assert.deepEqual(timeline, ['post:batch-1','done:batch-1','post:batch-2','done:batch-2']);
 
@@ -655,7 +678,7 @@ test('v1.8.2 GM-S5 browser: outbound overview grid, filtering/grouping, lazy con
   page.setDefaultTimeout(15000);
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
-  await page.addInitScript(() => localStorage.setItem('probe.outboundCanvas.tourDone', '1'));
+  await page.addInitScript(() => localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1'));
 
   await page.goto(server.base, {waitUntil: 'domcontentloaded'});
   await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready());
@@ -970,7 +993,7 @@ test('v1.8.2 GM-S5 screenshots: light & dark verification captures', {skip: !scr
     page.setDefaultTimeout(15000);
     await page.addInitScript(tName => {
       localStorage.setItem('404-probe.theme.v1', tName);
-      localStorage.setItem('probe.outboundCanvas.tourDone', '1');
+      localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
       localStorage.setItem('probe.panelClock.collapsed', '0');
       localStorage.setItem('probe.panelOverview.collapsed', '0');
     }, theme);
@@ -1001,7 +1024,7 @@ test('v1.8.2 GM-S5 screenshots: light & dark verification captures', {skip: !scr
     await page.locator(`.ob-ov-card[data-ob-card-agent="${ID(0)}"]`).click();
     await page.waitForFunction(() => document.querySelector('.ob-edge-flow[data-from="Streaming"][data-to="Auto-HK"]')?.dataset.flowState === 'flowing');
     await page.locator('#outbound-canvas-page [data-ob-test-all]').click();
-    await page.waitForFunction(() => document.querySelector('.ob-node[data-node-name="hk-ss"] .ob-node-delay')?.textContent === '不通');
+    await page.waitForFunction(() => document.querySelector('.ob-exit-row[data-exit-name="hk-ss"] .ob-exit-delay')?.textContent === '不通');
     await capture(page, `canvas-traffic-delay-${theme}`);
 
     // 4. Settings -> Clock

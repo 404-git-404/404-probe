@@ -98,7 +98,7 @@ async function openPanel(t, {width = 1440, height = 900, theme = 'dark', clock =
   page.on('pageerror', err => errors.push(err.message));
   await page.addInitScript(value => {
     localStorage.setItem('404-probe.theme.v1', value);
-    localStorage.setItem('probe.outboundCanvas.tourDone', '1');
+    localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
   }, theme);
   if (clock) await page.clock.install();
   await page.goto(fixture.base, {waitUntil: 'domcontentloaded'});

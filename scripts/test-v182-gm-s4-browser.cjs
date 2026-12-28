@@ -521,7 +521,7 @@ test('v1.8.2 GM-S4 browser: network/outbound drawer grouping, canvas prev/next, 
   page.on('pageerror', err => pageErrors.push(err.message));
 
   await page.addInitScript(() => {
-    localStorage.setItem('probe.outboundCanvas.tourDone', '1');
+    localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
   });
 
   await page.goto(server.base, {waitUntil: 'domcontentloaded'});

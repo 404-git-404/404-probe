@@ -3,10 +3,14 @@
  'use strict';
  const SVG_NS='http://www.w3.org/2000/svg';
  const LAYOUT_KEY_PREFIX='probe.outboundCanvas.layout.';
- const TOUR_DONE_KEY='probe.outboundCanvas.tourDone';
+ const TOUR_DONE_KEY='probe.outboundCanvas.tourDone.v2';
+ const EXIT_SORT_KEY='probe.outboundCanvas.exitSort';
+ const EXIT_COLLAPSED_KEY='probe.outboundCanvas.exitCollapsed';
+ const EXIT_SORTS=[['pull','拉出顺序'],['used','正在用的排前面'],['delay','按延迟'],['name','按名称']];
  const ASIDE_COLLAPSED_KEY='probe.outboundCanvas.asideCollapsed';
- const LAYOUT_SCHEMA_VERSION=2;
+ const LAYOUT_SCHEMA_VERSION=3;
  const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,EXIT_GAP=COL_STEP-GROUP_WIDTH,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
+ const CLEARANCE=12;
  const MIN_ZOOM=0.5,MAX_ZOOM=2.0,ZOOM_STEP=0.1,DRAG_THRESHOLD=4;
  const DEFAULT_REFRESH_MS=30000,DEFAULT_SWITCH_BUDGET_MS=30000,DEFAULT_SWITCH_POLL_MS=250;
  const MAX_DELAY_BATCH_NAMES=64;
@@ -101,9 +105,9 @@
   return null;
  }
 
- // Dynamic visible graph computation: top-level groups always visible; child groups visible
- // iff recursively chosen as `current`; exits are the union of direct exit members of visible groups.
- function computeLayout(graph){
+ // Follow the current choice from each top-level group. Index all final exits
+ // in those groups, but put only current and manually pulled exits on the canvas.
+ function computeLayout(graph,pulledExits=new Set()){
   const rawNodes=Array.isArray(graph?.nodes)?graph.nodes:[];
   const allNodes=new Map(),orderedNodes=[];
   for(const n of rawNodes){
@@ -111,7 +115,7 @@
    allNodes.set(n.name,n);orderedNodes.push(n);
   }
   const allGroups=orderedNodes.filter(isGroupNode);
-  if(!allGroups.length)return {hasGroups:false,allNodes,nodes:new Map(),columns:[],columnOf:new Map(),exitCol:-1,backEdges:new Set(),edges:[],topOrder:[]};
+  if(!allGroups.length)return {hasGroups:false,allNodes,exits:new Map(),nodes:new Map(),columns:[],columnOf:new Map(),exitCol:-1,backEdges:new Set(),edges:[],topOrder:[]};
 
   const referenced=new Set();
   for(const g of allGroups)for(const c of g.choices||[])if(allNodes.has(c))referenced.add(c);
@@ -172,19 +176,19 @@
    for(const g of bucket)if(!placed.has(g.name)){groupCols[c].push(g);placed.add(g.name);}
   }
 
-  const visibleExits=[],exitSeen=new Set();
-  for(let c=0;c<=maxGroupCol;c++){
-   for(const g of groupCols[c]){
-    for(const ch of g.choices||[]){
-     const t=allNodes.get(ch);
-     if(t&&!isGroupNode(t)&&!exitSeen.has(ch)){exitSeen.add(ch);visibleExits.push(t);}
-    }
-    if(typeof g.current==='string'&&g.current&&!exitSeen.has(g.current)){
-     const t=allNodes.get(g.current);
-     if(t&&!isGroupNode(t)){exitSeen.add(g.current);visibleExits.push(t);}
-    }
+  const exits=new Map();
+  for(const g of groupCols.flat()){
+   for(const name of new Set([...(g.choices||[]),g.current])){
+    const node=allNodes.get(name);
+    if(!node||isGroupNode(node))continue;
+    if(!exits.has(name))exits.set(name,{node,groups:[],usedBy:[]});
+    const exit=exits.get(name);
+    exit.groups.push(g.name);
+    if(g.current===name)exit.usedBy.push(g.name);
    }
   }
+  const visibleExits=[];
+  for(const [name,exit] of exits)if(exit.usedBy.length||pulledExits.has(name))visibleExits.push(exit.node);
 
   const columns=[...groupCols];
   let exitCol=-1;
@@ -211,12 +215,12 @@
     if(typeof g.current==='string'&&g.current&&visibleNodes.has(g.current))pushEdge(g.current,true);
    }
   }
-  return {hasGroups:true,allNodes,nodes:visibleNodes,columns,columnOf:colOf,exitCol,backEdges,edges,topOrder:columns[0].map(n=>n.name)};
+  return {hasGroups:true,allNodes,exits,nodes:visibleNodes,columns,columnOf:colOf,exitCol,backEdges,edges,topOrder:columns[0].map(n=>n.name)};
  }
 
- function sameTopology(prev,nextGraph){
+ function sameTopology(prev,nextGraph,pulledExits){
   if(!prev?.hasGroups||!Array.isArray(nextGraph?.nodes))return null;
-  const next=computeLayout(nextGraph);
+  const next=computeLayout(nextGraph,pulledExits);
   if(!next.hasGroups||next.columns.length!==prev.columns.length||next.exitCol!==prev.exitCol||next.nodes.size!==prev.nodes.size)return null;
   for(let c=0;c<prev.columns.length;c++){
    const pc=prev.columns[c],nc=next.columns[c];
@@ -236,10 +240,10 @@
   if(next.edges.length!==prev.edges.length)return null;
   const prevKeys=new Set(prev.edges.map(e=>`${e.from}\0${e.to}`));
   for(const e of next.edges)if(!prevKeys.has(`${e.from}\0${e.to}`))return null;
-  return next.nodes;
+  return next;
  }
 
- function resolvePositions(layout,heights,savedMap,prevPositions=null,widths=null){
+ function resolvePositions(layout,heights,savedMap,prevPositions=null,widths=null,placement=null){
   const positions=new Map(),saved=savedMap instanceof Map?savedMap:new Map(),prev=prevPositions instanceof Map?prevPositions:null;
   const wFor=n=>(widths instanceof Map&&widths.get(n.name))||nodeWidthFor(n);
   // 1. Place all group columns first so exits can align relative to their owning group.
@@ -247,6 +251,7 @@
    if(c===layout.exitCol)continue;
    const autoX=PAD_X+c*COL_STEP,colNodes=layout.columns[c],pinned=new Map();
    for(const n of colNodes){
+    if(placement?.name===n.name)continue;
     if(saved.has(n.name)){
      const v=saved.get(n.name);
      if(typeof v==='number'&&Number.isFinite(v)){pinned.set(n.name,{x:autoX,y:Math.max(8,v)});continue;}
@@ -257,12 +262,12 @@
     }
     if(prev?.has(n.name)){
      const p=prev.get(n.name);
-     if(p&&p.col===c&&Number.isFinite(p.x)&&Number.isFinite(p.y))pinned.set(n.name,{x:Math.max(8,p.x),y:Math.max(8,p.y)});
+     if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))pinned.set(n.name,{x:Math.max(8,p.x),y:Math.max(8,p.y)});
     }
    }
    if(!pinned.size){
     let y=PAD_Y;
-    for(const n of colNodes){const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y,col:c});y+=h+NODE_GAP;}
+    for(const n of colNodes){if(placement?.name===n.name)continue;const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y,col:c});y+=h+NODE_GAP;}
    }else{
     let maxBottom=PAD_Y-NODE_GAP;
     for(const n of colNodes)if(pinned.has(n.name)){
@@ -270,115 +275,91 @@
      positions.set(n.name,{x:pt.x,y:pt.y,col:c});maxBottom=Math.max(maxBottom,pt.y+h);
     }
     let nextY=Math.max(PAD_Y,maxBottom+NODE_GAP);
-    for(const n of colNodes)if(!positions.has(n.name)){
+    for(const n of colNodes)if(!positions.has(n.name)&&placement?.name!==n.name){
      const h=heights.get(n.name)||88;positions.set(n.name,{x:autoX,y:nextY,col:c});nextY+=h+NODE_GAP;
     }
    }
   }
-  // 2. Place exit column: saved positions first, then previous positions (nudged if overlapping a saved node),
-  //    then first-time exits placed to the right of their owning group.
-  if(layout.exitCol>=0&&layout.columns[layout.exitCol]){
-   const c=layout.exitCol,autoX=PAD_X+c*COL_STEP,colNodes=layout.columns[c];
-   const prevOnly=[],deferred=[];
-   const overlaps=(x,y,w,h)=>{
-    for(const [otherName,op] of positions){
-     const on=layout.nodes.get(otherName);
-     const ow=on?wFor(on):GROUP_WIDTH,oh=heights.get(otherName)||88;
-     if(x<op.x+ow+12&&x+w+12>op.x&&y<op.y+oh+NODE_GAP&&y+h+NODE_GAP>op.y)return op.y+oh+NODE_GAP;
-    }
-    return null;
-   };
-   for(const n of colNodes){
-    if(saved.has(n.name)){
-     const v=saved.get(n.name);
-     if(typeof v==='number'&&Number.isFinite(v)){positions.set(n.name,{x:autoX,y:Math.max(8,v),col:c});continue;}
-     if(v&&typeof v==='object'&&Number.isFinite(v.y)){
-      positions.set(n.name,{x:typeof v.x==='number'&&Number.isFinite(v.x)?Math.max(8,v.x):autoX,y:Math.max(8,v.y),col:c});
-      continue;
-     }
-    }
-    if(prev?.has(n.name)){
-     const p=prev.get(n.name);
-     if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y)){prevOnly.push({n,x:Math.max(8,p.x),y:Math.max(8,p.y)});continue;}
-    }
-    deferred.push(n);
-   }
-   for(const {n,x,y:initY} of prevOnly){
-    const h=heights.get(n.name)||52,w=wFor(n);
-    let y=initY;
-    for(let guard=0;guard<200;guard++){
-     const nextY=overlaps(x,y,w,h);
-     if(nextY===null)break;
-     y=Math.round(nextY);
-    }
-    positions.set(n.name,{x,y,col:c});
-   }
-   if(deferred.length){
-    const visibleGroups=[];
-    for(let gc=0;gc<layout.columns.length;gc++){
-     if(gc===c)continue;
-     for(const g of layout.columns[gc])if(positions.has(g.name))visibleGroups.push(g);
-    }
-    for(const n of deferred){
-     const h=heights.get(n.name)||52,w=wFor(n);
-     const owners=visibleGroups.filter(g=>g.current===n.name||(g.choices||[]).includes(n.name));
-     const newOwners=prev?owners.filter(g=>!prev.has(g.name)):[];
-     const pool=newOwners.length?newOwners:owners;
-     let owner=null;
-     for(const g of pool){
-      if(!owner){owner=g;continue;}
-      const op=positions.get(owner.name),gp=positions.get(g.name);
-      if(gp.x>op.x||(gp.x===op.x&&((g.current===n.name&&owner.current!==n.name)||(g.current===owner.current&&gp.y<op.y))))owner=g;
-     }
-     let x=autoX,y=PAD_Y;
-     if(owner){
-      const op=positions.get(owner.name);
-      x=Math.max(8,Math.round(op.x+wFor(owner)+EXIT_GAP));
-      y=Math.max(PAD_Y,Math.round(op.y));
-     }
-     for(let guard=0;guard<200;guard++){
-      const nextY=overlaps(x,y,w,h);
-      if(nextY===null)break;
-      y=Math.round(nextY);
-     }
-     positions.set(n.name,{x,y,col:c});
-    }
-   }
+  const place=(n,point,col)=>{
+   const spot=nearestOpenSpot(point,wFor(n),heights.get(n.name)||(isGroupNode(n)?88:52),
+    positions,name=>wFor(layout.nodes.get(name)),name=>heights.get(name)||52,n.name);
+   positions.set(n.name,{...spot,col});
+  };
+  const c=layout.exitCol,deferred=[];
+  for(const n of layout.columns[c]||[]){
+   if(placement?.name!==n.name&&prev?.has(n.name)){
+    const {x,y}=prev.get(n.name);
+    place(n,{x,y},c);
+   }else deferred.push(n);
+  }
+  const placedNode=layout.nodes.get(placement?.name);
+  if(isGroupNode(placedNode))place(placedNode,placement.point,layout.columnOf.get(placedNode.name));
+  for(const n of deferred){
+   const preferred=saved.get(n.name);
+   let point={x:PAD_X+c*COL_STEP,y:PAD_Y};
+   const owner=layout.exits.get(n.name).usedBy[0];
+   if(owner)point=rightOf(positions.get(owner),wFor(layout.nodes.get(owner)));
+   if(placement?.name===n.name)point=placement.point;
+   else if(Number.isFinite(preferred?.x)&&Number.isFinite(preferred?.y))point=preferred;
+   place(n,point,c);
   }
   return positions;
  }
 
+ function rightOf(pos,width=GROUP_WIDTH){return {x:pos.x+width+EXIT_GAP,y:pos.y};}
+
+ // A closest legal top-left corner is either at the desired x coordinate
+ // or on a blocker boundary. At each x, merge the forbidden y intervals.
+ function nearestOpenSpot(point,width,height,positions,widthFor,heightFor,skip){
+  const x=Math.max(8,Math.round(point.x)),y=Math.max(8,Math.round(point.y));
+  const blockers=[];
+  for(const [name,p] of positions){
+   if(name===skip)continue;
+   blockers.push({left:p.x-width-CLEARANCE,right:p.x+widthFor(name)+CLEARANCE,
+    top:p.y-height-CLEARANCE,bottom:p.y+heightFor(name)+CLEARANCE});
+  }
+  if(!blockers.some(b=>x>b.left&&x<b.right&&y>b.top&&y<b.bottom))return {x,y};
+  const xOptions=new Set([x,8]);
+  for(const b of blockers){if(b.left>=8)xOptions.add(b.left);if(b.right>=8)xOptions.add(b.right);}
+  blockers.sort((a,b)=>a.top-b.top);
+  let best=null,bestDistance=Infinity;
+  for(const candidateX of xOptions){
+   const dx=(candidateX-x)**2;
+   if(dx>=bestDistance)continue;
+   let top=-Infinity,bottom=-Infinity;
+   for(const b of blockers){
+    if(candidateX<=b.left||candidateX>=b.right)continue;
+    if(b.top>=bottom){
+     if((top<y&&y<bottom)||b.top>=y)break;
+     top=b.top;bottom=b.bottom;
+    }else bottom=Math.max(bottom,b.bottom);
+   }
+   let candidateY=y;
+   if(top<y&&y<bottom)candidateY=top>=8&&y-top<=bottom-y?top:bottom;
+   const distance=dx+(candidateY-y)**2;
+   if(distance<bestDistance){bestDistance=distance;best={x:candidateX,y:candidateY};}
+  }
+  return best;
+ }
+
  const storageKey=id=>LAYOUT_KEY_PREFIX+id;
 
- function readSavedLayout(storage,agentId,validNames){
+ function readSavedLayout(storage,agentId,allNodes){
   const cleaned=new Map();
   if(!storage||!agentId)return cleaned;
   try{
    const raw=storage.getItem(storageKey(agentId));if(!raw)return cleaned;
    const parsed=JSON.parse(raw);
-   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||!Array.isArray(parsed.positions))return cleaned;
-   if(parsed.v===2){
-    let pruned=false;
-    for(const entry of parsed.positions){
-     if(!Array.isArray(entry)||entry.length!==3){pruned=true;continue;}
-     const [name,x,y]=entry;
-     if(typeof name==='string'&&name&&(x===null||Number.isFinite(x))&&Number.isFinite(y)&&(!validNames||validNames.has(name)))cleaned.set(name,{x,y});
-     else pruned=true;
-    }
-    if(pruned&&validNames)writeSavedLayout(storage,agentId,cleaned);
-    return cleaned;
+   const version=parsed?.v;
+   if(![1,2,LAYOUT_SCHEMA_VERSION].includes(version)||!Array.isArray(parsed.positions))return cleaned;
+   for(const entry of parsed.positions){
+    if(!Array.isArray(entry)||entry.length!==(version===1?2:3))continue;
+    const [name,x,y]=version===1?[entry[0],null,entry[1]]:entry;
+    if(typeof name!=='string'||!name||!(x===null||Number.isFinite(x))||!Number.isFinite(y))continue;
+    if(!allNodes?.has(name)||(version!==LAYOUT_SCHEMA_VERSION&&!isGroupNode(allNodes.get(name))))continue;
+    cleaned.set(name,{x,y});
    }
-   if(parsed.v===1){
-    let pruned=false;const keptV1=[];
-    for(const entry of parsed.positions){
-     if(!Array.isArray(entry)||entry.length!==2){pruned=true;continue;}
-     const [name,y]=entry;
-     if(typeof name==='string'&&name&&typeof y==='number'&&Number.isFinite(y)&&(!validNames||validNames.has(name))){cleaned.set(name,{x:null,y});keptV1.push([name,y]);}
-     else pruned=true;
-    }
-    if(pruned&&validNames){try{if(keptV1.length)storage.setItem(storageKey(agentId),JSON.stringify({v:1,positions:keptV1}));else storage.removeItem(storageKey(agentId));}catch{}}
-    return cleaned;
-   }
+   if(version!==LAYOUT_SCHEMA_VERSION||cleaned.size!==parsed.positions.length)writeSavedLayout(storage,agentId,cleaned);
   }catch{}
   return cleaned;
  }
@@ -407,8 +388,8 @@
  function clearSavedLayout(storage,agentId){try{if(storage&&agentId)storage.removeItem(storageKey(agentId));}catch{}}
  function readTourDone(storage){try{return Boolean(storage&&storage.getItem(TOUR_DONE_KEY)==='1');}catch{return false;}}
  function writeTourDone(storage){try{if(storage)storage.setItem(TOUR_DONE_KEY,'1');}catch{}}
- function readAsideCollapsed(storage){try{return Boolean(storage&&storage.getItem(ASIDE_COLLAPSED_KEY)==='1');}catch{return false;}}
- function writeAsideCollapsed(storage,collapsed){try{if(storage)storage.setItem(ASIDE_COLLAPSED_KEY,collapsed?'1':'0');}catch{}}
+ function readPreference(storage,key){try{return storage?.getItem(key)??null;}catch{return null;}}
+ function writePreference(storage,key,value){try{storage?.setItem(key,value);}catch{}}
 
  const translateSwitchError=(code,fb)=>root.Selector?.translateError?root.Selector.translateError(code,fb):(fb||'切换失败');
  function translateUnavailableStatus(d){
@@ -517,6 +498,13 @@
   const events=new AbortController();
   let agentsList=[],agentsById=new Map(),filterView=null,orderedIds=[],navKey='',mode='hidden',activeId=null,loading=false,loadError='',data=null,layout=null;
   let savedPositions=new Map(),positions=new Map(),openDrawers=new Set();
+  const pulledExits=new Set(),exitRows=new Map(),exitNumbers=new Map(),nodeNumbers=new Map();
+  let pullOrder=[],exitOrder=[],renderedExits=[];
+  let exitSort=readPreference(getStorage(),EXIT_SORT_KEY);
+  if(!EXIT_SORTS.some(([value])=>value===exitSort))exitSort='pull';
+  let exitCollapsePreference=readPreference(getStorage(),EXIT_COLLAPSED_KEY),exitCollapsed=false,exitHovered=false;
+  const narrowScreen=root.matchMedia('(max-width: 68rem)'),compactScreen=root.matchMedia('(max-width: 82rem)');
+  let exitDrag=null,switchingPlacement=null,queuedGraph=null,drawerSortFrame=null;
   let selectedGroup=null,showAllCandidates=false,panX=0,panY=0,zoom=1;
   let switching=null,toast=null,toastTimer=null,mergeTimer=null,fetchController=null,refreshTimer=null,lastLoadedAt=0;
   let wireDrag=null,subDrag=null,nodeDrag=null,panDrag=null,suppressNextHeaderClick=false;
@@ -573,14 +561,31 @@
   const edgesHitGroup=svgEl('g',{class:'ob-edges-hit'});
   edgesSvg.append(edgesBaseGroup,edgesFlowGroup,edgesHitGroup);
   const nodesLayer=el('div','ob-nodes'),ghostLayer=el('div','ob-ghost-layer');ghostLayer.setAttribute('aria-hidden','true');
-  world.append(edgesSvg,nodesLayer,ghostLayer);
+  const dropLayer=el('div','ob-ghost-layer');dropLayer.setAttribute('aria-hidden','true');
+  const dropOutline=el('div','ob-drop-outline');
+  world.append(edgesSvg,nodesLayer,ghostLayer,dropLayer);
 
   const edgeTipEl=el('div','ob-edge-tip');edgeTipEl.setAttribute('role','tooltip');edgeTipEl.hidden=true;
   const stateBox=el('div','ob-state-box');stateBox.setAttribute('role','status');stateBox.hidden=true;
   const toastEl=el('div','ob-toast');toastEl.setAttribute('role','status');toastEl.setAttribute('aria-live','polite');toastEl.hidden=true;
   stage.append(world,edgeTipEl,stateBox,toastEl);stageWrap.append(stage);
 
-  // Right collapsible drawer (keeps original S686-S694 legend & instructions)
+  const exitDrawer=el('aside','ob-exit-drawer');exitDrawer.setAttribute('aria-label','最终出口');exitDrawer.hidden=true;
+  const exitHead=el('header','ob-exit-drawer-head'),exitTitle=el('h3','ob-exit-title');
+  const exitClear=el('button','ob-exit-icon ob-exit-clear','×');exitClear.type='button';exitClear.title='显示全部出口';exitClear.setAttribute('aria-label',exitClear.title);
+  const exitToggle=el('button','ob-exit-icon ob-exit-toggle');exitToggle.type='button';
+  exitHead.append(exitTitle,exitClear,exitToggle);
+  const exitFilters=el('div','ob-exit-filters');
+  const exitSortSelect=el('select','ob-exit-sort');exitSortSelect.setAttribute('aria-label','最终出口排序');
+  for(const [value,label] of EXIT_SORTS){const option=el('option','',label);option.value=value;exitSortSelect.append(option);}
+  exitSortSelect.value=exitSort;
+  const exitSearch=el('input','ob-exit-search');exitSearch.type='search';exitSearch.placeholder='搜索出口';exitSearch.setAttribute('aria-label','搜索出口');
+  exitFilters.append(exitSortSelect,exitSearch);
+  const exitList=el('div','ob-exit-list');exitList.setAttribute('aria-label','出口列表');
+  const exitEmpty=el('p','ob-exit-empty');exitList.append(exitEmpty);
+  exitDrawer.append(exitHead,exitFilters,exitList);
+
+  // Right collapsible legend and instructions
   const aside=el('aside','ob-aside');aside.setAttribute('aria-label','图例与操作说明');
   const asideToggle=el('button','ob-aside-toggle');asideToggle.type='button';
   const asideToggleIcon=el('span','ob-aside-toggle-icon','›');asideToggleIcon.setAttribute('aria-hidden','true');
@@ -600,17 +605,19 @@
   const helpSec=el('section','ob-aside-card');helpSec.append(el('h3','','操作说明'));
   const helpList=el('ul','ob-help-list');
   for(const line of [
+   '从抽屉拖出口到画布空白处：放在虚线框的位置，再从分组圆点拖线连上。',
+   '从抽屉拖出口到分组上：直接切换，方块自动放在分组右边。',
    '拖动分组右侧的圆点，放到亮绿框的出口上：切换到该出口。',
-   '打开“子分组”，把子分组拖到画布上：切换到该子分组，它会出现在画布上，可继续往下套。',
-   '切回出口后，不再被任何分组使用的子分组和出口自动收起；仍被别的分组使用的保留。',
-   '点分组标题：只亮它的当前路径并显示可选出口。',
+   '打开“子分组”，把子分组拖到画布上：切换到该子分组，它的出口排到抽屉最后。',
+   '没有分组在用的子分组自动收起，出口自动收回抽屉。',
+   '点分组标题：只亮它的当前路径，抽屉只列它能连的出口，点「切换」也可以换。',
    '拖动节点标题可自由摆放，“重置布局”恢复自动排列。',
    '滚轮上下平移，Shift + 滚轮左右平移，按住空白处拖动平移，Ctrl + 滚轮缩放。',
   ])helpList.append(el('li','ob-help-item',line));
   helpSec.append(helpList);
   asideBody.append(legendSec,helpSec);
   aside.append(asideToggle,asideBody);
-  let asideCollapsed=readAsideCollapsed(getStorage());
+  let asideCollapsed=readPreference(getStorage(),ASIDE_COLLAPSED_KEY)!=='0';
   function applyAsideCollapsed({syncTransform=false}={}){
    bodyGrid.classList.toggle('is-aside-collapsed',asideCollapsed);
    aside.dataset.collapsed=String(asideCollapsed);
@@ -634,19 +641,19 @@
   tourActions.append(tourSkipBtn,tourNextBtn);tourCard.append(tourStepEl,tourTitleEl,tourTextEl,tourActions);
   tourLayer.append(tourBackdrop,tourRing,tourCard);
 
-  bodyGrid.append(stageWrap,aside);
+  bodyGrid.append(stageWrap,exitDrawer,aside);
   canvasView.append(pageHead,staleBanner,bodyGrid,tourLayer);
   host.replaceChildren(overviewView,canvasView);
 
   // Indexed caches
   const nodeEls=new Map(),nodeSubEls=new Map(),nodeDelayEls=new Map(),nodeTestBtns=new Map(),nodeHeights=new Map(),nodeWidths=new Map(),headMidY=new Map();
   const outPortEls=new Map(),outPortOffsets=new Map(),selectorCurEls=new Map(),drawerRefs=new Map();
-  const urltestRowEls=new Map(),urltestRefs=new Map();
+  const urltestRowEls=new Map();
   const edgeByKey=new Map(),edgePaths=new Map(),edgeFlowPaths=new Map(),edgeHitPaths=new Map(),edgeState=new Map(),edgesByFrom=new Map(),edgesByTo=new Map();
   let dimmedNodes=new Set(),selectedNodeName=null,dragPathEl=null,switchingPathEl=null,activeGhostEl=null;
 
   function clearCaches(){
-   for(const m of [nodeEls,nodeSubEls,nodeDelayEls,nodeTestBtns,nodeHeights,nodeWidths,headMidY,outPortEls,outPortOffsets,selectorCurEls,drawerRefs,urltestRowEls,urltestRefs,edgeByKey,edgePaths,edgeFlowPaths,edgeHitPaths,edgeState,edgesByFrom,edgesByTo,dimmedNodes])m.clear();
+   for(const m of [nodeEls,nodeNumbers,nodeSubEls,nodeDelayEls,nodeTestBtns,nodeHeights,nodeWidths,headMidY,outPortEls,outPortOffsets,selectorCurEls,drawerRefs,urltestRowEls,edgeByKey,edgePaths,edgeFlowPaths,edgeHitPaths,edgeState,edgesByFrom,edgesByTo,dimmedNodes])m.clear();
    selectedNodeName=null;dragPathEl=null;switchingPathEl=null;hoveredEdgeKey=null;edgeTipEl.hidden=true;
   }
   function clearGhost(){clearTimeout(mergeTimer);mergeTimer=null;activeGhostEl=null;ghostLayer.replaceChildren();}
@@ -729,12 +736,12 @@
 
   function syncDelayControls(){
    const ok=Boolean(data&&data.graph_state==='ok'&&layout?.hasGroups);
-   const visibleExits=ok&&layout.exitCol>=0?(layout.columns[layout.exitCol]||[]):[];
+
    // Testing waits for the first traffic answer: it says whether this Agent can do it at all.
    const unsupported=delayUnsupported||trafficState==='unsupported';
    const blocked=!ok||!trafficAnswered||unsupported;
-   testAllBtn.disabled=blocked||visibleExits.length===0;
-   testAllBtn.title=unsupported?'需升级 Agent':'测试当前显示的全部最终出站';
+   testAllBtn.disabled=blocked||pullOrder.length===0;
+   testAllBtn.title=unsupported?'需升级 Agent':'测试抽屉里的全部出口';
    for(const btn of nodeTestBtns.values()){
     btn.disabled=blocked;
     btn.title=unsupported?'需升级 Agent':'测试连通性';
@@ -804,19 +811,20 @@
   function setZoom(next,ax=null,ay=null){
    const cl=Math.round(Math.min(MAX_ZOOM,Math.max(MIN_ZOOM,next))*10)/10;
    if(Math.abs(cl-zoom)<1e-6)return;
-   const r=stage.getBoundingClientRect(),cx=ax!=null?ax-r.left:r.width/2,cy=ay!=null?ay-r.top:r.height/2;
+   const r=stage.getBoundingClientRect(),cx=ax!=null?ax-r.left-stage.clientLeft:stage.clientWidth/2,cy=ay!=null?ay-r.top-stage.clientTop:stage.clientHeight/2;
    const wx=(cx-panX)/zoom,wy=(cy-panY)/zoom;
    zoom=cl;panX=cx-wx*zoom;panY=cy-wy*zoom;
    applyTransform({syncHeader:true});
   }
 
-  const clientToWorld=(cx,cy,r=null)=>{const rect=r||stage.getBoundingClientRect();return {x:(cx-rect.left-panX)/zoom,y:(cy-rect.top-panY)/zoom};};
+  const clientToWorld=(cx,cy,r=null)=>{const rect=r||stage.getBoundingClientRect();return {x:(cx-rect.left-stage.clientLeft-panX)/zoom,y:(cy-rect.top-stage.clientTop-panY)/zoom};};
 
   function showStateBox(message,isError=false,retry=false){
    closeTour(false);stateBox.hidden=false;stateBox.dataset.tone=isError?'error':'info';
    const p=el('p','ob-state-text',message);
    if(retry){const b=el('button','ob-btn','重试');b.type='button';b.addEventListener('click',()=>void load(true));stateBox.replaceChildren(p,b);}
    else stateBox.replaceChildren(p);
+   exitDrawer.hidden=true;
    nodesLayer.replaceChildren();edgesBaseGroup.replaceChildren();edgesFlowGroup.replaceChildren();edgesHitGroup.replaceChildren();clearGhost();clearCaches();
   }
 
@@ -835,7 +843,7 @@
 
   function updateSelectorVisual(g){
    if(!g||g.type!=='selector')return;
-   const can=!data?.stale&&!switching,sw=Boolean(switching&&switching.group===g.name);
+   const can=canSwitch(),sw=Boolean(switching&&switching.group===g.name);
    const cv=selectorCurEls.get(g.name);
    if(cv){const t=sw?`${switching.choice}（切换中…）`:(g.current||'—');setText(cv,t);cv.title=t;cv.classList.toggle('is-switching',sw);}
    const port=outPortEls.get(g.name);
@@ -858,6 +866,8 @@
   function updateAllSelectorInteractivity(){
    if(!layout?.hasGroups)return;
    for(const n of layout.nodes.values())if(n.type==='selector')updateSelectorVisual(n);
+   const enabled=canSwitch();
+   for(const {button} of exitRows.values())button.disabled=!enabled;
   }
 
   function updateSingleFlowVisual(k,st){
@@ -954,13 +964,13 @@
    if(dragPathEl)edgesBaseGroup.append(dragPathEl);
   }
 
-  function updateAllGroupContents(){
+  function updateAllGroupContents(edgesToUpdate=null){
    if(!layout?.hasGroups)return;
    for(const n of layout.nodes.values()){
     if(n.type==='selector')updateSelectorVisual(n);
     else if(n.type==='urltest')for(const c of n.choices||[])updateUrltestRow(n,c);
    }
-   updateHighlights();
+   updateHighlights({edgesToUpdate});
   }
 
   function getOutPortWorldCoords(name){
@@ -1038,43 +1048,169 @@
    if(pos){reflowColumnAfterDrawerToggle(pos.col);ensureSvgBounds(pos.x+(nodeWidths.get(groupName)||GROUP_WIDTH)+PAD_X,pos.y+h+PAD_Y);}
   }
 
-  function applyIncrementalUpdate(nextData,nextByName){
-   const prevStale=Boolean(data?.stale),nextStale=Boolean(nextData?.stale);
-   const changedGroups=[],changedDelays=[];
-   for(const [name,prevNode] of layout.nodes){
-    const nextNode=nextByName.get(name);if(!nextNode)continue;
-    if(prevNode.delay_ms!==nextNode.delay_ms){prevNode.delay_ms=nextNode.delay_ms;changedDelays.push(prevNode);}
-    if(isGroupNode(prevNode)&&prevNode.current!==nextNode.current){
-     const prevCur=prevNode.current;prevNode.current=nextNode.current;
-     changedGroups.push({node:prevNode,prevCur,nextCur:nextNode.current});
+  function syncPullOrder(previousLayout){
+   const prior=new Set(pullOrder),repeated=new Set();
+   pullOrder=pullOrder.filter(name=>layout.exits.has(name));
+   for(const [name,exit] of layout.exits){
+    if(!prior.has(name))pullOrder.push(name);
+    else if(previousLayout&&exit.groups.some(group=>!previousLayout.nodes.has(group)))repeated.add(name);
+   }
+   for(const name of pulledExits){
+    const exit=layout.exits.get(name);
+    if(!exit||exit.usedBy.length)pulledExits.delete(name);
+   }
+   return repeated;
+  }
+
+  const canSwitch=()=>Boolean(data&&!data.stale&&!switching&&csrf());
+  const isDragging=()=>Boolean(wireDrag||subDrag||nodeDrag||panDrag||exitDrag);
+
+  function syncExitCollapse(){
+   exitCollapsed=exitCollapsePreference===null?!narrowScreen.matches&&compactScreen.matches:exitCollapsePreference==='1';
+   bodyGrid.classList.toggle('is-exit-collapsed',exitCollapsed);
+   exitDrawer.classList.toggle('is-collapsed',exitCollapsed);
+   exitToggle.setAttribute('aria-expanded',String(!exitCollapsed));
+   exitToggle.title=exitCollapsed?'展开最终出口':'收窄最终出口';
+   exitToggle.setAttribute('aria-label',exitToggle.title);
+   setText(exitToggle,exitCollapsed?'‹':'›');
+   exitFilters.hidden=exitCollapsed;
+  }
+
+  function delayForExit(node){
+   const result=delayResults.get(node.name);
+   if(result?.state==='error'||result?.state==='failed')return {text:result.text,tone:'bad',rank:2};
+   const ms=result?.ms??node.delay_ms;
+   if(ms===0)return {text:'超时',tone:'bad',rank:2};
+   if(Number.isFinite(ms)&&ms>0)return {text:`${Math.round(ms)} ms`,tone:ms<=150?'good':'warn',rank:0,ms};
+   return {text:node.type||'outbound',tone:'',rank:1};
+  }
+
+  function paintExitRow(name){
+   const exit=layout?.exits.get(name),row=exitRows.get(name);
+   if(!exit||!row)return;
+   const {node,usedBy}=exit,selected=layout.nodes.get(selectedGroup);
+   const delay=delayForExit(node),number=exitNumbers.get(name),active=usedBy.length>0;
+   const current=selected?.current===name;
+   const owners=usedBy.join('、')||(pulledExits.has(name)?'已拉出':'');
+   row.el.classList.toggle('is-on-canvas',layout.nodes.has(name));
+   row.el.classList.toggle('is-current',current);
+   row.el.title=`${number} · ${name}`;
+   const result=delayResults.get(name);
+   row.el.dataset.delayState=result?.state??'';
+   setText(row.number,String(number));setText(row.delay,result?.state==='testing'?result.text:delay.text);row.delay.dataset.tone=delay.tone;
+   setText(row.owners,owners?` · ${owners}`:'');
+   row.button.hidden=selected?.type!=='selector'||current||!exit.groups.includes(selectedGroup);
+   row.button.disabled=!canSwitch();
+   const tone=delay.tone==='bad'?'bad':active?'active':'';
+   row.number.dataset.tone=tone;
+   const badge=nodeNumbers.get(name);
+   if(badge){
+    setText(badge,String(number));badge.dataset.tone=tone;
+    nodeEls.get(name).querySelector('.ob-exit-return').hidden=!pulledExits.has(name);
+   }
+  }
+
+  function renderExitDrawer({sortNow=false}={}){
+   if(!layout?.hasGroups)return;
+   exitDrawer.hidden=false;
+   const selected=layout.nodes.get(selectedGroup),query=exitSearch.value.trim().toLowerCase();
+   setText(exitTitle,selected?`${selected.name} 可以连`:`最终出口 ${pullOrder.length}`);
+   exitTitle.title=exitTitle.textContent;
+   exitClear.hidden=!selected;
+   exitSearch.hidden=pullOrder.length<=12;
+   const retained=new Set(exitOrder);
+   if(!sortNow&&(exitHovered||isDragging())&&exitOrder.length){
+    exitOrder=exitOrder.filter(name=>layout.exits.has(name));
+    for(const name of pullOrder)if(!retained.has(name))exitOrder.push(name);
+   }else{
+    exitOrder=[...pullOrder];
+    if(exitSort==='used')exitOrder.sort((a,b)=>Number(Boolean(layout.exits.get(b).usedBy.length))-Number(Boolean(layout.exits.get(a).usedBy.length)));
+    if(exitSort==='name')exitOrder.sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true,sensitivity:'base'}));
+    if(exitSort==='delay'){
+     const metrics=new Map(exitOrder.map(name=>[name,delayForExit(layout.exits.get(name).node)]));
+     exitOrder.sort((a,b)=>{const aa=metrics.get(a),bb=metrics.get(b);return aa.rank-bb.rank||(aa.ms??0)-(bb.ms??0);});
     }
    }
-   for(const raw of nextData?.graph?.nodes||[])if(raw&&typeof raw.name==='string'&&!layout.nodes.has(raw.name))layout.allNodes.set(raw.name,raw);
+   const shown=[];
+   for(const [index,name] of exitOrder.entries()){
+    const exit=layout.exits.get(name);
+    exitNumbers.set(name,index+1);
+    if(!exitRows.has(name)){
+     const row=el('div','ob-exit-row');row.dataset.exitName=name;
+     const number=el('span','ob-exit-number'),label=el('div','ob-exit-label');
+     const nameEl=el('span','ob-exit-name',name),sub=el('span','ob-exit-sub');
+     const delay=el('span','ob-exit-delay'),owners=el('span','ob-exit-owners');
+     const button=el('button','ob-exit-switch','切换');button.type='button';button.dataset.switchExit=name;
+     button.setAttribute('aria-label',`切换到 ${name}`);
+     sub.append(delay,owners);label.append(nameEl,sub);row.append(number,label,button);
+     exitRows.set(name,{el:row,number,delay,owners,button});
+    }
+    paintExitRow(name);
+    if((!selected||exit.groups.includes(selectedGroup))&&(exitSearch.hidden||name.toLowerCase().includes(query)))shown.push(name);
+   }
+   for(const name of exitRows.keys())if(!layout.exits.has(name)){exitRows.delete(name);exitNumbers.delete(name);}
+   const onlyGroups=selected&&(selected.choices||[]).length>0&&(selected.choices||[]).every(name=>isGroupNode(layout.allNodes.get(name)));
+   setText(exitEmpty,onlyGroups?'这个分组只有子分组，从分组里拖出来':query&&!exitSearch.hidden?'没有匹配的出口':'没有最终出口');
+   exitEmpty.hidden=shown.length>0;
+   if(shown.length!==renderedExits.length||shown.some((name,index)=>name!==renderedExits[index])){
+    const scroll=exitList.scrollTop;
+    let next=exitEmpty;
+    for(let index=shown.length-1;index>=0;index--){
+     const row=exitRows.get(shown[index]).el;
+     if(row.nextSibling!==next)exitList.insertBefore(row,next);
+     next=row;
+    }
+    const shownNames=new Set(shown);
+    for(const row of exitList.querySelectorAll('[data-exit-name]'))if(!shownNames.has(row.dataset.exitName))row.remove();
+    renderedExits=shown;
+    exitList.scrollTop=scroll;
+   }
+  }
+
+  function flashOutline(target){
+   if(root.matchMedia('(prefers-reduced-motion: reduce)').matches){
+    target.animate([{outlineColor:'var(--color-accent)',outlineOffset:'2px'}],{duration:650});
+    return;
+   }
+   target.animate([{outlineColor:'var(--color-accent)',outlineOffset:'2px'},{outlineColor:'transparent',outlineOffset:'2px'}],{duration:420,iterations:2});
+  }
+
+  function flashRepeatedExits(names){
+   let first=null;
+   for(const name of exitOrder){
+    if(!names.has(name))continue;
+    const row=exitRows.get(name)?.el;
+    if(!row?.isConnected)continue;
+    flashOutline(row);first??=row;
+   }
+   if(!first)return;
+   const row=first.getBoundingClientRect(),list=exitList.getBoundingClientRect();
+   if(row.top<list.top)exitList.scrollTop+=row.top-list.top;
+   else if(row.bottom>list.bottom)exitList.scrollTop+=row.bottom-list.bottom;
+  }
+
+  function setSelectedGroup(name){
+   selectedGroup=name;updateHighlights();renderExitDrawer();
+  }
+
+  function applyIncrementalUpdate(nextData,nextLayout){
+   const prevLayout=layout;
+   layout={...nextLayout,edges:prevLayout.edges};
    data=nextData;
-   if(prevStale!==nextStale)updateAllSelectorInteractivity();
-   const affected=[];
-   for(const {node,prevCur,nextCur} of changedGroups){
-    if(prevCur){const pe=edgeByKey.get(`${node.name}\0${prevCur}`);if(pe){pe.isCurrent=false;affected.push(pe);}if(node.type==='urltest')updateUrltestRow(node,prevCur);}
-    if(nextCur){const ne=edgeByKey.get(`${node.name}\0${nextCur}`);if(ne){ne.isCurrent=true;affected.push(ne);}if(node.type==='urltest')updateUrltestRow(node,nextCur);}
-    if(node.type==='selector')updateSelectorVisual(node);
+   const affected=new Set();
+   for(const [name,node] of layout.nodes){
+    const prevNode=prevLayout.nodes.get(name);
+    if(!isGroupNode(node)&&prevNode.delay_ms!==node.delay_ms)setText(nodeSubEls.get(name),exitSubtitleText(node));
+    if(!isGroupNode(node)||prevNode.current===node.current)continue;
+    for(const choice of [prevNode.current,node.current]){
+     const edge=edgeByKey.get(`${name}\0${choice}`);
+     if(edge){edge.isCurrent=node.current===choice;affected.add(edge);}
+    }
    }
-   for(const n of changedDelays){
-    if(!isGroupNode(n)){const sub=nodeSubEls.get(n.name);if(sub)setText(sub,exitSubtitleText(n));}
-    const refs=urltestRefs.get(n.name);
-    if(refs)for(const {group,choice} of refs){const gn=layout.nodes.get(group);if(gn)updateUrltestRow(gn,choice);}
-   }
-   if(changedGroups.length){
-    const sel=computeSelectedPath(),dragT=wireDrag?wireDrag.validTargets:null;
-    if(selectedGroup){
-     const oldPath=new Set();
-     for(const [k,st] of edgeState)if(!st.dimmed&&st.kind==='current')oldPath.add(k);
-     syncSelectionNodes(sel,dragT);
-     const toRefresh=new Set(affected);
-     for(const k of oldPath){const e=edgeByKey.get(k);if(e)toRefresh.add(e);}
-     if(sel)for(const k of sel.pathEdges){const e=edgeByKey.get(k);if(e)toRefresh.add(e);}
-     for(const e of toRefresh)updateSingleEdgeVisual(e,sel,dragT);
-    }else for(const e of affected)updateSingleEdgeVisual(e,sel,dragT);
-   }
+   // The selected path can include downstream edges of a changed selector.
+   updateAllGroupContents(selectedGroup?undefined:[...affected]);
+   syncPullOrder(prevLayout);
+   renderExitDrawer();
    updateHeader();
   }
 
@@ -1108,28 +1244,14 @@
     if(data?.graph_state==='ok'&&Array.isArray(data.graph?.nodes))clearSavedLayout(getStorage(),activeId);
     layout=null;selectedGroup=null;positions=new Map();showStateBox(msg);updateHeader();return;
    }
-   const prevPositions=preservePositions?positions:null;
-   const prevExitSet=preservePositions&&layout?.exitCol>=0?new Set((layout.columns[layout.exitCol]||[]).map(n=>n.name)):null;
-   layout=computeLayout(data.graph);
-   if(!layout.hasGroups){clearSavedLayout(getStorage(),activeId);selectedGroup=null;positions=new Map();showStateBox('配置里没有 selector 或 urltest 分组');updateHeader();return;}
+   const previousLayout=layout,prevPositions=preservePositions?positions:null;
+   layout=computeLayout(data.graph,pulledExits);
    if(selectedGroup&&!layout.nodes.has(selectedGroup))selectedGroup=null;
 
    stateBox.hidden=true;
-   const allValid=new Set(layout.allNodes.keys());
-   if(!preservePositions)savedPositions=readSavedLayout(getStorage(),activeId,allValid);
-   else for(const k of [...savedPositions.keys()])if(!allValid.has(k))savedPositions.delete(k);
-   let layoutDirty=false;
-   // Preserve positions of collapsing final exits so they return to the same spot when reappearing.
-   if(preservePositions&&prevPositions&&prevExitSet){
-    for(const name of prevExitSet){
-     if(!layout.nodes.has(name)&&allValid.has(name)&&!savedPositions.has(name)){
-      const p=prevPositions.get(name);
-      if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y)){
-       savedPositions.set(name,{x:Math.round(p.x),y:Math.round(p.y)});layoutDirty=true;
-      }
-     }
-    }
-   }
+   if(!preservePositions)savedPositions=readSavedLayout(getStorage(),activeId,layout.allNodes);
+   else for(const name of savedPositions.keys())if(!layout.allNodes.has(name))savedPositions.delete(name);
+   const repeated=syncPullOrder(previousLayout);
    clearCaches();
 
    const nodesFrag=doc.createDocumentFragment();
@@ -1150,7 +1272,13 @@
      const badgeEl=el('span',`ob-node-badge ob-badge-${bk}`,bk==='urltest'?'urltest · 自动':bk==='exit'?'出口':'selector');
      const testBtn=el('button','ob-test-btn','测试');testBtn.type='button';testBtn.dataset.testNode=node.name;
      testBtn.setAttribute('aria-label',`测试 ${node.name}`);
-     headRight.append(badgeEl,testBtn);nodeTestBtns.set(node.name,testBtn);
+     if(bk==='exit'){
+      const number=el('span','ob-exit-number');head.append(number);nodeNumbers.set(node.name,number);
+      headRight.append(testBtn);
+      const close=el('button','ob-exit-icon ob-exit-return','×');close.type='button';close.dataset.returnExit=node.name;
+      close.title=`收回 ${node.name}`;close.setAttribute('aria-label',close.title);close.hidden=!pulledExits.has(node.name);headRight.append(close);
+     }else headRight.append(badgeEl,testBtn);
+     nodeTestBtns.set(node.name,testBtn);
      head.append(headText,headRight);
 
      if(isGroupNode(node)){
@@ -1187,7 +1315,6 @@
       const rowsWrap=el('div','ob-node-rows');
       for(const choice of node.choices||[]){
        const row=el('div','ob-row ob-row-urltest');row.dataset.group=node.name;row.dataset.choice=choice;
-       let refs=urltestRefs.get(choice);if(!refs){refs=[];urltestRefs.set(choice,refs);}refs.push({group:node.name,choice});
        const dot=el('span','ob-row-dot');dot.setAttribute('aria-hidden','true');
        const lbl=el('span','ob-row-name',choice);lbl.title=choice;
        const meta=el('span','ob-row-meta');row.append(dot,lbl,meta);rowsWrap.append(row);
@@ -1211,19 +1338,12 @@
    }
 
    // Batched DOM write pass
-   positions=resolvePositions(layout,nodeHeights,savedPositions,prevPositions,nodeWidths);
-   // Remember newly appeared final exit positions in browser storage (cleared on reset layout).
-   if(preservePositions&&prevPositions&&layout.exitCol>=0){
-    for(const ex of layout.columns[layout.exitCol]||[]){
-     if(!prevPositions.has(ex.name)&&!savedPositions.has(ex.name)){
-      const pos=positions.get(ex.name);
-      if(pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)){
-       savedPositions.set(ex.name,{x:Math.round(pos.x),y:Math.round(pos.y)});layoutDirty=true;
-      }
-     }
-    }
+   positions=resolvePositions(layout,nodeHeights,savedPositions,prevPositions,nodeWidths,switchingPlacement);
+   if(switchingPlacement?.remember){
+    const pos=positions.get(switchingPlacement.name);
+    if(pos){savedPositions.set(switchingPlacement.name,{x:pos.x,y:pos.y});writeSavedLayout(getStorage(),activeId,savedPositions);}
    }
-   if(layoutDirty&&activeId)writeSavedLayout(getStorage(),activeId,savedPositions,positions);
+   switchingPlacement=null;
    for(const [name,pos] of positions){const n=nodeEls.get(name);if(n){n.style.left=`${pos.x}px`;n.style.top=`${pos.y}px`;}}
 
    const baseFrag=doc.createDocumentFragment(),flowFrag=doc.createDocumentFragment(),hitFrag=doc.createDocumentFragment();
@@ -1241,6 +1361,9 @@
    edgesFlowGroup.replaceChildren(flowFrag);
    edgesHitGroup.replaceChildren(hitFrag);
    updateAllGroupContents();updateAllEdgeGeometry();applyTrafficVisuals();applyTransform({syncHeader:true});
+   renderExitDrawer();
+   flashRepeatedExits(repeated);
+   if(switching)renderSwitchOverlay(switching);
 
    if(!tourCheckedForShow){
     tourCheckedForShow=true;
@@ -1269,13 +1392,14 @@
    if(!layout?.hasGroups)return [];
    const steps=[];
    let first=(layout.columns[0]||[]).find(n=>n.type==='selector')||[...layout.nodes.values()].find(n=>n.type==='selector')||layout.columns[0]?.[0];
+   steps.push({id:'exits',title:'从抽屉拖出出口',text:'没用到的出口都在这里。拖到分组上就切换过去，拖到空白处先放着。',getRect:()=>rectForEl(exitDrawer,6)});
    steps.push({id:'wire',title:'拖线切换出口',text:'从分组右侧的绿点拖线到亮绿框的出口，就切换过去。',getRect:()=>rectForEl(first?outPortEls.get(first.name):null,8)});
    let firstDr=null;
    for(const n of layout.nodes.values())if(n.type==='selector'&&drawerRefs.has(n.name)){firstDr=drawerRefs.get(n.name).toggle;break;}
    if(firstDr)steps.push({id:'drawer',title:'拖出子分组',text:'打开“子分组”，把子分组拖到画布上松开，就切换到它。',getRect:()=>rectForEl(firstDr,6)});
    let child=null;
    for(let c=1;c<layout.columns.length;c++)if(c!==layout.exitCol&&layout.columns[c]?.length){child=layout.columns[c][0];break;}
-   steps.push({id:'collapse',title:'自动收起',text:'切回出口后，没人用的子分组会自动收起。',getRect:()=>child?rectForEl(nodeEls.get(child.name),6):(rectForExitCol()||rectForEl(stage,0))});
+   steps.push({id:'collapse',title:'自动收起',text:'切走以后，没人用的子分组会收起，出口回到抽屉。',getRect:()=>child?rectForEl(nodeEls.get(child.name),6):(rectForExitCol()||rectForEl(stage,0))});
    steps.push({id:'controls',title:'调整画面',text:'拖标题摆放节点，“重置布局”恢复。滚轮平移，Ctrl + 滚轮缩放。',getRect:()=>rectForEl(toolbar,6)});
    return steps;
   }
@@ -1304,6 +1428,7 @@
   function showGhost(x,y,text,mod=''){
    clearTimeout(mergeTimer);mergeTimer=null;
    if(!activeGhostEl||!ghostLayer.contains(activeGhostEl)){activeGhostEl=el('div','ob-ghost');ghostLayer.replaceChildren(activeGhostEl);}
+   activeGhostEl.style.removeProperty('width');
    activeGhostEl.className=mod?`ob-ghost ${mod}`:'ob-ghost';
    activeGhostEl.style.left=`${Math.round(x)}px`;activeGhostEl.style.top=`${Math.round(y)}px`;setText(activeGhostEl,text);
    return activeGhostEl;
@@ -1319,13 +1444,21 @@
 
   function applyFetchedData(next,{forcePaint=false}={}){
    lastLoadedAt=Date.now();loading=false;loadError='';
+   if(isDragging()||switching){queuedGraph={next,forcePaint};return;}
    if(toast?.kind==='refresh-failed'||(toast?.kind==='switch-unknown'&&next?.graph_state==='ok'))setToast('','');
-   if(!forcePaint&&data?.graph_state==='ok'&&next?.graph_state==='ok'&&layout?.hasGroups){
-    const nextByName=sameTopology(layout,next.graph);
-    if(nextByName){applyIncrementalUpdate(next,nextByName);return;}
+   if(!forcePaint&&!switchingPlacement&&data?.graph_state==='ok'&&next?.graph_state==='ok'&&layout?.hasGroups){
+    const nextLayout=sameTopology(layout,next.graph,pulledExits);
+    if(nextLayout){applyIncrementalUpdate(next,nextLayout);return;}
    }
    const had=Boolean(layout?.hasGroups&&data?.graph_state==='ok'&&next?.graph_state==='ok');
    data=next;renderGraph({preservePositions:had&&!forcePaint});
+  }
+
+  function finishDrag(){
+   if(isDragging())return;
+   if(queuedGraph&&!switching){
+    const {next,forcePaint}=queuedGraph;queuedGraph=null;applyFetchedData(next,{forcePaint});
+   }else if(!exitHovered)renderExitDrawer();
   }
 
   async function load(forcePaint=false){
@@ -1364,7 +1497,24 @@
    }
   }
 
-  async function triggerSwitch(groupName,choiceName,dropPos=null){
+  function renderSwitchOverlay(op){
+   clearSwitchingPath();
+   const {group,choice,ghostPos,wasVisible}=op;
+   if(ghostPos){
+    const width=nodeWidthFor(layout.allNodes.get(choice));
+    const ghost=showGhost(ghostPos.x,ghostPos.y,`${choice} · 切换中…`,'is-switching');
+    ghost.style.width=`${width}px`;
+    ensureSvgBounds(ghostPos.x+width+PAD_X,ghostPos.y+60+PAD_Y);
+   }else{
+    const edge=edgeByKey.get(`${group}\0${choice}`);
+    if(edge){updateHighlights({edgesToUpdate:[edge]});return;}
+    if(!wasVisible)return;
+   }
+   switchingPathEl=svgEl('path',{class:'ob-edge ob-edge-switching','data-from':group,'data-to':choice});
+   edgesBaseGroup.append(switchingPathEl);updateSwitchingOverlayPath();
+  }
+
+  async function triggerSwitch(groupName,choiceName,placement=null){
    if(!activeId||!layout?.hasGroups||!data||data.stale||switching)return false;
    const gNode=layout.nodes.get(groupName);
    if(!gNode||gNode.type!=='selector'||!(gNode.choices||[]).includes(choiceName))return false;
@@ -1373,25 +1523,12 @@
    if(!token){setToast('error','切换失败：等待安全会话（已保持原出站）',{kind:'switch-error'});return false;}
 
    const targetId=activeId,wasVisible=layout.nodes.has(choiceName);
-   const ghostPos=dropPos?{x:Math.max(8,Math.round(dropPos.x-GROUP_WIDTH/2)),y:Math.max(8,Math.round(dropPos.y-22))}:null;
-   const controller=new AbortController(),op={group:groupName,choice:choiceName,drop:dropPos,ghostPos,wasVisible,controller};
+   const ghostPos=placement?.preview??placement?.point??null;
+   const controller=new AbortController(),op={group:groupName,choice:choiceName,ghostPos,wasVisible,controller};
    switching=op;
    setToast('info',`正在切换 ${groupName} → ${choiceName}…`,{kind:'switching'});
    updateAllSelectorInteractivity();
-   clearSwitchingPath();
-   if(ghostPos){
-    showGhost(ghostPos.x,ghostPos.y,`${choiceName} · 切换中…`,'is-switching');
-    ensureSvgBounds(ghostPos.x+GROUP_WIDTH+PAD_X,ghostPos.y+60+PAD_Y);
-    switchingPathEl=svgEl('path',{class:'ob-edge ob-edge-switching','data-from':groupName,'data-to':choiceName});
-    edgesBaseGroup.append(switchingPathEl);updateSwitchingOverlayPath();
-   }else{
-    const exEdge=edgeByKey.get(`${groupName}\0${choiceName}`);
-    if(exEdge)updateHighlights({edgesToUpdate:[exEdge]});
-    else if(wasVisible){
-     switchingPathEl=svgEl('path',{class:'ob-edge ob-edge-switching','data-from':groupName,'data-to':choiceName});
-     edgesBaseGroup.append(switchingPathEl);updateSwitchingOverlayPath();
-    }
-   }
+   renderSwitchOverlay(op);
 
    const deadline=Date.now()+switchBudgetMs;
    let rejAb;const aborted=new Promise((_,r)=>{rejAb=r;});
@@ -1433,10 +1570,11 @@
    switching=null;clearSwitchingPath();clearGhost();
 
    if(confirmed!==null){
-    if(ghostPos&&!wasVisible){savedPositions.set(confirmed,{x:ghostPos.x,y:ghostPos.y});writeSavedLayout(getStorage(),activeId,savedPositions,positions);}
+    queuedGraph=null; // A refresh started before confirmation may still show the old selection.
+    if(placement?.point)switchingPlacement={name:confirmed,point:placement.point,remember:placement.remember};
     applyFetchedData({...data,graph:{...data.graph,nodes:(data.graph?.nodes||[]).map(n=>n.name===groupName?{...n,current:confirmed}:n)}},{forcePaint:false});
     updateAllSelectorInteractivity();
-    if(ghostPos&&wasVisible){
+    if(ghostPos&&wasVisible&&!placement?.point){
      const tp=positions.get(confirmed);if(tp)startMergeAnimation(ghostPos.x,ghostPos.y,tp.x,tp.y,confirmed);
      setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
     }else setToast('success',`已切换 ${groupName} → ${confirmed}`,{autoHideMs:3000,kind:'switch-success'});
@@ -1445,6 +1583,7 @@
    }
 
    updateAllSelectorInteractivity();
+   queuedGraph=null;
    const re=edgeByKey.get(`${groupName}\0${choiceName}`);if(re)updateHighlights({edgesToUpdate:[re]});
    if(failErr?.name==='AbortError')return false;
    if(failErr?.definite)setToast('error',`切换失败：${failErr.message||'切换失败'}（已保持原出站）`,{kind:'switch-error'});
@@ -1533,6 +1672,10 @@
   function updateDelayResult(name,result){
    if(result)delayResults.set(name,result);else delayResults.delete(name);
    applyNodeDelayUI(name);
+   paintExitRow(name);
+   if(exitSort==='delay'&&!drawerSortFrame)drawerSortFrame=root.requestAnimationFrame(()=>{
+    drawerSortFrame=null;renderExitDrawer();
+   });
   }
 
   function disableDelayTests(){
@@ -1584,7 +1727,7 @@
      for(const name of batch.names){
       const item=results.get(name);
       const passed=!item?.error&&Number.isFinite(item?.delay_ms);
-      updateDelayResult(name,passed?{state:'ok',text:`${Math.round(item.delay_ms)} ms`}:{state:'error',text:'不通'});
+      updateDelayResult(name,passed&&item.delay_ms===0?{state:'error',text:'超时'}:passed?{state:'ok',ms:item.delay_ms,text:`${Math.round(item.delay_ms)} ms`}:{state:'error',text:'不通'});
      }
     }else if(body.error_code==='unsupported'){
      for(const name of batch.names)updateDelayResult(name,batch.previous.get(name));
@@ -1649,7 +1792,7 @@
   function triggerDelayTest(rawNames){
    if(mode!=='canvas'||!activeId||!layout?.hasGroups||delayUnsupported||doc.hidden)return;
    if(delayRun){setToast('warning',translateDelayError('delay_running'),{autoHideMs:3500,kind:'delay-error'});return;}
-   const names=[...new Set(rawNames.filter(name=>layout.nodes.has(name)))];
+   const names=[...new Set(rawNames.filter(name=>layout.nodes.has(name)||layout.exits.has(name)))];
    if(!names.length)return;
    const token=csrf();
    if(!token){setToast('error','测试失败：等待安全会话',{autoHideMs:3500,kind:'delay-error'});return;}
@@ -1680,8 +1823,8 @@
     const s=el('span','ob-ov-status',st.text);s.dataset.tone=st.tone;thumb.replaceChildren(s);return;
    }
    const nodes=Array.isArray(entry.data?.graph?.nodes)?entry.data.graph.nodes:[];
-   const validNames=new Set(nodes.map(n=>n?.name).filter(Boolean));
-   const saved=readSavedLayout(getStorage(),agentId,validNames);
+   const allNodes=new Map((entry.data.graph?.nodes||[]).map(n=>[n.name,n]));
+   const saved=readSavedLayout(getStorage(),agentId,allNodes);
    const svg=renderThumbnailSvg(doc,entry.data.graph,saved);
    if(svg)thumb.replaceChildren(svg);
    else{const s=el('span','ob-ov-status','没有可显示的分组');s.dataset.tone='muted';thumb.replaceChildren(s);}
@@ -1817,11 +1960,92 @@
   function cancelSubDrag(){
    if(!subDrag)return;releaseCap(subDrag.pointerId);subDrag=null;
    if(dragPathEl){dragPathEl.remove();dragPathEl=null;}
-   stage.classList.remove('is-sub-dragging');if(!switching)clearGhost();
+   stage.classList.remove('is-sub-dragging');dropOutline.remove();
   }
-  function cancelNodeDrag(){if(!nodeDrag)return;releaseCap(nodeDrag.pointerId);nodeDrag.nodeEl.classList.remove('is-dragging');stage.classList.remove('is-node-dragging');nodeDrag=null;}
-  function cancelPanDrag(){if(!panDrag)return;releaseCap(panDrag.pointerId);stage.classList.remove('is-panning');panDrag=null;}
-  function cancelAllDrags(){cancelWireDrag();cancelSubDrag();cancelNodeDrag();cancelPanDrag();}
+  function cancelNodeDrag(){
+   if(!nodeDrag)return;
+   releaseCap(nodeDrag.pointerId);nodeDrag.nodeEl.classList.remove('is-dragging');
+   stage.classList.remove('is-node-dragging');nodeDrag=null;dropOutline.remove();
+  }
+  function cancelExitDrag(){
+   if(!exitDrag)return;
+   releaseCap(exitDrag.pointerId);exitDrag=null;dropOutline.remove();
+   exitDrawer.classList.remove('is-dragging-exit');stage.classList.remove('is-exit-dragging');clearWireDragNodeClasses();
+  }
+  function cancelPanDrag(restore=true){
+   if(!panDrag)return;
+   if(restore&&panDrag.moved){panX=panDrag.startPanX;panY=panDrag.startPanY;applyTransform();}
+   releaseCap(panDrag.pointerId);stage.classList.remove('is-panning');panDrag=null;
+  }
+  function cancelAllDrags(){cancelWireDrag();cancelSubDrag();cancelNodeDrag();cancelExitDrag();cancelPanDrag();}
+
+  function freeSpot(name,point,width,height){
+   return nearestOpenSpot(point,width,height,positions,n=>nodeWidths.get(n)||GROUP_WIDTH,n=>nodeHeights.get(n)||88,name);
+  }
+
+  function previewDrop(spot,width,height,label=''){
+   if(!spot){dropOutline.remove();return;}
+   dropOutline.classList.toggle('ob-ghost',Boolean(label));
+   dropOutline.style.left=`${spot.x}px`;dropOutline.style.top=`${spot.y}px`;
+   dropOutline.style.width=`${width}px`;dropOutline.style.height=`${height}px`;
+   setText(dropOutline,label);
+   if(!dropOutline.isConnected)dropLayer.append(dropOutline);
+  }
+
+  function flashCanvasExit(name){
+   const card=nodeEls.get(name);
+   if(!card)return;
+   const rect=card.getBoundingClientRect(),view=stage.getBoundingClientRect();
+   if(rect.left<view.left||rect.right>view.right){
+    panX+=rect.width>=stage.clientWidth?view.left+12-rect.left:rect.left<view.left?view.left+12-rect.left:view.right-12-rect.right;
+   }
+   if(rect.top<view.top||rect.bottom>view.bottom){
+    panY+=rect.height>=stage.clientHeight?view.top+12-rect.top:rect.top<view.top?view.top+12-rect.top:view.bottom-12-rect.bottom;
+   }
+   applyTransform();flashOutline(card);
+  }
+
+  function switchFromDrawer(group,name){
+   if(group.current===name){flashCanvasExit(name);return;}
+   if(!canSwitch())return;
+   const point=rightOf(positions.get(group.name),nodeWidths.get(group.name));
+   const preview=freeSpot(name,point,EXIT_WIDTH,nodeHeights.get(name)||52);
+   void triggerSwitch(group.name,name,{point,preview});
+  }
+
+  function canvasHit(e){
+   const under=doc.elementFromPoint(e.clientX,e.clientY);
+   return under&&stage.contains(under)&&!under.closest('.ob-toast,.ob-state-box');
+  }
+
+  function exitDrop(e,drag){
+   if(!canvasHit(e))return null;
+   const hit=layout.nodes.get(hitTestNodeAt(e.clientX,e.clientY));
+   if(isGroupNode(hit)){
+    if(!drag.targets.has(hit.name))return null;
+    const point=rightOf(positions.get(hit.name),nodeWidths.get(hit.name));
+    return {group:hit,spot:freeSpot(drag.name,point,EXIT_WIDTH,drag.height)};
+   }
+   const pt=clientToWorld(e.clientX,e.clientY);
+   return {spot:freeSpot(drag.name,{x:pt.x-EXIT_WIDTH/2,y:pt.y-drag.height/2},EXIT_WIDTH,drag.height)};
+  }
+
+  function nodeDrop(e,drag){
+   const {name,startX,startY,startClientX,startClientY,width,height}=drag;
+   return freeSpot(name,{x:startX+(e.clientX-startClientX)/zoom,y:startY+(e.clientY-startClientY)/zoom},width,height);
+  }
+
+  function subDrop(e,drag){
+   const pt=clientToWorld(e.clientX,e.clientY);
+   const point={x:pt.x-GROUP_WIDTH/2,y:pt.y-22};
+   if(layout.nodes.has(drag.choice))return {preview:point};
+   return {point:freeSpot(drag.choice,point,GROUP_WIDTH,drag.height),remember:true};
+  }
+
+  function savePoint(name,point){
+   savedPositions.set(name,{x:point.x,y:point.y});
+   writeSavedLayout(getStorage(),activeId,savedPositions);
+  }
 
   function hitTestNodeAt(cx,cy){
    const domHit=doc.elementFromPoint(cx,cy)?.closest?.('.ob-node');
@@ -1834,28 +2058,50 @@
   overviewBody.addEventListener('click',e=>{const card=e.target.closest('[data-ob-card-agent]');if(card)select(card.dataset.obCardAgent);},sig);
   prevBtn.addEventListener('click',()=>stepMachine(-1),sig);
   nextBtn.addEventListener('click',()=>stepMachine(1),sig);
-  asideToggle.addEventListener('click',()=>{asideCollapsed=!asideCollapsed;writeAsideCollapsed(getStorage(),asideCollapsed);applyAsideCollapsed({syncTransform:true});},sig);
+  asideToggle.addEventListener('click',()=>{
+   asideCollapsed=!asideCollapsed;writePreference(getStorage(),ASIDE_COLLAPSED_KEY,asideCollapsed?'1':'0');applyAsideCollapsed({syncTransform:true});
+  },sig);
   tourBtn.addEventListener('click',()=>openTour(),sig);
-  testAllBtn.addEventListener('click',()=>{
-   if(!layout?.hasGroups||layout.exitCol<0)return;
-   const names=layout.columns[layout.exitCol].map(n=>n.name).sort((a,b)=>{
-    const first=positions.get(a),second=positions.get(b);
-    return first&&second?first.y-second.y||first.x-second.x:0;
-   });
-   triggerDelayTest(names);
+  testAllBtn.addEventListener('click',()=>triggerDelayTest(pullOrder),sig);
+  syncExitCollapse();
+  exitToggle.addEventListener('click',()=>{
+   exitCollapsePreference=exitCollapsed?'0':'1';
+   writePreference(getStorage(),EXIT_COLLAPSED_KEY,exitCollapsePreference);
+   syncExitCollapse();
+   if(layout?.hasGroups)applyTransform();
+  },sig);
+  exitSortSelect.addEventListener('change',()=>{
+   exitSort=exitSortSelect.value;writePreference(getStorage(),EXIT_SORT_KEY,exitSort);
+   renderExitDrawer({sortNow:true});
+  },sig);
+  exitSearch.addEventListener('input',()=>renderExitDrawer(),sig);
+  exitClear.addEventListener('click',()=>setSelectedGroup(null),sig);
+  exitDrawer.addEventListener('pointerenter',e=>{if(e.pointerType==='mouse')exitHovered=true;},sig);
+  exitDrawer.addEventListener('pointerleave',e=>{if(e.pointerType==='mouse'){exitHovered=false;if(!isDragging())renderExitDrawer();}},sig);
+  exitList.addEventListener('click',e=>{
+   const button=e.target.closest('[data-switch-exit]');
+   const group=layout?.nodes.get(selectedGroup);
+   if(button&&!button.disabled&&group?.type==='selector')switchFromDrawer(group,button.dataset.switchExit);
+  },sig);
+  exitList.addEventListener('pointerdown',e=>{
+   if(e.button!==0||(e.pointerType==='touch'&&e.isPrimary===false)||narrowScreen.matches||isDragging()||e.target.closest('button'))return;
+   const row=e.target.closest('[data-exit-name]');if(!row)return;
+   const name=row.dataset.exitName;
+   exitDrag={name,pointerId:e.pointerId,startClientX:e.clientX,startClientY:e.clientY,moved:false,
+    height:nodeHeights.get(name)||(delayResults.has(name)?66:52),targets:new Set(),hoveredGroup:null};
   },sig);
   tourBackdrop.addEventListener('click',()=>nextTour(),sig);
   tourNextBtn.addEventListener('click',()=>nextTour(),sig);
   tourSkipBtn.addEventListener('click',()=>closeTour(true),sig);
   candidatesBtn.addEventListener('click',()=>{showAllCandidates=!showAllCandidates;candidatesBtn.setAttribute('aria-pressed',String(showAllCandidates));updateHighlights();},sig);
-  resetBtn.addEventListener('click',()=>{if(!activeId)return;clearSavedLayout(getStorage(),activeId);savedPositions=new Map();positions=new Map();selectedGroup=null;panX=0;panY=0;zoom=1;renderGraph({preservePositions:false});},sig);
+  resetBtn.addEventListener('click',()=>{if(!activeId)return;clearSavedLayout(getStorage(),activeId);pulledExits.clear();savedPositions=new Map();positions=new Map();selectedGroup=null;panX=0;panY=0;zoom=1;renderGraph({preservePositions:false});},sig);
   zoomOutBtn.addEventListener('click',()=>setZoom(zoom-ZOOM_STEP),sig);
   zoomInBtn.addEventListener('click',()=>setZoom(zoom+ZOOM_STEP),sig);
   zoomLabelBtn.addEventListener('click',()=>setZoom(1),sig);
 
   edgesHitGroup.addEventListener('pointerover',e=>{
    const hit=e.target.closest('.ob-edge-hit');
-   if(!hit||wireDrag||subDrag||nodeDrag||panDrag||(trafficState!=='ok'&&trafficState!=='stale'))return;
+   if(!hit||isDragging()||(trafficState!=='ok'&&trafficState!=='stale'))return;
    const from=hit.dataset.from,to=hit.dataset.to;
    if(!from||!to)return;
    hoveredEdgeKey=`${from}\0${to}`;
@@ -1884,8 +2130,8 @@
   },{passive:false,signal:events.signal});
 
   stage.addEventListener('pointerdown',e=>{
-   if(e.button!==0||(e.pointerType==='touch'&&e.isPrimary===false)||!layout?.hasGroups)return;
-   if(e.target.closest('.ob-toast')||e.target.closest('.ob-state-box')||e.target.closest('.ob-test-btn'))return;
+   if(e.button!==0||(e.pointerType==='touch'&&e.isPrimary===false)||isDragging()||!layout?.hasGroups)return;
+   if(e.target.closest('.ob-toast')||e.target.closest('.ob-state-box')||e.target.closest('.ob-test-btn,.ob-exit-return'))return;
    hideEdgeTip();
 
    const outPort=e.target.closest('.ob-out-port');
@@ -1895,7 +2141,7 @@
     if(!gNode||gNode.type!=='selector')return;
     const start=getOutPortWorldCoords(gName);if(!start)return;
     const sr=stage.getBoundingClientRect();
-    wireDrag={group:gName,startX:start.x,startY:start.y,validTargets:new Set((gNode.choices||[]).filter(c=>layout.nodes.has(c))),hoveredTarget:null,stageRect:sr,pointerId:e.pointerId};
+    wireDrag={group:gName,startX:start.x,startY:start.y,validTargets:new Set((gNode.choices||[]).filter(c=>layout.nodes.has(c))),hoveredTarget:null,pointerId:e.pointerId};
     try{stage.setPointerCapture?.(e.pointerId);}catch{}
     dragPathEl=svgEl('path',{class:'ob-edge ob-edge-drag'});
     const pt=clientToWorld(e.clientX,e.clientY,sr);
@@ -1909,8 +2155,9 @@
     const gName=subItem.dataset.subGroup,cName=subItem.dataset.subChoice,gNode=layout.nodes.get(gName);
     if(!gNode||gNode.type!=='selector'||!cName)return;
     const sp=getOutPortWorldCoords(gName);if(!sp)return;
-    const sr=stage.getBoundingClientRect(),pt=clientToWorld(e.clientX,e.clientY,sr);
-    subDrag={group:gName,choice:cName,portX:sp.x,portY:sp.y,startClientX:e.clientX,startClientY:e.clientY,worldX:pt.x,worldY:pt.y,moved:false,stageRect:sr,pointerId:e.pointerId};
+    const child=layout.allNodes.get(cName);
+    const height=child?.type==='urltest'?48+Math.min(4,child.choices?.length||1)*22:112;
+    subDrag={group:gName,choice:cName,portX:sp.x,portY:sp.y,startClientX:e.clientX,startClientY:e.clientY,height,moved:false,pointerId:e.pointerId};
     return;
    }
 
@@ -1920,7 +2167,7 @@
    if(head){
     const nodeEl=head.closest('.ob-node'),name=nodeEl?.dataset.nodeName,pos=name?positions.get(name):null;
     if(!pos)return;e.stopPropagation();
-    nodeDrag={name,nodeEl,startClientX:e.clientX,startClientY:e.clientY,startX:pos.x,startY:pos.y,moved:false,pointerId:e.pointerId};
+    nodeDrag={name,nodeEl,startClientX:e.clientX,startClientY:e.clientY,startX:pos.x,startY:pos.y,width:nodeWidths.get(name),height:nodeHeights.get(name),moved:false,pointerId:e.pointerId};
     return;
    }
 
@@ -1931,47 +2178,70 @@
   },sig);
 
   root.addEventListener('pointermove',e=>{
-   if(wireDrag&&dragPathEl){
-    const pt=clientToWorld(e.clientX,e.clientY,wireDrag.stageRect);
+   if(exitDrag?.pointerId===e.pointerId){
+    const drag=exitDrag,dx=e.clientX-drag.startClientX,dy=e.clientY-drag.startClientY;
+    if(!drag.moved){
+     if(e.pointerType==='touch'&&Math.abs(dy)>=DRAG_THRESHOLD&&Math.abs(dy)>Math.abs(dx)){
+      cancelExitDrag();finishDrag();return;
+     }
+     if(Math.abs(dx)<DRAG_THRESHOLD&&(e.pointerType==='touch'||Math.abs(dy)<DRAG_THRESHOLD))return;
+     drag.moved=true;try{stage.setPointerCapture?.(drag.pointerId);}catch{}
+     hideEdgeTip();exitDrawer.classList.add('is-dragging-exit');stage.classList.add('is-exit-dragging');
+     for(const name of layout.exits.get(drag.name).groups){
+      const group=layout.nodes.get(name);
+      if(group.type==='selector'&&(group.current===drag.name||canSwitch()))drag.targets.add(name);
+     }
+     for(const [name,card] of nodeEls){
+      if(!isGroupNode(layout.nodes.get(name)))continue;
+      card.classList.toggle('is-drop-target',drag.targets.has(name));
+      card.classList.toggle('is-drag-dimmed',!drag.targets.has(name));
+     }
+    }
+    const drop=exitDrop(e,drag),group=drop?.group;
+    const hovered=group?.name??null;
+    if(hovered!==drag.hoveredGroup){
+     nodeEls.get(drag.hoveredGroup)?.classList.remove('is-drop-hover');
+     nodeEls.get(hovered)?.classList.add('is-drop-hover');
+     drag.hoveredGroup=hovered;
+    }
+    const duplicate=group?group.current===drag.name:layout.nodes.has(drag.name);
+    previewDrop(duplicate?null:drop?.spot,EXIT_WIDTH,drag.height);
+    return;
+   }
+   if(wireDrag?.pointerId===e.pointerId&&dragPathEl){
+    const pt=clientToWorld(e.clientX,e.clientY);
     dragPathEl.setAttribute('d',bezierPath(wireDrag.startX,wireDrag.startY,pt.x,pt.y));
     const hit=hitTestNodeAt(e.clientX,e.clientY);
     const nextH=hit&&wireDrag.validTargets.has(hit)?hit:null;
     if(nextH!==wireDrag.hoveredTarget){
-     if(wireDrag.hoveredTarget)nodeEls.get(wireDrag.hoveredTarget)?.classList.remove('is-drop-hover');
-     if(nextH)nodeEls.get(nextH)?.classList.add('is-drop-hover');
+     nodeEls.get(wireDrag.hoveredTarget)?.classList.remove('is-drop-hover');
+     nodeEls.get(nextH)?.classList.add('is-drop-hover');
      wireDrag.hoveredTarget=nextH;
     }
     return;
    }
-   if(subDrag){
-    const pt=clientToWorld(e.clientX,e.clientY,subDrag.stageRect);subDrag.worldX=pt.x;subDrag.worldY=pt.y;
+   if(subDrag?.pointerId===e.pointerId){
     if(!subDrag.moved&&Math.hypot(e.clientX-subDrag.startClientX,e.clientY-subDrag.startClientY)>=DRAG_THRESHOLD){
      subDrag.moved=true;try{stage.setPointerCapture?.(subDrag.pointerId);}catch{}
      stage.classList.add('is-sub-dragging');dragPathEl=svgEl('path',{class:'ob-edge ob-edge-drag'});edgesBaseGroup.append(dragPathEl);
     }
     if(subDrag.moved){
-     const gx=pt.x-GROUP_WIDTH/2,gy=pt.y-22;
-     showGhost(gx,gy,`${subDrag.choice} · 松开切换`);
-     if(dragPathEl)dragPathEl.setAttribute('d',bezierPath(subDrag.portX,subDrag.portY,gx,pt.y));
+     const drop=subDrop(e,subDrag);
+     previewDrop(canvasHit(e)?drop.point:null,GROUP_WIDTH,subDrag.height,`${subDrag.choice} · 松开切换`);
+     const end=getTargetWorldCoords(subDrag.choice)||{x:drop.point.x,y:drop.point.y+22};
+     dragPathEl.setAttribute('d',bezierPath(subDrag.portX,subDrag.portY,end.x,end.y));
     }
     return;
    }
-   if(nodeDrag){
-    const dx=e.clientX-nodeDrag.startClientX,dy=e.clientY-nodeDrag.startClientY;
-    if(!nodeDrag.moved&&Math.hypot(dx,dy)>=DRAG_THRESHOLD){
+   if(nodeDrag?.pointerId===e.pointerId){
+    if(!nodeDrag.moved&&Math.hypot(e.clientX-nodeDrag.startClientX,e.clientY-nodeDrag.startClientY)>=DRAG_THRESHOLD){
      nodeDrag.moved=true;try{stage.setPointerCapture?.(nodeDrag.pointerId);}catch{}
      nodeDrag.nodeEl.classList.add('is-dragging');stage.classList.add('is-node-dragging');
     }
-    if(nodeDrag.moved){
-     const pos=positions.get(nodeDrag.name);
-     if(pos){
-      pos.x=Math.max(8,nodeDrag.startX+dx/zoom);pos.y=Math.max(8,nodeDrag.startY+dy/zoom);
-      nodeDrag.nodeEl.style.left=`${pos.x}px`;nodeDrag.nodeEl.style.top=`${pos.y}px`;updateEdgesForNode(nodeDrag.name);
-     }
-    }
+    if(nodeDrag.moved)previewDrop(nodeDrop(e,nodeDrag),nodeDrag.width,nodeDrag.height);
     return;
    }
-   if(panDrag){
+   if(panDrag?.pointerId===e.pointerId){
     const dx=e.clientX-panDrag.startClientX,dy=e.clientY-panDrag.startClientY;
     if(!panDrag.moved&&Math.hypot(dx,dy)>=DRAG_THRESHOLD){
      panDrag.moved=true;try{stage.setPointerCapture?.(panDrag.pointerId);}catch{}
@@ -1982,46 +2252,63 @@
   },sig);
 
   root.addEventListener('pointerup',e=>{
-   if(wireDrag){
+   if(exitDrag?.pointerId===e.pointerId){
+    const {name,moved}=exitDrag,drop=moved?exitDrop(e,exitDrag):null;
+    cancelExitDrag();
+    if(drop){
+     if(drop.group)switchFromDrawer(drop.group,name);
+     else if(layout.nodes.has(name))flashCanvasExit(name);
+     else{
+      pulledExits.add(name);savePoint(name,drop.spot);
+      renderGraph({preservePositions:true});
+     }
+    }
+   }else if(wireDrag?.pointerId===e.pointerId){
     const {group,validTargets}=wireDrag,hit=hitTestNodeAt(e.clientX,e.clientY);
-    cancelWireDrag();if(hit&&validTargets.has(hit))void triggerSwitch(group,hit,null);return;
-   }
-   if(subDrag){
-    const {group,choice,moved,stageRect}=subDrag,pt=clientToWorld(e.clientX,e.clientY,stageRect);
+    cancelWireDrag();if(hit&&validTargets.has(hit))void triggerSwitch(group,hit);
+   }else if(subDrag?.pointerId===e.pointerId){
+    const {group,choice,moved}=subDrag,drop=moved&&canvasHit(e)?subDrop(e,subDrag):null;
     cancelSubDrag();
     if(!moved)setToast('info','拖到画布上松开才会切换',{autoHideMs:2200,kind:'sub-hint'});
-    else if(stage.contains(doc.elementFromPoint(e.clientX,e.clientY)))void triggerSwitch(group,choice,pt);
-    return;
-   }
-   if(nodeDrag){
-    const {name,nodeEl,moved,pointerId}=nodeDrag;releaseCap(pointerId);nodeDrag=null;
-    nodeEl.classList.remove('is-dragging');stage.classList.remove('is-node-dragging');
-    if(moved){
+    else if(drop)void triggerSwitch(group,choice,drop);
+   }else if(nodeDrag?.pointerId===e.pointerId){
+    const {name,nodeEl,moved}=nodeDrag,spot=moved?nodeDrop(e,nodeDrag):null;
+    cancelNodeDrag();
+    if(spot){
      suppressNextHeaderClick=true;setTimeout(()=>{suppressNextHeaderClick=false;},0);
-     const pos=positions.get(name);
-     if(pos&&activeId){savedPositions.set(name,{x:Math.round(pos.x),y:Math.round(pos.y)});writeSavedLayout(getStorage(),activeId,savedPositions,positions);}
+     Object.assign(positions.get(name),spot);
+     nodeEl.style.left=`${spot.x}px`;nodeEl.style.top=`${spot.y}px`;
+     updateEdgesForNode(name);savePoint(name,spot);
     }
-    return;
-   }
-   if(panDrag){
-    const wasPan=panDrag.moved;releaseCap(panDrag.pointerId);panDrag=null;stage.classList.remove('is-panning');
-    if(!wasPan&&selectedGroup){selectedGroup=null;updateHighlights();}
-   }
+   }else if(panDrag?.pointerId===e.pointerId){
+    const wasPan=panDrag.moved;cancelPanDrag(false);
+    if(!wasPan&&selectedGroup)setSelectedGroup(null);
+   }else return;
+   finishDrag();
   },sig);
 
-  root.addEventListener('pointercancel',()=>cancelAllDrags(),sig);
-  root.addEventListener('blur',()=>cancelAllDrags(),sig);
+  const cancelInteraction=()=>{cancelAllDrags();finishDrag();};
+  root.addEventListener('pointercancel',e=>{
+   if([exitDrag,wireDrag,subDrag,nodeDrag,panDrag].some(drag=>drag?.pointerId===e.pointerId))cancelInteraction();
+  },sig);
+  root.addEventListener('blur',cancelInteraction,sig);
   root.addEventListener('keydown',e=>{
    if(e.key!=='Escape')return;
    if(tourState){e.preventDefault();closeTour(true);return;}
-   if(wireDrag){e.preventDefault();cancelWireDrag();return;}
-   if(subDrag){e.preventDefault();cancelSubDrag();}
+   if(isDragging()){e.preventDefault();cancelInteraction();}
   },sig);
-  root.addEventListener('resize',()=>{if(tourState)positionTourStep();if(layout?.hasGroups)applyTransform();},sig);
+  root.addEventListener('resize',()=>{
+   syncExitCollapse();
+   if(narrowScreen.matches&&exitDrag)cancelInteraction();
+   if(layout?.hasGroups)applyTransform();
+   if(tourState)positionTourStep();
+  },sig);
 
   nodesLayer.addEventListener('click',e=>{
    const testBtn=e.target.closest('.ob-test-btn');
    if(testBtn){e.stopPropagation();if(testBtn.dataset.testNode)triggerDelayTest([testBtn.dataset.testNode]);return;}
+   const putBack=e.target.closest('[data-return-exit]');
+   if(putBack&&pulledExits.delete(putBack.dataset.returnExit)){renderGraph({preservePositions:true});return;}
    if(e.target.closest('.ob-out-port')||e.target.closest('.ob-sub-item'))return;
    const drBtn=e.target.closest('.ob-drawer-toggle');
    if(drBtn){if(drBtn.dataset.drawerGroup)toggleDrawer(drBtn.dataset.drawerGroup);return;}
@@ -2029,16 +2316,16 @@
    if(head){
     if(suppressNextHeaderClick){suppressNextHeaderClick=false;return;}
     const name=head.closest('.ob-node')?.dataset.nodeName;if(!name)return;
-    selectedGroup=selectedGroup===name?null:name;updateHighlights();
+    setSelectedGroup(selectedGroup===name?null:name);
    }
   },sig);
 
   nodesLayer.addEventListener('keydown',e=>{
-   if(e.target.closest('.ob-test-btn'))return;
+   if(e.target.closest('.ob-test-btn,.ob-exit-return'))return;
    if(e.key!=='Enter'&&e.key!==' ')return;
    const head=e.target.closest('.ob-node-head.is-group-head');if(!head)return;
    e.preventDefault();const name=head.closest('.ob-node')?.dataset.nodeName;if(!name)return;
-   selectedGroup=selectedGroup===name?null:name;updateHighlights();
+   setSelectedGroup(selectedGroup===name?null:name);
   },sig);
 
   doc.addEventListener('visibilitychange',()=>{
@@ -2061,6 +2348,11 @@
    stopTrafficPolling();stopDelayRun();
    trafficAnswered=false;trafficState=null;trafficEdges=new Map();delayResults.clear();delayUnsupported=false;hideEdgeTip();
    data=null;layout=null;savedPositions=new Map();positions=new Map();openDrawers=new Set();
+   if(drawerSortFrame!==null)root.cancelAnimationFrame(drawerSortFrame);
+   drawerSortFrame=null;queuedGraph=null;switchingPlacement=null;
+   pulledExits.clear();exitRows.clear();exitNumbers.clear();
+   pullOrder=[];exitOrder=[];renderedExits=[];exitHovered=false;exitSearch.value='';
+   exitList.replaceChildren(exitEmpty);exitDrawer.hidden=true;
    selectedGroup=null;showAllCandidates=false;panX=0;panY=0;zoom=1;loading=false;loadError='';tourCheckedForShow=false;
    clearCaches();
   }
