@@ -2018,7 +2018,9 @@
    applyTransform();flashOutline(card);
   }
 
-  function switchFromDrawer(group,name){
+  function switchFromDrawer(groupName,name){
+   const group=layout?.nodes.get(groupName);
+   if(group?.type!=='selector'||!(group.choices||[]).includes(name))return;
    if(group.current===name){flashCanvasExit(name);return;}
    if(!canSwitch())return;
    const point=rightOf(positions.get(group.name),nodeWidths.get(group.name));
@@ -2094,7 +2096,7 @@
   exitList.addEventListener('click',e=>{
    const button=e.target.closest('[data-switch-exit]');
    const group=layout?.nodes.get(selectedGroup);
-   if(button&&!button.disabled&&group?.type==='selector')switchFromDrawer(group,button.dataset.switchExit);
+   if(button&&!button.disabled&&group?.type==='selector')switchFromDrawer(group.name,button.dataset.switchExit);
   },sig);
   exitList.addEventListener('pointerdown',e=>{
    if(e.button!==0||(e.pointerType==='touch'&&e.isPrimary===false)||narrowScreen.matches||isDragging()||e.target.closest('button'))return;
@@ -2269,8 +2271,11 @@
     const {name,moved}=exitDrag,drop=moved?exitDrop(e,exitDrag):null;
     cancelExitDrag();
     if(drop){
-     if(drop.group)switchFromDrawer(drop.group,name);
-     else if(layout.nodes.has(name))flashCanvasExit(name);
+     if(drop.group){
+      finishDrag();
+      switchFromDrawer(drop.group.name,name);
+      return;
+     }else if(layout.nodes.has(name))flashCanvasExit(name);
      else{
       pulledExits.add(name);savePoint(name,drop.spot);
       renderGraph({preservePositions:true});
@@ -2278,12 +2283,15 @@
     }
    }else if(wireDrag?.pointerId===e.pointerId){
     const {group,validTargets}=wireDrag,hit=hitTestNodeAt(e.clientX,e.clientY);
-    cancelWireDrag();if(hit&&validTargets.has(hit))void triggerSwitch(group,hit);
+    cancelWireDrag();finishDrag();
+    if(hit&&validTargets.has(hit)&&layout?.nodes.has(hit))void triggerSwitch(group,hit);
+    return;
    }else if(subDrag?.pointerId===e.pointerId){
     const {group,choice,moved}=subDrag,drop=moved&&canvasHit(e)?subDrop(e,subDrag):null;
-    cancelSubDrag();
+    cancelSubDrag();finishDrag();
     if(!moved)setToast('info','拖到画布上松开才会切换',{autoHideMs:2200,kind:'sub-hint'});
     else if(drop)void triggerSwitch(group,choice,drop);
+    return;
    }else if(nodeDrag?.pointerId===e.pointerId){
     const {name,nodeEl,moved}=nodeDrag,spot=moved?nodeDrop(e,nodeDrag):null;
     cancelNodeDrag();

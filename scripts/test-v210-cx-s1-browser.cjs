@@ -271,9 +271,14 @@ test('drawer switches keep the old path until confirmation and restore failed or
   assert.equal(jobs.length, 3);
   assert.equal(await node(page, 'West').evaluate(el => el.getAnimations().some(animation => animation.effect.getTiming().iterations === 2)), true);
 
-  await head(page, 'Primary').click({position: {x: 25, y: 12}});
+  await begin(page, row(page, 'East'), await point(head(page, 'Primary')), .1);
   s.graph.stale = true;
   await refresh(page);
+  assert.equal(await page.locator('.ob-stale-banner').isHidden(), true);
+  await page.mouse.up();
+  assert.equal(jobs.length, 3);
+  assert.equal(await page.locator('.ob-stale-banner').isVisible(), true);
+  await head(page, 'Primary').click({position: {x: 25, y: 12}});
   assert.equal(await row(page, 'East').locator('button').isDisabled(), true);
   await pull(page, 'East', .8, .52);
   assert.equal(jobs.length, 3);
