@@ -160,7 +160,7 @@ async function screenshot(page, name) {
   if (!screenshots) return;
   fs.mkdirSync(screenshots, {recursive: true});
   await page.evaluate(async () => { await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(resolve)); });
-  await page.screenshot({path: path.join(screenshots, name + '.png')});
+  await page.screenshot({path: path.join(screenshots, name + '.png'), fullPage: name === 'dark-900'});
 }
 
 test('drawer membership, child deduplication and flash, shared current exits and urltest refresh', {timeout: 35000}, async t => {
@@ -433,6 +433,31 @@ test('500 exits, sorting, search, preference, and refresh preserve focus and scr
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(await sort.inputValue(), 'delay');
   assert.equal(await node(page, 'West').count(), 0);
+});
+
+
+test('touch scrolls the drawer vertically and pulls an exit horizontally', {timeout: 30000}, async t => {
+  const {page, jobs} = await scenario(t, {graph: makeGraph(25)});
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+  const gesture = async (start, end) => {
+    await session.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [start]});
+    for (let i = 1; i <= 12; i++) {
+      const step = {x: start.x + (end.x - start.x) * i / 12, y: start.y + (end.y - start.y) * i / 12};
+      await session.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [step]});
+    }
+    await session.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+  };
+  const scrollStart = await point(list(page), .55, .75);
+  await gesture(scrollStart, {x: scrollStart.x, y: scrollStart.y - 170});
+  await page.waitForFunction(() => document.querySelector('.ob-exit-list').scrollTop > 0);
+  assert.equal(await node(page, 'East').count(), 0);
+  const source = await point(row(page, 'East'), .15, .5);
+  const bounds = await stage(page).boundingBox();
+  await gesture(source, {x: bounds.x + bounds.width * .78, y: source.y});
+  await node(page, 'East').waitFor({state: 'visible'});
+  assert.equal(await node(page, 'East').locator('[data-return-exit]').isVisible(), true);
+  assert.equal(jobs.length, 0);
 });
 
 for (const theme of ['dark', 'light']) {

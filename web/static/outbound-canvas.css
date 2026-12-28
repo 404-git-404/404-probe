@@ -42,7 +42,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-stale-banner::before{content:"";flex:none;width:16px;height:16px;background-color:var(--color-warning);-webkit-mask:var(--icon-alert-mask) center/contain no-repeat;mask:var(--icon-alert-mask) center/contain no-repeat}
 
 /* Main workspace, final exits and collapsible legend. */
-.ob-body{--ob-stage-height:clamp(32rem,calc(100dvh - 10.5rem),58rem);--ob-exit-width:18rem;--ob-aside-width:17.5rem;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,var(--ob-exit-width)) var(--ob-aside-width);gap:.75rem;align-items:stretch;min-width:0}
+.ob-body{--ob-stage-height:clamp(32rem,calc(100dvh - 10.5rem),58rem);--ob-exit-width:17rem;--ob-aside-width:17.5rem;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,var(--ob-exit-width)) var(--ob-aside-width);gap:.75rem;align-items:stretch;min-width:0}
 .ob-body.is-aside-collapsed{--ob-aside-width:2rem}
 .ob-body.is-exit-collapsed{--ob-exit-width:3.35rem}
 .ob-body:has(.ob-exit-drawer[hidden]){--ob-exit-width:0px;grid-template-columns:minmax(0,1fr) var(--ob-aside-width)}
@@ -215,9 +215,9 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-exit-row.is-current{opacity:1;border-color:var(--color-accent);background:var(--color-accent-soft)}
 .ob-exit-drawer.is-dragging-exit .ob-exit-row{cursor:grabbing}
 .ob-exit-number{display:inline-grid;place-items:center;flex:none;min-width:1.42rem;height:1.36rem;padding:0 .19rem;box-sizing:border-box;border:1px solid var(--color-line);border-radius:.33rem;background:var(--color-card);color:var(--color-text-muted);font-size:.7rem;font-weight:650;font-variant-numeric:tabular-nums;line-height:1}
-.ob-exit-number[data-tone=active]{border-color:var(--color-accent);color:var(--color-accent-text);background:var(--color-accent-soft)}
-.ob-exit-number[data-tone=bad],.ob-exit-delay[data-tone=bad]{color:var(--color-danger-text)}
-.ob-exit-number[data-tone=bad]{border-color:var(--color-danger)}
+.ob-exit-number[data-tone=active]{border-color:var(--color-accent);color:var(--color-text-02);background:var(--color-accent)}
+.ob-exit-delay[data-tone=bad]{color:var(--color-danger-text)}
+.ob-exit-number[data-tone=bad]{border-color:var(--color-danger);color:var(--color-text-02);background:var(--color-danger)}
 .ob-exit-delay[data-tone=good]{color:var(--color-success)}
 .ob-exit-delay[data-tone=warn]{color:var(--color-warning-text)}
 .ob-exit-label{flex:1;min-width:0;display:grid;gap:.14rem}
@@ -240,7 +240,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-drop-outline.ob-ghost{padding-top:.65rem}
 
 @media (max-width:68rem){
-  .ob-body,.ob-body:has(.ob-exit-drawer[hidden]){grid-template-columns:minmax(0,1fr)}
+  .ob-body,.ob-body:has(.ob-exit-drawer[hidden]){--ob-stage-height:clamp(25rem,62dvh,40rem);grid-template-columns:minmax(0,1fr)}
   .ob-exit-drawer{height:auto;max-height:24rem}
   .ob-exit-row,.ob-exit-drawer.is-dragging-exit .ob-exit-row{cursor:default}
   .ob-exit-drawer.is-collapsed .ob-exit-drawer-head{justify-content:flex-end;padding:.4rem .55rem}

@@ -6,7 +6,7 @@
  const TOUR_DONE_KEY='probe.outboundCanvas.tourDone.v2';
  const EXIT_SORT_KEY='probe.outboundCanvas.exitSort';
  const EXIT_COLLAPSED_KEY='probe.outboundCanvas.exitCollapsed';
- const EXIT_SORTS=[['pull','拉出顺序'],['used','正在用的排前面'],['delay','按延迟'],['name','按名称']];
+ const EXIT_SORTS=[['pull','按拉出顺序'],['used','正在用的排前面'],['delay','按延迟'],['name','按名称']];
  const ASIDE_COLLAPSED_KEY='probe.outboundCanvas.asideCollapsed';
  const LAYOUT_SCHEMA_VERSION=3;
  const GROUP_WIDTH=220,EXIT_WIDTH=184,COL_STEP=300,EXIT_GAP=COL_STEP-GROUP_WIDTH,NODE_GAP=16,PAD_X=32,PAD_Y=16,PAN_MARGIN=200;
