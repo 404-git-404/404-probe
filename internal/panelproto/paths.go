@@ -1,9 +1,12 @@
 package panelproto
 
 import (
+	"io/fs"
 	"net/url"
 	"path"
 	"strings"
+
+	"404-probe/web"
 )
 
 const agentPrefix = "/api/v1/web/agents/"
@@ -38,9 +41,19 @@ func Open(p string) bool {
 	return p == "/style.css" || p == "/skin.css" || p == "/theme.js" || p == "/favicon.ico"
 }
 
+// Static is a picture the pages ask for by its own address, not under /assets/:
+// flags, system icons and score stamps. Only files this build holds.
+func Static(p string) bool {
+	if p != "/score-stamps.svg" && !strings.HasPrefix(p, "/vendor/flag-icons/") && !strings.HasPrefix(p, "/vendor/card-icons/") {
+		return false
+	}
+	info, err := fs.Stat(web.Files, "static"+p)
+	return err == nil && !info.IsDir()
+}
+
 // Web is the whole of what the panel address serves. Anything else is 404 there.
 func Web(p string) bool {
-	return Page(p) || Open(p) || p == "/login" || p == "/logout" ||
+	return Page(p) || Open(p) || Static(p) || p == "/login" || p == "/logout" ||
 		strings.HasPrefix(p, "/assets/") || strings.HasPrefix(p, "/api/v1/web/")
 }
 
