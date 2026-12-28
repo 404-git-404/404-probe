@@ -85,10 +85,12 @@ func (s *Store) qualityRollupWindow(ctx context.Context, id, targetID, view stri
 	out.MigrationPending = !complete
 	out.WindowStart = out.Now/out.ResolutionMS*out.ResolutionMS - int64(n-1)*out.ResolutionMS
 	sourceResolution := res
+	sourceEnd := out.Now
 	if view == "1hour-card" {
 		sourceResolution = qualityMinuteMS
+		sourceEnd = out.Now/res*res + res - 1
 	}
-	buckets, err := s.qualityReadBuckets(ctx, id, targetID, sourceResolution, res, out.WindowStart, out.Now)
+	buckets, err := s.qualityReadBuckets(ctx, id, targetID, sourceResolution, res, out.WindowStart, sourceEnd)
 	if err != nil {
 		return out, err
 	}

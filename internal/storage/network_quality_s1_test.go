@@ -346,6 +346,9 @@ func TestS1HistorySurvivesRawExpiry(t *testing.T) {
 		qualitySave(t, s, id, time.UnixMilli(start+90000), sample)
 	}
 	queryNow := time.UnixMilli(start + 90000).Add(9 * time.Hour)
+	if _, err := s.RefreshNetworkFleet(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 10; i++ {
 		_, more, err := s.CleanupQualityBatch(context.Background(), queryNow)
 		if err != nil {
