@@ -34,16 +34,20 @@ const networkFleetLiveSelect = `WITH lanes AS MATERIALIZED (
 	WHERE s.agent_id=?1 AND s.semantics IN (?2,?3)
 	AND (?4='' OR json_extract(t.payload,'$.family')=?4)
 	AND (?5='' OR json_extract(t.payload,'$.protocol')=?5)
+), minute_ranges AS MATERIALIZED (
+	SELECT l.*,MAX(?7,?9) AS first,?8 AS last FROM lanes l WHERE MAX(?7,?9)<?8
+	UNION ALL
+	SELECT l.*,MAX(?7,d.day_start),MIN(?8,?9,d.day_start+86400000)
+	FROM lanes l CROSS JOIN quality_fleet_dirty d ON d.series_id=l.id
+	WHERE ?7<MIN(?8,?9) AND d.day_start>?7-86400000 AND d.day_start<MIN(?8,?9)
 )
 SELECT l.id,l.slot,l.family,l.protocol,l.target_id,b.bucket_start,b.resolution,b.data
 FROM lanes l CROSS JOIN quality_buckets b ON b.series_id=l.id
 WHERE b.resolution=?6 AND b.bucket_start>=?7 AND b.bucket_start<?8
 UNION ALL
 SELECT l.id,l.slot,l.family,l.protocol,l.target_id,b.bucket_start,b.resolution,b.data
-FROM lanes l CROSS JOIN quality_buckets b ON b.series_id=l.id
-WHERE b.resolution=60000 AND b.bucket_start>=?7 AND b.bucket_start<?8
-	AND (b.bucket_start>=?9 OR EXISTS (SELECT 1 FROM quality_fleet_dirty d
-		WHERE d.series_id=l.id AND d.day_start=b.bucket_start/86400000*86400000))
+FROM minute_ranges l CROSS JOIN quality_buckets b ON b.series_id=l.id
+WHERE b.resolution=60000 AND b.bucket_start>=l.first AND b.bucket_start<l.last
 ORDER BY 6,5,1`
 
 func (r networkFleetLiveReader) scan(ctx context.Context, id string, filter NetworkLine, span networkBucketSpan,
@@ -55,6 +59,7 @@ func (r networkFleetLiveReader) scan(ctx context.Context, id string, filter Netw
 		return err
 	}
 	parts := make(map[networkFleetLiveKey]networkFleetLiveBucket)
+	hasMinutes := false
 	for rows.Next() {
 		var key networkFleetLiveKey
 		var resolution int64
@@ -71,6 +76,7 @@ func (r networkFleetLiveReader) scan(ctx context.Context, id string, filter Netw
 		key.at = key.at / width * width
 		part := parts[key]
 		if resolution == qualityMinuteMS {
+			hasMinutes = true
 			if part.minute.Histogram == nil {
 				part.minute = qualityNewBucket()
 			}
@@ -88,9 +94,12 @@ func (r networkFleetLiveReader) scan(ctx context.Context, id string, filter Netw
 	if len(parts) == 0 {
 		return nil
 	}
-	gaps, err := readQualityBucketGaps(ctx, r.tx, id, span.start, span.end)
-	if err != nil {
-		return err
+	var gaps []protocol.QualityGap
+	if hasMinutes {
+		gaps, err = readQualityBucketGaps(ctx, r.tx, id, span.start, span.end)
+		if err != nil {
+			return err
+		}
 	}
 	keys := make([]networkFleetLiveKey, 0, len(parts))
 	for key := range parts {

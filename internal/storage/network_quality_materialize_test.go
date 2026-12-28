@@ -6,6 +6,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -37,9 +38,10 @@ func TestQualityMaterializationMatchesSynchronousWriter(t *testing.T) {
 	}
 	defer ref.Close()
 
+	epoch, session := int64(1), "quality_session"
 	apply := func(samples []protocol.QualitySample, gaps []protocol.QualityGap, sampleState string, targets map[string]protocol.QualityTarget) {
 		t.Helper()
-		batch := protocol.QualityBatch{Version: 2, Epoch: "1", SessionID: "quality_session", Samples: samples, Gaps: gaps}
+		batch := protocol.QualityBatch{Version: 2, Epoch: strconv.FormatInt(epoch, 10), SessionID: session, Samples: samples, Gaps: gaps}
 		ack, err := s.SaveQualityBatch(ctx, agent, batch, now)
 		if err != nil || len(ack.Results) != len(samples) || len(ack.Gaps) != len(gaps) {
 			t.Fatalf("upload: ack=%+v err=%v", ack, err)
@@ -58,7 +60,7 @@ func TestQualityMaterializationMatchesSynchronousWriter(t *testing.T) {
 				t.Fatal(err)
 			}
 			digest := sha256.Sum256(wire)
-			if err := referenceQualityRollupTx(ctx, tx, agent, 1, batch.SessionID, 0, sample, targets[sample.TargetID], digest[:], len(wire)); err != nil {
+			if err := referenceQualityRollupTx(ctx, tx, agent, epoch, session, 0, sample, targets[sample.TargetID], digest[:], len(wire)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -70,7 +72,7 @@ func TestQualityMaterializationMatchesSynchronousWriter(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO quality_gaps(agent_id,epoch,session_id,start_at,end_at,reason)
-				VALUES(?,?,?,?,?,?)`, agent, 1, batch.SessionID, gap.Start, gap.End, gap.Reason); err != nil {
+				VALUES(?,?,?,?,?,?)`, agent, epoch, session, gap.Start, gap.End, gap.Reason); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -95,6 +97,41 @@ func TestQualityMaterializationMatchesSynchronousWriter(t *testing.T) {
 		qualitySample(tcp, cfg.Revision, 7, seam.Add(-3*time.Minute), 5.25, "success"),
 	}, nil, "committed", targets)
 	apply(nil, []protocol.QualityGap{{Start: seam.UnixMilli(), End: seam.UnixMilli(), Reason: "restart"}}, "", targets)
+	epoch, session = 2, "restarted_session"
+	changeAt := now.Add(10 * time.Second)
+	for _, store := range []*Store{s, ref} {
+		report := validReport(agent, uint64(epoch), session, "restarted-boot", 1, 1, 1)
+		report.NetworkQuality, report.NetworkQualityV2 = true, capabilities
+		if _, accepted, _, err := store.ProcessReport(ctx, agent, report, changeAt); err != nil || !accepted {
+			t.Fatalf("restart: %v %v", accepted, err)
+		}
+	}
+	update := a1LaneConfig(cfg.Revision)
+	update.Lanes[0].Port = 81
+	next, err := s.UpdateQualityConfigV2(ctx, agent, update, qualityTestResolver, changeAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refNext, err := ref.UpdateQualityConfigV2(ctx, agent, update, qualityTestResolver, changeAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTCP := a1Target(t, next, "telecom", "ipv4", "tcp")
+	refTCP := a1Target(t, refNext, "telecom", "ipv4", "tcp")
+	if newTCP.ID == tcp.ID || refTCP.ID != newTCP.ID {
+		t.Fatalf("target identity on reconfiguration: old=%s changed=%s reference=%s", tcp.ID, newTCP.ID, refTCP.ID)
+	}
+	now = changeAt.Add(2 * time.Minute)
+	targets[newTCP.ID] = newTCP
+	failed := a2TCP(newTCP, next.Revision, 1, changeAt.Add(5*time.Second), 200, "refused")
+	details, err := protocol.DecodeQualityDetails(failed.Details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details.ConnectTimeoutMS = protocol.QualityTCPDefaultTimeoutMS
+	failed.Details = details.Encode()
+	apply([]protocol.QualitySample{failed, a2Echo(icmp, next.Revision, 2, changeAt.Add(35*time.Second), []float64{15, 20, 30})},
+		nil, "committed", targets)
 	var coarse int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM quality_buckets WHERE resolution<>60000`).Scan(&coarse); err != nil || coarse != 0 {
 		t.Fatalf("upload wrote %d coarse buckets, err=%v", coarse, err)

@@ -21,6 +21,9 @@ func TestS1RollupHTTPAuthViewsAndQueryContract(t *testing.T) {
 	if w := postAgentUpgrade(t, a, token, "/api/v1/agent/network-quality", protocol.QualityBatch{Version: 2, Epoch: "1", SessionID: "session", Samples: []protocol.QualitySample{sample}}); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	if _, err := s.RefreshNetworkFleet(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	path := webAgentPathPrefix + id + "/network-quality/v3/history?target_id=" + targetID
 	for _, view := range []string{"1day", "1week", "1mo"} {
 		w := qualityWebRequest(t, a, http.MethodGet, path+"&view="+view, "")
