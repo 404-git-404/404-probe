@@ -212,7 +212,7 @@ async function alignment(page) {
     const {clientWidth, scrollWidth} = document.documentElement;
     return {clientWidth, scrollWidth};
   });
-  assert.equal(scrollWidth, clientWidth, 'document has no horizontal overflow alongside the vertical scrollbar');
+  assert(scrollWidth <= clientWidth, 'document has no horizontal overflow alongside the vertical scrollbar');
 }
 
 async function hover(page, name, fraction = .35) {
@@ -242,7 +242,15 @@ async function screenshot(page, file) {
   if (!screenshotDir) return;
   fs.mkdirSync(screenshotDir, {recursive: true});
   await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({path: path.join(screenshotDir, file + '.png'), fullPage: true, animations: 'disabled'});
+  const viewport = page.viewportSize();
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  const grow = height > viewport.height;
+  if (grow) await page.setViewportSize({width: viewport.width, height});
+  try {
+    await page.screenshot({path: path.join(screenshotDir, file + '.png'), animations: 'disabled'});
+  } finally {
+    if (grow) await page.setViewportSize(viewport);
+  }
 }
 
 for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark'], [390, 'light']]) {
