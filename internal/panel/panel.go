@@ -260,7 +260,7 @@ func (p *Program) serve(w http.ResponseWriter, r *http.Request) {
 		p.serveInfo(w)
 		return
 	}
-	if !ok || !panelproto.Web(path) {
+	if !ok || (!panelproto.Web(path) && !(p.mode() == modeMismatch && panelproto.StaticPath(path))) {
 		setNoStore(w)
 		http.NotFound(w, r)
 		return
@@ -272,7 +272,7 @@ func (p *Program) serve(w http.ResponseWriter, r *http.Request) {
 		p.serveLogout(w, r)
 	case panelproto.Open(path):
 		p.serveOpen(w, r, path)
-	case panelproto.Page(path) || panelproto.Static(path) || strings.HasPrefix(path, "/assets/"):
+	case panelproto.Page(path) || panelproto.StaticPath(path) || strings.HasPrefix(path, "/assets/"):
 		p.serveStatic(w, r, path)
 	case !read:
 		p.serveChange(w, r, path)

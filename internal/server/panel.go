@@ -106,7 +106,7 @@ func panelAllows(r *http.Request, role string) bool {
 	switch role {
 	case panelproto.RoleUser:
 		if read {
-			return panelproto.Web(path) && path != "/login" && path != "/logout"
+			return (panelproto.Web(path) || panelproto.StaticPath(path)) && path != "/login" && path != "/logout"
 		}
 		return strings.HasPrefix(path, "/api/v1/web/")
 	case panelproto.RoleBackground:

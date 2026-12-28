@@ -139,6 +139,23 @@ func (s *LeaseStore) Read(ctx context.Context) (Lease, string, error) {
 	return l, etag, nil
 }
 
+// HandoffPending reports whether a planned handover to the registered standby
+// has been requested for lease's current term.
+func (s *LeaseStore) HandoffPending(ctx context.Context, lease Lease) (bool, error) {
+	if lease.Standby == "" {
+		return false, nil
+	}
+	var h handoff
+	_, err := s.read(ctx, "handoff", &h)
+	if errors.Is(err, backup.ErrObjectMissing) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return h.Term == lease.Term && h.Nonce != "" && h.To == lease.Standby, nil
+}
+
 func (s *LeaseStore) read(ctx context.Context, key string, value any) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, leaseTimeout)
 	defer cancel()

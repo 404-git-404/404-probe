@@ -145,6 +145,27 @@ func (e *Env) enableServer(ctx context.Context, p *pair, force bool) error {
 			return errors.New("本机 Server 还没有接受面板程序（已为这份配置自动重启过一次，不再重复重启）。请查看 journalctl -u 404-probe-server 里和 nearby panel 有关的警告，处理后重启 404-probe-server 或重新运行 sudo 404-probe-install ha nearby on")
 		}
 	}
+	// Re-check role, pending handover and unit state right before restarting:
+	// role may have changed since the command started, or a handover may have
+	// been requested before the Server paused to 503.
+	lease, _, err := p.store.Read(ctx)
+	if err != nil {
+		return errors.New("读不到 R2 租约，暂不重启 Server")
+	}
+	if lease.Retired || lease.Holder != p.config.Node {
+		return errors.New("这台已经不是当班机，暂不重启 Server")
+	}
+	pending, err := p.store.HandoffPending(ctx, lease)
+	if err != nil {
+		return errors.New("读不到换班状态，暂不重启 Server")
+	}
+	if pending {
+		return errors.New("正在换班，暂不重启 Server")
+	}
+	status, err = e.Units.State(ctx, serverUnit)
+	if err != nil || !status.Active {
+		return err
+	}
 	if err := os.MkdirAll(e.at(cacheDir), 0700); err != nil {
 		return err
 	}

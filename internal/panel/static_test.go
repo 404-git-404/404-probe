@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"404-probe/internal/panel"
+	"404-probe/internal/panelproto"
 	"404-probe/web"
 )
 
@@ -97,9 +98,13 @@ func TestPageReferencesAreServed(t *testing.T) {
 		}
 	}
 
-	// Only files that exist, and nothing else becomes reachable.
-	for _, name := range []string{"/vendor/flag-icons/4x3/zz.svg", "/vendor/flag-icons/4x3/", "/vendor/flag-icons", "/vendor/card-icons/none.svg",
-		"/vendor/card-icons/../uplot/uPlot.min.css", "/vendor/uplot/uPlot.min.css", "/app.js", "/score-stamps.svg/x"} {
+	// Only SVG pictures that exist, and nothing else becomes reachable.
+	for _, name := range []string{"/vendor/flag-icons/4x3/zz.svg", "/vendor/flag-icons/4x3/", "/vendor/flag-icons/4x3",
+		"/vendor/flag-icons", "/vendor/flag-icons/LICENSE", "/vendor/flag-icons/4x3/us.svg/",
+		"/vendor/flag-icons//4x3/us.svg", "/vendor/flag-icons/4x3/us%2esvg", "/VENDOR/flag-icons/4x3/us.svg",
+		"/vendor/card-icons/none.svg", "/vendor/card-icons/SOURCES.md", "/vendor/card-icons/DEBIAN-CC-BY-SA-3.0.txt",
+		"/vendor/card-icons/../uplot/uPlot.min.css", "/vendor/uplot/uPlot.min.css", "/app.js",
+		"/score-stamps.svg/x", "/score-stamps.svg/"} {
 		if got := b.get(a, name); got.status != http.StatusNotFound {
 			t.Errorf("%s: %d, want 404", name, got.status)
 		}
@@ -113,4 +118,35 @@ func TestPageReferencesAreServed(t *testing.T) {
 		got := b.get(other, flag)
 		return got.status == http.StatusOK && len(got.body) > 0 && c.reached(http.MethodGet, flag) > before
 	})
+
+	// Under version mismatch, a new icon path absent from this build is still
+	// gated by login and forwarded to the Server on duty (clean 404 when absent
+	// there too, never 403/503; 200 when a newer Server has it).
+	const futureIcon = "/vendor/card-icons/future-os.svg"
+	if got := stranger.get(other, futureIcon); got.status != http.StatusSeeOther || got.header.Get("Location") != "/login" {
+		t.Fatalf("mismatch stranger %s: %d", futureIcon, got.status)
+	}
+	if got := b.get(other, futureIcon); got.status != http.StatusNotFound {
+		t.Fatalf("mismatch absent %s: %d, want 404", futureIcon, got.status)
+	}
+	var hook intercept = func(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
+		if r.URL.Path == futureIcon {
+			w.Header().Set(panelproto.HeaderServer, "1")
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte("<svg/>"))
+			return true
+		}
+		return false
+	}
+	c.intercept.Store(&hook)
+	defer c.intercept.Store(nil)
+	if got := b.get(other, futureIcon); got.status != http.StatusOK || string(got.body) != "<svg/>" {
+		t.Fatalf("mismatch newer server %s: %d %q", futureIcon, got.status, got.body)
+	}
+	// Non-SVG paths, directories, and traversal still 404 under version mismatch.
+	for _, name := range []string{"/vendor/card-icons/LICENSE", "/vendor/flag-icons/4x3/", "/vendor/uplot/uPlot.min.css", "/vendor/card-icons/../uplot/uPlot.min.css"} {
+		if got := b.get(other, name); got.status != http.StatusNotFound {
+			t.Errorf("mismatch %s: %d, want 404", name, got.status)
+		}
+	}
 }

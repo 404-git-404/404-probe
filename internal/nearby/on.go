@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -375,6 +376,14 @@ func (c *change) plan(ctx context.Context, agent *url.URL, panelHost string, lab
 	state.Account, state.Zone, state.ZoneName = found.Account.ID, found.ID, zoneName
 	state.PanelOrigin = "https://" + panelHost
 	state.AgentOrigin = c.p.config.PublicOrigin
+
+	// New panel and backend names are dialed via agentHost's Cloudflare edge
+	// (panelproto.EdgeTransport), which requires agentHost to be proxied.
+	if records, err := c.cf.records(ctx, state.Zone, agentHost); err != nil {
+		return err
+	} else if len(records) > 0 && !slices.ContainsFunc(records, func(r record) bool { return r.Proxied }) {
+		return fmt.Errorf("原网址 %s 在 Cloudflare DNS 里没有开启代理（小云朵），就近访问需要原网址走 Cloudflare 代理", agentHost)
+	}
 
 	taken := map[string]bool{panelHost: true, agentHost: true}
 	for _, n := range state.Nodes {

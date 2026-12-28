@@ -41,10 +41,28 @@ func Open(p string) bool {
 	return p == "/style.css" || p == "/skin.css" || p == "/theme.js" || p == "/favicon.ico"
 }
 
+// StaticPath reports whether p has the form of one of the three picture paths
+// served outside /assets/: flags, system icons and score stamps.
+func StaticPath(p string) bool {
+	if p == "/score-stamps.svg" {
+		return true
+	}
+	if !strings.HasSuffix(p, ".svg") {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(p, "/vendor/flag-icons/"); ok {
+		return rest != "" && !strings.HasSuffix(rest, "/")
+	}
+	if rest, ok := strings.CutPrefix(p, "/vendor/card-icons/"); ok {
+		return rest != "" && !strings.HasSuffix(rest, "/")
+	}
+	return false
+}
+
 // Static is a picture the pages ask for by its own address, not under /assets/:
 // flags, system icons and score stamps. Only files this build holds.
 func Static(p string) bool {
-	if p != "/score-stamps.svg" && !strings.HasPrefix(p, "/vendor/flag-icons/") && !strings.HasPrefix(p, "/vendor/card-icons/") {
+	if !StaticPath(p) {
 		return false
 	}
 	info, err := fs.Stat(web.Files, "static"+p)
