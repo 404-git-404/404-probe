@@ -10,6 +10,7 @@
  let activeTip=null;
  function hideAlertTooltip(){
   if(!activeTip)return;
+  activeTip.win.removeEventListener('scroll',hideAlertTooltip,true);
   activeTip.node.remove();
   activeTip=null;
  }
@@ -37,7 +38,8 @@
   const top=above>=margin?above:Math.min(below,vh-box.height-margin);
   tip.style.left=left+'px';
   tip.style.top=Math.max(margin,top)+'px';
-  activeTip={node:tip,target};
+  activeTip={node:tip,target,win};
+  win.addEventListener('scroll',hideAlertTooltip,{capture:true,passive:true});
  }
 
  function alerts(a,{server,catalog,now=Date.now(),flags=null,statusItems=null,diskTone=null,due=null}={}){
@@ -72,10 +74,9 @@
 
   // 3. Disk capacity alert ("磁盘将满") and CPU/RAM >= 90% ("CPU 吃紧", "内存吃紧"), gated by DashboardModel.flags.resources.
   if(f.resources){
-   const r=a.resources||{};
-   if(M.diskUsageAlert(a,now)||(finite(r.disk_percent)&&r.disk_percent>=90))push('磁盘将满','warning');
-   if(finite(r.cpu_percent)&&r.cpu_percent>=90)push('CPU 吃紧','warning');
-   if(finite(r.ram_percent)&&r.ram_percent>=90)push('内存吃紧','warning');
+   if(M.diskUsageAlert(a,now)||M.resourcePercent(a,'disk_percent')>=90)push('磁盘将满','warning');
+   if(M.resourcePercent(a,'cpu_percent')>=90)push('CPU 吃紧','warning');
+   if(M.resourcePercent(a,'ram_percent')>=90)push('内存吃紧','warning');
   }
 
   // 4. Traffic threshold ("流量 91%"), gated by DashboardModel.flags.traffic.
@@ -121,9 +122,6 @@
   const el=(tag,cls,txt)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(txt!=null)n.textContent=txt;return n;};
   const text=(n,s)=>{if(n.textContent!==s)n.textContent=s;};
   host.classList.add('compact-view','dashboard-groups');
-
-  const onScroll=()=>hideAlertTooltip();
-  root.addEventListener?.('scroll',onScroll,{capture:true,passive:true});
 
   function cardNode(a){
    const btn=el('button','compact-card');
@@ -345,12 +343,7 @@
    return deferred;
   }
 
-  function close(){
-   hideAlertTooltip();
-   root.removeEventListener?.('scroll',onScroll,{capture:true});
-  }
-
-  return {render,close};
+  return {render,close:hideAlertTooltip};
  }
 
  const api={create,alerts,inactiveLine,hideAlertTooltip};

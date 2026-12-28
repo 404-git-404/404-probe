@@ -38,20 +38,20 @@
   return {state,title:s?.target_name||'',text:state==='ok'||state==='stale'?`${finite(s.latest_ms)?Number(s.latest_ms.toFixed(1))+' ms':'—'}${state==='stale'?' · 过期':''}`:({no_target:'未设目标',unsupported:'不支持',no_data:'暂无数据'}[state]||'暂无数据')};
  }
  function projection(a,{slot=1,server,catalog,now=Date.now(),csrf='',blocked=false,youtubeRegions=[]}={}){
-  const lifecycle=M.lifecycle(a),r=a.resources||{},old=M.resourcesOld(a,now);
+  const lifecycle=M.lifecycle(a),old=M.resourcesOld(a,now);
   const name=a.name||a.state?.hostname||'未命名 VPS',uptime=lifecycle==='paused'?'暂停':lifecycle==='offline'?`离线 ${Math.floor(Math.max(0,now-(a.last_seen||now))/60000)} 分钟`:finite(a.state?.uptime)?`${Math.floor(a.state.uptime/86400)} 天 ${Math.floor(a.state.uptime%86400/3600)} 时`:'等待上报';
   const os=a.state?.os||'',system=/debian/i.test(os)?'Deb':/alpine/i.test(os)?'Alp':/ubuntu/i.test(os)?'Ubu':os.split(' ')[0]||'—';
-  const metrics=['cpu_percent','ram_percent','disk_percent'].map(k=>{const v=a.state?.collected_at>=r.collected_at&&finite(a.state[k])?a.state[k]:r[k],tone=C.ringTone(v,old);return {tone,fill:tone==='unknown'?0:Math.max(0,Math.min(100,v)),text:tone==='unknown'?'—':Number(v.toFixed(1))+'%'};});
+  const metrics=['cpu_percent','ram_percent','disk_percent'].map(k=>{const v=M.resourcePercent(a,k),tone=C.ringTone(v,old);return {tone,fill:tone==='unknown'?0:Math.max(0,Math.min(100,v)),text:tone==='unknown'?'—':Number(v.toFixed(1))+'%'};});
   const flags=M.flags(a,server,now),diskAlert=M.diskAlertState?M.diskAlertState(a,now):{active:[],last:null,count30d:0,iconTone:M.diskTone(a,now)};
   const diskTone=diskAlert.iconTone;
   const capacityAlert=M.diskUsageAlert(a,now);
-  for(const [index,key] of ['cpu_percent','ram_percent','disk_percent'].entries()){
+  for(const [index,metric] of metrics.entries()){
    if(index===2){
-    if(diskTone==='crit'||diskTone==='warn') metrics[index].tone=diskTone;
-    else if(capacityAlert) metrics[index].tone=(finite(a.resources?.disk_usage_alert?.percent)&&a.resources.disk_usage_alert.percent>=90)?'crit':'warn';
-    else if(flags.resources&&r[key]>=90) metrics[index].tone='warn';
-   }else if(flags.resources&&r[key]>=90){
-    metrics[index].tone='warn';
+    if(diskTone==='crit'||diskTone==='warn') metric.tone=diskTone;
+    else if(capacityAlert) metric.tone=(finite(a.resources?.disk_usage_alert?.percent)&&a.resources.disk_usage_alert.percent>=90)?'crit':'warn';
+    else if(metric.fill>=90) metric.tone='warn';
+   }else if(metric.fill>=90){
+    metric.tone='warn';
    }
   }
   const diskCountText=M.diskCountLabel?M.diskCountLabel(a):(Number.isInteger(a.disk_count)&&a.disk_count>=2?`${a.disk_count} 块`:'');

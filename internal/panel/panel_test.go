@@ -81,6 +81,28 @@ func TestEntranceAndLogin(t *testing.T) {
 	b.origin = panelOrigin
 }
 
+func TestCompactAssetsLoadThroughPanel(t *testing.T) {
+	c := newCluster(t)
+	n := c.panel("la")
+	b := c.browser()
+	b.mustLogin(n)
+
+	page := b.get(n, "/")
+	if page.status != http.StatusOK {
+		t.Fatalf("panel page: %d", page.status)
+	}
+	for name, contentType := range map[string]string{"compact-view.js": "javascript", "compact-view.css": "text/css"} {
+		path := regexp.MustCompile(`/assets/[0-9a-f]{64}/` + regexp.QuoteMeta(name) + `"`).Find(page.body)
+		if path == nil {
+			t.Fatalf("missing fingerprinted %s reference in the panel page", name)
+		}
+		got := b.get(n, string(path[:len(path)-1]))
+		if got.status != http.StatusOK || !strings.Contains(got.header.Get("Content-Type"), contentType) || len(got.body) == 0 {
+			t.Fatalf("%s: status %d, content type %q, %d bytes", name, got.status, got.header.Get("Content-Type"), len(got.body))
+		}
+	}
+}
+
 var routePattern = regexp.MustCompile(`mux\.Handle(?:Func)?\((?:method\+" |"(?:[A-Z]+ )?)(/[^"]*)"`)
 
 // Every route the Server has is either deliberately served at the panel address

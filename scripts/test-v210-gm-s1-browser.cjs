@@ -103,6 +103,13 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
     assert.equal(await page.locator('.panel-view-switch [data-view=cards]').isVisible(), true);
     assert.equal(await page.locator('.panel-view-switch [data-view=compact]').isVisible(), true);
     assert.equal(await page.locator('.panel-view-switch [data-view=list]').isVisible(), false);
+    await capture(page, 'mobile-view-switch', page.locator('#panel-mobile-dialog'));
+    await page.locator('.panel-view-switch [data-view=cards]').click();
+    await settle(page);
+    assert.equal(await page.locator('#agents').isVisible(), true);
+    await page.locator('.panel-view-switch [data-view=compact]').click();
+    await settle(page);
+    assert.equal(await page.locator('#agent-compact').isVisible(), true);
     await page.keyboard.press('Escape');
 
     await page.evaluate(() => {
@@ -538,6 +545,306 @@ test('compact view with 200 devices: updating 1 device mutates only that card', 
     await settle(page);
     assert.deepEqual(await page.evaluate(() => window.__otherMutations), []);
   }, {n: 200, preferences: {viewMode: 'compact'}});
+});
+
+async function updateAt(page, elapsed, flip = false) {
+  await page.evaluate(({elapsed, flip}) => {
+    if (flip) {
+      const rows = [...document.querySelectorAll('#agent-compact .compact-card')];
+      rows.forEach((row, i) => {
+        const a = agents.get(row.dataset.agentId);
+        a.resources.cpu_percent = a.state.cpu_percent = i;
+      });
+    }
+    const realNow = Date.now;
+    Date.now = () => realNow() + elapsed;
+    try {
+      renderDashboard();
+    } finally {
+      Date.now = realNow;
+    }
+  }, {elapsed, flip});
+  await settle(page);
+}
+
+test('only a visible popup holds a due resort in real Chromium', async () => {
+  await ui(async ({page}) => {
+    const before = await compactIDs(page);
+    await page.evaluate(() => {
+      const tip = document.createElement('div');
+      tip.id = 'review-tip';
+      tip.setAttribute('role', 'tooltip');
+      tip.textContent = '雷达图';
+      const dialog = document.createElement('dialog');
+      dialog.id = 'review-dialog';
+      dialog.append(tip);
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+    await updateAt(page, 61000, true);
+    assert.deepEqual(await compactIDs(page), before, 'open detail holds the order');
+    await page.evaluate(() => document.querySelector('#review-dialog').close());
+    await updateAt(page, 62000);
+    assert.notDeepEqual(await compactIDs(page), before, 'mounted tooltip inside a closed dialog must not block');
+  }, {n: 12, preferences: {viewMode: 'compact', sort: 'cpu'}});
+});
+
+test('a held mouse selection and a touch long press defer a due resort until release and idle', async () => {
+  await ui(async ({page, context}) => {
+    const before = await compactIDs(page);
+    await page.evaluate(() => {
+      const text = document.createElement('p');
+      text.id = 'review-select';
+      text.textContent = '请选择这一行文字以检查自动排序';
+      text.style.cssText = 'position:fixed;top:70px;left:30px;z-index:99999;background:white';
+      document.body.append(text);
+    });
+    const target = await page.locator('#review-select').boundingBox();
+    await page.mouse.move(target.x+3, target.y+target.height/2);
+    await page.mouse.down();
+    await page.mouse.move(target.x+80, target.y+target.height/2, {steps: 4});
+    assert.equal(await page.evaluate(() => getSelection().isCollapsed), false);
+    await updateAt(page, 61000, true);
+    const duringSelection = await compactIDs(page);
+    await page.mouse.up();
+    assert.deepEqual(duringSelection, before, 'pointer is still selecting text after the idle threshold');
+    await updateAt(page, 62000);
+    const afterSelection = await compactIDs(page);
+    assert.notDeepEqual(afterSelection, before, 'a completed selection can remain on screen');
+
+    const cdp = await context.newCDPSession(page);
+    await page.locator('#review-select').evaluate(node => { node.style.touchAction = 'none'; });
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: target.x+10, y: target.y+5}]});
+    await updateAt(page, 125000, true);
+    const duringTouch = await compactIDs(page);
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+    assert.deepEqual(duringTouch, afterSelection, 'touch stays active with no movement');
+    await updateAt(page, 126000);
+    assert.notDeepEqual(await compactIDs(page), afterSelection);
+  }, {n: 12, preferences: {viewMode: 'compact', sort: 'cpu'}});
+});
+
+test('switching the saved list to its mobile card fallback immediately resorts', async () => {
+  await ui(async ({page}) => {
+    assert.notEqual((await bannerIDs(page))[0], ID(0));
+    await page.evaluate(id => {
+      const a = agents.get(id);
+      a.resources.cpu_percent = a.state.cpu_percent = 100;
+      render(new Set([id]));
+    }, ID(0));
+    await settle(page);
+    assert.notEqual((await bannerIDs(page))[0], ID(0), 'order remains frozen before the resize');
+    await page.setViewportSize({width: 390, height: 844});
+    await page.locator('#agents .agent-card').first().waitFor();
+    await settle(page);
+    assert.equal((await fullCardIDs(page))[0], ID(0));
+  }, {n: 12, preferences: {viewMode: 'list', sort: 'cpu'}});
+});
+
+test('compact CPU and memory alerts and attention count use the same latest sample as meters', async () => {
+  await ui(async ({page}) => {
+    async function sample(cpu, ram) {
+      await page.evaluate(({id, cpu, ram}) => {
+        const a = agents.get(id);
+        Object.assign(a, {
+          online: true, disabled_at: null, startup_disk_failure: false, system_attention: null,
+          system_update: null, system_checks: null, disk_alert: null,
+          version: serverBuild.version, security_baseline: null, lost_contact_days: null,
+          network: {known: true, active: false},
+          dashboard_traffic: {}, plan: null, renewal: {},
+        });
+        const now = Date.now();
+        a.resources = {known: true, collected_at: now-1000, cpu_percent: 30, ram_percent: 30, disk_percent: 30};
+        a.state = {...a.state, collected_at: now, cpu_percent: cpu, ram_percent: ram, disk_percent: 30, host_health: null};
+        render(new Set([id]));
+      }, {id: ID(0), cpu, ram});
+      await settle(page);
+    }
+    const card = compactCard(page, 0);
+    const count = async () => Number(await page.locator('#overview-compact-health-num').textContent());
+    await sample(89, 89);
+    const initial = await count();
+    assert.equal(await card.locator('.compact-alert').textContent(), '');
+
+    await sample(91, 89);
+    assert.equal(await card.locator('.compact-meter-val').first().textContent(), '91%');
+    assert.equal(await card.locator('.compact-alert').textContent(), 'CPU 吃紧');
+    assert.equal(await count(), initial+1);
+    await capture(page, 'compact-live-cpu-alert');
+    await sample(89, 91);
+    assert.equal(await card.locator('.compact-meter-val').nth(1).textContent(), '91%');
+    assert.equal(await card.locator('.compact-alert').textContent(), '内存吃紧');
+    assert.equal(await count(), initial+1);
+    await sample(89, 89);
+    assert.equal(await card.locator('.compact-alert').isVisible(), false);
+    assert.equal(await count(), initial);
+  }, {n: 3, preferences: {viewMode: 'compact'}});
+});
+
+for (const [viewMode, group, row, control] of [
+  ['cards', '#agents .dashboard-group', '.agent-card', '.c7-flip'],
+  ['compact', '#agent-compact .compact-group', '.compact-card', null],
+  ['list', '#agent-list .banner-group', '.banner-row', '.banner-name'],
+]) {
+  test(viewMode+' grouped resort preserves focus, nodes and scroll without moveBefore', async () => {
+    await ui(async ({page}) => {
+      const firstGroup = page.locator(group).first();
+      await firstGroup.locator(row).nth(2).waitFor({state: 'attached'});
+      const before = await page.evaluate(({group, row, control}) => {
+        Element.prototype.moveBefore = undefined;
+        const rows = [...document.querySelector(group).querySelectorAll(row)];
+        const moved = rows.at(-1);
+        const focused = control ? moved.querySelector(control) : moved;
+        focused.focus({preventScroll: true});
+        const a = agents.get(moved.dataset.agentId);
+        a.resources.cpu_percent = a.state.cpu_percent = 100;
+        const scroll = document.querySelector('#agent-list');
+        if (scroll) scroll.scrollLeft = 150;
+        window.scrollTo(0, 260);
+        window.reviewGroup = {rows, focused};
+        return {expected: a.agent_id, y: window.scrollY, left: scroll?.scrollLeft || 0};
+      }, {group, row, control});
+      assert.equal(before.y, 260);
+      if (viewMode === 'list') assert.equal(before.left, 150);
+      await updateAt(page, 65000);
+      assert.deepEqual(await page.evaluate(({group, row}) => {
+        const rows = [...document.querySelector(group).querySelectorAll(row)];
+        return {
+          first: rows[0].dataset.agentId,
+          y: window.scrollY,
+          left: document.querySelector('#agent-list')?.scrollLeft || 0,
+          sameNodes: rows.length === reviewGroup.rows.length && rows.every(node => reviewGroup.rows.includes(node)),
+          sameFocus: document.activeElement === reviewGroup.focused,
+        };
+      }, {group, row}), {first: before.expected, y: before.y, left: before.left, sameNodes: true, sameFocus: true});
+    }, {width: 1050, height: 650, n: 48, preferences: {viewMode, sort: 'cpu', groups: ['__all_groups']}});
+  });
+}
+
+test('compact reconciles a grouped layout across frames after data and direction change', async () => {
+  await ui(async ({page}) => {
+    const firstFrameCount = await page.evaluate(async id => {
+      const now = performance.now.bind(performance);
+      let simulatedWork = 0;
+      performance.now = () => now()+(simulatedWork+=8);
+      try {
+        document.querySelector('[data-view=compact]').click();
+        await new Promise(requestAnimationFrame);
+        const firstCount = document.querySelectorAll('.compact-card').length;
+        const fresh = agents.get(id);
+        fresh.state.cpu_percent = fresh.resources.cpu_percent = 0;
+        document.querySelector('#dashboard-direction').click();
+        render(new Set([id]));
+        return firstCount;
+      } finally {
+        performance.now = now;
+      }
+    }, ID(1));
+    assert(firstFrameCount > 0 && firstFrameCount < 80, 'only part of the layout mounted in the first frame');
+    await page.waitForFunction(() => !renderFrame && document.querySelectorAll('.compact-card').length === 80);
+    const groups = await page.locator('.compact-group').evaluateAll(ns => ns.map(group =>
+      [...group.querySelectorAll('.compact-card')].map(row => row.dataset.agentId)));
+    assert.equal(groups.length, 3);
+    assert.equal(groups[0][0], ID(1));
+    assert.equal(new Set(groups.flat()).size, 80);
+    assert.deepEqual(groups.map(ids => ids.length), [3, 2, 75]);
+  }, {n: 80, preferences: {sort: 'cpu', groups: ['__all_groups']}});
+});
+
+test('compact card colors follow the active skin stylesheet', async () => {
+  await ui(async ({page, context}) => {
+    await context.route('**/skin.css*', route => route.fulfill({
+      contentType: 'text/css',
+      body: ':root[data-theme=light]{--color-card:#e9f2f6;--color-text:#18324e;--color-danger-text:#9b2820;--color-rate-down-text:#005e51;--color-chart-up:#603794}',
+    }));
+    await page.reload({waitUntil: 'domcontentloaded'});
+    const card = compactCard(page, 1);
+    await card.waitFor();
+    assert.deepEqual(await card.evaluate(node => {
+      const color = selector => getComputedStyle(node.querySelector(selector)).color;
+      return [getComputedStyle(node).backgroundColor, color('.compact-name'), color('.compact-alert'), color('.compact-rx'), color('.compact-tx')];
+    }), ['rgb(233, 242, 246)', 'rgb(24, 50, 78)', 'rgb(155, 40, 32)', 'rgb(0, 94, 81)', 'rgb(96, 55, 148)']);
+    await capture(page, 'compact-custom-skin');
+  }, {n: 12, theme: 'light', preferences: {viewMode: 'compact'}});
+});
+
+test('stationary Chromium pointer does not restart idle time while cards repaint', async () => {
+  await ui(async ({page}) => {
+    await page.mouse.move(430, 150);
+    const before = await compactIDs(page);
+    const lastMove = await page.evaluate(() => {
+      window.reviewMoves = [];
+      for (const type of ['pointermove', 'mousemove']) {
+        document.addEventListener(type, e => reviewMoves.push([type, e.isTrusted, e.screenX, e.screenY]), true);
+      }
+      return dashboardUI.snapshot().lastInteractionAt;
+    });
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate(i => {
+        const card = document.querySelector('.compact-card');
+        card.style.pointerEvents = i % 2 ? '' : 'none';
+        const a = agents.get(card.dataset.agentId);
+        a.resources.cpu_percent = a.state.cpu_percent = 10+i;
+        render(new Set([a.agent_id]));
+      }, i);
+      await settle(page);
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    const layoutMoves = await page.evaluate(() => reviewMoves.length);
+    await page.mouse.move(430, 150);
+    const {moves, lastInteractionAt} = await page.evaluate(() => ({
+      moves: reviewMoves, lastInteractionAt: dashboardUI.snapshot().lastInteractionAt,
+    }));
+    console.log(`stationary pointer in Chromium: ${layoutMoves} layout-only move events, ${moves.length-layoutMoves} events after sending the same coordinates`);
+    assert(moves.slice(layoutMoves).some(([, trusted]) => trusted), 'Chromium delivered a trusted move at the same coordinates');
+    assert.equal(lastInteractionAt, lastMove);
+    await updateAt(page, 62000, true);
+    assert.notDeepEqual(await compactIDs(page), before);
+    await page.mouse.move(431, 150);
+    assert((await page.evaluate(() => dashboardUI.snapshot().lastInteractionAt)) > lastMove);
+  }, {n: 12, preferences: {viewMode: 'compact', sort: 'cpu'}});
+});
+
+test('a portaled disk tooltip with an unmounted anchor does not keep the order frozen', async () => {
+  await ui(async ({page}) => {
+    const before = await compactIDs(page);
+    await page.evaluate(() => {
+      const anchor = document.createElement('button');
+      document.body.prepend(anchor);
+      Card.showDiskTooltip(document, anchor, {rich: true, headline: '磁盘异常'});
+      anchor.remove();
+    });
+    assert.equal(await page.locator('.disk-alert-tip').count(), 1);
+    await updateAt(page, 61000, true);
+    assert.equal(await page.locator('.disk-alert-tip').count(), 0);
+    assert.notDeepEqual(await compactIDs(page), before);
+  }, {n: 12, preferences: {viewMode: 'compact', sort: 'cpu'}});
+});
+
+test('leaving compact mode removes its tooltip scroll listener', async () => {
+  await ui(async ({page}) => {
+    await page.evaluate(() => {
+      const add = window.addEventListener.bind(window), remove = window.removeEventListener.bind(window);
+      const listeners = window.reviewCompactListeners = new Set();
+      window.addEventListener = (name, listener, options) => {
+        if (name === 'scroll' && /compact-view\.js/.test(new Error().stack)) listeners.add(listener);
+        add(name, listener, options);
+      };
+      window.removeEventListener = (name, listener, options) => {
+        listeners.delete(listener);
+        remove(name, listener, options);
+      };
+    });
+    await page.locator('[data-view=compact]').click();
+    await compactCard(page, 3).waitFor();
+    await compactCard(page, 3).locator('.compact-alert').hover();
+    await page.locator('.compact-alert-tip').waitFor();
+    assert.equal(await page.evaluate(() => reviewCompactListeners.size), 1);
+    await page.locator('[data-view=cards]').evaluate(node => node.click());
+    await settle(page);
+    assert.equal(await page.locator('.compact-alert-tip').count(), 0);
+    assert.equal(await page.evaluate(() => reviewCompactListeners.size), 0);
+  }, {n: 12});
 });
 
 if (screensDir) {

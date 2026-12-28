@@ -157,11 +157,14 @@ test('all 12 sorts: default order, reversed order, and no-data always last sorte
     const items = [
       baseOnline('expensive', 'Z-Exp', {plan: {currency: 'USD', renewal_price: '10', renewal_price_period: 'monthly'}}),
       baseOnline('cheap', 'Y-Cheap', {plan: {currency: 'CNY', renewal_price: '14', renewal_price_period: 'monthly'}}),
+      baseOnline('purchase', 'X-Purchase', {plan: {currency: 'CNY', renewal_price: '', purchase_price: '420', purchase_price_period: 'yearly'}}),
+      baseOnline('free', 'W-Free', {plan: {currency: 'USD', renewal_price: '0', renewal_price_period: 'quarterly', purchase_price: '9', purchase_price_period: 'monthly'}}),
       baseOnline('once', 'B-Once', {plan: {currency: 'USD', renewal_price: '1', renewal_price_period: 'once'}}),
       baseOnline('noplan', 'A-NoPlan', {plan: null}),
+      baseOnline('norate', 'C-NoRate', {plan: {currency: 'NZD', renewal_price: '1', renewal_price_period: 'monthly'}}),
     ];
-    assert.deepEqual(idsOf(items, 'price', 'asc'), ['cheap', 'expensive', 'noplan', 'once']);
-    assert.deepEqual(idsOf(items, 'price', 'desc'), ['expensive', 'cheap', 'noplan', 'once']);
+    assert.deepEqual(idsOf(items, 'price', 'asc'), ['free', 'cheap', 'purchase', 'expensive', 'noplan', 'once', 'norate']);
+    assert.deepEqual(idsOf(items, 'price', 'desc'), ['expensive', 'purchase', 'cheap', 'free', 'noplan', 'once', 'norate']);
   }
 
   // 11. renewal
@@ -186,6 +189,32 @@ test('all 12 sorts: default order, reversed order, and no-data always last sorte
     assert.deepEqual(idsOf(items, 'upgrade', 'desc'), ['old', 'latest']);
     assert.deepEqual(idsOf(items, 'upgrade', 'asc'), ['latest', 'old']);
   }
+});
+
+test('preferences continue to work when storage access is denied', () => {
+  const prefs = M.preferences(() => { throw Error('storage blocked'); });
+  assert.equal(prefs.value.viewMode, 'cards');
+  prefs.value.viewMode = 'compact';
+  prefs.value.sort = 'memory';
+  prefs.value.sortDir = 'asc';
+  assert.doesNotThrow(() => prefs.save());
+  assert.equal(prefs.value.viewMode, 'compact');
+  assert.equal(prefs.value.sortDir, 'asc');
+});
+
+test('resource alerts follow the dashboard summary at equal timestamps and newer runtime thereafter', () => {
+  const now = 100000;
+  const agent = {
+    online: true, version: 'v2.1.0',
+    resources: {known: true, collected_at: now, cpu_percent: 95},
+    state: {collected_at: now, cpu_percent: 10},
+  };
+  const server = {version: 'v2.1.0'};
+  assert.equal(M.flags(agent, server, now).health, true);
+  assert.deepEqual(Compact.alerts(agent, {server, now}), [{text: 'CPU 吃紧', tone: 'warning'}]);
+  agent.state.collected_at++;
+  assert.equal(M.flags(agent, server, now+1).health, false);
+  assert.deepEqual(Compact.alerts(agent, {server, now: now+1}), []);
 });
 
 test('preference migration: system -> name, old sortDir reset to default once only, viewMode compact preserved', () => {
@@ -257,16 +286,42 @@ test('periodic resort: 60s interval, 30s idle gate, busy gate, name never resort
   assert.deepEqual(ids(order.apply(makeModel([a, b]), catalog, pName, {now: 300000})), ['a', 'b']);
   assert.deepEqual(ids(order.apply(makeModel([b, a]), catalog, pName, {now: 420000})), ['a', 'b']);
 
-  // Score arrival/update immediately resorts performance and score sorts even within 60s.
+  // Only the first score snapshot bypasses the periodic gates.
   for (const scoreSort of ['performance', 'score']) {
     const pScore = {...M.defaults(), sort: scoreSort, sortDir: 'desc'};
     assert.deepEqual(ids(order.apply(makeModel([a, b]), catalog, pScore, {now: 500000, scoreVersion: 0})), ['a', 'b']);
     // Same scoreVersion within 60s stays frozen.
     assert.deepEqual(ids(order.apply(makeModel([b, a]), catalog, pScore, {now: 505000, scoreVersion: 0})), ['a', 'b']);
-    // New scoreVersion arrives 1s later -> immediately resorts!
-    assert.deepEqual(ids(order.apply(makeModel([b, a]), catalog, pScore, {now: 506000, scoreVersion: 1700000001})), ['b', 'a']);
-    // Updated scoreVersion arrives 2s later -> immediately resorts again!
-    assert.deepEqual(ids(order.apply(makeModel([a, b]), catalog, pScore, {now: 508000, scoreVersion: 1700000002})), ['a', 'b']);
+    assert.deepEqual(ids(order.apply(makeModel([b, a]), catalog, pScore, {now: 506000, scoreVersion: 1700000001, busy: true})), ['b', 'a']);
+    assert.deepEqual(ids(order.apply(makeModel([a, b]), catalog, pScore, {now: 508000, scoreVersion: 1700000002})), ['b', 'a'], scoreSort+' uses the 60s gate after arrival');
+    assert.deepEqual(ids(order.apply(makeModel([a, b]), catalog, pScore, {now: 566000, scoreVersion: 1700000003, busy: true})), ['b', 'a']);
+    assert.deepEqual(ids(order.apply(makeModel([a, b]), catalog, pScore, {now: 567000, scoreVersion: 1700000004, lastInteractionAt: 540000})), ['b', 'a']);
+    assert.deepEqual(ids(order.apply(makeModel([a, b]), catalog, pScore, {now: 570000, scoreVersion: 1700000004, lastInteractionAt: 540000})), ['a', 'b']);
+  }
+});
+
+for (const sort of ['upgrade', 'performance', 'score', 'latency', 'traffic']) test(sort+' sorts unusable values last both ways', () => {
+  const server = {version: 'v2.1.0'};
+  const catalog = {groups: []};
+  const make = (agent_id, name, value, fields) => ({
+    agent_id, name, online: true,
+    network_slots: [{slot: 1, state: 'ok', latest_ms: value}],
+    dashboard_traffic: {known: true, stale: false, quota_state: 'current'},
+    plan: {quota_bytes: 1000, usage_bytes: value},
+    ...fields,
+  });
+  const agents = [
+    make('offline', 'A', 1, {online: false, last_seen: 50000}),
+    make('paused', 'B', 2, {online: false, disabled_at: 50000}),
+    make('older', 'Z', 8, {version: 'v2.0.0'}),
+    make('current', 'Y', 7, {version: 'v2.1.0'}),
+  ];
+  const scores = Object.fromEntries(agents.map((a, i) => [a.agent_id, {
+    overall: {score: i+75, parts: [{key: 'resources', performance: i+1000}]},
+  }]));
+  for (const sortDir of ['asc', 'desc']) {
+    const sorted = [...agents].sort(M.comparator({...M.defaults(), sort, sortDir}, server, catalog, 100000, scores));
+    assert.deepEqual(sorted.slice(2).map(a => a.agent_id), ['offline', 'paused'], sort+' '+sortDir);
   }
 });
 
@@ -328,6 +383,7 @@ test('compact card reminder priority order matches all 7 tiers', () => {
     renewal: {type: 'overdue', days: -2}, // Tier 6: 逾期 2 天 (danger)
     disk_alert: {active: [], last: {kind: 'fault', reason: 'write_error', started_at: now - 60000, ended_at: now - 30000}, count_30d: 1, needs_attention: false}, // Tier 5: 磁盘曾出错 (warning)
     plan: {quota_bytes: 1000, usage_bytes: 910}, // Tier 4: 流量 91% (warning)
+    state: {collected_at: now-1000, cpu_percent: 20, ram_percent: 30, disk_percent: 40},
     resources: {known: true, stale: false, collected_at: now, max_age_ms: 60000, cpu_percent: 93, ram_percent: 95, disk_percent: 94, disk_usage_alert: {mount: '/', percent: 94, text: '/ 94%'}}, // Tier 3
     network: {known: true, active: true, monitored: true, expires_at: now + 60000}, // Tier 2 (danger)
     system_attention: {

@@ -18,14 +18,48 @@
     const mobileOpen = get('panel-mobile-open'), collapseButton = get('panel-collapse');
     const phone = root.matchMedia('(max-width:44rem)'), narrow = root.matchMedia('(max-width:80rem)');
     const order = M.createOrder();
-    let lastInteractionAt = -Infinity, suppressScrollUntil = 0;
+    let lastInteractionAt = -Infinity, suppressScrollUntil = 0, pointerX, pointerY;
+    const pressedPointers = new Set();
     const markInteraction = () => { lastInteractionAt = Date.now(); };
     const onScrollInteraction = () => { if (Date.now() >= suppressScrollUntil) lastInteractionAt = Date.now(); };
-    const interactionEvents = ['pointermove', 'mousemove', 'pointerdown', 'mousedown', 'click', 'touchstart', 'touchmove', 'keydown', 'wheel'];
-    for (const type of interactionEvents) doc.addEventListener(type, markInteraction, {capture: true, passive: true});
+    function onPointerMove(event) {
+      // Browsers can deliver move events while layout changes under a stationary mouse.
+      if (!event.isTrusted || (event.screenX === pointerX && event.screenY === pointerY)) return;
+      pointerX = event.screenX;
+      pointerY = event.screenY;
+      markInteraction();
+    }
+    function onPointerDown(event) {
+      pressedPointers.add(event.pointerId);
+      pointerX = event.screenX;
+      pointerY = event.screenY;
+      markInteraction();
+    }
+    function onPointerEnd(event) {
+      if (pressedPointers.delete(event.pointerId)) markInteraction();
+    }
+    function onWindowBlur() {
+      if (pressedPointers.size) markInteraction();
+      pressedPointers.clear();
+    }
+    const interactionEvents = {
+      pointermove: onPointerMove, pointerdown: onPointerDown, pointerup: onPointerEnd,
+      pointercancel: onPointerEnd, click: markInteraction, keydown: markInteraction,
+      wheel: markInteraction, contextmenu: markInteraction,
+    };
+    for (const [type,listener] of Object.entries(interactionEvents)) doc.addEventListener(type, listener, {capture: true, passive: true});
+    root.addEventListener?.('blur', onWindowBlur);
     root.addEventListener?.('scroll', onScrollInteraction, {capture: true, passive: true});
+    function visiblePopup(node) {
+      return Boolean(node?.getClientRects().length && (node.checkVisibility?.({
+        visibilityProperty: true, opacityProperty: true, contentVisibilityAuto: true,
+      }) ?? root.getComputedStyle(node).visibility === 'visible'));
+    }
     function isUIInteracting() {
-      return Boolean(doc.querySelector('dialog[open], #dashboard-tags-more[open], .banner-slot-picker[open], .agent-name-editor, .status-popover, .status-fault-tip, .disk-alert-tip, .compact-alert-tip, [role="tooltip"]:not([hidden]), #device-score-tooltip:not([hidden]), .nq7-tip:not([hidden]), .lm7-tip:not([hidden])'));
+      if (pressedPointers.size) return true;
+      const popups = doc.querySelectorAll('dialog[open], #dashboard-tags-more[open], .banner-slot-picker[open], .agent-name-editor, [role="dialog"]:not(dialog), [role="alertdialog"], [role="menu"], [role="tooltip"], :is(select:open, [popover]:popover-open)');
+      for (const popup of popups) if (visiblePopup(popup)) return true;
+      return false;
     }
     const text = (node,value) => { if(node.textContent!==String(value)) node.textContent = value; };
     const pressed = (node,value) => node.setAttribute('aria-pressed',String(value));
@@ -260,8 +294,10 @@
     const VIEW_ORDER=['cards','compact','list'],VIEW_NAMES={cards:'卡片',compact:'简洁',list:'列表'};
     const views = [...doc.querySelectorAll('[data-view]')];
     const effectiveView = () => p.viewMode==='list'&&phone.matches?'cards':p.viewMode;
+    let lastView;
     function paintView(){
       const activeView = effectiveView();
+      if(lastView!==activeView){order.reset();lastView=activeView;}
       for(const button of views) pressed(button,button.dataset.view===activeView);
       if(viewToggle){
         const idx = VIEW_ORDER.indexOf(p.viewMode);
@@ -274,7 +310,6 @@
     }
     function setView(next){
       if(!VIEW_ORDER.includes(next)) return;
-      if(p.viewMode!==next) order.reset();
       p.viewMode=next;
       paintView();
       change();
@@ -628,7 +663,9 @@
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
       paintCurrentMachine();
       lastSummary=model.summary;
-      order.apply(model,catalog,p,{now:Date.now(),lastInteractionAt,busy:isUIInteracting(),scoreVersion:root.DeviceScores?.version?.()??0});
+      root.Card?.hideInactiveDiskTooltip?.(visiblePopup);
+      root.StatusRow?.hideInactivePopup?.(visiblePopup);
+      order.apply(model,catalog,p,{now:Date.now(),lastInteractionAt,busy:isUIInteracting});
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
         p.quick=[];
         preferences.save();
@@ -711,7 +748,8 @@
       collapse(id){p.collapsed=p.collapsed.includes(id)?p.collapsed.filter(value=>value!==id):[...p.collapsed,id];change();},
       close(){
         closed=true;
-        for (const type of interactionEvents) doc.removeEventListener(type, markInteraction, {capture: true});
+        for (const [type,listener] of Object.entries(interactionEvents)) doc.removeEventListener(type, listener, true);
+        root.removeEventListener?.('blur', onWindowBlur);
         root.removeEventListener?.('scroll', onScrollInteraction, {capture: true});
         network?.close();
         outbounds?.close();

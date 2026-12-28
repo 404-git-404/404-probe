@@ -347,6 +347,11 @@
     }
   }
 
+  function hideInactivePopup(isVisible) {
+    if (activeTooltip && !isVisible(activeTooltip.target)) hideTooltip();
+    if (activePopover?.button && !isVisible(activePopover.button)) closePopover();
+  }
+
   function bindPopoverDismiss(doc, popover) {
     const win = doc.defaultView || root;
     const controller = new AbortController();
@@ -997,7 +1002,7 @@
     return {node, update, fit, destroy};
   }
 
-  const api = {items, create, closePopover, hideTooltip, formatHoverReason, remediationFor, shellArg};
+  const api = {items, create, closePopover, hideTooltip, hideInactivePopup, formatHoverReason, remediationFor, shellArg};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.StatusRow = api;
 })(globalThis);

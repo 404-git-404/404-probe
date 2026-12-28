@@ -26,6 +26,8 @@
  };
  const SORT_DIR_VERSION=2;
  const RESORT_INTERVAL_MS=60000,INTERACTION_IDLE_MS=30000;
+ const RESOURCE_FIELDS={cpu:'cpu_percent',memory:'ram_percent',disk:'disk_percent'};
+ const LIVE_SORTS=new Set(['performance','score','traffic','latency']);
  function defaultSortDir(key){return SORT_META[key]?.defaultDir||'asc';}
  function sortDirectionHint(key,dir){
   const meta=SORT_META[key]||SORT_META.name;
@@ -316,7 +318,7 @@
   const fresh=!!r?.known&&!r.stale&&(!r.max_age_ms||!r.collected_at||now-r.collected_at<=r.max_age_ms);
   const networkFresh=a.dashboard_received_at?now-a.dashboard_received_at<=NETWORK_SUMMARY_FRESH_MS:!n?.expires_at||now<=n.expires_at;
   const networkKnown=!!n?.known&&typeof n.active==='boolean'&&(!n.monitored||networkFresh);
-  const resource=fresh&&(!!diskUsageAlert(a,now)||[r.cpu_percent,r.ram_percent,r.disk_percent].some(v=>typeof v==='number'&&Number.isFinite(v)&&v>=90));
+  const resource=!resourcesOld(a,now)&&(!!diskUsageAlert(a,now)||Object.values(RESOURCE_FIELDS).some(field=>resourcePercent(a,field)>=90));
   const traffic=t.quota_state==='current'&&typeof p?.quota_bytes==='number'&&p.quota_bytes>0&&typeof p?.usage_bytes==='number'&&p.usage_bytes/p.quota_bytes>=.8;
   const network=networkKnown&&n.active===true;
   const disk=a?.disk_alert&&typeof a.disk_alert==='object'?Boolean(a.disk_alert.needs_attention):diskTone(a,now)==='crit';
@@ -349,6 +351,15 @@
  const collator=new Intl.Collator('zh-CN');
  const byName=(a,b)=>collator.compare(a.name||'',b.name||'')||a.agent_id.localeCompare(b.agent_id);
  function resourcesOld(a,now=Date.now()){const r=a.resources;return !r?.known||r.stale||!!(r.max_age_ms&&r.collected_at&&now-r.collected_at>r.max_age_ms)||lifecycle(a)!=='online';}
+ function resourcePercent(a,field){
+  const state=a.state,resources=a.resources;
+  const percent=resources?.[field];
+  // A full summary is authoritative for the same collection. Use runtime
+  // when it carries a newer sample or supplies a field missing in that summary.
+  if(Number.isFinite(state?.[field])&&(state.collected_at>resources?.collected_at||
+    (state.collected_at===resources?.collected_at&&!Number.isFinite(percent))))return state[field];
+  return Number.isFinite(percent)?percent:null;
+ }
  function diskUsageAlert(a,now=Date.now()){
   return resourcesOld(a,now)?null:a.resources.disk_usage_alert?.text||null;
  }
@@ -370,24 +381,22 @@
   return root.DeviceScores?.forAgent?.(a)||null;
  }
  function sortValue(a,key,p,server,catalog,now,scores){
-  if(key==='performance'){
-   if(a?.revoked||a?.disabled_at!=null||a?.status==='paused')return null;
-   const model=scoreForAgent(a,scores);
-   const part=model?.overall?.parts?.find(item=>item?.key==='resources');
-   return typeof part?.performance==='number'&&Number.isFinite(part.performance)?part.performance:null;
+  if(LIVE_SORTS.has(key)&&(lifecycle(a)!=='online'||a.status==='paused'))return null;
+  if(key==='performance'||key==='score'){
+   const overall=scoreForAgent(a,scores)?.overall;
+   const value=key==='score'?overall?.score:overall?.parts?.find(item=>item?.key==='resources')?.performance;
+   return Number.isFinite(value)?value:null;
   }
-  if(key==='score'){
-   if(a?.revoked||a?.disabled_at!=null||a?.status==='paused')return null;
-   const model=scoreForAgent(a,scores);
-   return typeof model?.overall?.score==='number'&&Number.isFinite(model.overall.score)?model.overall.score:null;
-  }
-  if(['cpu','memory','disk'].includes(key)){const field={cpu:'cpu_percent',memory:'ram_percent',disk:'disk_percent'}[key],r=a.resources;return !resourcesOld(a,now)?(a.state?.collected_at>=r.collected_at&&Number.isFinite(a.state?.[field])?a.state[field]:r[field]):null;}
+  if(Object.hasOwn(RESOURCE_FIELDS,key))return resourcesOld(a,now)?null:resourcePercent(a,RESOURCE_FIELDS[key]);
   if(key==='rate')return !resourcesOld(a,now)&&typeof a.state?.rx_rate==='number'&&typeof a.state?.tx_rate==='number'?a.state.rx_rate+a.state.tx_rate:null;
   if(key==='traffic')return a.dashboard_traffic?.known&&!a.dashboard_traffic.stale&&a.dashboard_traffic.quota_state==='current'&&a.plan?.quota_bytes>0&&typeof a.plan.usage_bytes==='number'&&Number.isFinite(a.plan.usage_bytes)?100*a.plan.usage_bytes/a.plan.quota_bytes:null;
   if(key==='latency'){const s=a.network_slots?.find(s=>s.slot===(p.latencySlot||1));return s?.state==='ok'?s.latest_ms:null;}
   if(key==='price')return monthlyUSD(a.plan,catalog?.exchange_rates);
   if(key==='renewal')return renewal(a,now).days??null;
-  if(key==='upgrade')return flags(a,server).upgrade?1:0;
+  if(key==='upgrade'){
+   const versionOrder=State.compareStableVersions(a.version,server?.version);
+   return versionOrder===null?null:Number(versionOrder===-1);
+  }
   return a.name||'';
  }
  function comparator(p,server,catalog,now=Date.now(),scores=null){return (a,b)=>{const x=sortValue(a,p.sort,p,server,catalog,now,scores),y=sortValue(b,p.sort,p,server,catalog,now,scores),valid=v=>v!=null&&(typeof v!=='number'||Number.isFinite(v));if(!valid(x)||!valid(y))return valid(x)?-1:valid(y)?1:byName(a,b);const delta=p.sort==='price'?x.n*y.d-y.n*x.d:null,c=delta!==null?(delta<0n?-1:delta>0n?1:0):typeof x==='string'?collator.compare(x,y):x-y;return c*(p.sortDir==='desc'?-1:1)||byName(a,b);};}
@@ -397,10 +406,14 @@
   let key='',order=new Map(),lastResortAt=-Infinity;
   return {
    apply(model,catalog,p,{now=Date.now(),lastInteractionAt=-Infinity,busy=false,scoreVersion=null}={}){
-    const sv=(p.sort==='performance'||p.sort==='score')?(scoreVersion??root.DeviceScores?.version?.()??0):null;
-    const next=JSON.stringify([p.sort,p.sortDir,p.sort==='latency'?p.latencySlot:null,p.search,p.groups,p.tags,p.countries,p.statuses,p.youtubeRegions,p.quick,catalog.groups.map(g=>[g.id,g.name,g.sort_order]),sv]);
+    // The first score snapshot fills in an initially unscored view. Later
+    // snapshots follow the same periodic resort as other numeric values.
+    const scoresReady=(p.sort==='performance'||p.sort==='score')&&Boolean(scoreVersion??root.DeviceScores?.version?.());
+    const next=JSON.stringify([p.sort,p.sortDir,p.sort==='latency'?p.latencySlot:null,p.search,p.groups,p.tags,p.countries,p.statuses,p.youtubeRegions,p.quick,catalog.groups.map(g=>[g.id,g.name,g.sort_order]),scoresReady]);
     const keyChanged=next!==key;
-    const duePeriodic=!keyChanged&&p.sort!=='name'&&!busy&&(now-lastResortAt>=RESORT_INTERVAL_MS)&&(now-lastInteractionAt>=INTERACTION_IDLE_MS);
+    const intervalElapsed=now-lastResortAt>=RESORT_INTERVAL_MS;
+    const idle=now-lastInteractionAt>=INTERACTION_IDLE_MS;
+    const duePeriodic=!keyChanged&&p.sort!=='name'&&intervalElapsed&&idle&&!(typeof busy==='function'?busy():busy);
     if(keyChanged||duePeriodic){key=next;order=new Map();lastResortAt=now;}
     const liveGroups=new Set();for(const g of model.sections){liveGroups.add(g.id);const ids=order.get(g.id);
      // The common live update already has the frozen ids in the same order.
@@ -460,5 +473,5 @@
   sections.push({id:UNGROUPED,name:'未分组',items:live.filter(a=>!known.has(a.group_id))});
   return view(sections.filter(s=>s.items.length),true);
  }
- const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,SORT_META,SORT_DIR_VERSION,RESORT_INTERVAL_MS,INTERACTION_IDLE_MS,defaultSortDir,sortDirectionHint,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,isContainerAgent,effectiveDiskCounts,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,SORT_META,SORT_DIR_VERSION,RESORT_INTERVAL_MS,INTERACTION_IDLE_MS,defaultSortDir,sortDirectionHint,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,resourcePercent,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,isContainerAgent,effectiveDiskCounts,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);
