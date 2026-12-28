@@ -240,7 +240,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-drop-outline.ob-ghost{padding-top:.65rem}
 
 @media (max-width:68rem){
-  .ob-body:is(.ob-body,.is-aside-collapsed,.is-exit-collapsed,:has(.ob-exit-drawer[hidden])){grid-template-columns:minmax(0,1fr)}
+  .ob-body,.ob-body:has(.ob-exit-drawer[hidden]){grid-template-columns:minmax(0,1fr)}
   .ob-exit-drawer{height:auto;max-height:24rem}
   .ob-exit-row,.ob-exit-drawer.is-dragging-exit .ob-exit-row{cursor:default}
   .ob-exit-drawer.is-collapsed .ob-exit-drawer-head{justify-content:flex-end;padding:.4rem .55rem}

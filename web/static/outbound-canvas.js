@@ -1168,11 +1168,13 @@
   }
 
   function flashOutline(target){
+   const on={outline:'2px solid var(--color-accent)',outlineOffset:'2px'};
+   const off={outline:'2px solid transparent',outlineOffset:'2px'};
    if(root.matchMedia('(prefers-reduced-motion: reduce)').matches){
-    target.animate([{outlineColor:'var(--color-accent)',outlineOffset:'2px'}],{duration:650});
+    target.animate([on,on],{duration:650});
     return;
    }
-   target.animate([{outlineColor:'var(--color-accent)',outlineOffset:'2px'},{outlineColor:'transparent',outlineOffset:'2px'}],{duration:420,iterations:2});
+   target.animate([on,off],{duration:420,iterations:2});
   }
 
   function flashRepeatedExits(names){
