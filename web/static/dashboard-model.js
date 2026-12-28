@@ -9,11 +9,33 @@
  // Two 15s full-summary refresh cycles tolerate one failed read. The Server's
  // 5s computation TTL and resource max_age_ms remain independent.
  const NETWORK_SUMMARY_FRESH_MS=30000;
- const SORTS={name:'名称',system:'系统',cpu:'CPU',memory:'内存',disk:'磁盘',rate:'实时速率',traffic:'周期流量 %',latency:'延迟',price:'价格',renewal:'续费',upgrade:'待升级'};
- const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],panelOpenMain:'devices',panelOpenSub:'groups',expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',sortDir:'asc',latencySlot:1});
+ const SORTS={name:'名称',performance:'性能分',score:'综合评分',cpu:'CPU 使用率',memory:'内存使用率',disk:'磁盘使用率',rate:'实时网速',traffic:'套餐流量已用 %',latency:'延迟',price:'每月价格',renewal:'续费日期',upgrade:'待升级'};
+ const SORT_META={
+  name:{defaultDir:'asc',asc:'正序',desc:'倒序'},
+  performance:{defaultDir:'desc',desc:'高的在前',asc:'低的在前'},
+  score:{defaultDir:'desc',desc:'高的在前',asc:'低的在前'},
+  cpu:{defaultDir:'desc',desc:'高的在前',asc:'低的在前'},
+  memory:{defaultDir:'desc',desc:'高的在前',asc:'低的在前'},
+  disk:{defaultDir:'desc',desc:'高的在前',asc:'低的在前'},
+  rate:{defaultDir:'desc',desc:'快的在前',asc:'慢的在前'},
+  traffic:{defaultDir:'desc',desc:'多的在前',asc:'少的在前'},
+  latency:{defaultDir:'asc',asc:'低的在前',desc:'高的在前'},
+  price:{defaultDir:'asc',asc:'便宜的在前',desc:'贵的在前'},
+  renewal:{defaultDir:'asc',asc:'快到期的在前',desc:'晚到期的在前'},
+  upgrade:{defaultDir:'desc',desc:'待升级的在前',asc:'待升级的在后'},
+ };
+ const SORT_DIR_VERSION=2;
+ const RESORT_INTERVAL_MS=60000,INTERACTION_IDLE_MS=30000;
+ function defaultSortDir(key){return SORT_META[key]?.defaultDir||'asc';}
+ function sortDirectionHint(key,dir){
+  const meta=SORT_META[key]||SORT_META.name;
+  const cur=dir==='desc'?'desc':'asc',next=cur==='desc'?'asc':'desc';
+  return `现在${meta[cur]}，点一下改成${meta[next]}`;
+ }
+ const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],panelOpenMain:'devices',panelOpenSub:'groups',expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',sortDir:'asc',sortDirVersion:SORT_DIR_VERSION,latencySlot:1});
  const MAIN_DRAWERS=['devices','network','outbounds','settings'],SUB_DRAWERS=['groups','countries','statuses'];
  function preferences(storage=()=>root.localStorage){
-  let value=defaults();
+  let value=defaults(),migrated=false;
   try {
    const saved=JSON.parse(storage().getItem(KEY));
    if(saved?.version===1){
@@ -41,15 +63,24 @@
      value.panelOpenSub=openSub||'';
     }
     if(typeof saved.search==='string') value.search=saved.search.slice(0,256);
-    if(Object.hasOwn(SORTS,saved.sort)) value.sort=saved.sort;
-    if(['cards','list'].includes(saved.viewMode)) value.viewMode=saved.viewMode;
-    if(saved.sortDir==='desc') value.sortDir='desc';
+    const validSort=Object.hasOwn(SORTS,saved.sort);
+    if(validSort) value.sort=saved.sort;
+    else if(typeof saved.sort==='string'&&saved.sort!==value.sort) migrated=true;
+    if(['cards','compact','list'].includes(saved.viewMode)) value.viewMode=saved.viewMode;
+    if(saved.sortDirVersion===SORT_DIR_VERSION&&validSort){
+     value.sortDir=saved.sortDir==='desc'?'desc':saved.sortDir==='asc'?'asc':defaultSortDir(value.sort);
+    }else{
+     value.sortDir=defaultSortDir(value.sort);
+     migrated=true;
+    }
+    value.sortDirVersion=SORT_DIR_VERSION;
     if([1,2,3].includes(saved.latencySlot)) value.latencySlot=saved.latencySlot;
     value.panelCollapsed=saved.panelCollapsed===true;
     if(saved.expensePeriod==='yearly') value.expensePeriod='yearly';
    }
   }catch{}
   const save=()=>{try{storage().setItem(KEY,JSON.stringify(value));}catch{}};
+  if(migrated) save();
   return {value,save,validate(catalog){
    const groups=[UNGROUPED,...catalog.groups.map(group=>group.id)];
    const allowed={groups:new Set([ALL_GROUPS,...groups]),tags:new Set(catalog.tags.map(tag=>tag.id)),collapsed:new Set(groups)};
@@ -330,30 +361,59 @@
   const decimal=s=>{const [a,b='']=String(s).split('.');return {n:BigInt(a+b),d:10n**BigInt(b.length)};},v=decimal(price),r=decimal(rate);
   return {n:v.n*r.d,d:v.d*r.n*BigInt(months)};
  }
- function sortValue(a,key,p,server,catalog,now){
-  if(key==='system')return a.state?.os||null;
+ function scoreForAgent(a,scores){
+  if(typeof scores==='function')return scores(a);
+  if(scores&&typeof scores==='object'){
+   if(a?.disabled_at||a?.status==='paused')return {overall:{reason:'paused'},network:{reason:'paused'}};
+   return scores[a?.agent_id]||null;
+  }
+  return root.DeviceScores?.forAgent?.(a)||null;
+ }
+ function sortValue(a,key,p,server,catalog,now,scores){
+  if(key==='performance'){
+   if(a?.revoked||a?.disabled_at!=null||a?.status==='paused')return null;
+   const model=scoreForAgent(a,scores);
+   const part=model?.overall?.parts?.find(item=>item?.key==='resources');
+   return typeof part?.performance==='number'&&Number.isFinite(part.performance)?part.performance:null;
+  }
+  if(key==='score'){
+   if(a?.revoked||a?.disabled_at!=null||a?.status==='paused')return null;
+   const model=scoreForAgent(a,scores);
+   return typeof model?.overall?.score==='number'&&Number.isFinite(model.overall.score)?model.overall.score:null;
+  }
   if(['cpu','memory','disk'].includes(key)){const field={cpu:'cpu_percent',memory:'ram_percent',disk:'disk_percent'}[key],r=a.resources;return !resourcesOld(a,now)?(a.state?.collected_at>=r.collected_at&&Number.isFinite(a.state?.[field])?a.state[field]:r[field]):null;}
   if(key==='rate')return !resourcesOld(a,now)&&typeof a.state?.rx_rate==='number'&&typeof a.state?.tx_rate==='number'?a.state.rx_rate+a.state.tx_rate:null;
-  if(key==='traffic')return a.dashboard_traffic?.known&&!a.dashboard_traffic.stale&&a.dashboard_traffic.quota_state==='current'&&a.plan?.quota_bytes>0?100*a.plan.usage_bytes/a.plan.quota_bytes:null;
+  if(key==='traffic')return a.dashboard_traffic?.known&&!a.dashboard_traffic.stale&&a.dashboard_traffic.quota_state==='current'&&a.plan?.quota_bytes>0&&typeof a.plan.usage_bytes==='number'&&Number.isFinite(a.plan.usage_bytes)?100*a.plan.usage_bytes/a.plan.quota_bytes:null;
   if(key==='latency'){const s=a.network_slots?.find(s=>s.slot===(p.latencySlot||1));return s?.state==='ok'?s.latest_ms:null;}
   if(key==='price')return monthlyUSD(a.plan,catalog?.exchange_rates);
   if(key==='renewal')return renewal(a,now).days??null;
   if(key==='upgrade')return flags(a,server).upgrade?1:0;
   return a.name||'';
  }
- function comparator(p,server,catalog,now=Date.now()){return (a,b)=>{const x=sortValue(a,p.sort,p,server,catalog,now),y=sortValue(b,p.sort,p,server,catalog,now),valid=v=>v!=null&&(typeof v!=='number'||Number.isFinite(v));if(!valid(x)||!valid(y))return valid(x)?-1:valid(y)?1:byName(a,b);const delta=p.sort==='price'?x.n*y.d-y.n*x.d:null,c=delta!==null?(delta<0n?-1:delta>0n?1:0):typeof x==='string'?collator.compare(x,y):x-y;return c*(p.sortDir==='desc'?-1:1)||byName(a,b);};}
+ function comparator(p,server,catalog,now=Date.now(),scores=null){return (a,b)=>{const x=sortValue(a,p.sort,p,server,catalog,now,scores),y=sortValue(b,p.sort,p,server,catalog,now,scores),valid=v=>v!=null&&(typeof v!=='number'||Number.isFinite(v));if(!valid(x)||!valid(y))return valid(x)?-1:valid(y)?1:byName(a,b);const delta=p.sort==='price'?x.n*y.d-y.n*x.d:null,c=delta!==null?(delta<0n?-1:delta>0n?1:0):typeof x==='string'?collator.compare(x,y):x-y;return c*(p.sortDir==='desc'?-1:1)||byName(a,b);};}
  // Full reads, SSE and calibration contain no order signal. Keep ids, not DTOs.
- function createOrder(){let key='',order=new Map();return {apply(model,catalog,p){
-  const next=JSON.stringify([p.sort,p.sortDir,p.sort==='latency'?p.latencySlot:null,p.search,p.groups,p.tags,p.countries,p.statuses,p.youtubeRegions,p.quick,catalog.groups.map(g=>[g.id,g.name,g.sort_order])]);
-  if(next!==key){key=next;order=new Map();}
-  const liveGroups=new Set();for(const g of model.sections){liveGroups.add(g.id);const ids=order.get(g.id);
-   // The common live update already has the frozen ids in the same order.
-   // Keep its fresh DTOs without allocating reconciliation maps and arrays.
-   if(ids?.length===g.items.length&&g.items.every((a,i)=>a.agent_id===ids[i]))continue;
-   const byID=new Map(g.items.map(a=>[a.agent_id,a])),prior=(ids||[]).filter(id=>byID.has(id)),known=new Set(prior);for(const a of g.items)if(!known.has(a.agent_id)){known.add(a.agent_id);prior.push(a.agent_id);}order.set(g.id,prior);g.items=prior.map(id=>byID.get(id));}
-  for(const id of order.keys())if(!liveGroups.has(id))order.delete(id);return model;
- },reset(){key='';order=new Map();}};}
- function select(agents,catalog,p,server,now=Date.now()){
+ // Non-name sorts may refresh order at most once every 60s when idle (>=30s) and not busy.
+ function createOrder(){
+  let key='',order=new Map(),lastResortAt=-Infinity;
+  return {
+   apply(model,catalog,p,{now=Date.now(),lastInteractionAt=-Infinity,busy=false,scoreVersion=null}={}){
+    const sv=(p.sort==='performance'||p.sort==='score')?(scoreVersion??root.DeviceScores?.version?.()??0):null;
+    const next=JSON.stringify([p.sort,p.sortDir,p.sort==='latency'?p.latencySlot:null,p.search,p.groups,p.tags,p.countries,p.statuses,p.youtubeRegions,p.quick,catalog.groups.map(g=>[g.id,g.name,g.sort_order]),sv]);
+    const keyChanged=next!==key;
+    const duePeriodic=!keyChanged&&p.sort!=='name'&&!busy&&(now-lastResortAt>=RESORT_INTERVAL_MS)&&(now-lastInteractionAt>=INTERACTION_IDLE_MS);
+    if(keyChanged||duePeriodic){key=next;order=new Map();lastResortAt=now;}
+    const liveGroups=new Set();for(const g of model.sections){liveGroups.add(g.id);const ids=order.get(g.id);
+     // The common live update already has the frozen ids in the same order.
+     // Keep its fresh DTOs without allocating reconciliation maps and arrays.
+     if(ids?.length===g.items.length&&g.items.every((a,i)=>a.agent_id===ids[i]))continue;
+     const byID=new Map(g.items.map(a=>[a.agent_id,a])),prior=(ids||[]).filter(id=>byID.has(id)),known=new Set(prior);for(const a of g.items)if(!known.has(a.agent_id)){known.add(a.agent_id);prior.push(a.agent_id);}order.set(g.id,prior);g.items=prior.map(id=>byID.get(id));}
+    for(const id of order.keys())if(!liveGroups.has(id))order.delete(id);return model;
+   },
+   reset(){key='';order=new Map();lastResortAt=-Infinity;},
+   lastResortAt:()=>lastResortAt,
+  };
+ }
+ function select(agents,catalog,p,server,now=Date.now(),scores=null){
   const groupIDs=new Set(catalog.groups.map(group=>group.id));
   const regions=catalog.youtube_ad_free_regions||[];
   const youtubeStatus=root.YouTubeStatus||(typeof require==='function'?require('./youtube-status.js'):null);
@@ -367,7 +427,7 @@
    const candidate=agent.group_id&&!groupIDs.has(agent.group_id)?{...agent,group_id:null}:agent;
    if(matches(candidate,p,server,now,youtubeFree)) list.push(candidate);
   }
-  list.sort(comparator(p,server,catalog,now));
+  list.sort(comparator(p,server,catalog,now,scores));
   const segmented=p.groups.length>0;
   let sections=[{id:'__all',name:'全部设备',items:list}];
   if(segmented){
@@ -400,5 +460,5 @@
   sections.push({id:UNGROUPED,name:'未分组',items:live.filter(a=>!known.has(a.group_id))});
   return view(sections.filter(s=>s.items.length),true);
  }
- const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,isContainerAgent,effectiveDiskCounts,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,SORT_META,SORT_DIR_VERSION,RESORT_INTERVAL_MS,INTERACTION_IDLE_MS,defaultSortDir,sortDirectionHint,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,isContainerAgent,effectiveDiskCounts,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);
