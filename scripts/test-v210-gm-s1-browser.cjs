@@ -147,6 +147,7 @@ test('compact view: groups, collapse, filter, empty state, offline/paused/unknow
     a3.last_seen = now - 12 * 60000;
     a3.resources = {...a3.resources, stale: true};
 
+    a4.agent_id = ID(900);
     a4.name = 'Waiting-First-Report';
     a4.country_code = 'SG';
     a4.online = false;
@@ -205,8 +206,10 @@ test('compact view: groups, collapse, filter, empty state, offline/paused/unknow
     assert.equal(await compactCard(page, 5).locator('.compact-alert').textContent(), '暂停');
     assert.equal(await compactCard(page, 5).locator('.compact-alert').evaluate(n => getComputedStyle(n).opacity), '1');
 
-    assert.equal(await compactCard(page, 4).locator('.compact-meters').isVisible(), false);
-    assert.equal(await compactCard(page, 4).locator('.compact-last').textContent(), '等待首次上报');
+    assert.equal(await compactCard(page, 900).getAttribute('data-lifecycle'), 'unknown');
+    assert.equal(await compactCard(page, 900).locator('.compact-meters').isVisible(), false);
+    assert.equal(await compactCard(page, 900).locator('.compact-alert').isVisible(), false);
+    assert.equal(await compactCard(page, 900).locator('.compact-last').textContent(), '等待首次上报');
 
     // Hovering reminder lists ALL alerts line by line.
     assert.equal(await compactCard(page, 1).locator('.compact-alert').textContent(), '网络异常');
@@ -573,6 +576,7 @@ if (screensDir) {
         a.disk_alert = s.diskPastFault ? {active: [], last: {kind: 'fault', reason: 'write_error', started_at: now - 3600000, ended_at: now - 3500000}, count_30d: 1, needs_attention: false} : null;
         if (s.usage) a.plan = {...a.plan, quota_bytes: 1000, usage_bytes: Math.round(1000 * s.usage)};
         if (s.unknown) {
+          a.agent_id = ID(901);
           a.state = null;
           a.resources = {known: false};
         } else if (s.offline || s.paused) {
