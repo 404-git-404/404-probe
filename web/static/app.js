@@ -2283,7 +2283,7 @@ function renderDashboard(dirty=null) {
   const liveGroups=new Set(model.sections.map(g=>g.id)),layout=JSON.stringify([dashboardUI.page(),prefs.viewMode,model.segmented,model.sections.map(g=>[g.id,prefs.collapsed.includes(g.id),g.items.map(a=>a.agent_id)])]);
   const cardsReordering=cards&&layout!==lastLayout;
   const activeCardEl=cardsReordering?document.activeElement:null;
-  const savedCardScrollX=cardsReordering?(window.scrollX||0):0,savedCardScrollY=cardsReordering?(window.scrollY||0):0;
+  const savedCardScrollX=cardsReordering?(globalThis.scrollX||0):0,savedCardScrollY=cardsReordering?(globalThis.scrollY||0):0;
   for(const [id,view]of groupViews)if(!liveGroups.has(id)){view.node.remove();groupViews.delete(id);}
   let groupPosition=container.firstElementChild;
   if(cards)for(const group of model.sections){
@@ -2314,7 +2314,7 @@ function renderDashboard(dirty=null) {
   }
   if(cardsReordering){
     if(activeCardEl&&activeCardEl!==document.body&&activeCardEl.isConnected&&document.activeElement!==activeCardEl)activeCardEl.focus({preventScroll:true});
-    if((window.scrollX||0)!==savedCardScrollX||(window.scrollY||0)!==savedCardScrollY){dashboardUI.suppressScroll(120);window.scrollTo(savedCardScrollX,savedCardScrollY);}
+    if((globalThis.scrollX||0)!==savedCardScrollX||(globalThis.scrollY||0)!==savedCardScrollY){dashboardUI.suppressScroll(120);globalThis.scrollTo?.(savedCardScrollX,savedCardScrollY);}
   }
   if(!deferred.size)lastLayout=layout;else render(deferred);
   const open=deviceDetails.snapshot();if(open.open&&agents.has(open.id)){detailViews.get(open.id)?.update(agents.get(open.id));deviceDetails.update(agents.get(open.id));}
