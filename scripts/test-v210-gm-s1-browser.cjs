@@ -367,8 +367,10 @@ test('sorting UI, system header plain text, late score resort, and resort preser
     await settle(page);
     await page.evaluate(() => window.scrollTo(0, 320));
     await page.waitForFunction(() => Math.abs(window.scrollY - 320) < 2);
-    const targetCard = compactCard(page, 10);
-    await targetCard.focus();
+    await compactCard(page, 10).evaluate(n => n.focus({preventScroll: true}));
+    const compactScrollBefore = await page.evaluate(() => window.scrollY);
+    assert(Math.abs(compactScrollBefore - 320) < 2, `compact pre-resort scrollY: ${compactScrollBefore}`);
+    const compactOrderBefore = await compactIDs(page);
     await page.evaluate(() => {
       const realNow = Date.now;
       let i = 0;
@@ -386,10 +388,12 @@ test('sorting UI, system header plain text, late score resort, and resort preser
         Date.now = realNow;
       }
     });
-    const compactAfter = await page.evaluate(id => ({
+    const compactOrderAfter = await compactIDs(page);
+    assert.notDeepEqual(compactOrderAfter, compactOrderBefore, 'compact order must actually change on resort');
+    const compactAfter = await page.evaluate(() => ({
       scrollY: window.scrollY,
       focusedId: document.activeElement?.dataset?.agentId || '',
-    }), ID(10));
+    }));
     assert(Math.abs(compactAfter.scrollY - 320) < 2, `compact scrollY drifted: ${compactAfter.scrollY}`);
     assert.equal(compactAfter.focusedId, ID(10));
 
@@ -400,7 +404,8 @@ test('sorting UI, system header plain text, late score resort, and resort preser
     assert.equal(await page.locator(`.agent-card[data-agent-id="${ID(10)}"] .c7-mod[data-module=machine]`).getAttribute('data-face'), 'B');
     await page.evaluate(() => window.scrollTo(0, 600));
     await page.waitForFunction(() => Math.abs(window.scrollY - 600) < 2);
-    await page.locator(`.agent-card[data-agent-id="${ID(10)}"] .c7-flip`).focus();
+    await page.locator(`.agent-card[data-agent-id="${ID(10)}"] .c7-flip`).evaluate(n => n.focus({preventScroll: true}));
+    const cardsOrderBefore = await fullCardIDs(page);
     await page.evaluate(() => {
       const realNow = Date.now;
       let i = 0;
@@ -418,6 +423,7 @@ test('sorting UI, system header plain text, late score resort, and resort preser
         Date.now = realNow;
       }
     });
+    assert.notDeepEqual(await fullCardIDs(page), cardsOrderBefore, 'cards order must actually change on resort');
     const cardsAfter = await page.evaluate(id => ({
       scrollY: window.scrollY,
       focusedCard: document.activeElement?.closest('.agent-card')?.dataset?.agentId || '',
@@ -474,7 +480,8 @@ test('sorting UI, system header plain text, late score resort, and resort preser
     await settle(page);
     await page.evaluate(() => window.scrollTo(0, 280));
     await page.waitForFunction(() => Math.abs(window.scrollY - 280) < 2);
-    await page.locator(`.banner-row[data-agent-id="${ID(10)}"] .banner-name`).focus();
+    await page.locator(`.banner-row[data-agent-id="${ID(10)}"] .banner-name`).evaluate(n => n.focus({preventScroll: true}));
+    const listOrderBefore = await bannerIDs(page);
     await page.evaluate(() => {
       const realNow = Date.now;
       let i = 0;
@@ -492,6 +499,7 @@ test('sorting UI, system header plain text, late score resort, and resort preser
         Date.now = realNow;
       }
     });
+    assert.notDeepEqual(await bannerIDs(page), listOrderBefore, 'list order must actually change on resort');
     const listAfter = await page.evaluate(() => ({
       scrollY: window.scrollY,
       focusedRow: document.activeElement?.closest('.banner-row')?.dataset?.agentId || '',
@@ -580,8 +588,6 @@ if (screensDir) {
       });
       await page.evaluate(() => dashboardData.reload());
       await settle(page);
-      await page.locator('#dashboard-all-groups').click();
-      await settle(page);
     };
 
     for (const theme of ['dark', 'light']) {
@@ -594,12 +600,12 @@ if (screensDir) {
           await settle(ctx.page);
           await capture(ctx.page, 'panel-collapsed-toggle', ctx.page.locator('#dashboard-panel'));
         }
-      }, {width: 1440, height: 900, theme, n: 14, preferences: {viewMode: 'compact'}});
+      }, {width: 1440, height: 900, theme, n: 14, preferences: {viewMode: 'compact', groups: ['__all_groups']}});
     }
 
     await ui(async ctx => {
       await setupScene(ctx);
       await capture(ctx.page, 'compact-390-dark');
-    }, {width: 390, height: 844, theme: 'dark', n: 14, preferences: {viewMode: 'compact'}});
+    }, {width: 390, height: 844, theme: 'dark', n: 14, preferences: {viewMode: 'compact', groups: ['__all_groups']}});
   });
 }
