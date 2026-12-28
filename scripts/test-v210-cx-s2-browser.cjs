@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const {setTimeout: delay} = require('node:timers/promises');
 const fs = require('node:fs');
 const path = require('node:path');
-const {launch} = require('./lib/v11-panel-fixture.cjs');
+const {chromium} = require(process.env.M02_PLAYWRIGHT);
 const {start, ID} = require('./lib/v110-dashboard-fixture.cjs');
 
 const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -20,7 +20,9 @@ const screenshotDir = process.env.V210_CX_S2_SCREENS;
 const index = fs.readFileSync(path.join(__dirname, '../web/static/index.html'));
 const csp = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 let browser;
-before(async () => { browser = await launch(); });
+before(async () => {
+  browser = await chromium.launch({headless: true, executablePath: process.env.M02_CHROMIUM});
+});
 after(async () => { await browser?.close(); });
 
 function range(query) {
@@ -61,13 +63,23 @@ function trafficData(id, r) {
     const daily = 1 + Math.sin(n / 57) * .25;
     const rx = Math.round(daily * (220000 + 11500000 * burst) + 950000 * (1 + Math.cos(n * .31)));
     const tx = Math.round(130000 + burst * 2450000 + 310000 * (1 + Math.sin(n * .38)));
-    return [rx, tx, rx * 2, tx * 2];
+    const peakFactor = r.resolution > MINUTE ? 2 : 1;
+    return [rx, tx, rx * peakFactor, tx * peakFactor];
   });
+  function peak(index) {
+    let highest = null;
+    for (const [n, point] of points.entries()) {
+      const at = r.first + n * r.resolution;
+      if (point && at >= r.start && (!highest || point[index] > highest.rate)) {
+        highest = {rate: point[index], at};
+      }
+    }
+    return highest;
+  }
   return {start: r.start, end: r.end, first: r.first, resolution_ms: r.resolution, points,
     rx_total: empty ? null : i === 1 ? 222e9 : r.end - r.start > DAY ? 8.24e12 : 482.36e9,
     tx_total: empty ? null : i === 1 ? 34e9 : r.end - r.start > DAY ? 912.16e9 : 57.92e9,
-    rx_peak: empty ? null : {rate: 28.56e6, at: r.end - HOUR / 2},
-    tx_peak: empty ? null : {rate: 6.41e6, at: r.end - HOUR}};
+    rx_peak: peak(2), tx_peak: peak(3)};
 }
 
 async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficResponse, lateResponses = false} = {}) {
@@ -258,6 +270,10 @@ for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark'], [3
       assert.equal(await traffic(page).locator('[title="最高的一分钟"]').count(), 2);
       await screenshot(page, `${theme}-${width}-30d`);
       if (theme === 'dark') {
+        if (screenshotDir) {
+          const height = await page.evaluate(() => document.documentElement.scrollHeight);
+          await page.setViewportSize({width, height});
+        }
         await hover(page, 'traffic');
         await waitText(page.locator('.net-traffic-tip'), '最高一分钟');
         await screenshot(page, 'dark-1440-30d-hover');
