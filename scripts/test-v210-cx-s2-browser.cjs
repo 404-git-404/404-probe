@@ -70,7 +70,7 @@ function trafficData(id, r) {
     tx_peak: empty ? null : {rate: 6.41e6, at: r.end - HOUR}};
 }
 
-async function harness(t, {width = 1440, theme = 'dark', trafficResponse, lateResponses = false} = {}) {
+async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficResponse, lateResponses = false} = {}) {
   const midnight = Math.floor((NOW + 8 * HOUR) / DAY) * DAY - 8 * HOUR;
   const fixture = await start({n: names.length, async handle({url, res, json}) {
     const q = url.searchParams;
@@ -78,6 +78,11 @@ async function harness(t, {width = 1440, theme = 'dark', trafficResponse, lateRe
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp});
       res.end(index);
+      return true;
+    }
+    if (url.pathname === '/skin.css') {
+      res.writeHead(200, {'Content-Type': 'text/css'});
+      res.end(skin);
       return true;
     }
     if (url.pathname === '/api/v1/web/network-quality/fleet') {
@@ -136,12 +141,7 @@ async function harness(t, {width = 1440, theme = 'dark', trafficResponse, lateRe
       options?.signal?.addEventListener('abort', () => { call.aborted = true; });
       // Simulate a transport that delivers a response despite cancellation.
       return fetchOriginal(url, lateResponses ? {...options, signal: undefined} : options).then(response => {
-        const readJSON = response.json.bind(response);
-        response.json = async () => {
-          const data = await readJSON();
-          call.completed = true;
-          return data;
-        };
+        call.completed = true;
         return response;
       });
     };
@@ -302,7 +302,9 @@ test('all three plots drive hover, keyboard and range selection', async t => {
 });
 
 test('quality controls and target isolation leave the traffic series and request alone', async t => {
-  const {page, fixture} = await harness(t);
+  const skin = ':root[data-theme=dark]{--color-chart-down:#117755;--color-chart-up:#8844bb}'+
+    ':root:not([data-theme=dark]){--color-chart-down:#225577;--color-chart-up:#994477}';
+  const {page, fixture} = await harness(t, {skin});
   await selectMachine(page, 0);
   await ready(page);
   const getPath = () => chart(page, 'traffic').locator('.net-traffic-line').first().getAttribute('d');
@@ -312,6 +314,14 @@ test('quality controls and target isolation leave the traffic series and request
   const target = page.locator('[data-net-legend]').first();
   await target.hover();
   assert.equal(await getPath(), original);
+  const stroke = side => chart(page, 'traffic').locator('.net-traffic-line.net-traffic-' + side)
+    .evaluate(el => getComputedStyle(el).stroke);
+  assert.equal(await stroke('down'), 'rgb(17, 119, 85)');
+  assert.equal(await stroke('up'), 'rgb(136, 68, 187)');
+  await page.evaluate(() => ProbeTheme.set('light'));
+  await ready(page);
+  assert.equal(await stroke('down'), 'rgb(34, 85, 119)');
+  assert.equal(await stroke('up'), 'rgb(153, 68, 119)');
   await target.click();
   assert.equal(await target.getAttribute('aria-pressed'), 'false');
   await control(page, 'protocol', 'icmp').click();
@@ -364,6 +374,7 @@ test('late results are ignored on machine, range and page changes', async t => {
     assert(release.has(name), 'old request reached the server');
     release.get(name)();
     await page.waitForFunction(index => trafficCalls[index].completed, index);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
     if (await traffic(page).count()) assert.doesNotMatch(await traffic(page).textContent(), /999 GB/);
   }
   await selectMachine(page, 0);

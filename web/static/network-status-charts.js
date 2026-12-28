@@ -494,7 +494,7 @@
       }
 
       if(trafficTip){
-        trafficTip.hidden=hoverPlot!=='traffic';
+        trafficTip.hidden=hoverPlot!=='traffic'||!traffic;
         if(!trafficTip.hidden){
           const point=traffic.points[Math.floor((snapAt-traffic.first)/traffic.resolution_ms)];
           const time=beijing(snapAt,2*DAY);
@@ -528,6 +528,7 @@
 
     function clearHover(){
       hoverAt=null;
+      hoverPlot=null;
       if(plotFocusSlot!==null){
         plotFocusSlot=null;
         applyFocusVisuals();
