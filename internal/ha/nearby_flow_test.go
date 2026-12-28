@@ -719,6 +719,36 @@ func TestNearbySyncRestartsServerOncePerConfig(t *testing.T) {
 	}
 }
 
+// A Server paused for a handover must not be restarted by the timer, also on a
+// machine that never restarted it before: that restart broke the takeover.
+func TestNearbySyncLeavesAPausedServerAlone(t *testing.T) {
+	w := newNBWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	const marker = "/var/lib/404-probe-ha/nearby/server-restarted"
+	w.primary.write(marker, "")
+	pause := func(paused bool) {
+		w.primary.mu.Lock()
+		defer w.primary.mu.Unlock()
+		w.primary.serverPaused = paused
+	}
+	pause(true)
+	if err := w.primary.env.Sync(context.Background()); err == nil {
+		t.Fatal("expected the sync to report a Server that does not answer")
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("a paused Server was restarted: %d restarts, want the 1 of \"on\"", got)
+	}
+	pause(false)
+	if err := w.primary.env.Sync(context.Background()); err != nil {
+		t.Fatalf("sync after the handover: %v", err)
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("restarted after the handover: %d restarts", got)
+	}
+}
+
 // Existing tunnel: wildcard rules with paths are placed after our panel rule,
 // and user-added path-scoped rules for panelHost are preserved on repeat "on".
 func TestNearbyExistingTunnelPathAndWildcardRules(t *testing.T) {

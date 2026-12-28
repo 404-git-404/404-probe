@@ -81,6 +81,7 @@ type nbBox struct {
 	account            bool
 	serverPanel        bool
 	serverRefusesPanel bool
+	serverPaused       bool // handing duty over: everything is 503
 	panelVersion       string
 	failStart    string // a unit that does not start
 	real         nbReal // nil: nothing really runs
@@ -353,6 +354,9 @@ func (w *nbWorld) serve(from *nbBox, r *http.Request) (*http.Response, error) {
 		}
 		from.mu.Lock()
 		defer from.mu.Unlock()
+		if from.serverPaused {
+			return nbAnswer(503, "", ""), nil
+		}
 		if r.URL.Path == panelproto.RevokePath && from.serverPanel && panelproto.Signed(r) {
 			return nbAnswer(204, "", ""), nil
 		}

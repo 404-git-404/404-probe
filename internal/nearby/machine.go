@@ -297,6 +297,11 @@ func (e *Env) serverHasPanel(ctx context.Context, server string, p *pair) (bool,
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4<<10))
+	// A Server handing duty over, or not serving yet, answers everything 503.
+	// That says nothing about the panel, and restarting it would break the handover.
+	if response.StatusCode >= http.StatusInternalServerError {
+		return false, fmt.Errorf("Server answered HTTP %d", response.StatusCode)
+	}
 	return response.StatusCode == http.StatusNoContent, nil
 }
 
