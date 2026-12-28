@@ -917,11 +917,15 @@ func TestPanelChaos(t *testing.T) {
 		if got == want {
 			return
 		}
+		// Asked before the log is read: a writer that has its answer by now has
+		// its change in the log. The other way round, an answer arriving between
+		// the two looks made a newer value pass for one that was never saved.
+		_, pending := unsettled.Load(got)
 		at := position()
 		if at[got] > at[want] {
 			return
 		}
-		if _, pending := unsettled.Load(got); pending && at[got] == 0 {
+		if pending && at[got] == 0 {
 			return
 		}
 		t.Errorf("seed %d: %s read %q (executed %d) from %s after %q (executed %d) was confirmed there; detail=%v",
