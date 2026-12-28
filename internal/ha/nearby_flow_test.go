@@ -803,6 +803,50 @@ func TestNearbyLeavesServerAloneDuringPendingHandoffAndRoleChange(t *testing.T) 
 	}
 }
 
+// A request left behind by a handover that never finished (its Server was
+// restarted midway, so nobody removed it and the term did not change) must not
+// keep the machine on duty "handing over" for good.
+func TestNearbyForgetsAnAbandonedHandoff(t *testing.T) {
+	w := newNBWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	const marker = "/var/lib/404-probe-ha/nearby/server-restarted"
+	pairing := w.pair.(*ha.NearbyPairing)
+	for _, tc := range []struct {
+		name      string
+		requested time.Time
+		pending   bool
+	}{
+		{"just asked", time.Now(), true},
+		{"the standby still waits", time.Now().Add(-4 * time.Minute), true},
+		{"ten minutes, within the clock error", time.Now().Add(-10*time.Minute - 30*time.Second), true},
+		{"a standby clock slightly ahead", time.Now().Add(30 * time.Second), true},
+		{"long abandoned", time.Now().Add(-12 * time.Minute), false},
+		{"no time at all", time.Time{}, false},
+		{"far in the future", time.Now().Add(time.Hour), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w.primary.write(marker, "")
+			w.primary.mu.Lock()
+			w.primary.serverPanel = false
+			before := w.primary.restarts["404-probe-server.service"]
+			w.primary.mu.Unlock()
+			pairing.SetHandoffAt(nodeFRA, 1, tc.requested.UTC())
+			defer pairing.ClearHandoff()
+			err := w.primary.env.Sync(context.Background())
+			restarts := w.primary.restarts["404-probe-server.service"] - before
+			if tc.pending {
+				if err == nil || !strings.Contains(err.Error(), "正在换班") || restarts != 0 {
+					t.Fatalf("handover in progress: %d restarts, %v", restarts, err)
+				}
+			} else if err != nil || restarts != 1 {
+				t.Fatalf("abandoned request: %d restarts, %v", restarts, err)
+			}
+		})
+	}
+}
+
 // If the Agent address itself is not proxied by Cloudflare, EdgeTransport would
 // dial a non-Cloudflare origin for the new panel/backend names; plan() must
 // reject this upfront before creating any Cloudflare resources.

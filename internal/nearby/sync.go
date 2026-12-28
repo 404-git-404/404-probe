@@ -155,7 +155,7 @@ func (e *Env) enableServer(ctx context.Context, p *pair, force bool) error {
 	if lease.Retired || lease.Holder != p.config.Node {
 		return errors.New("这台已经不是当班机，暂不重启 Server")
 	}
-	pending, err := p.store.HandoffPending(ctx, lease)
+	pending, err := p.store.HandoffPending(ctx, lease, e.Now())
 	if err != nil {
 		return errors.New("读不到换班状态，暂不重启 Server")
 	}
