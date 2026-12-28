@@ -58,7 +58,8 @@
       alertTarget:'all',alertLimit:20};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
-    let pageRead,heatRead,disposeCharts,lastResult,heatResult,heatError='',loadError='',customError='';
+    let pageRead,heatRead,chartView,lastResult,heatResult,heatError='',loadError='',customError='';
+    let trafficRead=null;
     let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
     const now=()=>Date.now()+clockOffset;
     const heatDays=()=>state.window==='30d'&&!state.custom?30:7;
@@ -126,7 +127,7 @@
       state.zoom=null;state.custom=null;state.customOpen=false;state.hidden.clear();
       state.heatSlot=null;state.alertTarget='all';state.alertLimit=20;lastResult=null;
       renderNav();
-      if(id==null){pageRead?.abort();heatRead?.abort();disposeCharts?.();disposeCharts=null;return;}
+      if(id==null){pageRead?.abort();heatRead?.abort();cancelTraffic();chartView?.dispose();chartView=null;return;}
       void load();
     }
 
@@ -470,7 +471,78 @@
       const machine=result.machines[0], loss=lossName(state.protocol), lines=objectLines(result);
       return renderMachineHeader(machine)+controls()+
         (lines.length?chartSection(result,lines,loss)+heatSection(lines):'<p class="net-empty">还没有监测目标</p>')+
-        alertSection(result,lines);
+        trafficSection(!lines.length)+alertSection(result,lines);
+    }
+
+    function trafficSection(showReset){
+      return '<section class="net-panel net-traffic-panel" aria-label="流量">'+
+        '<header class="net-panel-head net-traffic-head"><h3>流量<span class="net-traffic-unit"></span></h3>'+
+          '<div class="net-toolbar-right">'+
+            (showReset&&state.zoom?'<button type="button" class="net-reset-btn" data-net-reset>重置</button>':'')+
+            '<span class="net-traffic-down">↓ 下载</span><span class="net-traffic-up">↑ 上传</span>'+
+            '<span class="net-range-meta net-traffic-resolution"></span>'+
+          '</div></header>'+
+        '<div class="net-chart-body">'+
+          '<div class="net-charts-col"><div class="net-plot-wrap" data-net-traffic-plot hidden>'+
+            '<div class="net-chart net-chart-traffic" tabindex="0" role="group" aria-label="流量图，方向键查看数据"></div>'+
+            '<div class="net-traffic-tip" hidden></div></div>'+
+            '<div class="net-traffic-message"></div></div>'+
+          '<dl class="net-traffic-stats" aria-label="流量总量和峰值" hidden></dl>'+
+        '</div></section>';
+    }
+
+    function paintTraffic(){
+      const panel=host.querySelector('.net-traffic-panel');
+      if(!panel)return;
+      const data=trafficRead?.data;
+      const hasRates=Boolean(data?.points.some(Boolean));
+      const resolution=data?.resolution_ms;
+      panel.querySelector('.net-traffic-resolution').textContent=resolution?'分辨率 '+charts.resolutionLabel(resolution):'';
+      panel.querySelector('[data-net-traffic-plot]').hidden=!hasRates;
+      const message=panel.querySelector('.net-traffic-message');
+      if(trafficRead?.error){
+        message.innerHTML='<p class="net-empty" role="alert">流量读取失败 <button type="button" data-net-traffic-retry>重试</button></p>';
+      }else if(!data){
+        message.innerHTML='<p class="net-empty" role="status">正在读取流量…</p>';
+      }else{
+        message.innerHTML=hasRates?'':'<p class="net-empty" role="status">这段时间没有流量数据</p>';
+      }
+      const stats=panel.querySelector('.net-traffic-stats');
+      stats.hidden=!data;
+      if(data){
+        const total=(label,value)=>'<div><dt>'+label+'</dt><dd>'+charts.formatTraffic(value)+'</dd></div>';
+        const peak=(label,value,cls)=>'<div'+(value&&resolution>60000?' title="最高的一分钟"':'')+
+          '><dt>'+label+'</dt><dd class="'+cls+'">'+charts.formatTraffic(value?.rate,true)+
+          (value?'<small>'+dateTime(value.at)+'</small>':'')+'</dd></div>';
+        stats.innerHTML=total('下载总量',data.rx_total)+total('上传总量',data.tx_total)+
+          peak('下行峰值',data.rx_peak,'net-traffic-down')+peak('上行峰值',data.tx_peak,'net-traffic-up');
+      }
+      if(chartView)chartView.setTraffic(hasRates?data:null);
+      else attachCharts(hasRates?data:null);
+    }
+
+    function cancelTraffic(){
+      trafficRead?.controller.abort();
+      trafficRead=null;
+    }
+
+    async function loadTraffic(id,range,force=false){
+      const search=query(range);
+      if(!force&&trafficRead?.id===id&&trafficRead.search===search)return;
+      cancelTraffic();
+      if(!id)return;
+      const request=trafficRead={id,search,controller:new AbortController(),data:null,error:false};
+      const {signal}=request.controller;
+      if(force)paintTraffic();
+      try{
+        const data=await read('/api/v1/web/agents/'+encodeURIComponent(id)+'/traffic/range?'+search,signal);
+        if(trafficRead!==request||signal.aborted)return;
+        request.data=data;
+      }catch{
+        if(trafficRead!==request||signal.aborted)return;
+        request.error=true;
+      }
+      paintTraffic();
     }
 
     function tooltip(lines,at,marks,focusedSlot){
@@ -523,34 +595,46 @@
       }
     }
 
+    function attachCharts(traffic){
+      const boxes=[...host.querySelectorAll('.net-chart-main, .net-chart-loss')];
+      const trafficBox=host.querySelector('.net-chart-traffic');
+      if(!boxes.length&&!traffic)return;
+      const result=loading||loadError?null:lastResult;
+      const range=result||traffic;
+      chartView=charts.attach(boxes,{
+        start:range.start,end:range.end,lines:boxes.length?objectLines(result):[],
+        metric:state.chart==='jitter'?'jitter_ms':state.metric,lossKey:lossKey(state.protocol),smooth:state.smooth,
+        threshold:result?.machines[0].slow_threshold_ms,
+        onZoom:([start,end])=>{state.zoom=[Math.max(start,Math.floor(now()-30*DAY+3000)),end];void load();},
+        tooltip,
+        rail:host.querySelector('.net-legend-rail'),
+        tooltipEl:host.querySelector('.net-tooltip'),
+        trafficBox,
+        trafficTip:host.querySelector('.net-traffic-tip')
+      });
+      chartView.setTraffic(traffic);
+    }
+
     function repaint(){
-      disposeCharts?.();disposeCharts=null;
+      chartView?.dispose();chartView=null;
       if(state.agent==null)return;
       if(loading||loadError||!lastResult){
         const name=agents.find(m=>m.agent_id===state.agent)?.name||summaries.find(m=>m.agent_id===state.agent)?.name;
         host.innerHTML=title(escape(name||'网络状态'),name?'网络状态':'')+controls()+
-          (loadError?'<p class="net-empty" role="alert">读取网络状态失败 <button type="button" data-net-retry>重试</button></p>':'<p class="net-empty" role="status">正在读取网络状态…</p>');
+          (loadError?'<p class="net-empty" role="alert">读取网络状态失败 <button type="button" data-net-retry>重试</button></p>':'<p class="net-empty" role="status">正在读取网络状态…</p>')+
+          (state.agent?trafficSection(true):'');
+        paintTraffic();
         return;
       }
       host.innerHTML=state.agent?renderMachine(lastResult):renderFleet(lastResult);
       if(state.agent)updateScore();
-      const boxes=[...host.querySelectorAll('.net-chart')];
-      if(boxes.length){
-        disposeCharts=charts.attach(boxes,{
-          start:lastResult.start,end:lastResult.end,lines:objectLines(lastResult),
-          metric:state.chart==='jitter'?'jitter_ms':state.metric,lossKey:lossKey(state.protocol),smooth:state.smooth,
-          threshold:lastResult.machines[0].slow_threshold_ms,
-          onZoom:range=>{state.zoom=range;void load();},
-          tooltip,
-          rail:host.querySelector('.net-legend-rail'),
-          tooltipEl:host.querySelector('.net-tooltip')
-        });
-      }
+      if(state.agent)paintTraffic();
     }
 
     async function load(){
       pageRead?.abort();heatRead?.abort();
-      const request=pageRead=new AbortController(),signal=request.signal,id=state.agent,params={...baseParams(),...timeParams()};
+      const request=pageRead=new AbortController(),signal=request.signal,id=state.agent,range=timeParams(),params={...baseParams(),...range};
+      void loadTraffic(id,range);
       loading=true;loadError='';heatResult=null;heatError='';repaint();
       try{
         const result=await read(fleetURL+'?'+query({...params,...(id?{agent_id:id}:{view:'card'})}),signal);
@@ -565,7 +649,6 @@
           if(!objects.some(o=>o.slot===state.heatSlot))state.heatSlot=objects[0]?.slot||null;
           if(state.alertTarget!=='all'&&!objects.some(o=>o.slot===state.alertTarget))state.alertTarget='all';
           void loadHeat();
-          const range=timeParams();
           const lines=objects.map(o=>read(endpoint(id,'range')+'?'+query({...baseParams(),...range,slot:o.slot}),signal));
           const [alerts,...histories]=await Promise.all([read(endpoint(id,'alerts'),signal),...lines]);
           result.alerts=alerts;result.histories=histories;
@@ -637,6 +720,7 @@
         return;
       }
       if(e.target.closest('[data-net-heat-retry]')){void loadHeat();return;}
+      if(e.target.closest('[data-net-traffic-retry]')){void loadTraffic(state.agent,timeParams(),true);return;}
       if(e.target.closest('[data-net-reset]')){state.zoom=null;void load();return;}
       if(e.target.closest('[data-net-retry]'))void load();
     }

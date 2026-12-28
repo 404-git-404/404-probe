@@ -50,6 +50,7 @@ type Store struct {
 	dashboardSlots      dashboardSlotCache
 	db                  *sql.DB
 	networkStatusDB     *sql.DB
+	trafficRangeDB      *sql.DB
 	databasePath        string
 	releaseWriter       func() error
 	checkpointHook      atomic.Pointer[func(context.Context) (WALHealth, error)]
@@ -271,7 +272,8 @@ func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bo
 			db.Close()
 			return nil, err
 		}
-		reader, err := sql.Open("sqlite", sqliteReadOnlyDSN(readerPath)+"&_pragma=busy_timeout%285000%29")
+		dsn := sqliteReadOnlyDSN(readerPath) + "&_pragma=busy_timeout%285000%29"
+		reader, err := sql.Open("sqlite", dsn)
 		if err != nil {
 			db.Close()
 			return nil, err
@@ -280,6 +282,16 @@ func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bo
 		// not occupy the only connection that accepts Agent reports.
 		reader.SetMaxOpenConns(1)
 		s.networkStatusDB = reader
+		// A cold traffic scan can read much of minute_metrics. Keep its
+		// connection separate from the other network status reads.
+		trafficReader, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			reader.Close()
+			db.Close()
+			return nil, err
+		}
+		trafficReader.SetMaxOpenConns(1)
+		s.trafficRangeDB = trafficReader
 	}
 	return s, nil
 }
@@ -312,6 +324,9 @@ func (s *Store) Close() error {
 	var readerErr error
 	if s.networkStatusDB != nil {
 		readerErr = s.networkStatusDB.Close()
+	}
+	if s.trafficRangeDB != nil {
+		readerErr = errors.Join(readerErr, s.trafficRangeDB.Close())
 	}
 	dbErr := s.db.Close()
 	if s.releaseWriter != nil {

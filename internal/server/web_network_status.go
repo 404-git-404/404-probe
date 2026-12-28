@@ -28,6 +28,7 @@ func (a *App) networkStatusRoutes(mux *http.ServeMux) {
 	}
 	register(networkFleetPath, a.handleNetworkFleet)
 	register(networkAgentPath+"network-quality/range", a.handleNetworkRange)
+	register(networkAgentPath+"traffic/range", a.handleTrafficRange)
 	register(networkAgentPath+"network-quality/heatmap", a.handleNetworkHeatmap)
 	register(networkAgentPath+"network-quality/alerts", a.handleNetworkAlerts)
 	register(networkAgentPath+"presence", a.handleAgentPresence)
@@ -118,6 +119,19 @@ func (a *App) handleNetworkHeatmap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.NetworkHeatmap(r.Context(), r.PathValue("agent_id"), networkLine(q), days, a.now())
+	networkStatusResponse(w, result, err)
+}
+
+func (a *App) handleTrafficRange(w http.ResponseWriter, r *http.Request) {
+	q, valid := networkQuery(r, "", "start end window")
+	now := a.now()
+	start, end, rangeOK := networkRange(q, now)
+	id := r.PathValue("agent_id")
+	if !valid || !rangeOK || !validWebAgentID(id) || r.URL.EscapedPath() != webAgentPathPrefix+id+"/traffic/range" {
+		writeJobError(w, 400, "invalid_query", "choose start and end or window")
+		return
+	}
+	result, err := a.store.TrafficRange(r.Context(), id, start, end, now)
 	networkStatusResponse(w, result, err)
 }
 

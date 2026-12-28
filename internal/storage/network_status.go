@@ -88,6 +88,19 @@ func networkStatusResolution(start, end int64, now time.Time) (int64, error) {
 	}
 }
 
+func networkStatusGrid(start, end int64, now time.Time) (first, resolution int64, points int, err error) {
+	resolution, err = networkStatusResolution(start, end, now)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	first = start / resolution * resolution
+	points = int(ceilDiv64(end-first, resolution))
+	if points > NetworkStatusPointLimit {
+		return 0, 0, 0, ErrQualityInvalid
+	}
+	return first, resolution, points, nil
+}
+
 func networkStats(bucket qualityBucketData, proto string) NetworkStats {
 	stats := qualityBucketStats(bucket)
 	out := NetworkStats{Samples: stats.Count, P50: stats.P50, P95: stats.P95, Mean: stats.Mean, Jitter: stats.Jitter,
@@ -197,13 +210,8 @@ func networkEvening(at int64) bool {
 }
 
 func (s *Store) NetworkHistory(ctx context.Context, id string, line NetworkLine, start, end int64, now time.Time) (NetworkHistory, error) {
-	res, err := networkStatusResolution(start, end, now)
+	first, res, n, err := networkStatusGrid(start, end, now)
 	if err != nil || !line.valid() {
-		return NetworkHistory{}, ErrQualityInvalid
-	}
-	first := start / res * res
-	n := int(ceilDiv64(end-first, res))
-	if n > NetworkStatusPointLimit {
 		return NetworkHistory{}, ErrQualityInvalid
 	}
 	out := NetworkHistory{NetworkLine: line, Start: start, End: end, ResolutionMS: res,
