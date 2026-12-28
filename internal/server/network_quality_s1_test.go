@@ -3,12 +3,51 @@ package server
 import (
 	"404-probe/internal/protocol"
 	"404-probe/internal/storage"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 )
+
+func TestDeviceScoresRefreshAfterNetworkRollups(t *testing.T) {
+	a, s, id, token := testApp(t)
+	defer s.Close()
+	cfg := qualityServerConfig(t, a, s, id, token)
+	target := *userLane(t, cfg, "telecom", "ipv4", "tcp").TargetID
+	now := a.now()
+	sample := userTCPSample(t, cfg, "telecom", 1, now.Add(-time.Second), 12, "success")
+	batch := protocol.QualityBatch{Version: 2, Epoch: "1", SessionID: "session", Samples: []protocol.QualitySample{sample}}
+	if resp := postAgentUpgrade(t, a, token, "/api/v1/agent/network-quality", batch); resp.Code != 200 {
+		a.Shutdown()
+		t.Fatal(resp.Code, resp.Body)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.CleanupLoop()
+	}()
+	defer func() {
+		a.Shutdown()
+		<-done
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for a.deviceScores.Load() == nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("startup score refresh did not publish")
+		case <-tick.C:
+		}
+	}
+	history, err := s.QualityHistoryRollup(ctx, id, target, "1week", now)
+	if err != nil || len(history.Groups) != 1 || history.Groups[0].Window.Count != 1 {
+		t.Fatalf("score refresh ran before the startup rollup: groups=%d err=%v", len(history.Groups), err)
+	}
+}
 
 func TestS1RollupHTTPAuthViewsAndQueryContract(t *testing.T) {
 	a, s, id, token := testApp(t)

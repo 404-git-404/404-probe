@@ -190,13 +190,17 @@ func (a *App) sweepNetworkStatus() {
 	}
 }
 
-func (a *App) maintainNetworkFleetRollups() {
+func (a *App) maintainNetworkFleetRollups(refreshScores chan<- struct{}) {
 	for {
 		ctx, cancel := context.WithTimeout(a.shutdown, 8*time.Second)
 		if _, err := a.store.RefreshNetworkFleet(ctx); err != nil && ctx.Err() == nil {
 			a.logger.Error("refresh network fleet rollups", "error", err)
 		}
 		cancel()
+		select {
+		case refreshScores <- struct{}{}:
+		default:
+		}
 		now := time.Now()
 		next := now.Add(-20 * time.Second).Truncate(5 * time.Minute).Add(5*time.Minute + 20*time.Second)
 		timer := time.NewTimer(next.Sub(now))
