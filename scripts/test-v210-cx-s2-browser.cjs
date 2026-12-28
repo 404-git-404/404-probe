@@ -196,7 +196,11 @@ async function alignment(page) {
   }));
   assert.equal(columns[0].below, columns[1].below);
   assert(Math.abs(columns[0].width - columns[1].width) < .1);
-  assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+  const {clientWidth, scrollWidth} = await page.evaluate(() => {
+    const {clientWidth, scrollWidth} = document.documentElement;
+    return {clientWidth, scrollWidth};
+  });
+  assert.equal(scrollWidth, clientWidth, 'document has no horizontal overflow alongside the vertical scrollbar');
 }
 
 async function hover(page, name, fraction = .35) {
