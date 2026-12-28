@@ -86,6 +86,10 @@ func NewPanelPair(t *testing.T, scale int, seed func(context.Context, *storage.S
 	for _, node := range []string{"nodeA", "nodeB"} {
 		m := newChaosMachine(t, node, base, config(node, endpoint(node)), scale, p.tracker)
 		m.faultKey = node
+		// This Server shuts down with cmd/server's own limits, which are not
+		// scaled, so systemd's are not either (packaging/systemd/ha/server.conf).
+		// Scaled ones killed a busy Server that was still finishing a request.
+		m.systemd.watchdogSec, m.systemd.stopTimeout = 15*time.Second, 20*time.Second
 		p.machines[node] = m
 	}
 	t.Cleanup(func() {
