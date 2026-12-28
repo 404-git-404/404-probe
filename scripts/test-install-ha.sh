@@ -281,8 +281,14 @@ expect_done "upgrade"
 whole v1.9.1 && active 404-probe-ha.service || fail "upgrade incomplete"
 pass "standby upgrade replaces the programs and restarts the daemon"
 [[ "$(cat "${temporary}/nearby")" == install ]] || fail "the upgrade did not add the nearby timer (or did more)"
+! grep -Fxq 404-probe-panel.service "${temporary}/try-restarted" 2>/dev/null || fail "a panel program that is not there was restarted"
+upgrade_standby
+command rm -f -- "${temporary}/try-restarted"
+: >"${SERVER_UNIT%/*}/404-probe-panel.service"
+attempt upgrade_ha_server
+expect_done "upgrade with nearby access on"
 grep -Fxq 404-probe-panel.service "${temporary}/try-restarted" || fail "the panel program was not restarted"
-pass "standby upgrade adds the nearby timer and restarts a running panel program"
+pass "standby upgrade adds the nearby timer and restarts a panel program only where there is one"
 
 for ((n = 1; ; n++)); do
   upgrade_standby

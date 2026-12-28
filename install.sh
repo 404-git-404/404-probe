@@ -4641,7 +4641,9 @@ upgrade_ha_server() (
   finished=1
   # Only the timer: nothing is turned on by an upgrade.
   "${SERVER_BINARY}" ha nearby install || printf '就近访问的定时任务没有装好，不影响主备。\n' >&2
-  systemctl try-restart 404-probe-panel.service || printf '面板程序没有重启，一分钟内会自动处理。\n' >&2
+  # try-restart fails on a unit that does not exist, which is every pair without nearby access.
+  [[ ! -e "${SERVER_UNIT%/*}/404-probe-panel.service" ]] \
+    || systemctl try-restart 404-probe-panel.service || printf '面板程序没有重启，一分钟内会自动处理。\n' >&2
   note "备机已升级到 ${target}。用 404-probe-install ha status 查看。"
 )
 
