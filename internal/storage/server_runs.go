@@ -6,9 +6,15 @@ import (
 )
 
 func (s *Store) StartServerRun(ctx context.Context, now time.Time) (int64, error) {
+	return s.StartServerRunAt(ctx, now, now)
+}
+
+func (s *Store) StartServerRunAt(ctx context.Context, startedAt, lastAliveAt time.Time) (int64, error) {
+	startedMS := startedAt.UnixMilli()
+	aliveMS := max(startedMS, lastAliveAt.UnixMilli())
 	var id int64
 	err := s.db.QueryRowContext(ctx, `INSERT INTO server_runs(started_at,last_alive_at)
-		VALUES(?,?) RETURNING id`, now.UnixMilli(), now.UnixMilli()).Scan(&id)
+		VALUES(?,?) RETURNING id`, startedMS, aliveMS).Scan(&id)
 	return id, err
 }
 

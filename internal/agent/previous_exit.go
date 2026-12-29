@@ -5,11 +5,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"404-probe/internal/protocol"
 )
 
+const defaultExitMarkTimeout = 2 * time.Second
+
 func (r *Runner) trackPreviousExit() func() {
+	r.previousExit = ""
+	r.previousExitSent.Store(false)
 	if r.config.StatePath == "" {
 		return func() {}
 	}
@@ -20,15 +25,14 @@ func (r *Runner) trackPreviousExit() func() {
 	running := "running " + epoch + "\n"
 	clean := "clean " + epoch + "\n"
 	write := func(value string) error { return writeAgentState(path, dir, ".404-probe-exit-*", value) }
-	r.previousExit = ""
-	r.withCurrentExitEpoch(epochPath, epoch, func() {
+	withCurrentExitEpoch(epochPath, epoch, func() {
 		prior, err := os.ReadFile(path)
 		if write(running) == nil && err == nil {
 			r.previousExit = previousExitValue(string(prior))
 		}
 	})
 	return func() {
-		r.withCurrentExitEpoch(epochPath, epoch, func() {
+		withCurrentExitEpoch(epochPath, epoch, func() {
 			_ = write(clean)
 		})
 	}
@@ -36,7 +40,7 @@ func (r *Runner) trackPreviousExit() func() {
 
 // Share the epoch lock with startup so a superseded process cannot mark the
 // current process as stopped during an overlapping restart.
-func (r *Runner) withCurrentExitEpoch(path, epoch string, apply func()) {
+func withCurrentExitEpoch(path, epoch string, apply func()) {
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR, 0600)
 	if err != nil {
 		return

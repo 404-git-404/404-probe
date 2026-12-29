@@ -65,6 +65,9 @@ func outageRecoveryReason(ctx context.Context, tx *sql.Tx, previous, current Sta
 	if offline.kind != "offline" && offline.kind != "resumed" {
 		return "", nil
 	}
+	if offline.kind == "resumed" && current.LastSeen-offline.at <= outageResumeGrace.Milliseconds() {
+		return "", nil
+	}
 	if previous.LastSeen == 0 {
 		// Reattachment deliberately discards the old state, but its
 		// sessions and presence timeline still identify an existing Agent.
@@ -79,15 +82,16 @@ func outageRecoveryReason(ctx context.Context, tx *sql.Tx, previous, current Sta
 		}
 		return "", err
 	}
-	if offline.kind == "resumed" && current.LastSeen-offline.at <= outageResumeGrace.Milliseconds() {
-		return "", nil
-	}
 
+	newSession := current.Epoch != previous.Epoch || current.SessionID != previous.SessionID
 	bootAt := int64(0)
 	if current.LastSeen > 0 && current.Uptime <= uint64(current.LastSeen/1000) {
 		bootAt = current.LastSeen - int64(current.Uptime)*1000
 	}
-	if (previous.BootID != "" && current.BootID != "" && previous.BootID != current.BootID) || bootAt > previous.LastSeen {
+	rebooted := newSession && ((previous.BootID != "" && current.BootID != "" && previous.BootID != current.BootID) ||
+		(previous.Uptime > 0 && current.Uptime < previous.Uptime) ||
+		bootAt > previous.LastSeen)
+	if rebooted {
 		var panelReboot bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_reboots
 			WHERE agent_id=? AND boot_id=? AND acked_at BETWEEN ? AND ?
@@ -111,21 +115,26 @@ func outageRecoveryReason(ctx context.Context, tx *sql.Tx, previous, current Sta
 		}
 	}
 
+	const panelRecoveryWindowMS = int64(3 * time.Minute / time.Millisecond)
 	var panelStopped bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM server_runs next JOIN server_runs prior
-			ON prior.id=(SELECT id FROM server_runs WHERE id<next.id ORDER BY id DESC LIMIT 1)
+		SELECT 1 FROM server_runs next JOIN server_runs prior ON prior.id<next.id
 		WHERE next.started_at BETWEEN ? AND ?
 			AND next.started_at>=? AND next.started_at>prior.last_alive_at
 			AND ABS(prior.last_alive_at-?)<90000
-	)`, current.LastSeen-(3*time.Minute).Milliseconds(), current.LastSeen, previous.LastSeen, previous.LastSeen).Scan(&panelStopped)
+			AND NOT EXISTS(
+				SELECT 1 FROM server_runs mid
+				WHERE mid.id>prior.id AND mid.id<next.id
+					AND mid.last_alive_at-mid.started_at>=?
+			)
+	)`, current.LastSeen-panelRecoveryWindowMS, current.LastSeen, previous.LastSeen, previous.LastSeen, panelRecoveryWindowMS).Scan(&panelStopped)
 	if err != nil {
 		return "", err
 	}
 	switch {
 	case panelStopped || offline.reason == outagePanelStopped:
 		return outagePanelStopped, nil
-	case current.SessionID != previous.SessionID:
+	case newSession:
 		return outageAgentStopped, nil
 	default:
 		return outageNetwork, nil
@@ -170,29 +179,34 @@ func (s *Store) AgentOutages(ctx context.Context, id string, now time.Time) (Age
 	details := make([]AgentOutage, 0, maxOutageDetails)
 	detailsCount := 0
 	complete := func(at int64, reason string, recovered, ongoing bool) {
-		if pending.kind == "" || at <= start || (recovered && pending.kind == "resumed" && at-pending.at <= outageResumeGrace.Milliseconds()) {
+		if pending.kind == "" || at <= start || ((recovered || ongoing) && pending.kind == "resumed" && at-pending.at <= outageResumeGrace.Milliseconds()) {
 			return
 		}
 		if reason == "" {
 			reason = pending.reason
 		}
 		duration := at - pending.at
-		switch {
-		case reason == outagePanelStopped && !ongoing:
-			result.PanelCount++
-			return
-		case duration < outageMin.Milliseconds() && !ongoing:
-			result.ShortCount++
-			return
-		case duration >= outageMin.Milliseconds() && reason != outagePanelStopped:
+		if ongoing {
+			result.Offline = true
 			result.Count++
 			result.TotalMS += at - max(start, pending.at)
+		} else {
+			switch {
+			case reason == outagePanelStopped:
+				result.PanelCount++
+				return
+			case duration < outageMin.Milliseconds():
+				result.ShortCount++
+				return
+			default:
+				result.Count++
+				result.TotalMS += at - max(start, pending.at)
+			}
 		}
 		item := AgentOutage{StartedAt: pending.at, DurationMS: duration, Reason: reason}
 		if !ongoing {
 			item.EndedAt = &at
 		} else {
-			result.Offline = true
 			item.Reason = ""
 		}
 		if detailsCount < maxOutageDetails {

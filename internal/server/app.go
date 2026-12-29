@@ -60,7 +60,9 @@ type App struct {
 	clock                         clockService
 	removalReceiptCleanupInterval time.Duration
 	walHealthInterval             time.Duration
+	serverRunMu                   sync.Mutex
 	serverRunID                   int64
+	serverStartedAt               time.Time
 	fleetRollupBudget             time.Duration
 	fleetRollupRetry              time.Duration
 	fleetRollupInterval           time.Duration
@@ -1028,7 +1030,7 @@ func (a *App) CleanupLoop() {
 			a.cleanupPlanRenewalRequests()
 		case <-historyTicker.C:
 			a.cleanupScheduledProbeJobs()
-			if a.serverRunID != 0 {
+			if a.currentServerRunID() != 0 {
 				a.pruneServerRuns(a.shutdown)
 			}
 			if err := a.store.CleanupDiskEvents(a.shutdown, a.now()); err != nil && a.shutdown.Err() == nil {
@@ -1050,10 +1052,7 @@ func (a *App) CleanupLoop() {
 			a.expireReboots()
 			a.cleanupQuality()
 		case <-networkStatusTicker.C:
-			now := a.now()
-			if a.serverRunID != 0 && now.Sub(lastServerHeartbeat) >= time.Minute && a.touchServerRun(a.shutdown, now) {
-				lastServerHeartbeat = now
-			}
+			a.maintainServerRun(a.shutdown, a.now(), &lastServerHeartbeat)
 			a.sweepNetworkStatus()
 		}
 	}

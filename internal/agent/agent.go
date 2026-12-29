@@ -155,6 +155,8 @@ type Runner struct {
 	epoch                        uint64
 	sessionID                    string
 	previousExit                 string
+	previousExitSent             atomic.Bool
+	exitMarkTimeout              time.Duration
 	executor                     Executor
 	reportAgentVersion           bool
 	reportUpdaterHealth          bool
@@ -340,7 +342,22 @@ func (r *Runner) Run(parent context.Context) error {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(parent, func() {
-		markStopped()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			markStopped()
+		}()
+		wait := r.exitMarkTimeout
+		if wait <= 0 {
+			wait = defaultExitMarkTimeout
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			r.logger.Warn("write Agent exit marker timed out", "timeout", wait)
+		}
 		cancel()
 		close(stopped)
 	})
@@ -925,6 +942,9 @@ func (r *Runner) updaterHealth(ctx context.Context) protocol.UpdaterHealth {
 func (r *Runner) post(ctx context.Context, report protocol.Report, askBackfill bool) (response protocol.ReportResponse, err error) {
 	defer func() {
 		r.outboundGraphSupported.Store(err == nil && response.Accepted && response.Capabilities.OutboundGraph)
+		if err == nil && response.Accepted {
+			r.previousExitSent.Store(true)
+		}
 	}()
 	body, err := json.Marshal(report)
 	if err != nil {
@@ -944,7 +964,7 @@ func (r *Runner) post(ctx context.Context, report protocol.Report, askBackfill b
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.config.Token)
-	if r.previousExit != "" {
+	if r.previousExit != "" && !r.previousExitSent.Load() {
 		req.Header.Set(protocol.AgentPreviousExitHeader, r.previousExit)
 	}
 	req.Header.Set(protocol.QualityTCPLossHeader, protocol.QualityTCPLossSemantics)

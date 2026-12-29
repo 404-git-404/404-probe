@@ -160,3 +160,92 @@ func TestPreviousExitUnreadableOrCorruptMarkerDoesNotBlockReports(t *testing.T) 
 		})
 	}
 }
+
+func TestPreviousExitHeaderSentOnlyUntilAccepted(t *testing.T) {
+	headers := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/report" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		headers <- r.Header.Get(protocol.AgentPreviousExitHeader)
+		_, _ = io.WriteString(w, `{"accepted":true}`)
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "epoch")
+	if err := os.WriteFile(path+".exit", []byte("clean 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := newPreviousExitRunner(t, srv.URL, path)
+	markStopped := r.trackPreviousExit()
+	defer markStopped()
+	var seq uint64
+	if accepted, err := r.sendReport(t.Context(), &seq); err != nil || !accepted {
+		t.Fatalf("first report accepted=%v err=%v", accepted, err)
+	}
+	if accepted, err := r.sendReport(t.Context(), &seq); err != nil || !accepted {
+		t.Fatalf("second report accepted=%v err=%v", accepted, err)
+	}
+	if first := <-headers; first != protocol.AgentExitClean {
+		t.Fatalf("first report header=%q want %q", first, protocol.AgentExitClean)
+	}
+	if second := <-headers; second != "" {
+		t.Fatalf("second report header=%q want empty", second)
+	}
+}
+
+func TestPreviousExitHungLockDoesNotBlockShutdown(t *testing.T) {
+	reports := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/report" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		select {
+		case reports <- struct{}{}:
+		default:
+		}
+		_, _ = io.WriteString(w, `{"accepted":true}`)
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "epoch")
+	r := newPreviousExitRunner(t, srv.URL, path)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	select {
+	case <-reports:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("no initial report")
+	}
+	// Hold an exclusive flock on epoch.lock to simulate a hung disk during shutdown.
+	lock, err := os.OpenFile(path+".lock", os.O_RDWR, 0600)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		lock.Close()
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		_ = lock.Close()
+	})
+	started := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run error=%v", err)
+		}
+		if elapsed := time.Since(started); elapsed > 3500*time.Millisecond {
+			t.Fatalf("shutdown took %v, want <= 3.5s", elapsed)
+		}
+	case <-time.After(3500 * time.Millisecond):
+		t.Fatal("Agent shutdown blocked on hung exit marker write")
+	}
+}
