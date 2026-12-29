@@ -29,6 +29,7 @@ func (s *Store) BackfillQualityBatch(ctx context.Context, now time.Time) (int, b
 		return 0, false, err
 	}
 	defer tx.Rollback()
+	dirty := make(qualityDirtyHours)
 	var cursor int64
 	if err = tx.QueryRowContext(ctx, `SELECT last_raw_id FROM quality_backfill WHERE id=1`).Scan(&cursor); err != nil {
 		return 0, false, err
@@ -75,7 +76,7 @@ func (s *Store) BackfillQualityBatch(ctx context.Context, now time.Time) (int, b
 		if err != nil {
 			return 0, false, err
 		}
-		if err = qualityRollupTx(ctx, tx, r.agent, r.epoch, r.session, r.id, r.sample, target, r.hash, len(payload), now); err != nil {
+		if err = qualityRollupTx(ctx, tx, dirty, r.agent, r.epoch, r.session, r.id, r.sample, target, r.hash, len(payload)); err != nil {
 			return 0, false, err
 		}
 		cursor = r.id
@@ -84,7 +85,7 @@ func (s *Store) BackfillQualityBatch(ctx context.Context, now time.Time) (int, b
 	if _, err = tx.ExecContext(ctx, `UPDATE quality_backfill SET last_raw_id=?,complete=? WHERE id=1`, cursor, !more); err != nil {
 		return 0, false, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitQualityRollupTx(ctx, tx, dirty); err != nil {
 		return 0, false, err
 	}
 	return len(records), more, nil

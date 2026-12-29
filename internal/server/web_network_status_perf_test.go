@@ -63,6 +63,9 @@ func TestNetworkStatusSyntheticTimings(t *testing.T) {
 		}
 	}
 	a.now = func() time.Time { return now }
+	if _, err := s.RefreshNetworkFleet(ctx); err != nil {
+		t.Fatal(err)
+	}
 	seedNetworkStatusFleet(t, path, id, now)
 	warmStart := time.Now()
 	refreshed, err := s.RefreshNetworkFleet(ctx)

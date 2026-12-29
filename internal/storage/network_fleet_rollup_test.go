@@ -70,7 +70,7 @@ func TestFleetRollupsMatchRawAndExpireStaleData(t *testing.T) {
 	if old.Stats.Samples != wantWide.Stats.Samples {
 		t.Fatalf("recent dirty day cache sample count=%d want=%d", old.Stats.Samples, wantWide.Stats.Samples)
 	}
-	if _, err := c.s.db.Exec(`UPDATE quality_fleet_dirty SET dirty_since=?`, time.Now().Add(-time.Minute).UnixMilli()); err != nil {
+	if _, err := c.s.db.Exec(`UPDATE quality_fleet_dirty SET dirty_since=?`, time.Now().Add(-11*time.Minute).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	fallback := load(wideStart, now)

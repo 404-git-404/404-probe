@@ -79,8 +79,9 @@ type networkBucketSpan struct{ start, end, resolution int64 }
 
 // Use the largest stored buckets that fit inside the selected grid and a spark
 // cell. Fringe buckets stay at the range resolution so they do not contribute
-// whole hours outside a narrow selection.
-func networkFleetSpans(start, end, res, sparkStart, step int64) []networkBucketSpan {
+// whole hours outside a narrow selection. When liveFrom > 0, buckets touching
+// the recent live tail stay at res (1 minute) so fresh uploads show immediately.
+func networkFleetSpans(start, end, res, sparkStart, step, liveFrom int64) []networkBucketSpan {
 	spans := []networkBucketSpan{}
 	first := start / res * res
 	last := ceilDiv64(end, res) * res
@@ -88,7 +89,7 @@ func networkFleetSpans(start, end, res, sparkStart, step int64) []networkBucketS
 		cellEnd := min(last, sparkStart+(1+(at-sparkStart)/step)*step)
 		use := res
 		for _, candidate := range [...]int64{networkFleetDayMS, networkFleetShortMS, qualityHourMS, 5 * qualityMinuteMS} {
-			if candidate > res && at%candidate == 0 && at+candidate <= cellEnd {
+			if candidate > res && at%candidate == 0 && at+candidate <= cellEnd && (liveFrom == 0 || at+candidate <= liveFrom) {
 				use = candidate
 				break
 			}
@@ -173,7 +174,11 @@ func (s *Store) NetworkFleet(ctx context.Context, agentID, family, proto string,
 	}
 	sparkStart := first / sparkResolution * sparkResolution
 	step := networkSparkStep(sparkStart, end, sparkResolution)
-	spans := networkFleetSpans(start, end, res, sparkStart, step)
+	var liveFrom int64
+	if res == qualityMinuteMS {
+		liveFrom = out.Now - 10*qualityMinuteMS
+	}
+	spans := networkFleetSpans(start, end, res, sparkStart, step, liveFrom)
 	raw, err := tx.PrepareContext(ctx, networkBucketSelect)
 	if err != nil {
 		return out, err
@@ -267,7 +272,8 @@ func fillNetworkMachine(ctx context.Context, tx *sql.Tx, machine *NetworkMachine
 	}
 	recent := map[NetworkLine]qualityBucketData{}
 	if machine.Status == "online" && len(current) > 0 {
-		err := buckets.scanRaw(ctx, machine.ID, filter, networkBucketSpan{now - 15*qualityMinuteMS, now, 5 * qualityMinuteMS},
+		const five = 5 * qualityMinuteMS
+		err := buckets.scanRaw(ctx, machine.ID, filter, networkBucketSpan{(now - 15*qualityMinuteMS) / five * five, ceilDiv64(now, five) * five, qualityMinuteMS},
 			func(line NetworkLine, target string, _ int64, b qualityBucketData) {
 				if current[line] == nil || current[line].ID != target {
 					return

@@ -185,7 +185,7 @@ func readDeviceScoreLines(ctx context.Context, tx *sql.Tx, id string, start, end
 	}
 	defer rollup.Close()
 	reader := networkFleetBucketReader{raw: raw, rollup: rollup, staleBefore: networkFleetStaleBefore(), newTCPOnly: true}
-	for _, span := range networkFleetSpans(start, end, deviceScoreCoverageBucket, start, end-start) {
+	for _, span := range networkFleetSpans(start, end, deviceScoreCoverageBucket, start, end-start, 0) {
 		err := reader.scan(ctx, id, NetworkLine{}, span, func(line NetworkLine, bucket networkFleetBucket) {
 			if ref, ok := icmpReference[line]; ok && bucket.targetID == targets[line].ID {
 				qualityMergeBucket(&ref, bucket.whole)

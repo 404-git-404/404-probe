@@ -190,19 +190,72 @@ func (a *App) sweepNetworkStatus() {
 	}
 }
 
-func (a *App) maintainNetworkFleetRollups() {
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
+const (
+	networkFleetRollupBudget = 8 * time.Second
+	networkFleetRollupRetry  = time.Second
+)
+
+func nextNetworkFleetRollupDelay(now time.Time) time.Duration {
+	next := now.Add(-20 * time.Second).Truncate(5 * time.Minute).Add(5*time.Minute + 20*time.Second)
+	return next.Sub(now)
+}
+
+func shouldRefreshDeviceScores(last, now time.Time) bool {
+	if last.IsZero() || now.Before(last) {
+		return true
+	}
+	return now.Sub(last) >= deviceScoreInterval-time.Minute
+}
+
+func (a *App) maintainNetworkFleetRollups(refreshScores chan<- struct{}) {
+	budget := a.fleetRollupBudget
+	if budget <= 0 {
+		budget = networkFleetRollupBudget
+	}
+	retry := a.fleetRollupRetry
+	if retry <= 0 {
+		retry = networkFleetRollupRetry
+	}
+	refresh := a.store.RefreshNetworkFleetBudget
+	if a.fleetRollupHook != nil {
+		refresh = a.fleetRollupHook
+	}
+	var lastScoreAt time.Time
 	for {
-		ctx, cancel := context.WithTimeout(a.shutdown, 8*time.Second)
-		if _, err := a.store.RefreshNetworkFleet(ctx); err != nil && ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(a.shutdown, max(2*budget, 15*time.Second))
+		_, more, err := refresh(ctx, budget)
+		if err != nil && a.shutdown.Err() == nil {
 			a.logger.Error("refresh network fleet rollups", "error", err)
 		}
 		cancel()
+		if err == nil && more {
+			timer := time.NewTimer(retry)
+			select {
+			case <-a.shutdown.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
+		}
+		now := a.now()
+		if refreshScores != nil && shouldRefreshDeviceScores(lastScoreAt, now) {
+			select {
+			case refreshScores <- struct{}{}:
+				lastScoreAt = now
+			default:
+			}
+		}
+		wait := nextNetworkFleetRollupDelay(now)
+		if a.fleetRollupInterval > 0 {
+			wait = a.fleetRollupInterval
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-a.shutdown.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
