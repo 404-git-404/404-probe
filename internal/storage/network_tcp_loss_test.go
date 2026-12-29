@@ -2,6 +2,7 @@ package storage
 
 import (
 	"testing"
+	"time"
 
 	"404-probe/internal/protocol"
 )
@@ -164,6 +165,47 @@ func TestNetworkTCPLossIngestAndMarker(t *testing.T) {
 	card := c.telecom(c.summary(now, "ipv4"))
 	if card.TCP.SemanticsChangeAt == nil || *card.TCP.SemanticsChangeAt != fresh.StartedAt {
 		t.Fatalf("missing card marker: %+v", card.TCP.SemanticsChangeAt)
+	}
+}
+
+func TestNetworkTCPSemanticsChangeAcrossGapOnlyEarlierHour(t *testing.T) {
+	c := newCardKit(t)
+	old := c.userTCPSample(c.cfg, 1, c.at(1), 75)
+	if acks := c.upload(c.at(2), old); len(acks) != 1 || acks[0] != "committed" {
+		t.Fatalf("old: %v", acks)
+	}
+	if _, err := c.s.RefreshNetworkFleet(c.ctx); err != nil {
+		t.Fatal(err)
+	}
+	h2 := c.at(0).Truncate(time.Hour).Add(2 * time.Hour)
+	fresh := c.userTCPSample(c.cfg, 2, h2.Add(5*time.Minute), 90)
+	details, err := protocol.DecodeQualityDetails(fresh.Details)
+	if err != nil || details == nil {
+		t.Fatalf("details: %v", err)
+	}
+	details.ConnectTimeoutMS = 1000
+	fresh.Details = details.Encode()
+	now := h2.Add(10 * time.Minute)
+	if acks := c.upload(now, fresh); len(acks) != 1 || acks[0] != "committed" {
+		t.Fatalf("fresh: %v", acks)
+	}
+	h1 := h2.Add(-time.Hour)
+	gap := protocol.QualityGap{Start: h1.Add(30 * time.Minute).UnixMilli(), End: h1.Add(31 * time.Minute).UnixMilli(), Reason: "queue_drop"}
+	ack, err := c.s.SaveQualityBatch(c.ctx, c.id, protocol.QualityBatch{Version: 2, Epoch: "1", SessionID: c.session, Gaps: []protocol.QualityGap{gap}}, now)
+	if err != nil || len(ack.Gaps) != 1 || ack.Gaps[0][2] != "committed" {
+		t.Fatalf("gap: %+v %v", ack, err)
+	}
+	for _, stage := range []string{"before-refresh", "after-refresh"} {
+		out, err := c.s.NetworkHistory(c.ctx, c.id, r39TCP, c.at(0).UnixMilli(), now.UnixMilli(), now)
+		if err != nil {
+			t.Fatalf("%s: %v", stage, err)
+		}
+		if out.SemanticsChangeAt == nil || *out.SemanticsChangeAt != fresh.StartedAt {
+			t.Fatalf("%s: SemanticsChangeAt = %v, want %d", stage, out.SemanticsChangeAt, fresh.StartedAt)
+		}
+		if _, err := c.s.RefreshNetworkFleet(c.ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

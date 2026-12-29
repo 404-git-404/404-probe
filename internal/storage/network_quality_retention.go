@@ -13,7 +13,7 @@ func (s *Store) CleanupQualityBatch(ctx context.Context, now time.Time) (int64, 
 		return int64(n), pending, err
 	}
 	minuteCutoff := now.Add(-qualityBucketRetentions[0]).UnixMilli() / qualityMinuteMS * qualityMinuteMS
-	if _, err := s.refreshNetworkFleet(ctx, minuteCutoff); err != nil {
+	if _, _, err := s.refreshNetworkFleet(ctx, minuteCutoff, 0); err != nil {
 		return 0, false, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

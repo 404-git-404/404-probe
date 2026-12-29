@@ -13,6 +13,7 @@ import (
 	"404-probe/internal/storage"
 )
 
+const deviceScoreInterval = 10 * time.Minute
 const networkAvailabilityPart = 0
 const networkEveningPart = 3
 

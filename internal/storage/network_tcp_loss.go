@@ -165,15 +165,18 @@ func networkTCPSemanticsChange(ctx context.Context, tx *sql.Tx, id string, line 
 			}
 		}
 		minuteHour := minute.Int64 / qualityHourMS * qualityHourMS
-		if minute.Valid && (!storedHour.Valid || minuteHour < storedHour.Int64 ||
-			minuteHour == storedHour.Int64 && (b.FirstTime == 0 || minute.Int64 <= b.FirstTime)) {
-			hour, err := readQualityMinuteHour(ctx, tx, series, minuteHour)
+		if minute.Valid && (!storedHour.Valid || b.FirstTime == 0 || minuteHour < storedHour.Int64 ||
+			minuteHour == storedHour.Int64 && minute.Int64 <= b.FirstTime) {
+			var upper int64
+			if b.FirstTime > 0 {
+				upper = b.FirstTime/qualityMinuteMS*qualityMinuteMS + qualityMinuteMS
+			}
+			firstTime, err := firstQualityMinuteTime(ctx, tx, series, upper)
 			if err != nil {
 				return nil, err
 			}
-			if !storedHour.Valid || minuteHour < storedHour.Int64 ||
-				hour.hour.FirstTime > 0 && (b.FirstTime == 0 || hour.hour.FirstTime < b.FirstTime) {
-				b = hour.hour
+			if firstTime > 0 && (b.FirstTime == 0 || firstTime < b.FirstTime) {
+				b.FirstTime = firstTime
 			}
 		}
 		if b.FirstTime <= 0 {
@@ -194,6 +197,30 @@ func networkTCPSemanticsChange(ctx context.Context, tx *sql.Tx, id string, line 
 		return nil, nil
 	}
 	return &fresh, nil
+}
+
+func firstQualityMinuteTime(ctx context.Context, tx *sql.Tx, series, upper int64) (int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT data FROM quality_buckets
+		WHERE series_id=? AND resolution=60000 AND (?=0 OR bucket_start<?)
+		ORDER BY bucket_start`, series, upper, upper)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var wire []byte
+		if err := rows.Scan(&wire); err != nil {
+			return 0, err
+		}
+		b, err := qualityDecodeBucket(wire)
+		if err != nil {
+			return 0, err
+		}
+		if b.FirstTime > 0 {
+			return b.FirstTime, nil
+		}
+	}
+	return 0, rows.Err()
 }
 
 func networkCellThreshold(ctx context.Context, tx *sql.Tx, id string) (int, error) {

@@ -75,6 +75,9 @@ func testDeviceScoreSyntheticFleet(t *testing.T, devices int) {
 		}
 	}
 	app.now = func() time.Time { return now }
+	if _, err := store.RefreshNetworkFleet(ctx); err != nil {
+		t.Fatal(err)
+	}
 	seedDeviceScoreFleet(t, path, id, now, devices)
 	if _, err := store.RefreshNetworkFleet(ctx); err != nil {
 		t.Fatal(err)

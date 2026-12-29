@@ -60,6 +60,10 @@ type App struct {
 	clock                         clockService
 	removalReceiptCleanupInterval time.Duration
 	walHealthInterval             time.Duration
+	fleetRollupBudget             time.Duration
+	fleetRollupRetry              time.Duration
+	fleetRollupInterval           time.Duration
+	fleetRollupHook               func(context.Context, time.Duration) (int, bool, error)
 	walHealthAlertMu              sync.Mutex
 	walHealthAlert                sqliteWALAlertState
 	webAuth                       *webAuthenticator

@@ -5,8 +5,10 @@ import (
 	"404-probe/internal/storage"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -88,4 +90,123 @@ func TestS1RollupHTTPAuthViewsAndQueryContract(t *testing.T) {
 	if w.Code == 200 {
 		t.Fatal("unauthenticated history")
 	}
+}
+
+func TestMaintainNetworkFleetRollupsCatchupErrorAndScoreCadence(t *testing.T) {
+	t.Run("unfinished_retries_quickly_before_scores", func(t *testing.T) {
+		a, s, _, _ := testApp(t)
+		defer s.Close()
+		var calls atomic.Int32
+		a.fleetRollupRetry = 10 * time.Millisecond
+		a.fleetRollupInterval = 5 * time.Second
+		a.fleetRollupHook = func(_ context.Context, _ time.Duration) (int, bool, error) {
+			n := calls.Add(1)
+			if n < 3 {
+				if a.deviceScores.Load() != nil {
+					t.Error("device scores ran before catch-up finished")
+				}
+				return 1, true, nil
+			}
+			return 1, false, nil
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.CleanupLoop()
+		}()
+		defer func() {
+			a.Shutdown()
+			<-done
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for a.deviceScores.Load() == nil || calls.Load() < 3 {
+			if time.Now().After(deadline) {
+				t.Fatalf("catch-up did not finish promptly: calls=%d scores=%v", calls.Load(), a.deviceScores.Load() != nil)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := calls.Load(); got != 3 {
+			t.Fatalf("unexpected extra passes after catch-up: calls=%d", got)
+		}
+	})
+
+	t.Run("error_does_not_tight_retry", func(t *testing.T) {
+		a, s, _, _ := testApp(t)
+		defer s.Close()
+		var calls atomic.Int32
+		a.fleetRollupRetry = 10 * time.Millisecond
+		a.fleetRollupInterval = 5 * time.Second
+		a.fleetRollupHook = func(_ context.Context, _ time.Duration) (int, bool, error) {
+			calls.Add(1)
+			return 0, true, errors.New("simulated storage error")
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.CleanupLoop()
+		}()
+		defer func() {
+			a.Shutdown()
+			<-done
+		}()
+		time.Sleep(120 * time.Millisecond)
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("errored rollup retried tightly: calls=%d, want 1", got)
+		}
+	})
+
+	t.Run("scores_refresh_about_every_10m", func(t *testing.T) {
+		base := time.Date(2026, 11, 22, 12, 0, 20, 0, time.UTC)
+		if !shouldRefreshDeviceScores(time.Time{}, base) {
+			t.Fatal("startup must refresh scores")
+		}
+		if shouldRefreshDeviceScores(base, base.Add(5*time.Minute)) {
+			t.Fatal("5m tick must not refresh scores")
+		}
+		if !shouldRefreshDeviceScores(base, base.Add(9*time.Minute+50*time.Second)) {
+			t.Fatal("10m tick with slight jitter must refresh scores")
+		}
+		a, s, _, _ := testApp(t)
+		defer s.Close()
+		var clock atomic.Int64
+		clock.Store(base.UnixNano())
+		a.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+		a.fleetRollupInterval = 10 * time.Millisecond
+		var passes atomic.Int32
+		a.fleetRollupHook = func(_ context.Context, _ time.Duration) (int, bool, error) {
+			passes.Add(1)
+			return 0, false, nil
+		}
+		refreshCh := make(chan struct{}, 8)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.maintainNetworkFleetRollups(refreshCh)
+		}()
+		defer func() {
+			a.Shutdown()
+			<-done
+		}()
+		select {
+		case <-refreshCh:
+		case <-time.After(time.Second):
+			t.Fatal("missing startup score trigger")
+		}
+		clock.Store(base.Add(5 * time.Minute).UnixNano())
+		p0 := passes.Load()
+		for passes.Load() < p0+2 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		select {
+		case <-refreshCh:
+			t.Fatal("score refreshed at 5 minutes")
+		default:
+		}
+		clock.Store(base.Add(10 * time.Minute).UnixNano())
+		select {
+		case <-refreshCh:
+		case <-time.After(time.Second):
+			t.Fatal("missing 10-minute score trigger")
+		}
+	})
 }

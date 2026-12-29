@@ -88,13 +88,22 @@ func (r *networkFleetRollup) add(at int64, bucket qualityBucketData, wire []byte
 // RefreshNetworkFleet processes the markers present at the start of this pass.
 // Series-days share a bounded transaction, releasing the writer between batches.
 func (s *Store) RefreshNetworkFleet(ctx context.Context) (int, error) {
-	return s.refreshNetworkFleet(ctx, 0)
+	total, _, err := s.refreshNetworkFleet(ctx, 0, 0)
+	return total, err
 }
 
-func (s *Store) refreshNetworkFleet(ctx context.Context, expiringBefore int64) (int, error) {
+// RefreshNetworkFleetBudget bounds a catch-up pass by wall-clock budget,
+// stopping cleanly between committed batches and reporting whether more
+// markers remain.
+func (s *Store) RefreshNetworkFleetBudget(ctx context.Context, budget time.Duration) (int, bool, error) {
+	return s.refreshNetworkFleet(ctx, 0, budget)
+}
+
+func (s *Store) refreshNetworkFleet(ctx context.Context, expiringBefore int64, budget time.Duration) (int, bool, error) {
+	started := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT d.series_id,d.day_start FROM quality_fleet_dirty d
@@ -103,21 +112,21 @@ func (s *Store) refreshNetworkFleet(ctx context.Context, expiringBefore int64) (
 			AND b.bucket_start>=d.day_start AND b.bucket_start<MIN(d.day_start+86400000,?)
 		)) ORDER BY d.dirty_since,d.series_id,d.day_start`, expiringBefore, expiringBefore, expiringBefore)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var keys []qualitySeriesDay
 	for rows.Next() {
 		var key qualitySeriesDay
 		if err := rows.Scan(&key.series, &key.day); err != nil {
 			rows.Close()
-			return 0, err
+			return 0, false, err
 		}
 		keys = append(keys, key)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if expiringBefore == 0 {
 		// Deleting an Agent can cascade its markers before the worker sees
@@ -133,23 +142,28 @@ func (s *Store) refreshNetworkFleet(ctx context.Context, expiringBefore int64) (
 		s.qualityRollupMu.Unlock()
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
+	var warn qualityRetainWarn
+	defer warn.flush()
 	total := 0
 	for len(keys) != 0 {
-		consumed, refreshed, err := s.refreshNetworkFleetBatch(ctx, keys)
+		consumed, refreshed, err := s.refreshNetworkFleetBatch(ctx, keys, &warn)
 		if err != nil {
-			return total, err
+			return total, len(keys) != 0, err
 		}
 		total += refreshed
 		keys = keys[consumed:]
+		if budget > 0 && len(keys) != 0 && time.Since(started) >= budget {
+			return total, true, nil
+		}
 	}
-	return total, nil
+	return total, false, nil
 }
 
 // Time the work after obtaining the writer and leave time for the commit.
 // Completing a series-day and deleting its marker share the transaction.
-func (s *Store) refreshNetworkFleetBatch(ctx context.Context, keys []qualitySeriesDay) (int, int, error) {
+func (s *Store) refreshNetworkFleetBatch(ctx context.Context, keys []qualitySeriesDay, warn *qualityRetainWarn) (int, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
@@ -160,7 +174,7 @@ func (s *Store) refreshNetworkFleetBatch(ctx context.Context, keys []qualitySeri
 	defer s.qualityRollupMu.Unlock()
 	var consumed, refreshed int
 	for _, key := range keys[:min(networkFleetBatchSeries, len(keys))] {
-		updated, err := s.materializeNetworkFleetSeriesDay(ctx, tx, key)
+		updated, err := s.materializeNetworkFleetSeriesDay(ctx, tx, key, warn)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -181,7 +195,7 @@ func (s *Store) refreshNetworkFleetBatch(ctx context.Context, keys []qualitySeri
 	return consumed, refreshed, nil
 }
 
-func (s *Store) materializeNetworkFleetSeriesDay(ctx context.Context, tx *sql.Tx, key qualitySeriesDay) (bool, error) {
+func (s *Store) materializeNetworkFleetSeriesDay(ctx context.Context, tx *sql.Tx, key qualitySeriesDay, warn *qualityRetainWarn) (bool, error) {
 	var agent, semantics string
 	err := tx.QueryRowContext(ctx, `SELECT s.agent_id,s.semantics FROM quality_fleet_dirty d
 		JOIN quality_series s ON s.id=d.series_id WHERE d.series_id=? AND d.day_start=?`, key.series, key.day).Scan(&agent, &semantics)
@@ -191,7 +205,7 @@ func (s *Store) materializeNetworkFleetSeriesDay(ctx context.Context, tx *sql.Tx
 	if err != nil {
 		return false, err
 	}
-	if err := materializeQualityHoursTx(ctx, tx, key, agent, s.qualityRollupHours[key]); err != nil {
+	if err := materializeQualityHoursTx(ctx, tx, key, agent, s.qualityRollupHours[key], warn); err != nil {
 		return false, err
 	}
 	if semantics == protocol.QualityStagedSemantics || semantics == protocol.QualityTCPLossSemantics {
