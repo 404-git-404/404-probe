@@ -79,6 +79,30 @@ func (p *NearbyPairing) SetLease(holder, standby string) {
 	must(p.t, store.writeLease(ctx, etag, l))
 }
 
+// SetHandoff records a pending planned handover request on the fake R2.
+func (p *NearbyPairing) SetHandoff(to string, term uint64) {
+	p.t.Helper()
+	p.SetHandoffAt(to, term, time.Now().UTC())
+}
+
+// SetHandoffAt is SetHandoff with the time the request says it was made.
+func (p *NearbyPairing) SetHandoffAt(to string, term uint64, requested time.Time) {
+	p.t.Helper()
+	ctx := context.Background()
+	store := p.store()
+	var prior handoff
+	etag, _ := store.read(ctx, "handoff", &prior)
+	must(p.t, store.write(ctx, "handoff", etag, handoff{To: to, Term: term, Nonce: "test-nonce", RequestedAt: requested}))
+}
+
+// ClearHandoff removes any pending planned handover request on the fake R2.
+func (p *NearbyPairing) ClearHandoff() {
+	p.t.Helper()
+	p.r2.mu.Lock()
+	delete(p.r2.objects, "ha/handoff")
+	p.r2.mu.Unlock()
+}
+
 // Report is a machine's own report: its clock is off by clock, and it was
 // written age ago.
 func (p *NearbyPairing) Report(node, version string, clock, age time.Duration) {

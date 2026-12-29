@@ -25,16 +25,16 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 
 ## 发布
 
-1. 各批次互审后，从 `main` 开出 `dev/v1.9.0`。合入已评审的前端、后端和文档改动后，执行快速档 A 段并推送开发分支。A 段通过后进入 C 段发布和真机验证。
+1. 各批次互审后，从 `main` 开出 `dev/v2.0.0`。合入已评审的前端、后端和文档改动，全部合并后统一跑一次全量测试，再做发布准备并推送开发分支。通过后进入 C 段发布和真机验证。
 2. 准备 UTF-8 LF 的发布说明，再用下列命令生成候选。输出路径使用仓库外的 ASCII 正斜杠路径。
 
    ```powershell
-   python -B scripts/release.py prepare --version v1.9.0 --from-version v1.8.5 --upgrade-floor v1.8.4 --out D:/Claude-Github/release-records/v1.9.0/tmp-rel/prepare --notes D:/Claude-Github/release-records/v1.9.0/tmp-rel/RELEASE_NOTES_v1.9.0.md
+   python -B scripts/release.py prepare --version v2.0.0 --from-version v1.9.0 --upgrade-floor v1.8.5 --out D:/Claude-Github/release-records/v2.0.0/tmp-rel/prepare --notes D:/Claude-Github/release-records/v2.0.0/tmp-rel/RELEASE_NOTES_v2.0.0.md
    ```
 
    命令在独立克隆产生候选提交。快速档用 `bt` 在编译机上跑：`quick`、`fixtures`（动态安装器夹具，零跳过）、`release.py shell`，再用 `release.py build` 和 `verify` 生成和校验七件产物。新增或改动的前端测试沿用交叉评审结果或单独补测。A 段沿用改动包的竞态检查结果。
-3. v1.9.0 支持从 v1.8.5 或 v1.8.4 升级，最低数据库 schema 为 56，当前 schema 为 57。A 段用带大量资源和网络质量历史的库演练两个升级起点，只运行二进制，记录用时、完整性、外键和行数，并强杀一次迁移确认能重来。C 段在测试机做主备演练和单机升级验证。单机日常升级先升 Server，再由面板升级 Agent；主备模式只能先升级备机，步骤见 [docs/ha.md](docs/ha.md)。升级窗口由安装器保证。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
-4. C 段将验收通过的候选合入 `main` 并推到 `release/v1.9.0`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，把 v1.9.0 标为 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
+3. v2.0.0 支持从 v1.9.0 或 v1.8.5 升级，最低数据库 schema 为 56，当前 schema 为 57，本版没有新迁移。C 段在测试机做主备升级和单机升级验证。单机日常升级先升 Server，再由面板升级 Agent；主备模式只能先升级备机，步骤见 [docs/ha.md](docs/ha.md)。就近访问开着时，备机升级会一起换掉面板程序。升级窗口由安装器保证。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
+4. C 段将验收通过的候选合入 `main` 并推到 `release/v2.0.0`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，把 v2.0.0 标为 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
 
 Web 升级按精确 tag 解析目标版本。目标 release 必须是已发布的正式版本，草稿和预发布均不可用。测试 Server 必须运行该 release 对应的提交。
 

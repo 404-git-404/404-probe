@@ -5,6 +5,7 @@ package ha_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -716,6 +717,151 @@ func TestNearbySyncRestartsServerOncePerConfig(t *testing.T) {
 	}
 	if got := w.primary.restarts["404-probe-server.service"]; got != 3 {
 		t.Fatalf("user-run on did not restart Server: restarts = %d, want 3", got)
+	}
+}
+
+// A Server paused for a handover must not be restarted by the timer, also on a
+// machine that never restarted it before: that restart broke the takeover.
+func TestNearbySyncLeavesAPausedServerAlone(t *testing.T) {
+	w := newNBWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	const marker = "/var/lib/404-probe-ha/nearby/server-restarted"
+	w.primary.write(marker, "")
+	pause := func(paused bool) {
+		w.primary.mu.Lock()
+		defer w.primary.mu.Unlock()
+		w.primary.serverPaused = paused
+	}
+	pause(true)
+	if err := w.primary.env.Sync(context.Background()); err == nil {
+		t.Fatal("expected the sync to report a Server that does not answer")
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("a paused Server was restarted: %d restarts, want the 1 of \"on\"", got)
+	}
+	pause(false)
+	if err := w.primary.env.Sync(context.Background()); err != nil {
+		t.Fatalf("sync after the handover: %v", err)
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("restarted after the handover: %d restarts", got)
+	}
+}
+
+// A pending handoff on R2 (before Server pauses to 503), an unexpected HTTP
+// status, or a role switch during "ha nearby on" must never restart Server.
+func TestNearbyLeavesServerAloneDuringPendingHandoffAndRoleChange(t *testing.T) {
+	w := newNBWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	const marker = "/var/lib/404-probe-ha/nearby/server-restarted"
+	w.primary.write(marker, "")
+
+	// Server answers 404 (panel not yet loaded), but a handoff is pending on R2.
+	w.primary.mu.Lock()
+	w.primary.serverPanel = false
+	w.primary.mu.Unlock()
+	pairing := w.pair.(*ha.NearbyPairing)
+	pairing.SetHandoff(nodeFRA, 1)
+	if err := w.primary.env.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "正在换班") {
+		t.Fatalf("sync with pending handoff: %v", err)
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("Server was restarted while handoff was pending: %d restarts", got)
+	}
+	pairing.ClearHandoff()
+
+	// Unexpected non-5xx status (e.g. 429) must also not restart Server.
+	w.primary.mu.Lock()
+	w.primary.serverStatus = http.StatusTooManyRequests
+	w.primary.mu.Unlock()
+	if err := w.primary.env.Sync(context.Background()); err == nil {
+		t.Fatal("expected error on HTTP 429")
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("Server was restarted on HTTP 429: %d restarts", got)
+	}
+	w.primary.mu.Lock()
+	w.primary.serverStatus = 0
+	w.primary.mu.Unlock()
+
+	// Manual "ha nearby on": if the lease moves away before activate(), Server
+	// on the demoted node must not be restarted.
+	w.cf.After = func(method, path string) {
+		if method == http.MethodPut && strings.Contains(path, "/workers/scripts/") {
+			w.pair.SetLease(nodeFRA, nodeLAX)
+		}
+	}
+	if err := w.on("", "", "", "y", "", ""); err == nil || !strings.Contains(err.Error(), "已经不是当班机") {
+		t.Fatalf("on after role change: %v", err)
+	}
+	if got := w.primary.restarts["404-probe-server.service"]; got != 1 {
+		t.Fatalf("demoted Server was restarted by manual on: %d restarts", got)
+	}
+}
+
+// A request left behind by a handover that never finished (its Server was
+// restarted midway, so nobody removed it and the term did not change) must not
+// keep the machine on duty "handing over" for good.
+func TestNearbyForgetsAnAbandonedHandoff(t *testing.T) {
+	w := newNBWorld(t)
+	if err := w.on(); err != nil {
+		t.Fatalf("on: %v", err)
+	}
+	const marker = "/var/lib/404-probe-ha/nearby/server-restarted"
+	pairing := w.pair.(*ha.NearbyPairing)
+	for _, tc := range []struct {
+		name      string
+		requested time.Time
+		pending   bool
+	}{
+		{"just asked", time.Now(), true},
+		{"the standby still waits", time.Now().Add(-4 * time.Minute), true},
+		{"ten minutes, within the clock error", time.Now().Add(-10*time.Minute - 30*time.Second), true},
+		{"a standby clock slightly ahead", time.Now().Add(30 * time.Second), true},
+		{"long abandoned", time.Now().Add(-12 * time.Minute), false},
+		{"no time at all", time.Time{}, false},
+		{"far in the future", time.Now().Add(time.Hour), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w.primary.write(marker, "")
+			w.primary.mu.Lock()
+			w.primary.serverPanel = false
+			before := w.primary.restarts["404-probe-server.service"]
+			w.primary.mu.Unlock()
+			pairing.SetHandoffAt(nodeFRA, 1, tc.requested.UTC())
+			defer pairing.ClearHandoff()
+			err := w.primary.env.Sync(context.Background())
+			restarts := w.primary.restarts["404-probe-server.service"] - before
+			if tc.pending {
+				if err == nil || !strings.Contains(err.Error(), "正在换班") || restarts != 0 {
+					t.Fatalf("handover in progress: %d restarts, %v", restarts, err)
+				}
+			} else if err != nil || restarts != 1 {
+				t.Fatalf("abandoned request: %d restarts, %v", restarts, err)
+			}
+		})
+	}
+}
+
+// If the Agent address itself is not proxied by Cloudflare, EdgeTransport would
+// dial a non-Cloudflare origin for the new panel/backend names; plan() must
+// reject this upfront before creating any Cloudflare resources.
+func TestNearbyRejectsUnproxiedAgentHost(t *testing.T) {
+	w := newNBWorld(t)
+	w.cf.Lock()
+	w.cf.Records["r-agent"].Proxied = false
+	w.cf.Unlock()
+	before := w.cf.Snapshot()
+	err := w.on()
+	if err == nil || !strings.Contains(err.Error(), "没有开启代理") {
+		t.Fatalf("expected unproxied agent host rejection, got %v", err)
+	}
+	if w.cf.Snapshot() != before || w.cf.Changes() != 0 {
+		t.Fatalf("Cloudflare was changed despite unproxied agent host (changes=%d)", w.cf.Changes())
 	}
 }
 

@@ -109,6 +109,9 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 var renamePath = regexp.MustCompile(`^/api/v1/web/agents/([0-9a-f]{32})/name$`)
 
+// renameOrder holds one lock per device in each Server process.
+var renameOrder sync.Map
+
 func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 	var setup serverSetup
 	readFile(os.Getenv(envServerChild), &setup)
@@ -144,6 +147,18 @@ func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 		if r.URL.Path == "/api/v1/report" || strings.HasPrefix(r.URL.Path, "/api/v1/agent/") {
 			record(execution{Agent: "report", Name: r.URL.Path, Node: child.Node})
 		}
+		// A write a handover test marks as late has passed the request gate and
+		// is still on its way until this Server is as far as the test says.
+		if until := r.Header.Get(headerLate); until != "" {
+			writer := &statusWriter{ResponseWriter: w}
+			record(execution{Agent: passedGate, Name: r.URL.Path, Node: child.Node})
+			defer func() { // also when the gate drops the answer
+				record(execution{Agent: carriedOut, Name: r.URL.Path, Sent: int64(writer.status), Node: child.Node})
+			}()
+			r.Body = &lateBody{ReadCloser: r.Body, wait: func() { holdBack(child.Authority, until) }}
+			handler.ServeHTTP(writer, r)
+			return
+		}
 		found := renamePath.FindStringSubmatch(r.URL.Path)
 		if r.Method != http.MethodPut || found == nil {
 			handler.ServeHTTP(w, r)
@@ -155,8 +170,25 @@ func buildServer(child ha.PanelChild) (http.Handler, func(), error) {
 			Name string `json:"name"`
 		}
 		_ = json.Unmarshal(body, &request)
+		if strings.HasPrefix(request.Name, latePrefix) {
+			record(execution{Agent: passedGate, Name: r.URL.Path, Node: child.Node})
+			holdBack(child.Authority, untilNotServing)
+			status := &statusWriter{ResponseWriter: w}
+			defer func() {
+				record(execution{Agent: carriedOut, Name: r.URL.Path, Sent: int64(status.status), Node: child.Node})
+			}()
+			handler.ServeHTTP(status, r)
+			return
+		}
 		sent, _ := strconv.ParseInt(r.Header.Get(panelproto.HeaderSentAt), 10, 64)
 		writer := &statusWriter{ResponseWriter: w}
+		// The log is what a later read is judged against, so it must be in the
+		// order the Server saved: two changes of one device wait for each other
+		// from saving until they are written down.
+		order, _ := renameOrder.LoadOrStore(found[1], new(sync.Mutex))
+		lock := order.(*sync.Mutex)
+		lock.Lock()
+		defer lock.Unlock()
 		handler.ServeHTTP(writer, r)
 		if writer.status == http.StatusOK {
 			// Written before the answer leaves, which is when this returns.
@@ -885,11 +917,15 @@ func TestPanelChaos(t *testing.T) {
 		if got == want {
 			return
 		}
+		// Asked before the log is read: a writer that has its answer by now has
+		// its change in the log. The other way round, an answer arriving between
+		// the two looks made a newer value pass for one that was never saved.
+		_, pending := unsettled.Load(got)
 		at := position()
 		if at[got] > at[want] {
 			return
 		}
-		if _, pending := unsettled.Load(got); pending && at[got] == 0 {
+		if pending && at[got] == 0 {
 			return
 		}
 		t.Errorf("seed %d: %s read %q (executed %d) from %s after %q (executed %d) was confirmed there; detail=%v",

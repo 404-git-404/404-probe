@@ -343,8 +343,15 @@ func TestNearbyRunningPair(t *testing.T) {
 		status, _ := user.rename("after")
 		return status == http.StatusOK
 	})
+	// Each program takes a moment to reach the new machine on duty; until then
+	// its sync says just that. Anything else is an error at once.
 	for _, node := range []string{"nodeB", "nodeA"} {
-		if err := syncNode(node); err != nil {
+		var err error
+		eventually(node+" connected to the new machine on duty", func() bool {
+			err = syncNode(node)
+			return err == nil || !strings.Contains(err.Error(), "面板程序还没连上当班机")
+		})
+		if err != nil {
 			t.Errorf("%s: sync after the takeover: %v", node, err)
 		}
 	}

@@ -139,6 +139,35 @@ func (s *LeaseStore) Read(ctx context.Context) (Lease, string, error) {
 	return l, etag, nil
 }
 
+// A handover request older than this is left over: the standby gives up after
+// five minutes. Its Server may have been restarted midway, so that nothing
+// removed the request and the term never changed.
+const handoffAbandoned = 10 * time.Minute
+
+// HandoffPending reports whether a planned handover to the registered standby
+// has been requested for lease's current term and may still be under way at
+// now. The request is dated by the standby's clock, so the usual clock error is
+// allowed on either side.
+func (s *LeaseStore) HandoffPending(ctx context.Context, lease Lease, now time.Time) (bool, error) {
+	if lease.Standby == "" {
+		return false, nil
+	}
+	var h handoff
+	_, err := s.read(ctx, "handoff", &h)
+	if errors.Is(err, backup.ErrObjectMissing) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// A missing time is far in the past.
+	age := now.Sub(h.RequestedAt)
+	if age > handoffAbandoned+clockSkewLimit || age < -clockSkewLimit {
+		return false, nil
+	}
+	return h.Term == lease.Term && h.Nonce != "" && h.To == lease.Standby, nil
+}
+
 func (s *LeaseStore) read(ctx context.Context, key string, value any) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, leaseTimeout)
 	defer cancel()

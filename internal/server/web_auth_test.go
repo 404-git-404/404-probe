@@ -206,7 +206,7 @@ func TestWebLoginFaviconDoesNotRotateCSRFToken(t *testing.T) {
 	request.AddCookie(loginCookie)
 	response := httptest.NewRecorder()
 	app.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "login-error") {
+	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "密码不正确。") || strings.Contains(response.Body.String(), "登录失败") {
 		t.Fatalf("login status=%d body=%s", response.Code, response.Body.String())
 	}
 }

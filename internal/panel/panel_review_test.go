@@ -226,6 +226,20 @@ func TestSkinCSSCachedAndInvalidated(t *testing.T) {
 		t.Fatalf("activate skin1: %d %s", got.status, got.body)
 	}
 
+	// The Server queues a notice to drop kept results for each of those changes,
+	// and it can arrive after the change was answered. A logout made on the other
+	// panel travels to a on the same channel, behind them: once a refuses that
+	// session, a has applied every notice.
+	leaving := c.browser()
+	leaving.mustLogin(a)
+	left := leaving.clone()
+	if got := leaving.form(other, "/logout", url.Values{"csrf_token": {leaving.csrf}}); got.status != http.StatusSeeOther {
+		t.Fatalf("logout: %d %s", got.status, got.body)
+	}
+	eventually(t, "a caught up with the Server", func() bool {
+		return left.get(a, "/api/v1/web/session").status == http.StatusUnauthorized
+	})
+
 	// Unauthenticated visitor (Worker key only, no session cookie).
 	anon := c.browser()
 	before := c.reached("GET", "/skin.css")

@@ -38,7 +38,8 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>404-probe · 登录</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/skin.css"></head>
 <body><main class="login"><article class="login-card"><h1>404-probe</h1><p>管理员登录</p>
-{{if .Failed}}<div class="login-error" role="alert">登录失败，请稍后重试。</div>{{end}}
+{{if .Failed}}<div class="login-error" role="alert">密码不正确。</div>{{end}}
+{{if .Unchecked}}<div class="login-error" role="alert">登录失败，请稍后重试。</div>{{end}}
 {{if .Expired}}<div class="login-error" role="alert">登录请求已过期，请重新登录。</div>{{end}}
 {{if .Busy}}<div class="login-error" role="alert" data-error="busy">服务器正忙，请稍后重试。</div>{{end}}
 <form method="post" action="/login"><input type="text" autocomplete="username" value="404-probe" hidden tabindex="-1" aria-hidden="true"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -98,6 +99,7 @@ type webTargetContextKey struct{}
 type webLoginPageView struct {
 	CSRFToken string
 	Failed    bool
+	Unchecked bool // the password could not be compared
 	Expired   bool
 	Busy      bool
 }
@@ -461,6 +463,11 @@ func (a *App) handleWebLogin(w http.ResponseWriter, r *http.Request) {
 	valid := err == nil && credential.Revision == target.credRev && auth.VerifyPassword(credential.PasswordHash, []byte(r.PostForm.Get("password")))
 	a.webAuth.endPasswordCheck()
 	if !valid {
+		// Only a password that was compared is called wrong.
+		if err != nil || credential.Revision != target.credRev {
+			a.renderWebLoginPage(w, r, http.StatusUnauthorized, webLoginPageView{Unchecked: true})
+			return
+		}
 		a.renderWebLogin(w, r, http.StatusUnauthorized, true, false)
 		return
 	}

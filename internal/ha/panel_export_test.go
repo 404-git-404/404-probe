@@ -86,6 +86,10 @@ func NewPanelPair(t *testing.T, scale int, seed func(context.Context, *storage.S
 	for _, node := range []string{"nodeA", "nodeB"} {
 		m := newChaosMachine(t, node, base, config(node, endpoint(node)), scale, p.tracker)
 		m.faultKey = node
+		// This Server shuts down with cmd/server's own limits, which are not
+		// scaled, so systemd's are not either (packaging/systemd/ha/server.conf).
+		// Scaled ones killed a busy Server that was still finishing a request.
+		m.systemd.watchdogSec, m.systemd.stopTimeout = 15*time.Second, 20*time.Second
 		p.machines[node] = m
 	}
 	t.Cleanup(func() {
@@ -330,20 +334,20 @@ func RunPanelServerChild(specPath string, build func(PanelChild) (http.Handler, 
 	if err := authority.ListenSettings(ctx); err != nil {
 		exit(1, "settings", err)
 	}
-	go authority.RunHandoffs(ctx, primary, func(c context.Context) error { return StopTunnel(c, spec.Runtime) })
+	go authority.RunHandoffs(ctx, primary, func(c context.Context) error {
+		if _, err := os.Stat(filepath.Join(spec.Runtime, refuseDrain)); err == nil {
+			// Long enough for a queued write to be waiting behind the handover.
+			time.Sleep(500 * time.Millisecond)
+			return errors.New("test: the tunnel does not stop")
+		}
+		return StopTunnel(c, spec.Runtime)
+	})
 	handler, shutdown, err := build(PanelChild{Node: spec.Config.Node, PublicOrigin: spec.Config.PublicOrigin, Store: store,
 		Authority: authority, Primary: primary})
 	if err != nil {
 		exit(1, "server", err)
 	}
-	server := &http.Server{ReadHeaderTimeout: 2 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !authority.Serving() {
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		handler.ServeHTTP(w, r)
-	})}
+	server := &http.Server{ReadHeaderTimeout: 2 * time.Second, Handler: authority.Gate(handler)}
 	listener, err := net.Listen("tcp", spec.Listen)
 	if err != nil {
 		exit(1, "listen", err)
@@ -356,21 +360,19 @@ func RunPanelServerChild(specPath string, build func(PanelChild) (http.Handler, 
 	}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
-	stop := func() {
+	stop := func(limit time.Duration) {
 		_ = authority.PauseServing()
 		shutdown()
-		grace, done := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer done()
-		_ = server.Shutdown(grace)
+		shutdownLikeServe(server, limit)
 	}
 	select {
 	case err := <-served:
 		exit(1, "serve", err)
 	case <-ctx.Done():
-		stop()
+		stop(10 * time.Second)
 	case <-authority.Done():
-		time.AfterFunc(250*time.Millisecond, func() { os.Exit(ExitFenced) })
-		stop()
+		time.AfterFunc(10*time.Second, func() { os.Exit(ExitFenced) })
+		stop(9 * time.Second)
 		cancel()
 		_ = primary.Close()
 		_ = store.Close()
@@ -381,4 +383,94 @@ func RunPanelServerChild(specPath string, build func(PanelChild) (http.Handler, 
 	_ = store.Close()
 	authority.Close()
 	os.Exit(0)
+}
+
+// shutdownLikeServe closes a test Server in the order cmd/server does: requests
+// get limit to finish, then their connections are closed. The caller cancels
+// the Server's context only after that.
+func shutdownLikeServe(server *http.Server, limit time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	if server.Shutdown(ctx) != nil {
+		_ = server.Close()
+	}
+}
+
+// refuseDrain in a machine's runtime directory makes its Server's handover fail
+// after the request gate has closed, so the handover is withdrawn.
+const refuseDrain = "refuse-drain"
+
+// RefuseHandover makes a machine give up every handover it starts.
+func (p *PanelPair) RefuseHandover(node string) {
+	p.t.Helper()
+	must(p.t, os.WriteFile(filepath.Join(p.machines[node].runtime, refuseDrain), nil, 0600))
+}
+
+// RequestTakeover asks once for a planned switch and returns what "ha takeover"
+// would report.
+func (p *PanelPair) RequestTakeover() error {
+	l, _, err := p.leases.Read(context.Background())
+	if err != nil {
+		return err
+	}
+	standby := p.machines[l.Standby]
+	if standby == nil {
+		return errors.New("no standby")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = Control(ctx, standby.runtime, ControlRequest{Action: "takeover"})
+	return err
+}
+
+// SetAuto turns automatic takeover on or off, on the machine on duty.
+func (p *PanelPair) SetAuto(on bool) {
+	p.t.Helper()
+	holder, _, err := p.Lease()
+	must(p.t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = Control(ctx, p.machines[holder].runtime, ControlRequest{Action: "auto", Auto: on})
+	must(p.t, err)
+	p.wait("the switch", func() bool {
+		l, _, err := p.leases.Read(context.Background())
+		return err == nil && l.AutoFailover == on
+	})
+}
+
+// Isolate cuts a machine off R2, daemon and Server alike.
+func (p *PanelPair) Isolate(node string) {
+	p.r2.setFault(p.machines[node].faultKey, chaosNodeFault{offline: true})
+}
+
+// Reconnect gives every machine R2 again.
+func (p *PanelPair) Reconnect() { p.r2.clearFaults() }
+
+// ForceTakeover is "ha takeover --force" on the standby of a machine that has
+// been cut off and whose public address has gone, while its Server still runs.
+func (p *PanelPair) ForceTakeover() {
+	p.t.Helper()
+	l, _, err := p.leases.Read(context.Background())
+	must(p.t, err)
+	old, standby := p.machines[l.Holder], p.machines[l.Standby]
+	// Its daemon is dead, so only the Server itself can find out.
+	old.stopDaemon()
+	must(p.t, old.systemd.Stop(context.Background(), "cloudflared.service"))
+	p.Isolate(l.Holder)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	prepared, err := Control(ctx, standby.runtime, ControlRequest{Action: "force-prepare"})
+	must(p.t, err)
+	_, err = Control(ctx, standby.runtime, ControlRequest{Action: "force", Token: prepared.Token})
+	must(p.t, err)
+}
+
+// WaitHolder waits until node is on duty and its Server serves.
+func (p *PanelPair) WaitHolder(node string) {
+	p.t.Helper()
+	p.wait(node+" on duty", func() bool {
+		l, _, err := p.leases.Read(context.Background())
+		active := p.tracker.activeNodes()
+		return err == nil && l.Holder == node && len(active) == 1 && active[0] == node
+	})
 }

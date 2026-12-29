@@ -555,15 +555,7 @@ func serve(args []string) error {
 	var fenced <-chan struct{}
 	if authority != nil {
 		fenced = authority.Done()
-		base := httpServer.Handler
-		httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !authority.Serving() {
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			base.ServeHTTP(w, r)
-		})
+		httpServer.Handler = authority.Gate(httpServer.Handler)
 		listener, err := net.Listen("tcp", *listen)
 		if err != nil {
 			return err

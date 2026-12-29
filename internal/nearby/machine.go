@@ -297,7 +297,20 @@ func (e *Env) serverHasPanel(ctx context.Context, server string, p *pair) (bool,
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4<<10))
-	return response.StatusCode == http.StatusNoContent, nil
+	// A Server handing duty over, or not serving yet, answers everything 503.
+	// Only 404 (no panel route) or a Server-signed 403 (panel key mismatch)
+	// says the running Server needs a restart to load panel-server.json.
+	switch response.StatusCode {
+	case http.StatusNoContent:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	case http.StatusForbidden:
+		if response.Header.Get(panelproto.HeaderServer) != "" {
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("Server answered HTTP %d", response.StatusCode)
 }
 
 // localInfo asks this machine's own panel program.
