@@ -155,8 +155,8 @@ func TestQualityMaterializationMatchesSynchronousWriter(t *testing.T) {
 	if err := s.db.QueryRowContext(ctx, `SELECT series_id,day_start FROM quality_fleet_dirty ORDER BY day_start,series_id LIMIT 1`).Scan(&first.series, &first.day); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.refreshNetworkFleetDay(ctx, first); err != nil || n != 1 {
-		t.Fatalf("first day: %d %v", n, err)
+	if consumed, n, err := s.refreshNetworkFleetBatch(ctx, []qualitySeriesDay{first}); err != nil || consumed != 1 || n != 1 {
+		t.Fatalf("first day: consumed=%d refreshed=%d err=%v", consumed, n, err)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)

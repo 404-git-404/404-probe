@@ -10,9 +10,11 @@ import (
 )
 
 const (
-	networkFleetShortMS  = 3 * qualityHourMS
-	networkFleetDayMS    = 24 * qualityHourMS
-	networkFleetMaxStale = 10 * time.Minute
+	networkFleetShortMS     = 3 * qualityHourMS
+	networkFleetDayMS       = 24 * qualityHourMS
+	networkFleetMaxStale    = 10 * time.Minute
+	networkFleetBatchSeries = 16
+	networkFleetBatchWork   = 20 * time.Millisecond
 )
 
 func migrateNetworkFleet43Tx(ctx context.Context, tx *sql.Tx) error {
@@ -84,7 +86,7 @@ func (r *networkFleetRollup) add(at int64, bucket qualityBucketData, wire []byte
 }
 
 // RefreshNetworkFleet processes the markers present at the start of this pass.
-// Each series-day commits separately, releasing the writer to queued uploads.
+// Series-days share a bounded transaction, releasing the writer between batches.
 func (s *Store) RefreshNetworkFleet(ctx context.Context) (int, error) {
 	return s.refreshNetworkFleet(ctx, 0)
 }
@@ -134,51 +136,71 @@ func (s *Store) refreshNetworkFleet(ctx context.Context, expiringBefore int64) (
 		return 0, err
 	}
 	total := 0
-	for _, key := range keys {
-		n, err := s.refreshNetworkFleetDay(ctx, key)
-		total += n
+	for len(keys) != 0 {
+		consumed, refreshed, err := s.refreshNetworkFleetBatch(ctx, keys)
 		if err != nil {
 			return total, err
 		}
+		total += refreshed
+		keys = keys[consumed:]
 	}
 	return total, nil
 }
 
-// The materialized buckets and dirty-marker removal commit together.
-func (s *Store) refreshNetworkFleetDay(ctx context.Context, key qualitySeriesDay) (int, error) {
+// Time the work after obtaining the writer and leave time for the commit.
+// Completing a series-day and deleting its marker share the transaction.
+func (s *Store) refreshNetworkFleetBatch(ctx context.Context, keys []qualitySeriesDay) (int, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+	started := time.Now()
 	defer tx.Rollback()
 	s.qualityRollupMu.Lock()
 	defer s.qualityRollupMu.Unlock()
+	var consumed, refreshed int
+	for _, key := range keys[:min(networkFleetBatchSeries, len(keys))] {
+		updated, err := s.materializeNetworkFleetSeriesDay(ctx, tx, key)
+		if err != nil {
+			return 0, 0, err
+		}
+		consumed++
+		if updated {
+			refreshed++
+		}
+		if time.Since(started) >= networkFleetBatchWork {
+			break
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	for _, key := range keys[:consumed] {
+		delete(s.qualityRollupHours, key)
+	}
+	return consumed, refreshed, nil
+}
+
+func (s *Store) materializeNetworkFleetSeriesDay(ctx context.Context, tx *sql.Tx, key qualitySeriesDay) (bool, error) {
 	var agent, semantics string
-	err = tx.QueryRowContext(ctx, `SELECT s.agent_id,s.semantics FROM quality_fleet_dirty d
+	err := tx.QueryRowContext(ctx, `SELECT s.agent_id,s.semantics FROM quality_fleet_dirty d
 		JOIN quality_series s ON s.id=d.series_id WHERE d.series_id=? AND d.day_start=?`, key.series, key.day).Scan(&agent, &semantics)
 	if err == sql.ErrNoRows {
-		delete(s.qualityRollupHours, key)
-		return 0, nil
+		return false, nil
 	}
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 	if err := materializeQualityHoursTx(ctx, tx, key, agent, s.qualityRollupHours[key]); err != nil {
-		return 0, err
+		return false, err
 	}
 	if semantics == protocol.QualityStagedSemantics || semantics == protocol.QualityTCPLossSemantics {
 		if err := materializeNetworkFleetDay(ctx, tx, key); err != nil {
-			return 0, err
+			return false, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM quality_fleet_dirty WHERE series_id=? AND day_start=?`, key.series, key.day); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	delete(s.qualityRollupHours, key)
-	return 1, nil
+	_, err = tx.ExecContext(ctx, `DELETE FROM quality_fleet_dirty WHERE series_id=? AND day_start=?`, key.series, key.day)
+	return err == nil, err
 }
 
 func materializeNetworkFleetDay(ctx context.Context, tx *sql.Tx, key qualitySeriesDay) error {
