@@ -389,9 +389,15 @@ func TestQualityMaterializationWithUploadBackupRotationAndDeletion(t *testing.T)
 	if err := <-refresh; err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.RefreshNetworkFleet(ctx); err != nil {
+		t.Fatal(err)
+	}
 	var left int
 	if err := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM quality_fleet_dirty) +
 		(SELECT COUNT(*) FROM quality_buckets) + (SELECT COUNT(*) FROM quality_fleet_rollups)`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("deletion left %d rows: %v", left, err)
+	}
+	if len(s.qualityRollupHours) != 0 {
+		t.Fatal("deletion left obsolete hour hints")
 	}
 }

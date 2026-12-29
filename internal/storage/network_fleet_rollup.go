@@ -117,6 +117,19 @@ func (s *Store) refreshNetworkFleet(ctx context.Context, expiringBefore int64) (
 	if err != nil {
 		return 0, err
 	}
+	if expiringBefore == 0 {
+		// Deleting an Agent can cascade its markers before the worker sees
+		// them. Keep hints only for markers in the current writer snapshot.
+		s.qualityRollupMu.Lock()
+		active := make(qualityDirtyHours, min(len(keys), len(s.qualityRollupHours)))
+		for _, key := range keys {
+			if hours, ok := s.qualityRollupHours[key]; ok {
+				active[key] = hours
+			}
+		}
+		s.qualityRollupHours = active
+		s.qualityRollupMu.Unlock()
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
