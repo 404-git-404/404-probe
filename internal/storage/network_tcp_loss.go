@@ -131,18 +131,18 @@ func qualityCellColor(stats NetworkStats, threshold int) (QualityCardState, stri
 }
 
 func networkTCPSemanticsChange(ctx context.Context, tx *sql.Tx, id string, line NetworkLine, start, end int64) (*int64, error) {
-	// A newly committed series may have no retained hour yet.
-	rows, err := tx.QueryContext(ctx, `SELECT s.semantics,(
-  SELECT b.data FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=3600000
-  ORDER BY b.bucket_start LIMIT 1
- ),(
-  SELECT MIN(b.bucket_start) FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=60000
- )
- ,s.id
- FROM quality_series s JOIN quality_targets t ON t.id=s.target_id
- WHERE s.agent_id=? AND s.semantics IN (?,?)
-  AND json_extract(t.payload,'$.slot')=? AND json_extract(t.payload,'$.family')=?
-  AND json_extract(t.payload,'$.protocol')='tcp'`,
+	// A newly committed sample may be earlier than the first stored hour,
+	// or give that hour its first observation after a gap-only bucket.
+	rows, err := tx.QueryContext(ctx, `SELECT s.semantics,s.id,h.bucket_start,h.data,(
+		SELECT MIN(b.bucket_start) FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=60000
+	)
+	FROM quality_series s JOIN quality_targets t ON t.id=s.target_id
+	LEFT JOIN quality_buckets h ON h.series_id=s.id AND h.resolution=3600000 AND h.bucket_start=(
+		SELECT MIN(b.bucket_start) FROM quality_buckets b WHERE b.series_id=s.id AND b.resolution=3600000
+	)
+	WHERE s.agent_id=? AND s.semantics IN (?,?)
+		AND json_extract(t.payload,'$.slot')=? AND json_extract(t.payload,'$.family')=?
+		AND json_extract(t.payload,'$.protocol')='tcp'`,
 		id, protocol.QualityTCPLossSemantics, protocol.QualityStagedSemantics, line.Slot, line.Family)
 	if err != nil {
 		return nil, err
@@ -152,9 +152,9 @@ func networkTCPSemanticsChange(ctx context.Context, tx *sql.Tx, id string, line 
 	for rows.Next() {
 		var sem string
 		var wire []byte
-		var minute sql.NullInt64
+		var storedHour, minute sql.NullInt64
 		var series int64
-		if err := rows.Scan(&sem, &wire, &minute, &series); err != nil {
+		if err := rows.Scan(&sem, &series, &storedHour, &wire, &minute); err != nil {
 			return nil, err
 		}
 		var b qualityBucketData
@@ -164,12 +164,15 @@ func networkTCPSemanticsChange(ctx context.Context, tx *sql.Tx, id string, line 
 				return nil, err
 			}
 		}
-		if minute.Valid && (len(wire) == 0 || b.FirstTime > 0 && minute.Int64 <= b.FirstTime) {
-			hour, err := readQualityMinuteHour(ctx, tx, series, minute.Int64/qualityHourMS*qualityHourMS)
+		minuteHour := minute.Int64 / qualityHourMS * qualityHourMS
+		if minute.Valid && (!storedHour.Valid || minuteHour < storedHour.Int64 ||
+			minuteHour == storedHour.Int64 && (b.FirstTime == 0 || minute.Int64 <= b.FirstTime)) {
+			hour, err := readQualityMinuteHour(ctx, tx, series, minuteHour)
 			if err != nil {
 				return nil, err
 			}
-			if len(wire) == 0 || hour.hour.FirstTime > 0 && hour.hour.FirstTime < b.FirstTime {
+			if !storedHour.Valid || minuteHour < storedHour.Int64 ||
+				hour.hour.FirstTime > 0 && (b.FirstTime == 0 || hour.hour.FirstTime < b.FirstTime) {
 				b = hour.hour
 			}
 		}

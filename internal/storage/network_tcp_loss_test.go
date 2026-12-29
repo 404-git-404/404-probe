@@ -139,6 +139,19 @@ func TestNetworkTCPLossIngestAndMarker(t *testing.T) {
 	if acks := c.upload(now, old, fresh); len(acks) != 2 || acks[0] != "committed" || acks[1] != "committed" {
 		t.Fatalf("mixed batch: %v", acks)
 	}
+	// The hour can already exist as an empty bucket when a gap was reported
+	// before this sample. The transition is still visible before refresh.
+	gapOnly := qualityNewBucket()
+	gapOnly.Gaps = 1
+	wire, err := qualityEncodeBucket(gapOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.s.db.Exec(`INSERT INTO quality_buckets(series_id,resolution,bucket_start,data)
+		SELECT id,3600000,?,? FROM quality_series WHERE target_id=? AND semantics=?`,
+		fresh.StartedAt/qualityHourMS*qualityHourMS, wire, fresh.TargetID, protocol.QualityTCPLossSemantics); err != nil {
+		t.Fatal(err)
+	}
 	out, err := c.s.NetworkHistory(c.ctx, c.id, r39TCP, c.at(0).UnixMilli(), now.UnixMilli(), now)
 	if err != nil {
 		t.Fatal(err)
