@@ -282,6 +282,7 @@
     agent_stopped: ['Agent 停过', '机器没有重启', 'warning'],
     network: ['断网', '机器一直在运行', 'warning'],
     reattached: ['没有原因', '重新接入前的运行信息不可用', 'muted'],
+    paused_before_recovery: ['没有原因', '暂停监控前没有恢复', 'muted'],
   };
 
   function outageDuration(ms) {
@@ -311,7 +312,7 @@
     footer.append(toggle, brief, panel);
     node.append(heading, summary, list, footer);
 
-    let id = null, lifecycle = '', request = null, value = null, expanded = false;
+    let id = null, lifecycle = '', request = null, nextUpdate, value = null, expanded = false;
     function row(outage) {
       const {started_at: start, ended_at: end, duration_ms: duration, reason} = outage;
       const ongoing = end === null;
@@ -323,8 +324,8 @@
       const cause = el('span', 'details-outage-cause');
       cause.append(el('span', 'details-outage-' + tone, label));
       if (note) cause.append(el('small', 'details-note', note));
-      element.append(el('span', '', shortTime(start) + ' — ' + endText),
-        el('span', '', (ongoing ? (duration < 60000 ? '已持续' : '已 ') : '') + outageDuration(duration)), cause);
+      const elapsed = ongoing ? (duration < 60000 ? '已持续不到 1 分钟' : '已 ' + outageDuration(duration)) : outageDuration(duration);
+      element.append(el('span', '', shortTime(start) + ' — ' + endText), el('span', '', elapsed), cause);
       return element;
     }
     function render() {
@@ -351,6 +352,7 @@
       footer.hidden = true;
     }
     async function load() {
+      clearTimeout(nextUpdate);
       request?.abort();
       const controller = new AbortController();
       request = controller;
@@ -361,6 +363,7 @@
         if (!Array.isArray(data?.details)) throw new Error('invalid outage response');
         value = data;
         render();
+        if (data.offline) nextUpdate = setTimeout(load, 60000);
       } catch {
         if (request !== controller) return;
         value = null;
@@ -384,6 +387,7 @@
         void load();
       },
       clear() {
+        clearTimeout(nextUpdate);
         request?.abort();
         request = null;
         id = null;

@@ -1093,7 +1093,7 @@ func (c *change) locateNode(ctx context.Context, node *Node) error {
 		if seen != nil {
 			node.Location = seen
 			name := firstNonEmpty(seen.City, seen.Country, fmt.Sprintf("%.2f,%.2f", seen.Latitude, seen.Longitude))
-			e.say("  %s：%s（自动识别）\n", node.Label, name)
+			e.say("  %s：%s（自动识别）", node.Label, name)
 			return nil
 		}
 		prompt = fmt.Sprintf("  「%s」：没有自动查到位置。请输入「纬度,经度」（例如 34.05,-118.24），直接回车先跳过：", node.Label)

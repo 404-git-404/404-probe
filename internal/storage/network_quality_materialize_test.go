@@ -337,7 +337,7 @@ func TestQualityMaterializationWithUploadBackupRotationAndDeletion(t *testing.T)
 	}
 	snapshot := filepath.Join(t.TempDir(), "before-refresh.db")
 	version, err := s.BackupSnapshot(ctx, snapshot)
-	if err != nil || version != 57 {
+	if err != nil || version != currentSchemaVersion {
 		t.Fatalf("snapshot: version=%d err=%v", version, err)
 	}
 	restored, err := Open(ctx, snapshot)

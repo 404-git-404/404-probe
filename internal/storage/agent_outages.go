@@ -11,17 +11,18 @@ import (
 )
 
 const (
-	outagePanelReboot   = "panel_reboot"
-	outageShutdown      = "shutdown"
-	outagePowerLoss     = "power_loss"
-	outageHostReboot    = "host_reboot"
-	outagePanelStopped  = "panel_stopped"
-	outageAgentStopped  = "agent_stopped"
-	outageNetwork       = "network"
-	outageReattached    = "reattached"
-	outageResumeGraceMS = (2 * time.Minute) / time.Millisecond
-	outageMinMS         = time.Minute / time.Millisecond
-	maxOutageDetails    = 200
+	outagePanelReboot  = "panel_reboot"
+	outageShutdown     = "shutdown"
+	outagePowerLoss    = "power_loss"
+	outageHostReboot   = "host_reboot"
+	outagePanelStopped = "panel_stopped"
+	outageAgentStopped = "agent_stopped"
+	outageNetwork      = "network"
+	outageReattached   = "reattached"
+	outagePaused       = "paused_before_recovery"
+	outageResumeGrace  = 2 * time.Minute
+	outageMin          = time.Minute
+	maxOutageDetails   = 200
 )
 
 type AgentOutage struct {
@@ -49,9 +50,14 @@ type outageEvent struct {
 func outageRecoveryReason(ctx context.Context, tx *sql.Tx, previous, current State, previousExit string) (string, error) {
 	var offline outageEvent
 	err := tx.QueryRowContext(ctx, `SELECT at,kind,COALESCE(reason,'') FROM agent_presence_events
-		WHERE agent_id=? ORDER BY at DESC,id DESC LIMIT 1`, current.AgentID).Scan(&offline.at, &offline.kind, &offline.reason)
+		WHERE agent_id=? AND at<=? ORDER BY at DESC,id DESC LIMIT 1`, current.AgentID, current.LastSeen).
+		Scan(&offline.at, &offline.kind, &offline.reason)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		// Earlier versions could discard the start of a long ongoing outage.
+		err = tx.QueryRowContext(ctx, `SELECT kind FROM agent_presence_anchor WHERE agent_id=?`, current.AgentID).Scan(&offline.kind)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
 	}
 	if err != nil {
 		return "", err
@@ -65,12 +71,15 @@ func outageRecoveryReason(ctx context.Context, tx *sql.Tx, previous, current Sta
 		var previouslySeen bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_sessions
 			WHERE agent_id=? AND first_seen<?)`, current.AgentID, current.LastSeen).Scan(&previouslySeen)
+		if offline.reason == outagePanelStopped {
+			return outagePanelStopped, err
+		}
 		if previouslySeen {
 			return outageReattached, err
 		}
 		return "", err
 	}
-	if offline.kind == "resumed" && current.LastSeen-offline.at <= int64(outageResumeGraceMS) {
+	if offline.kind == "resumed" && current.LastSeen-offline.at <= outageResumeGrace.Milliseconds() {
 		return "", nil
 	}
 
@@ -161,7 +170,7 @@ func (s *Store) AgentOutages(ctx context.Context, id string, now time.Time) (Age
 	details := make([]AgentOutage, 0, maxOutageDetails)
 	detailsCount := 0
 	complete := func(at int64, reason string, recovered, ongoing bool) {
-		if pending.kind == "" || at <= start || (recovered && pending.kind == "resumed" && at-pending.at <= int64(outageResumeGraceMS)) {
+		if pending.kind == "" || at <= start || (recovered && pending.kind == "resumed" && at-pending.at <= outageResumeGrace.Milliseconds()) {
 			return
 		}
 		if reason == "" {
@@ -172,10 +181,10 @@ func (s *Store) AgentOutages(ctx context.Context, id string, now time.Time) (Age
 		case reason == outagePanelStopped && !ongoing:
 			result.PanelCount++
 			return
-		case duration < int64(outageMinMS) && !ongoing:
+		case duration < outageMin.Milliseconds() && !ongoing:
 			result.ShortCount++
 			return
-		case duration >= int64(outageMinMS) && reason != outagePanelStopped:
+		case duration >= outageMin.Milliseconds() && reason != outagePanelStopped:
 			result.Count++
 			result.TotalMS += at - max(start, pending.at)
 		}
@@ -200,7 +209,11 @@ func (s *Store) AgentOutages(ctx context.Context, id string, now time.Time) (Age
 				pending = event
 			}
 		case "paused", "online":
-			complete(event.at, event.reason, event.kind == "online", false)
+			reason := event.reason
+			if event.kind == "paused" && pending.reason == "" {
+				reason = outagePaused
+			}
+			complete(event.at, reason, event.kind == "online", false)
 			pending = outageEvent{}
 		}
 	}

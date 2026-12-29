@@ -34,7 +34,9 @@ func TestAgentOutagesAPIAndPreviousExitHeader(t *testing.T) {
 		return response
 	}
 	unsigned := httptest.NewRecorder()
-	app.Handler().ServeHTTP(unsigned, httptest.NewRequest(http.MethodGet, path, nil))
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	request.Host = app.webAuth.publicOrigin.Host
+	app.Handler().ServeHTTP(unsigned, request)
 	if unsigned.Code != http.StatusUnauthorized {
 		t.Fatalf("without login status=%d", unsigned.Code)
 	}

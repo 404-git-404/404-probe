@@ -68,7 +68,7 @@ func TestNearbyOnFreshThenAgain(t *testing.T) {
 		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
 	}
 	said := w.primary.output.text()
-	for _, want := range []string{"https://panel.example.com", "现在可以删掉这个 Cloudflare 令牌", "会重启一次", "permissionGroupKeys=", "Cloudflare Tunnel → 编辑"} {
+	for _, want := range []string{"https://panel.example.com", "现在可以删掉这个 Cloudflare 令牌", "会重启一次", "permissionGroupKeys=", "Cloudflare Tunnel → 编辑", "洛杉矶：Los Angeles（自动识别）", "法兰克福：Frankfurt（自动识别）"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("output lacks %q", want)
 		}
@@ -264,7 +264,7 @@ func TestNearbyOnUncertainReplies(t *testing.T) {
 
 func TestNearbyOnLocalFailuresUndone(t *testing.T) {
 	for name, break_ := range map[string]func(*nbWorld){
-		"the standby never starts": func(w *nbWorld) { w.standbyIdle = true },
+		"the standby never starts":     func(w *nbWorld) { w.standbyIdle = true },
 		"the connector does not start": func(w *nbWorld) { w.primary.failStart = "404-probe-panel-tunnel.service" },
 		"the Agent address stops working": func(w *nbWorld) {
 			w.agentDown = func() bool {
@@ -405,6 +405,7 @@ func TestNearbyRouteWithoutFailOpen(t *testing.T) {
 
 func TestNearbyLocationTypedIn(t *testing.T) {
 	w := newNBWorld(t)
+	w.noLocation = true
 	if err := w.on("panel.example.com", "", "", "y", "not a place", "31.2,121.5", ""); err != nil {
 		t.Fatalf("on: %v\n%s", err, w.primary.output.text())
 	}
@@ -422,11 +423,11 @@ func TestNearbyPreflight(t *testing.T) {
 		setUp func(*nbWorld)
 		want  string
 	}{
-		"not on duty":  {func(w *nbWorld) { w.pair.SetLease(nodeFRA, nodeLAX) }, "这台不是当班机"},
-		"no standby":   {func(w *nbWorld) { w.pair.SetLease(nodeLAX, "") }, "还没有备机"},
-		"versions":     {func(w *nbWorld) { w.pair.Report(nodeFRA, "v1.9.0", 0, 0) }, "版本不同"},
-		"clocks":       {func(w *nbWorld) { w.pair.Report(nodeFRA, nearbyVersion, 15*time.Second, 0) }, "时钟差"},
-		"standby away": {func(w *nbWorld) { w.pair.Report(nodeFRA, nearbyVersion, 0, 10*time.Minute) }, "备机不在线"},
+		"not on duty":     {func(w *nbWorld) { w.pair.SetLease(nodeFRA, nodeLAX) }, "这台不是当班机"},
+		"no standby":      {func(w *nbWorld) { w.pair.SetLease(nodeLAX, "") }, "还没有备机"},
+		"versions":        {func(w *nbWorld) { w.pair.Report(nodeFRA, "v1.9.0", 0, 0) }, "版本不同"},
+		"clocks":          {func(w *nbWorld) { w.pair.Report(nodeFRA, nearbyVersion, 15*time.Second, 0) }, "时钟差"},
+		"standby away":    {func(w *nbWorld) { w.pair.Report(nodeFRA, nearbyVersion, 0, 10*time.Minute) }, "备机不在线"},
 		"old cloudflared": {func(w *nbWorld) { w.primary.oldFlag = true }, "版本太旧"},
 	} {
 		t.Run(name, func(t *testing.T) {

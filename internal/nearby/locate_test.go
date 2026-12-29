@@ -22,7 +22,9 @@ type locateConsole struct {
 	output  strings.Builder
 }
 
-func (c *locateConsole) Printf(format string, args ...any) { fmt.Fprintf(&c.output, format, args...) }
+func (c *locateConsole) Printf(format string, args ...any) {
+	fmt.Fprintf(&c.output, format+"\n", args...)
+}
 func (c *locateConsole) Ask(prompt string) (string, error) {
 	c.prompts = append(c.prompts, prompt)
 	return c.answer, nil

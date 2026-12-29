@@ -361,13 +361,13 @@ func TestMigration56To57CopiesExistingRebootsAndHistoryMatching(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reopen: migration 57 runs.
+	// Reopen through the current schema and check the migrated reboot records.
 	s, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 57 {
+	if v, err := s.SchemaVersion(ctx); err != nil || v != currentSchemaVersion {
 		t.Fatalf("schema version = %d, err = %v", v, err)
 	}
 

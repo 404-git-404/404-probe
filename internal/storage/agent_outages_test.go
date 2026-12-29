@@ -43,7 +43,7 @@ func TestOutageRecoveryReasons(t *testing.T) {
 		{name: "network", want: outageNetwork},
 		{name: "panel stopped", want: outagePanelStopped, panelStop: true, newSession: true},
 		{name: "reboot outranks panel", want: outagePowerLoss, panelStop: true, reboot: true, exit: protocol.AgentExitUnclean},
-		{name: "late recovery after panel", want: outageNetwork, panelStop: true, wait: 6 * time.Minute},
+		{name: "late recovery after panel", want: outageNetwork, panelStop: true, panelStartOffset: 2 * time.Minute, wait: 6 * time.Minute},
 		{name: "previous report exactly 90 seconds before panel stop", want: outageNetwork, panelStop: true, lastAliveOffset: 90 * time.Second},
 		{name: "recovery exactly 3 minutes after panel restart", want: outagePanelStopped, panelStop: true, panelStartOffset: time.Minute, wait: 4 * time.Minute},
 	} {
@@ -143,7 +143,8 @@ func TestOutagePauseResumeReattachAndDelete(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 	out := readOutages(t, s, id, paused.Add(time.Second))
-	if out.Offline || out.Count != 1 || out.TotalMS != 150000 || len(out.Details) != 1 || *out.Details[0].EndedAt != paused.UnixMilli() {
+	if out.Offline || out.Count != 1 || out.TotalMS != 150000 || len(out.Details) != 1 ||
+		*out.Details[0].EndedAt != paused.UnixMilli() || out.Details[0].Reason != outagePaused {
 		t.Fatalf("pause did not close outage: %+v", out)
 	}
 	resumed := base.Add(10 * time.Minute)
@@ -257,6 +258,29 @@ func TestOutageWindowClipsTotalsKeepsStartAndCapsDetails(t *testing.T) {
 	}
 }
 
+func TestOutageRecoveryFromLegacyRetentionAnchor(t *testing.T) {
+	s, id, _ := testStore(t, ":memory:")
+	defer s.Close()
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	last := now.Add(-QualityHistoryRetention - time.Hour)
+	r := validReport(id, 1, "session", "boot", 1, 1, 1)
+	acceptOutageReport(t, s, r, last)
+	if err := s.SweepPresence(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM agent_presence_events WHERE agent_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	r.Sequence++
+	r.Uptime += uint64(now.Sub(last) / time.Second)
+	acceptOutageReport(t, s, r, now)
+	out := readOutages(t, s, id, now)
+	if out.Count != 1 || out.TotalMS != QualityHistoryRetention.Milliseconds() ||
+		len(out.Details) != 1 || out.Details[0].Reason != outageNetwork {
+		t.Fatalf("legacy ongoing outage did not recover: %+v", out)
+	}
+}
+
 func TestMigration58InfersOnlyLargeSynchronizedOutages(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "before58.db")
 	s, err := Open(t.Context(), path)
@@ -264,10 +288,7 @@ func TestMigration58InfersOnlyLargeSynchronizedOutages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	if _, err := s.db.Exec(`DROP TABLE server_runs; DELETE FROM schema_migrations WHERE version=58`); err != nil {
-		t.Fatal(err)
-	}
-	dropColumnIfPresent(t, s.db, "agent_presence_events", "reason")
+	rewindOutages58Fixture(t, s.db)
 	if v, err := s.SchemaVersion(ctx); err != nil || v != 57 {
 		t.Fatalf("before schema=%d %v", v, err)
 	}
