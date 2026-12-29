@@ -862,6 +862,25 @@ test('touch scrolls the drawer vertically and pulls an exit horizontally', {time
   assert.equal(jobs.length, 0);
 });
 
+test('tabbing to a clipped canvas control does not scroll the stage', async t => {
+  const {page} = await scenario(t);
+  const target = head(page, 'Primary');
+  await target.evaluate(el => {
+    const stage = el.closest('.ob-stage');
+    const before = document.createElement('button');
+    before.style.cssText = 'position:fixed;top:0;left:0';
+    el.before(before);
+    el.style.translate = `${stage.clientWidth + 100}px 0`;
+    before.focus({preventScroll: true});
+    if (el.getBoundingClientRect().left < stage.getBoundingClientRect().right) {
+      throw new Error('Expected the next control to be outside the stage');
+    }
+  });
+  await page.keyboard.press('Tab');
+  assert.equal(await target.evaluate(el => document.activeElement === el), true);
+  assert.deepEqual(await stage(page).evaluate(el => [el.scrollLeft, el.scrollTop]), [0, 0]);
+});
+
 for (const theme of ['dark', 'light']) {
   test('1440px ' + theme + ' screenshots', {timeout: 35000}, async t => {
     const {page, jobs} = await scenario(t, {theme, graph: makeGraph(16)});

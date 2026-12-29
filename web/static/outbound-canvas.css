@@ -47,7 +47,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .ob-body.is-exit-collapsed{--ob-exit-width:3.35rem}
 .ob-body:has(.ob-exit-drawer[hidden]){--ob-exit-width:0px;grid-template-columns:minmax(0,1fr) var(--ob-aside-width)}
 .ob-stage-wrap{min-width:0}
-.ob-stage{position:relative;height:var(--ob-stage-height);box-sizing:border-box;overflow:hidden;border:1px solid var(--color-line);border-radius:.75rem;background-color:var(--color-outbound-canvas-bg);background-image:radial-gradient(var(--color-outbound-canvas-grid) 1px,transparent 1px);background-size:24px 24px;-webkit-user-select:none;user-select:none;cursor:grab;touch-action:none}
+.ob-stage{position:relative;height:var(--ob-stage-height);box-sizing:border-box;overflow:clip;border:1px solid var(--color-line);border-radius:.75rem;background-color:var(--color-outbound-canvas-bg);background-image:radial-gradient(var(--color-outbound-canvas-grid) 1px,transparent 1px);background-size:24px 24px;-webkit-user-select:none;user-select:none;cursor:grab;touch-action:none}
 .ob-stage.is-panning,.ob-stage.is-node-dragging,.ob-stage.is-sub-dragging,.ob-stage.is-exit-dragging{cursor:grabbing}
 .ob-stage.is-wire-dragging{cursor:crosshair}
 .ob-stage [hidden]{display:none!important}
