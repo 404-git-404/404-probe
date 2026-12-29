@@ -274,11 +274,133 @@
 
   const H=root.ResourceHistory||(typeof require==='function'?require('./resource-history.js'):null);
   const C=root.NetworkQualityCore||(typeof require==='function'?require('./network-quality-core.js'):null);
+  const outageReasons = {
+    panel_reboot: ['面板里点的重启', '', 'plain'],
+    shutdown: ['正常关机', '关机前有正常停止的记录', 'plain'],
+    power_loss: ['突然断电或死机', '没有正常关机的记录', 'danger'],
+    host_reboot: ['机器重启过', '升级 Agent 后才能看出是关机还是断电', 'plain'],
+    agent_stopped: ['Agent 停过', '机器没有重启', 'warning'],
+    network: ['断网', '机器一直在运行', 'warning'],
+    reattached: ['没有原因', '重新接入前的运行信息不可用', 'muted'],
+    paused_before_recovery: ['没有原因', '暂停监控前没有恢复', 'muted'],
+  };
+
+  function outageDuration(ms) {
+    const minutes = Math.floor(ms / 60000);
+    if (!minutes) return ms ? '不到 1 分钟' : '0 分钟';
+    const parts = [[Math.floor(minutes / 1440), '天'], [Math.floor(minutes / 60) % 24, '小时'], [minutes % 60, '分钟']];
+    return parts.filter(([value]) => value).map(([value, unit]) => value + ' ' + unit).join(' ');
+  }
+
+  function createOutageHistory({el, button, read, shortTime}) {
+    const node = el('section', 'details-box details-outages');
+    const heading = el('div', 'details-box-head');
+    const title = el('h2', '', '离线记录');
+    title.id = 'details-outages-title';
+    node.setAttribute('aria-labelledby', title.id);
+    heading.append(title, el('small', 'details-note', '近 30 天'));
+    const summary = el('div', 'details-outage-summary');
+    const feedback = el('span');
+    feedback.setAttribute('role', 'status');
+    const retry = button('重试', () => load(), 'details-outage-link');
+    const list = el('div');
+    list.id = 'details-outage-list';
+    const footer = el('div', 'details-outage-footer');
+    const toggle = button('查看全部', () => { expanded = !expanded; render(); }, 'details-outage-link');
+    toggle.setAttribute('aria-controls', list.id);
+    const brief = el('span'), panel = el('span');
+    footer.append(toggle, brief, panel);
+    node.append(heading, summary, list, footer);
+
+    let id = null, lifecycle = '', request = null, nextUpdate, value = null, expanded = false;
+    function row(outage) {
+      const {started_at: start, ended_at: end, duration_ms: duration, reason} = outage;
+      const ongoing = end === null;
+      const endText = ongoing ? '现在' : new Date(end).toDateString() === new Date(start).toDateString() ?
+        shortTime(end).slice(-5) : shortTime(end);
+      const [label, note, tone] = ongoing ? ['还没恢复', '恢复后才能判断原因', 'danger'] :
+        outageReasons[reason] || ['没有原因', '升级到新版以前的记录', 'muted'];
+      const element = el('div', 'details-outage-row');
+      const cause = el('span', 'details-outage-cause');
+      cause.append(el('span', 'details-outage-' + tone, label));
+      if (note) cause.append(el('small', 'details-note', note));
+      const elapsed = ongoing ? (duration < 60000 ? '已持续不到 1 分钟' : '已 ' + outageDuration(duration)) : outageDuration(duration);
+      element.append(el('span', '', shortTime(start) + ' — ' + endText), el('span', '', elapsed), cause);
+      return element;
+    }
+    function render() {
+      const {count, total_ms: total, details, short_count: short, panel_count: panelCount} = value;
+      const empty = !details.length && !short && !panelCount;
+      summary.replaceChildren();
+      if (empty) summary.textContent = '没有离线过';
+      else summary.append('离线 ', el('strong', '', count), ' 次，共 ', el('strong', '', outageDuration(total)));
+      list.replaceChildren(...(expanded ? details : details.slice(0, 5)).map(row));
+      toggle.hidden = details.length <= 5;
+      toggle.textContent = expanded ? '收起' : '查看全部';
+      toggle.setAttribute('aria-expanded', String(expanded));
+      brief.textContent = short ? '另有 ' + short + ' 次不到 1 分钟' : '';
+      brief.hidden = !short;
+      panel.textContent = panelCount ? '面板自己停过 ' + panelCount + ' 次，没算在内' : '';
+      panel.hidden = !panelCount;
+      footer.hidden = toggle.hidden && brief.hidden && panel.hidden;
+    }
+    function status(text, failed = false) {
+      summary.replaceChildren(feedback, retry);
+      feedback.textContent = text;
+      retry.hidden = !failed;
+      list.replaceChildren();
+      footer.hidden = true;
+    }
+    async function load() {
+      clearTimeout(nextUpdate);
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      if (!value) status('正在读取…');
+      try {
+        const data = await read(id, controller.signal);
+        if (request !== controller) return;
+        if (!Array.isArray(data?.details)) throw new Error('invalid outage response');
+        value = data;
+        render();
+        if (data.offline) nextUpdate = setTimeout(load, 60000);
+      } catch {
+        if (request !== controller) return;
+        value = null;
+        status('读取失败', true);
+      } finally {
+        if (request === controller) request = null;
+      }
+    }
+    return {
+      node,
+      show(agent) {
+        if (!agent) return;
+        const next = agent.revoked ? 'revoked' : agent.disabled_at ? 'paused' : agent.online ? 'online' : 'offline';
+        if (id === agent.agent_id && lifecycle === next) return;
+        if (id !== agent.agent_id) {
+          value = null;
+          expanded = false;
+        }
+        id = agent.agent_id;
+        lifecycle = next;
+        void load();
+      },
+      clear() {
+        clearTimeout(nextUpdate);
+        request?.abort();
+        request = null;
+        id = null;
+        value = null;
+      },
+    };
+  }
+
   function create({document:doc=root.document,state=root.AgentState,agents,coordinator,fetcher=(...args)=>root.fetch(...args),
     unauthorized=()=>root.location.assign('/login'),Plot=root.uPlot,Resize=root.ResizeObserver,
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
-    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,canEditDisk=null,
+    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,canEditDisk=null,
     requestBenchmark=null,openSystemUpdate=null,openReboot=null,onTabChange=()=>{},canWrite=()=>false}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
@@ -326,7 +448,7 @@
     let pendingScrollTo='';
     body.addEventListener('wheel',()=>{pendingScrollTo='';},{passive:true});
     body.addEventListener('pointerdown',()=>{pendingScrollTo='';});
-    function leave(){if(tab==='resources'){pending=loading;release();}if(tab==='system'){root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;}if(tab==='hardware')hardwarePanel?.destroy();pendingScrollTo='';}
+    function leave(){if(tab==='overview')outageHistory?.clear();if(tab==='resources'){pending=loading;release();}if(tab==='system'){root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;}if(tab==='hardware')hardwarePanel?.destroy();pendingScrollTo='';}
     let titleIdentity = null, securityIdentity = null, systemIdentity = null;
     function updateTitle(){const agent=agents.get(current),s=agent?.state||{};machine.replaceChildren();const mark=identity(agent);if(mark)machine.append(mark);
       const group=el('div','details-identity'),line=el('div','details-title-line'),name=el('strong','',agent?.name||s.hostname||'未命名设备');
@@ -339,12 +461,20 @@
       if(s.host_health?.os_read_failed)info.append(el('span','',nameText),el('span','disk-os-failed','读取失败'),el('span','',rest));
       group.append(line,info);machine.append(group);title.hidden=true;
     }
-    function renderOverview(){const node=overview(agents.get(current));if(node&&node.parentNode!==panes.overview)panes.overview.replaceChildren(node);}
+    function renderOverview(){
+      const agent=agents.get(current), node=overview(agent), pane=panes.overview;
+      if(node&&node.parentNode!==pane)pane.replaceChildren(node);
+      if(outageHistory){
+        if(outageHistory.node.parentNode!==pane)pane.append(outageHistory.node);
+        outageHistory.show(agent);
+      }
+    }
     function renderHardware(){hardwarePanel?.update(agents.get(current));}
     function update(agent){if(!dialog.open||agent?.agent_id!==current)return;updateTitle();if(tab==='overview')renderOverview();if(tab==='management')renderManagement();if(tab==='resources')renderResourceFacts();if(tab==='security')renderSecurity();if(tab==='system')renderSystem();if(tab==='hardware')renderHardware();}
     function renderManagement(){const pane=panes.management,focused=pane.contains(doc.activeElement)?doc.activeElement?.dataset?.focusKey:null;
       const node=management(agents.get(current));if(node){node.hidden=false;if(node.parentNode!==pane)pane.replaceChildren(node);if(focused)pane.querySelector(`[data-focus-key="${focused}"]`)?.focus({preventScroll:true});}}
     const shortTime=(v,seconds=false)=>{if(!v)return '未知';const d=new Date(v),p=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+(seconds?':'+p(d.getSeconds()):'');};
+    const outageHistory = readOutages && createOutageHistory({el, button, read: readOutages, shortTime});
     function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.disabled_at,agent?.system_checks,agent?.system_attention,agent?.security_baseline,agent?.system_update,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
       if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;
       panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{

@@ -32,6 +32,7 @@ func (a *App) networkStatusRoutes(mux *http.ServeMux) {
 	register(networkAgentPath+"network-quality/heatmap", a.handleNetworkHeatmap)
 	register(networkAgentPath+"network-quality/alerts", a.handleNetworkAlerts)
 	register(networkAgentPath+"presence", a.handleAgentPresence)
+	register(networkAgentPath+"outages", a.handleAgentOutages)
 }
 
 func networkQuery(r *http.Request, required, optional string) (url.Values, bool) {
@@ -154,5 +155,15 @@ func (a *App) handleAgentPresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.AgentPresenceHistory(r.Context(), id, start, end, now)
+	networkStatusResponse(w, result, err)
+}
+
+func (a *App) handleAgentOutages(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("agent_id")
+	if !validWebAgentID(id) || r.URL.EscapedPath() != webAgentPathPrefix+id+"/outages" || r.URL.RawQuery != "" {
+		writeJobError(w, http.StatusBadRequest, "invalid_query", "invalid outage request")
+		return
+	}
+	result, err := a.store.AgentOutages(r.Context(), id, a.now())
 	networkStatusResponse(w, result, err)
 }

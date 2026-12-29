@@ -57,7 +57,11 @@ func nextEpoch(path string, floor uint64) (uint64, error) {
 }
 
 func writeEpoch(path, dir string, epoch uint64) error {
-	tmp, err := os.CreateTemp(dir, ".404-probe-epoch-*")
+	return writeAgentState(path, dir, ".404-probe-epoch-*", strconv.FormatUint(epoch, 10)+"\n")
+}
+
+func writeAgentState(path, dir, pattern, contents string) error {
+	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return fmt.Errorf("create temporary state: %w", err)
 	}
@@ -67,7 +71,7 @@ func writeEpoch(path, dir string, epoch uint64) error {
 		tmp.Close()
 		return fmt.Errorf("protect temporary state: %w", err)
 	}
-	if _, err := fmt.Fprintf(tmp, "%d\n", epoch); err != nil {
+	if _, err := tmp.WriteString(contents); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write temporary state: %w", err)
 	}

@@ -13,6 +13,9 @@ const MaxSystemReportBytes = 256 << 10
 const MaxInventoryReportBytes = MaxSystemReportBytes + MaxSecuritySnapshotBytes + MaxSingboxStructureBytes + 4096
 const SystemCheckHeader = "X-404-Probe-System-Checks"
 const RootInventoryHeader = "X-404-Probe-Root-Inventory"
+const AgentPreviousExitHeader = "X-404-Probe-Previous-Exit"
+const AgentExitClean = "clean"
+const AgentExitUnclean = "unclean"
 const AgentPausedReportInterval = time.Minute
 
 type Report struct {
@@ -31,6 +34,7 @@ type Report struct {
 	// QualityTargetsHeader is set by the Server from the X-404-Probe-Quality-Targets request header.
 	// It is never part of the wire format.
 	QualityTargetsHeader bool                         `json:"-"`
+	PreviousExit         string                       `json:"-"` // Set from AgentPreviousExitHeader.
 	AgentID              string                       `json:"agent_id"`
 	Epoch                uint64                       `json:"epoch"`
 	SessionID            string                       `json:"session_id"`
