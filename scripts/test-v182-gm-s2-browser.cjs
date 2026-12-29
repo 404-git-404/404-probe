@@ -255,7 +255,7 @@ test('v1.8.2 GM-S2 browser: 20 copy items, canvas right drawer, left panel selec
 
     // --- Verify representative copy items (1..20) ---
     // Item 1 (S010): collapsed view toggle tooltip
-    assert.equal(await page.locator('#panel-view-toggle').getAttribute('title'), '切换到列表', 'S010');
+    assert.equal(await page.locator('#panel-view-toggle').getAttribute('title'), '切换到简洁', 'S010');
 
     // Item 2 (S016): left panel filter summaries removed
     assert.equal(await page.locator('#dashboard-groups summary .panel-summary, #dashboard-countries summary .panel-summary, #dashboard-statuses summary .panel-summary').count(), 0, 'S016');
