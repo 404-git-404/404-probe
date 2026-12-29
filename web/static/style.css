@@ -37,6 +37,8 @@ html{background:var(--color-page)}
   --color-warning-text:#8A5D00;
   --color-danger-text:#9E2F2A;
   --color-chart-down:#1F7A6C;
+  --color-net-traffic-down:var(--color-chart-down);
+  --color-net-traffic-up:var(--color-chart-up);
   --color-rate-down-text:#1C7567;
   --color-chart-up:#7A4FA0;
   --color-bar:#E9E3DA;

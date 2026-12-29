@@ -12,6 +12,20 @@
     return h>=20&&h<23;
   };
   const resolutionLabel=ms=>({60000:'1 分钟',300000:'5 分钟',3600000:'1 小时'})[ms]||'—';
+  const trafficUnits=['B','KB','MB','GB','TB','PB','EB'];
+  function trafficScale(value){
+    let factor=1, index=0;
+    while(value/factor>=1000&&index<trafficUnits.length-1){factor*=1000;index++;}
+    return {factor,unit:trafficUnits[index]};
+  }
+  function trafficNumber(value){
+    return String(Number(value.toFixed(2)));
+  }
+  function formatTraffic(value,rate=false){
+    if(value==null)return '—';
+    const {factor,unit}=trafficScale(value);
+    return trafficNumber(value/factor)+' '+unit+(rate?'/s':'');
+  }
   const seriesTokens=['net-series-1','net-series-2','net-series-3','net-series-4','net-series-5','net-series-6','net-series-7','net-series-8'];
   const fallbackLight=['#2375ca','#7e57c6','#0b866e','#c66a15','#c64580','#588c21','#2d7d9a','#ad5341'];
   const fallbackDark=['#5ca8fc','#b392f8','#3ecfb0','#f2a452','#f07cb0','#9bd15b','#5cd4e8','#f28770'];
@@ -105,13 +119,15 @@
 
   let uidSeq=0;
 
-  function attach(boxes,{start,end,lines,metric,lossKey,smooth,threshold,onZoom,tooltip,rail,tooltipEl}){
+  function attach(boxes,{start,end,lines,metric,lossKey,smooth,threshold,onZoom,tooltip,rail,tooltipEl,trafficBox,trafficTip}){
     const uid=++uidSeq;
     const mainBox=boxes[0], lossBox=boxes[1];
     const span=Math.max(1,end-start);
     const visible=lines.filter(line=>!line.hidden);
-    const scopeEl=mainBox.closest('#network-placeholder')||globalThis.document?.documentElement;
-    let drag=null, hoverAt=null, railFocusSlot=null, plotFocusSlot=null, geo=null;
+    const sizeBox=mainBox||trafficBox;
+    const scopeEl=sizeBox.closest('#network-placeholder')||globalThis.document?.documentElement;
+    let drag=null, hoverAt=null, hoverPlot=null, railFocusSlot=null, plotFocusSlot=null, geo=null;
+    let traffic=null;
     const events=new AbortController();
 
     const activeFocusSlot=()=>{
@@ -129,13 +145,25 @@
     }
 
     function draw(){
-      if(!mainBox||!lossBox)return;
-      const W=Math.max(220,mainBox.clientWidth);
+      const W=Math.max(220,sizeBox.clientWidth);
       const L=50, R=10, H=326, top=28, low=H-26, inner=Math.max(1,W-L-R);
       const H2=138, top2=10, low2=H2-24;
       const isLatency=metric!=='jitter_ms';
       const x=at=>L+((clamp(at,start,end)-start)/span)*inner;
       const timeFromX=px=>Math.round(start+clamp((px-L)/inner,0,1)*span);
+      const tickCount=W<480?4:6;
+      const tickTimes=Array.from({length:tickCount+1},(_,k)=>start+(span*k)/tickCount);
+      const evBands=[];
+      for(let day=Math.floor((start+BEIJING)/DAY);day<=Math.floor((end+BEIJING)/DAY);day++){
+        const evA=day*DAY-BEIJING+20*HOUR, evB=evA+3*HOUR;
+        if(evB>start&&evA<end)evBands.push([x(evA),x(evB)]);
+      }
+      const cEvTop=colorToken('--net-ev-fill-top',scopeEl)||'rgba(255,255,255,0.048)';
+      const cEvBot=colorToken('--net-ev-fill-bot',scopeEl)||'rgba(255,255,255,0.018)';
+      const cEvStroke=colorToken('--net-ev-stroke',scopeEl)||'rgba(245,182,74,0.65)';
+      const cHatch=colorToken('--net-hatch',scopeEl)||'rgba(148,163,184,0.17)';
+      geo={W,L,R,inner,x,timeFromX,tickTimes,evBands,cEvTop,cEvBot,cHatch};
+      if(!mainBox||!lossBox){drawTraffic();return;}
 
       const available=new Set(), markers=new Map(), renderedVals=new Map();
       let dataMax=0;
@@ -160,11 +188,6 @@
       const y=v=>low-((low-top)*v)/yTop;
       const y2=v=>low2-((low2-top2)*clamp(v,0,100))/100;
 
-      const cEvTop=colorToken('--net-ev-fill-top',scopeEl)||'rgba(255,255,255,0.048)';
-      const cEvBot=colorToken('--net-ev-fill-bot',scopeEl)||'rgba(255,255,255,0.018)';
-      const cEvStroke=colorToken('--net-ev-stroke',scopeEl)||'rgba(245,182,74,0.65)';
-      const cHatch=colorToken('--net-hatch',scopeEl)||'rgba(148,163,184,0.17)';
-
       const areaGrads=visible.map((line,i)=>{
         const col=line.color||seriesColor(line.seriesIndex??i);
         return '<linearGradient id="net-area-'+uid+'-'+i+'" x1="0" y1="0" x2="0" y2="1">'+
@@ -182,17 +205,11 @@
         '<clipPath id="net-clip-main-'+uid+'"><rect x="'+L+'" y="'+(top-2)+'" width="'+inner+'" height="'+(low-top+4)+'"/></clipPath>'+
         areaGrads+'</defs>';
 
-      const evBands=[];
-      for(let day=Math.floor((start+BEIJING)/DAY);day<=Math.floor((end+BEIJING)/DAY);day++){
-        const evA=day*DAY-BEIJING+20*HOUR, evB=evA+3*HOUR;
-        if(evB>start&&evA<end){
-          const ex1=x(Math.max(evA,start)), ex2=x(Math.min(evB,end));
-          evBands.push([ex1,ex2]);
-          svg+='<rect class="net-evening" x="'+ex1.toFixed(1)+'" y="'+top+'" width="'+Math.max(1,ex2-ex1).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-ev-main-'+uid+')"/>';
-          svg+='<line x1="'+ex1.toFixed(1)+'" x2="'+ex2.toFixed(1)+'" y1="'+top+'" y2="'+top+'" stroke="'+esc(cEvStroke)+'" stroke-width="1.5"/>';
-          if(ex2-ex1>44){
-            svg+='<text class="net-ev-label" x="'+((ex1+ex2)/2).toFixed(1)+'" y="'+(top+14)+'" text-anchor="middle">晚高峰</text>';
-          }
+      for(const [ex1,ex2] of evBands){
+        svg+='<rect class="net-evening" x="'+ex1.toFixed(1)+'" y="'+top+'" width="'+Math.max(1,ex2-ex1).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-ev-main-'+uid+')"/>';
+        svg+='<line x1="'+ex1.toFixed(1)+'" x2="'+ex2.toFixed(1)+'" y1="'+top+'" y2="'+top+'" stroke="'+esc(cEvStroke)+'" stroke-width="1.5"/>';
+        if(ex2-ex1>44){
+          svg+='<text class="net-ev-label" x="'+((ex1+ex2)/2).toFixed(1)+'" y="'+(top+14)+'" text-anchor="middle">晚高峰</text>';
         }
       }
 
@@ -209,11 +226,8 @@
         svg+='<rect class="net-gap" x="'+gx1.toFixed(1)+'" y="'+top+'" width="'+Math.max(2,gx2-gx1).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-gap-main-'+uid+')"/>';
       }
 
-      const tickCount=W<480?4:6;
-      const tickTimes=[];
       for(let k=0;k<=tickCount;k++){
-        const at=start+(span*k)/tickCount;
-        tickTimes.push(at);
+        const at=tickTimes[k];
         const px=x(at);
         if(k>0&&k<tickCount){
           svg+='<line class="net-grid-v" x1="'+px.toFixed(1)+'" x2="'+px.toFixed(1)+'" y1="'+top+'" y2="'+low+'"/>';
@@ -343,17 +357,80 @@
 
       lossBox.innerHTML='<svg class="net-loss-svg" width="'+W+'" height="'+H2+'" viewBox="0 0 '+W+' '+H2+'" aria-hidden="true">'+svg2+'</svg>';
 
-      geo={
-        W,L,R,H,H2,top,low,top2,low2,inner,x,y,y2,timeFromX,renderedVals,markers,available,barW,
+      Object.assign(geo,{
+        top,low,top2,low2,y,y2,renderedVals,markers,available,barW,
         mainSvg:mainBox.querySelector('svg'),
         lossSvg:lossBox.querySelector('svg'),
         mainCross:mainBox.querySelector('.net-cross'),
         lossCross:lossBox.querySelector('.net-cross'),
         mainBrush:mainBox.querySelector('.net-brush'),
         lossBrush:lossBox.querySelector('.net-brush'),
-      };
+      });
+      drawTraffic();
       applyFocusVisuals();
+    }
+
+    function drawTraffic(){
+      if(!trafficBox||!traffic)return;
+      const {W,L,R,inner,x,evBands,tickTimes,cEvTop,cEvBot,cHatch}=geo;
+      const H=200, top=10, low=H-24;
+      const points=traffic.points.map((values,i)=>({start:traffic.first+i*traffic.resolution_ms,values}))
+        .filter(p=>p.start<end&&p.start+traffic.resolution_ms>start);
+      const values=[points.map(p=>p.values?.[0]??null),points.map(p=>p.values?.[1]??null)];
+      const maxRate=Math.max(0,...values[0],...values[1]);
+      const {factor,unit}=trafficScale(maxRate);
+      const scaledMax=maxRate/factor||1;
+      const magnitude=10**Math.floor(Math.log10(scaledMax/4));
+      const step=[1,2,2.5,5,10].find(n=>n*magnitude>=scaledMax/4)*magnitude;
+      const ticks=Math.ceil(scaledMax/step);
+      const yTop=ticks*step;
+      const y=value=>low-(low-top)*value/(factor*yTop);
+      trafficBox.closest('.net-traffic-panel').querySelector('.net-traffic-unit').textContent=' · '+unit+'/s';
+      let svg='<defs>'+
+        '<linearGradient id="net-ev-traffic-'+uid+'" x1="0" y1="0" x2="0" y2="1">'+
+        '<stop offset="0%" stop-color="'+esc(cEvTop)+'"/><stop offset="100%" stop-color="'+esc(cEvBot)+'"/></linearGradient>'+
+        '<pattern id="net-gap-traffic-'+uid+'" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'+
+        '<line x1="0" y1="0" x2="0" y2="7" stroke="'+esc(cHatch)+'" stroke-width="2"/></pattern>'+
+        '<clipPath id="net-clip-traffic-'+uid+'"><rect x="'+L+'" y="'+(top-2)+'" width="'+inner+'" height="'+(low-top+4)+'"/></clipPath></defs>';
+      for(const [a,b] of evBands){
+        svg+='<rect class="net-evening" x="'+a.toFixed(1)+'" y="'+top+'" width="'+Math.max(1,b-a).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-ev-traffic-'+uid+')"/>';
+      }
+      let gapStart=null;
+      for(const point of points.concat({start:end,values:[]})){
+        if(!point.values){gapStart=gapStart??point.start;continue;}
+        if(gapStart==null)continue;
+        const a=x(gapStart), b=x(point.start);
+        if(b>a)svg+='<rect class="net-gap" x="'+a.toFixed(1)+'" y="'+top+'" width="'+Math.max(2,b-a).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-gap-traffic-'+uid+')"/>';
+        gapStart=null;
+      }
+      tickTimes.forEach((at,i)=>{
+        const px=x(at).toFixed(1), last=i===tickTimes.length-1;
+        if(i>0&&!last)svg+='<line class="net-grid-v" x1="'+px+'" x2="'+px+'" y1="'+top+'" y2="'+low+'"/>';
+        const anchor=i===0?'start':last?'end':'middle';
+        svg+='<text x="'+px+'" y="'+(H-4)+'" text-anchor="'+anchor+'">'+beijing(at,span)+'</text>';
+      });
+      for(let i=0;i<=ticks;i++){
+        const v=i*step;
+        const py=y(v*factor);
+        svg+='<line class="'+(v===0?'net-grid-base':'net-grid')+'" x1="'+L+'" x2="'+(W-R)+'" y1="'+py.toFixed(1)+'" y2="'+py.toFixed(1)+'"/>';
+        svg+='<text class="net-y-tick" x="'+(L-8)+'" y="'+(py+4).toFixed(1)+'" text-anchor="end">'+trafficNumber(v)+'</text>';
+      }
+      const down=buildPath(points,values[0],x,y), up=buildPath(points,values[1],x,y);
+      const area=down.segments.map(seg=>seg.d+' L'+seg.x1.toFixed(1)+' '+low+' L'+seg.x0.toFixed(1)+' '+low+' Z').join(' ');
+      svg+='<g clip-path="url(#net-clip-traffic-'+uid+')">'+
+        '<path class="net-traffic-fill" d="'+area+'"/>'+
+        '<path class="net-traffic-line net-traffic-down" d="'+down.linePath+'"/>'+
+        '<path class="net-traffic-line net-traffic-up" d="'+up.linePath+'"/></g>'+
+        '<line class="net-cross" y1="'+top+'" y2="'+low+'" visibility="hidden"/>'+
+        '<rect class="net-brush" y="'+top+'" height="'+(low-top)+'" visibility="hidden"/>';
+      trafficBox.innerHTML='<svg width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" aria-hidden="true">'+svg+'</svg>';
+      Object.assign(geo,{
+        trafficTop:top,trafficLow:low,
+        trafficCross:trafficBox.querySelector('.net-cross'),
+        trafficBrush:trafficBox.querySelector('.net-brush')
+      });
       if(hoverAt!=null)renderHover(hoverAt);
+      if(drag&&hoverAt!=null)renderBrush(hoverAt);
     }
 
     function applyFocusVisuals(){
@@ -387,21 +464,22 @@
     }
 
     function renderHover(at){
-      if(!geo||!visible.length)return;
+      if(!geo||(!visible.length&&!traffic))return;
       const refPts=visible[0]?.points||[];
       const refIdx=findPointIndex(refPts,at);
-      const snapAt=refIdx>=0?refPts[refIdx].start:at;
+      const trafficIndex=traffic?clamp(Math.floor((at-traffic.first)/traffic.resolution_ms),0,traffic.points.length-1):-1;
+      const snapAt=refIdx>=0?refPts[refIdx].start:traffic?traffic.first+trafficIndex*traffic.resolution_ms:at;
       const px=geo.x(snapAt);
       const focused=activeFocusSlot();
 
-      for(const cross of [geo.mainCross,geo.lossCross]){
+      for(const cross of [geo.mainCross,geo.lossCross,geo.trafficCross]){
         if(!cross)continue;
         cross.setAttribute('x1',px.toFixed(1));
         cross.setAttribute('x2',px.toFixed(1));
         cross.setAttribute('visibility','visible');
       }
 
-      for(const dot of geo.mainSvg.querySelectorAll('.net-hover-dot')){
+      for(const dot of geo.mainSvg?.querySelectorAll('.net-hover-dot')||[]){
         const slot=dot.dataset.slot;
         const line=visible.find(l=>l.object.slot===slot);
         const vals=geo.renderedVals.get(slot);
@@ -415,7 +493,21 @@
         dot.setAttribute('visibility','visible');
       }
 
+      if(trafficTip){
+        trafficTip.hidden=hoverPlot!=='traffic'||!traffic;
+        if(!trafficTip.hidden){
+          const point=traffic.points[Math.floor((snapAt-traffic.first)/traffic.resolution_ms)];
+          const time=beijing(snapAt,2*DAY);
+          trafficTip.innerHTML='<div class="net-tip-time">'+time+'</div>'+
+            (point?'<div class="net-traffic-tip-rates"><span class="net-traffic-down">↓ '+formatTraffic(point[0],true)+
+            '</span><span class="net-traffic-up">↑ '+formatTraffic(point[1],true)+'</span></div>'+
+            (traffic.resolution_ms>60000?'<div class="net-tip-sub">最高一分钟 ↓ '+formatTraffic(point[2],true)+
+            ' ↑ '+formatTraffic(point[3],true)+'</div>':''):'<div>无数据</div>');
+          positionTooltip(trafficTip,px,geo.W);
+        }
+      }
       if(!tooltipEl)return;
+      if(hoverPlot==='traffic'){tooltipEl.hidden=true;return;}
       const marks=[];
       if(isEveningAt(snapAt))marks.push({kind:'ev',label:'晚高峰'});
       if(refIdx>=0&&!geo.available.has(snapAt))marks.push({kind:'gap',label:'无数据'});
@@ -423,23 +515,30 @@
         if(Math.abs(geo.x(timestamp)-px)<=6)marks.push({kind:'chg',label:mark.label});
       }
       tooltipEl.innerHTML=tooltip(visible,snapAt,marks,focused);
-      tooltipEl.hidden=false;
-      const tw=tooltipEl.offsetWidth||240;
-      const left=px+16+tw>geo.W-8?Math.max(8,px-tw-14):px+16;
-      tooltipEl.style.left=left+'px';
-      tooltipEl.style.top='10px';
+      positionTooltip(tooltipEl,px,geo.W);
+    }
+
+    function positionTooltip(el,px,width){
+      el.hidden=false;
+      const tw=el.offsetWidth||240;
+      const left=px+16+tw>width-8?Math.max(8,px-tw-14):px+16;
+      el.style.left=left+'px';
+      el.style.top='10px';
     }
 
     function clearHover(){
       hoverAt=null;
+      hoverPlot=null;
       if(plotFocusSlot!==null){
         plotFocusSlot=null;
         applyFocusVisuals();
       }
       geo?.mainCross?.setAttribute('visibility','hidden');
       geo?.lossCross?.setAttribute('visibility','hidden');
+      geo?.trafficCross?.setAttribute('visibility','hidden');
       geo?.mainSvg?.querySelectorAll('.net-hover-dot').forEach(d=>d.setAttribute('visibility','hidden'));
       if(tooltipEl)tooltipEl.hidden=true;
+      if(trafficTip)trafficTip.hidden=true;
     }
 
     function findNearestSlot(px,py,isLoss){
@@ -486,68 +585,79 @@
       return bestSlot;
     }
 
-    function bindPlot(box,isLoss){
+    function renderBrush(at){
+      const brushes=[geo?.mainBrush,geo?.lossBrush,geo?.trafficBrush];
+      if(!drag){
+        for(const brush of brushes)brush?.setAttribute('visibility','hidden');
+        return;
+      }
+      const a=geo.x(Math.min(drag.at,at)), b=geo.x(Math.max(drag.at,at));
+      for(const brush of brushes){
+        if(!brush)continue;
+        brush.setAttribute('x',a.toFixed(1));
+        brush.setAttribute('width',Math.max(1,b-a).toFixed(1));
+        brush.setAttribute('visibility','visible');
+      }
+    }
+
+    function bindPlot(box,kind){
       if(!box)return;
+      const isTraffic=kind==='traffic', isLoss=kind==='loss';
+      const topBound=()=>isTraffic?geo.trafficTop:isLoss?geo.top2:geo.top;
+      const lowBound=()=>isTraffic?geo.trafficLow:isLoss?geo.low2:geo.low;
+      const interactive=()=>geo&&(isTraffic?traffic:visible.length);
       const listen=(name,fn)=>box.addEventListener(name,fn,{signal:events.signal});
       listen('pointermove',e=>{
-        if(!geo||!visible.length)return;
+        if(!interactive()||(drag&&e.pointerId!==drag.pointer))return;
         const rect=box.getBoundingClientRect();
         const px=e.clientX-rect.left, py=e.clientY-rect.top;
-        const topB=isLoss?geo.top2:geo.top, lowB=isLoss?geo.low2:geo.low;
+        const topB=topBound(), lowB=lowBound();
         if(!drag&&(px<geo.L||px>geo.W-geo.R||py<topB-10||py>lowB+8)){clearHover();return;}
         const at=geo.timeFromX(px);
-        hoverAt=at;
+        hoverAt=at;hoverPlot=kind;
         if(!railFocusSlot){
-          const next=findNearestSlot(px,py,isLoss);
+          const next=isTraffic?null:findNearestSlot(px,py,isLoss);
           if(next!==plotFocusSlot){
             plotFocusSlot=next;
             applyFocusVisuals();
           }
         }
         renderHover(at);
-        if(drag){
-          const a=geo.x(Math.min(drag.at,at)), b=geo.x(Math.max(drag.at,at));
-          for(const brush of [geo.mainBrush,geo.lossBrush]){
-            if(!brush)continue;
-            brush.setAttribute('x',a.toFixed(1));
-            brush.setAttribute('width',Math.max(1,b-a).toFixed(1));
-            brush.setAttribute('visibility','visible');
-          }
-        }
+        if(drag)renderBrush(at);
       });
       listen('pointerdown',e=>{
-        if(!geo||e.button!==0)return;
+        if(!interactive()||drag||e.button!==0)return;
         const rect=box.getBoundingClientRect();
         const px=e.clientX-rect.left, py=e.clientY-rect.top;
-        const topB=isLoss?geo.top2:geo.top, lowB=isLoss?geo.low2:geo.low;
+        const topB=topBound(), lowB=lowBound();
         if(px<geo.L||px>geo.W-geo.R||py<topB||py>lowB)return;
-        drag={at:geo.timeFromX(px),startX:px};
+        drag={at:geo.timeFromX(px),startX:px,pointer:e.pointerId};
         box.setPointerCapture(e.pointerId);
       });
       listen('pointerup',e=>{
-        if(!drag||!geo)return;
+        if(drag?.pointer!==e.pointerId||!geo)return;
         const rect=box.getBoundingClientRect();
         const px=e.clientX-rect.left, a=drag.at, b=geo.timeFromX(px), moved=Math.abs(px-drag.startX);
         drag=null;
-        geo.mainBrush?.setAttribute('visibility','hidden');
-        geo.lossBrush?.setAttribute('visibility','hidden');
+        renderBrush();
         if(moved>=8&&Math.abs(b-a)>0)onZoom([Math.min(a,b),Math.max(a,b)]);
       });
-      listen('pointercancel',()=>{
+      listen('pointercancel',e=>{
+        if(drag?.pointer!==e.pointerId)return;
         drag=null;
-        geo?.mainBrush?.setAttribute('visibility','hidden');
-        geo?.lossBrush?.setAttribute('visibility','hidden');
+        renderBrush();
         clearHover();
       });
-      listen('pointerleave',()=>{if(!drag)clearHover();});
-      listen('blur',clearHover);
+      listen('pointerleave',()=>{if(!drag&&hoverPlot===kind)clearHover();});
+      listen('blur',()=>{if(hoverPlot===kind)clearHover();});
       listen('keydown',e=>{
-        if(!geo||!visible.length)return;
+        if(!interactive())return;
         if(e.key==='Escape'){clearHover();return;}
         if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;
         e.preventDefault();
         const pts=visible[0]?.points||[];
-        const step=pts[0]&&pts[0].end>pts[0].start?pts[0].end-pts[0].start:span/20;
+        const step=pts[0]&&pts[0].end>pts[0].start?pts[0].end-pts[0].start:traffic?.resolution_ms||span/20;
+        hoverPlot=kind;
         hoverAt=clamp((hoverAt??start)+step*(e.key==='ArrowLeft'?-1:1),start,end);
         renderHover(hoverAt);
       });
@@ -575,16 +685,31 @@
       },{signal:events.signal});
     }
 
-    bindPlot(mainBox,false);
-    bindPlot(lossBox,true);
+    bindPlot(mainBox,'main');
+    bindPlot(lossBox,'loss');
+    bindPlot(trafficBox,'traffic');
     draw();
     const observer=new ResizeObserver(draw);
-    if(mainBox)observer.observe(mainBox);
-    return ()=>{observer.disconnect();events.abort();};
+    observer.observe(sizeBox);
+    return {
+      setTraffic(data){
+        traffic=data;
+        if(!traffic){
+          if(trafficBox)trafficBox.innerHTML='';
+          if(geo){geo.trafficCross=null;geo.trafficBrush=null;}
+          if(hoverPlot==='traffic')clearHover();
+          else if(trafficTip)trafficTip.hidden=true;
+          return;
+        }
+        if(mainBox)drawTraffic();
+        else draw();
+      },
+      dispose(){observer.disconnect();events.abort();}
+    };
   }
 
   root.NetworkStatusCharts={
-    attach,beijing,resolutionLabel,spark,niceAxis,
+    attach,beijing,resolutionLabel,spark,niceAxis,formatTraffic,
     color:seriesColor,
     get colors(){return seriesTokens.map((_,i)=>seriesColor(i));}
   };

@@ -22,6 +22,44 @@ const card = "/api/v1/web/agents/" + agentA + "/resources/history?hours=24"
 
 func noRefresh(o *panel.Options) { o.Tick = time.Hour }
 
+func TestTrafficRangeIsForwardedWithoutCaching(t *testing.T) {
+	c := newCluster(t)
+	node := c.panel("nearby", noRefresh)
+	b := c.browser()
+	path := "/api/v1/web/agents/" + agentA + "/traffic/range"
+	query := "?window=24h"
+	if got := b.get(node, path+query); got.status != http.StatusUnauthorized {
+		t.Fatalf("before login: %d", got.status)
+	}
+	eventually(t, "login", func() bool { return b.login(node, node, password).status == http.StatusSeeOther })
+	before := c.reached(http.MethodGet, path)
+	for range 2 {
+		got := b.get(node, path+query)
+		var out struct {
+			ResolutionMS int64             `json:"resolution_ms"`
+			Points       []json.RawMessage `json:"points"`
+		}
+		if got.status != http.StatusOK || got.header.Get("Cache-Control") != "no-store" ||
+			json.Unmarshal(got.body, &out) != nil || out.ResolutionMS != 60000 ||
+			len(out.Points) < 1440 || string(out.Points[0]) != "null" {
+			t.Fatalf("traffic via panel: status=%d, headers=%v, resolution=%d, points=%d", got.status, got.header, out.ResolutionMS, len(out.Points))
+		}
+	}
+	if count := c.reached(http.MethodGet, path) - before; count != 2 {
+		t.Fatalf("on-duty server got %d requests, want 2", count)
+	}
+	// When the on-duty Server is unavailable, traffic/range fails identically to network-quality/range.
+	c.cut()
+	eventually(t, "lost", func() bool { upstream, _, _ := b.panelState(node); return upstream == "lost" })
+	trafficLost := b.get(node, path+query)
+	qualityLost := b.get(node, "/api/v1/web/agents/"+agentA+"/network-quality/range?slot=telecom&family=ipv4&protocol=tcp&window=24h")
+	if trafficLost.status != http.StatusServiceUnavailable || trafficLost.code() != "panel_upstream_lost" ||
+		trafficLost.header.Get("Cache-Control") != "no-store" ||
+		trafficLost.status != qualityLost.status || string(trafficLost.body) != string(qualityLost.body) {
+		t.Fatalf("lost behavior mismatch: traffic=%d/%s quality=%d/%s", trafficLost.status, trafficLost.body, qualityLost.status, qualityLost.body)
+	}
+}
+
 func TestEntranceAndLogin(t *testing.T) {
 	c := newCluster(t)
 	a, other := c.panel("la"), c.panel("hk")

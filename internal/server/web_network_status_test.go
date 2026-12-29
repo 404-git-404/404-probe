@@ -142,3 +142,40 @@ func TestNetworkQualityClockEstimateOnDeviceAndFleet(t *testing.T) {
 	probe(3, 60*time.Second)
 	verify(60000, false)
 }
+
+func TestTrafficRangeWebRoute(t *testing.T) {
+	app, store, id, _ := testApp(t)
+	defer store.Close()
+	defer app.Shutdown()
+	now := time.Date(2026, 11, 22, 12, 0, 15, 0, time.UTC)
+	app.now = func() time.Time { return now }
+	path := webAgentPathPrefix + id + "/traffic/range"
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, path+"?window=24h", nil)
+	request.Host = "probe.test"
+	app.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: %d", response.Code)
+	}
+	for window, ms := range map[string]int64{"1h": 60000, "24h": 60000, "7d": 300000, "30d": 3600000} {
+		w := webAgentResponse(t, app, http.MethodGet, path+"?window="+window)
+		var out storage.TrafficRange
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" ||
+			json.Unmarshal(w.Body.Bytes(), &out) != nil || out.ResolutionMS != ms || len(out.Points) == 0 || out.Points[0] != nil {
+			t.Fatalf("%s: status=%d headers=%v result=%+v", window, w.Code, w.Header(), out)
+		}
+	}
+	explicit := fmt.Sprintf("?start=%d&end=%d", now.Add(-time.Hour).UnixMilli(), now.UnixMilli())
+	if w := webAgentResponse(t, app, http.MethodGet, path+explicit); w.Code != http.StatusOK {
+		t.Fatalf("explicit bounds: %d", w.Code)
+	}
+	for _, invalid := range []string{"", "window=2d", "window=24h&window=7d", "window=1h&start=1", "start=1", "start=1&end=2", "window=24h&family=ipv4"} {
+		if w := webAgentResponse(t, app, http.MethodGet, path+"?"+invalid); w.Code != http.StatusBadRequest {
+			t.Fatalf("%q: %d", invalid, w.Code)
+		}
+	}
+	missing := webAgentPathPrefix + "ffffffffffffffffffffffffffffffff/traffic/range?window=24h"
+	if w := webAgentResponse(t, app, http.MethodGet, missing); w.Code != http.StatusNotFound {
+		t.Fatalf("missing agent: %d", w.Code)
+	}
+}
