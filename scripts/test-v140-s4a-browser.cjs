@@ -78,7 +78,7 @@ for (const theme of ['dark', 'light']) {
       assert.equal(await card(2).locator('.system-pill[data-tone=danger]').textContent(), '服务异常');
       assert.equal(await card(4).locator('.system-pill[data-tone=warning]').textContent(), '时间未同步');
       assert.equal(await card(7).locator('.system-pill[data-tone=server]').textContent(), 'Server');
-      assert.match(await page.locator('#overview-health-stat').textContent(), /3 台需要关注|3 台.*关注|需要关注.*3/);
+      assert.equal(await page.locator('#overview-health-count').textContent(), '3 台');
       await capture(page, theme, 'cards');
       await page.locator('#overview-health').click();
       await page.waitForFunction(() => document.querySelectorAll('.agent-card').length === 3);

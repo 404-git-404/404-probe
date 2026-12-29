@@ -61,8 +61,9 @@ const removeShell = DialogShell.attach(removeAgentDialog,{size:'small',title:'�
 const rebootShell = rebootAgentDialog ? DialogShell.attach(rebootAgentDialog,{size:'small',title:'重启设备',guard:false}) : null;
 const reattachShell = reattachAgentDialog ? DialogShell.attach(reattachAgentDialog,{size:'medium',title:'重新接入',guard:false,onclose:()=>reattachController?.onClose()}) : null;
 const agentState = AgentState.create();
-const monitorCoordinator = NetworkQualityCore.coordinator();
-const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator,
+const monitorCoordinator = NetworkQualityCore.coordinator({batch: true});
+const monitorFetcher = NetworkQualityCore.batchFetcher((...args) => fetch(...args));
+const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator, fetcher: monitorFetcher,
   onConfig: (id,config) => {latencyCharts.bindConfig(id,config);},
   onFamily: id => latencyCharts.familyChanged(id),
   onEditLibraryTarget: id => {
@@ -70,9 +71,9 @@ const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coo
     dashboardUI.openSettings('targets');
     document.dispatchEvent(new CustomEvent('404-probe:edit-network-target', {detail: {id}}));
   }});
-const latencyCharts = LatencyMini.create({coordinator: monitorCoordinator,
+const latencyCharts = LatencyMini.create({coordinator: monitorCoordinator, fetcher: monitorFetcher,
   family: id => networkQuality.familyOf(id), setFamily: (id,value) => networkQuality.setFamily(id,value), openSettings: (id,trigger) => networkQuality.openSettings(id,trigger)});
-const trafficCharts = TrafficChart.create({coordinator: monitorCoordinator});
+const trafficCharts = TrafficChart.create({coordinator: monitorCoordinator, fetcher: monitorFetcher});
 const cardFaces = Card.createFaceStore();
 const cardObservations = CardMetrics.createObserver();
 const agents = agentState.agents;
@@ -81,7 +82,7 @@ let organizationDialogs=null,expenseDialog=null;
 const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs?.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
 const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog?.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger)});
 const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
-const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinator,
+const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
   management: agent => detailsFor(agent.agent_id)?.management,
   overview: agent => detailsFor(agent.agent_id)?.overview,
@@ -171,18 +172,35 @@ function formatManualInstallMessage(message) {
   return message;
 }
 
+let events = null;
+const panelStatus = globalThis.PanelStatus?.create({
+  doc: document,
+  fetcher: (...args) => fetch(...args),
+  onReconnect: () => { if (!suspended) connectEvents(); },
+});
+
+function observedFetch(url, options) {
+  const method = (options?.method || 'GET').toUpperCase();
+  return fetch(url, options).then(response => {
+    if (method === 'GET' || method === 'HEAD') panelStatus?.observeResponse(response);
+    return response;
+  });
+}
+
 async function readJSON(path, signal) {
-  return AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
+  return AgentState.fetchJSON(path, {fetcher: observedFetch, signal, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
 }
 
 async function readOptionalJSON(path, signal) {
-  return AgentState.fetchJSON(path, {fetcher: fetch, signal, optional: true, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
+  return AgentState.fetchJSON(path, {fetcher: observedFetch, signal, optional: true, unauthorized: () => location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login')});
 }
 
 async function loadMutationSession() {
   try {
     const session = await readJSON('/api/v1/web/session');
     mutationCSRFToken = session.csrf_token || '';
+    // Opened from the panel address, Agents still connect to the Agent address.
+    for(const node of document.querySelectorAll('[data-agent-server]'))node.textContent=session.agent_origin||location.origin;
     serverBuild = await readJSON('/api/v1/web/version');
     serverVersion.textContent = serverBuild.version || 'unknown';
     dashboardUI.updateVersion(serverBuild);
@@ -360,7 +378,10 @@ addAgentForm.addEventListener('submit', async event => {
       location.assign('/login');
       return;
     }
-    if (!response.ok) throw new Error(response.statusText);
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail?.error?.message || detail?.message || response.statusText || '创建失败，请重试。');
+    }
     const enrollment = await response.json();
     if(generation!==manualEnrollmentGeneration||!addAgentDialog.open)return;
     createdInstallCommand.textContent = enrollment.install_available ? enrollment.install_command : formatManualInstallMessage(enrollment.install_message);
@@ -374,6 +395,7 @@ addAgentForm.addEventListener('submit', async event => {
     await refresh();
   } catch (error) {
     if(generation!==manualEnrollmentGeneration)return;
+    addAgentError.textContent = error.message || '创建失败，请重试。';
     addAgentError.classList.remove('hidden');
     addAgentSubmit.disabled = false;
   } finally {
@@ -477,12 +499,14 @@ async function executeRemoveAgent() {
       return;
     }
     if (!response.ok) {
-      const code = permanent ? (await response.json().catch(() => null))?.error?.code : '';
+      const detail = await response.json().catch(() => null);
+      const code = detail?.error?.code || '';
+      const message = detail?.error?.message || '';
       if (permanent && response.status === 409 && code === 'delete_mode_changed') {
         reopenWithModeChange = true;
-        throw new Error('delete_mode_changed');
+        throw Object.assign(new Error('delete_mode_changed'), {code: 'delete_mode_changed'});
       }
-      throw new Error(code);
+      throw Object.assign(new Error(message || code), {code});
     }
     let deletionRecord = null;
     if (permanent) {
@@ -534,7 +558,7 @@ async function executeRemoveAgent() {
         delete_mode_changed: '设备状态已变化，请刷新后重新确认。',
         agent_not_found: '设备已不存在。',
       };
-      removeAgentError.textContent = msgMap[error.message] || '移除失败，请重试。';
+      removeAgentError.textContent = msgMap[error.code || error.message] || error.message || '移除失败，请重试。';
       removeAgentError.classList.remove('hidden');
     }
   } finally {
@@ -676,6 +700,7 @@ const lifecycleToasts = (() => {
   const doneSeenAt = new Map();
   const reattachToasts = [];
   const busyOps = new Set();
+  const writeErrors = new Map();
 
   const fmtMinSec = sec => {
     const s = Math.max(0, Math.floor(sec || 0));
@@ -760,6 +785,7 @@ const lifecycleToasts = (() => {
   async function skipWait(opId) {
     if (!mutationCSRFToken || !opId || busyOps.has(opId)) return;
     busyOps.add(opId);
+    writeErrors.delete(opId);
     paint();
     try {
       const res = await fetch(`/api/v1/web/deletions/${encodeURIComponent(opId)}/skip-wait`, {
@@ -768,8 +794,15 @@ const lifecycleToasts = (() => {
         body: '{}',
       });
       if (res.status === 401) { location.assign('/login'); return; }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        writeErrors.set(opId, body.error?.message || '跳过等待失败，请重试。');
+      }
+    } catch {
+      writeErrors.set(opId, '跳过等待失败，请重试。');
     } finally {
       busyOps.delete(opId);
+      paint();
       void refreshDeletions();
     }
   }
@@ -777,6 +810,7 @@ const lifecycleToasts = (() => {
   async function acknowledgeNotice(opId) {
     if (!mutationCSRFToken || !opId || busyOps.has(opId)) return;
     busyOps.add(opId);
+    writeErrors.delete(opId);
     paint();
     try {
       const res = await fetch(`/api/v1/web/deletions/${encodeURIComponent(opId)}/acknowledgement`, {
@@ -785,9 +819,14 @@ const lifecycleToasts = (() => {
         body: '{}',
       });
       if (res.status === 401) { location.assign('/login'); return; }
-      if (res.ok || res.status === 204) {
+      if (res.ok) {
         manualNotices = manualNotices.filter(n => n.operation_id !== opId);
+      } else {
+        const body = await res.json().catch(() => ({}));
+        writeErrors.set(opId, body.error?.message || '确认通知失败，请重试。');
       }
+    } catch {
+      writeErrors.set(opId, '确认通知失败，请重试。');
     } finally {
       busyOps.delete(opId);
       paint();
@@ -924,7 +963,18 @@ const lifecycleToasts = (() => {
     }
 
     const visibleCards = cards.slice(0, 3);
-    const visible = visibleCards.map(c => c.node);
+    for (const opId of writeErrors.keys()) {
+      if (!liveIds.has(opId) && !manualIds.has(opId)) writeErrors.delete(opId);
+    }
+    const visible = visibleCards.map(({node, opId}) => {
+      const error = writeErrors.get(opId);
+      if (error) {
+        const feedback = el('div', 'lifecycle-toast-desc', error);
+        feedback.setAttribute('role', 'status');
+        node.append(feedback);
+      }
+      return node;
+    });
     const hiddenActiveIds = new Set();
     for (const c of cards.slice(3)) {
       if (c.activeDeletion && c.opId) hiddenActiveIds.add(c.opId);
@@ -1174,7 +1224,8 @@ const reattachController = (() => {
       if (res.status === 401) { location.assign('/login'); return; }
       if (seq !== generation || controller.signal.aborted || !reattachAgentDialog.open || agentId !== targetId || state === 'success') return;
       if (!res.ok && res.status !== 204) {
-        errorText = '作废失败，请重试。';
+        const body = await res.json().catch(() => ({}));
+        errorText = body?.error?.message || '作废失败，请重试。';
         return;
       }
       generatedCommand = '';
@@ -1381,7 +1432,10 @@ async function setAgentDisabled(agent, disabled, button) {
       location.assign('/login');
       return;
     }
-    if (!response.ok) throw new Error(response.statusText);
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail?.error?.message || response.statusText || '操作失败，请重试');
+    }
     const changed = await response.json();
     if (!changed.agent || changed.agent.revoked || Boolean(changed.agent.disabled_at) !== disabled) {
       throw new Error('Agent state did not change');
@@ -1391,6 +1445,8 @@ async function setAgentDisabled(agent, disabled, button) {
     await refresh();
   } catch (error) {
     button.disabled = false;
+    const note = button.closest?.('.details-action-row')?.querySelector?.('.details-note');
+    if (note && error?.message) { note.textContent = error.message; note.hidden = false; }
   } finally {
     finishResource(mutation);
   }
@@ -1433,18 +1489,19 @@ async function rerunGoogleStatus(agent, button, feedback) {
     });
     if (response.status === 401) { location.assign('/login'); return; }
     if (!response.ok) {
+      let errObj = null;
       let message = 'YouTube 地区检测请求失败';
-      try { message = YouTubeStatus.errorText((await response.json()).error); } catch (error) { /* use safe fallback */ }
-      throw Object.assign(new Error(message),{status:response.status});
+      try { errObj = (await response.json()).error || null; message = YouTubeStatus.errorText(errObj); } catch (error) { /* use safe fallback */ }
+      throw Object.assign(new Error(message), {status: response.status, code: errObj?.code || '', serverMessage: errObj?.message || ''});
     }
     finishResource(mutation, {google_status: {...agents.get(agent.agent_id)?.google_status, pending: true}});
     render();
   } catch (error) {
     button.textContent = '重新检测';
     button.disabled = false;
-    const uncertain=!error.status||error.status>=500;
-    button.disabled=uncertain;
-    feedback.textContent = uncertain?'结果未确认':YouTubeStatus.errorText(error);
+    const uncertain = (!error.status || error.status >= 500) && error.code !== 'panel_upstream_lost';
+    button.disabled = uncertain;
+    feedback.textContent = error.serverMessage || (uncertain ? '结果未确认' : YouTubeStatus.errorText(error));
     agentActionErrors.set(`${agent.agent_id}/google`, feedback.textContent);
   } finally {
     finishResource(mutation);
@@ -1542,7 +1599,7 @@ function openPlanDialog(agent, trigger = null, mode='plan') {
   const quotaNote = document.querySelector('#plan-quota-note');
   quotaNote.removeAttribute('title');
   quotaNote.textContent='照常统计，不显示进度条';
-  if (!plan.cycle_kind) document.querySelector('#plan-cycle-kind').value = 'monthly';if(!plan.cycle_anchor)document.querySelector('#plan-cycle-anchor').value=Management.planDate(Date.now(),document.querySelector('#plan-timezone').value||'UTC');document.querySelector('#quota-cycle-day').value=Number(document.querySelector('#plan-cycle-anchor').value.slice(-2))||1;document.querySelector('#quota-limit').value=plan.traffic_mode&&!plan.quota_value?'unlimited':'limited';syncPlanTimezone();const cycleMore=document.querySelector('.quota-cycle-more');cycleMore.open=plan.cycle_kind&&plan.cycle_kind!=='monthly'||Number(plan.cycle_count||1)!==1||!plan.timezone;document.querySelector('#quota-cycle-options').setAttribute('aria-expanded',String(cycleMore.open));const days=Card.cycleDays(plan,Date.now());document.querySelector('#quota-cycle-summary').textContent=plan.cycle_start&&plan.cycle_end?'当前周期 '+shortPlanDate(plan.cycle_start)+' – '+shortPlanDate(plan.cycle_end)+(days?'，已过 '+Math.max(0,days.day-1)+' 天':''):'';syncQuotaPresentation();
+  if (!plan.cycle_kind) document.querySelector('#plan-cycle-kind').value = 'monthly';if(!plan.cycle_anchor)document.querySelector('#plan-cycle-anchor').value=Management.quotaAnchorDefault(plan,Date.now(),document.querySelector('#plan-timezone').value||'UTC');document.querySelector('#quota-cycle-day').value=Number(document.querySelector('#plan-cycle-anchor').value.slice(-2))||1;document.querySelector('#quota-limit').value=plan.traffic_mode&&!plan.quota_value?'unlimited':'limited';syncPlanTimezone();const cycleMore=document.querySelector('.quota-cycle-more');cycleMore.open=plan.cycle_kind&&plan.cycle_kind!=='monthly'||Number(plan.cycle_count||1)!==1||!plan.timezone;document.querySelector('#quota-cycle-options').setAttribute('aria-expanded',String(cycleMore.open));const days=Card.cycleDays(plan,Date.now());document.querySelector('#quota-cycle-summary').textContent=plan.cycle_start&&plan.cycle_end?'当前周期 '+shortPlanDate(plan.cycle_start)+' – '+shortPlanDate(plan.cycle_end)+(days?'，已过 '+Math.max(0,days.day-1)+' 天':''):'';syncQuotaPresentation();
   planError.classList.add('hidden');
   planError.textContent = '';
   togglePlanTrafficFields();
@@ -1550,7 +1607,11 @@ function openPlanDialog(agent, trigger = null, mode='plan') {
 }
 
 const shortPlanDate=v=>{const d=new Date(v);return String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
-function syncQuotaPresentation(){const limit=document.querySelector('#quota-limit').value;document.querySelector('#quota-amount').hidden=limit==='unlimited';for(const group of document.querySelectorAll('[data-quota-segment]')){const value=group.dataset.quotaSegment==='limit'?limit:document.querySelector('#plan-traffic-mode').value;for(const b of group.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===value));}const kind=document.querySelector('#plan-cycle-kind').value,monthly=kind==='monthly';document.querySelector('#quota-cycle-count-label').textContent={monthly:'每隔几个月',yearly:'每隔几年',days:'每隔几天'}[kind];const cycleHelp=document.querySelector('#quota-cycle-help');if(cycleHelp){cycleHelp.textContent='';cycleHelp.hidden=true;}document.querySelector('#quota-cycle-day').hidden=document.querySelector('#quota-cycle-day-label').hidden=!monthly;}
+function syncQuotaPresentation(){const limit=document.querySelector('#quota-limit').value;document.querySelector('#quota-amount').hidden=limit==='unlimited';for(const group of document.querySelectorAll('[data-quota-segment]')){const value=group.dataset.quotaSegment==='limit'?limit:document.querySelector('#plan-traffic-mode').value;for(const b of group.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===value));}const kind=document.querySelector('#plan-cycle-kind').value,monthly=kind==='monthly';document.querySelector('#quota-cycle-count-label').textContent={monthly:'每隔几个月',yearly:'每隔几年',days:'每隔几天'}[kind];const cycleHelp=document.querySelector('#quota-cycle-help');if(cycleHelp){cycleHelp.textContent='';cycleHelp.hidden=true;}document.querySelector('#quota-cycle-day').hidden=document.querySelector('#quota-cycle-day-label').hidden=!monthly;syncRenewalDayOffer();}
+function renewalDayOffer(){return Management.renewalDayOffer(agents.get(pendingPlanAgentID)?.plan||{},{kind:document.querySelector('#plan-cycle-kind').value,count:document.querySelector('#plan-cycle-count').value,anchor:document.querySelector('#plan-cycle-anchor').value});}
+function syncRenewalDayOffer(){const day=renewalDayOffer();document.querySelector('#quota-renewal-day').hidden=!day;document.querySelector('#quota-renewal-day-text').textContent=day?'续费日是 '+day+' 日':'';}
+// Only fills the form; nothing changes until it is saved.
+document.querySelector('#quota-renewal-day-apply').addEventListener('click',()=>{const day=renewalDayOffer();if(!day)return;document.querySelector('#quota-cycle-day').value=day;setMonthlyQuotaDay();planEditGeneration++;syncRenewalDayOffer();});
 for(const group of document.querySelectorAll('[data-quota-segment]'))for(const b of group.querySelectorAll('button'))b.addEventListener('click',()=>{document.querySelector(group.dataset.quotaSegment==='limit'?'#quota-limit':'#plan-traffic-mode').value=b.dataset.value;planEditGeneration++;syncQuotaPresentation();});
 planTrafficEnabled.addEventListener('change',()=>{if(!planTrafficEnabled.checked&&agents.get(pendingPlanAgentID)?.plan?.traffic_mode){quotaOffConfirmed=false;document.querySelector('#quota-off-confirm').hidden=false;}else{quotaOffConfirmed=true;document.querySelector('#quota-off-confirm').hidden=true;togglePlanTrafficFields();}});
 document.querySelector('#quota-keep-on').addEventListener('click',()=>{planTrafficEnabled.checked=true;quotaOffConfirmed=true;document.querySelector('#quota-off-confirm').hidden=true;togglePlanTrafficFields();});
@@ -1568,7 +1629,7 @@ document.querySelector('#plan-open-quota').addEventListener('click',()=>{const a
 document.querySelector('#plan-cycle-kind').addEventListener('change',()=>{if(document.querySelector('#plan-cycle-kind').value==='monthly')setMonthlyQuotaDay();syncQuotaPresentation();if(document.querySelector('#plan-cycle-kind').value!=='monthly'){document.querySelector('.quota-cycle-more').open=true;document.querySelector('#quota-cycle-options').setAttribute('aria-expanded','true');}});
 document.querySelector('#quota-cycle-options').addEventListener('click',()=>{const more=document.querySelector('.quota-cycle-more');more.open=!more.open;document.querySelector('#quota-cycle-options').setAttribute('aria-expanded',String(more.open));if(more.open)document.querySelector('#plan-cycle-count').focus();});
 document.querySelector('#plan-currency').addEventListener('change',()=>{const input=document.querySelector('#plan-currency-custom'),custom=document.querySelector('#plan-currency').value==='__custom__';input.hidden=!custom;input.required=custom;if(custom)input.focus();});
-planForm.addEventListener('input', () => { planEditGeneration++; });
+planForm.addEventListener('input', () => { planEditGeneration++; syncRenewalDayOffer(); });
 planForm.addEventListener('change', () => { planEditGeneration++; });
 
 async function savePlanPayload(agentID, payload, signal) {
@@ -2164,7 +2225,7 @@ async function acknowledgeSecurityBaseline(agentId, digest) {
       if (!suspended) renderDashboard(new Set([agentId]));
       return {ok: false, conflict: true, message};
     }
-    const message = '操作失败，请稍后重试';
+    const message = error?.serverMessage || '操作失败，请稍后重试';
     securityBaselineFeedbackMap.set(agentId, {digest: agents.get(agentId)?.security_baseline?.snapshot_digest || '', message});
     if (!suspended) renderDashboard(new Set([agentId]));
     return {ok: false, conflict: false, message};
@@ -2355,9 +2416,9 @@ async function saveSystemSettings(agent,settings){
       method:'PUT',csrf:mutationCSRFToken,payload:settings,unauthorized:()=>location.assign('/login')});
     finishResource(token,{system_check_settings:saved});
     return '';
-  }catch{
+  }catch(error){
     finishResource(token);
-    return '保存失败，请检查目录路径或服务名后重试';
+    return error?.serverMessage||'保存失败，请检查目录路径或服务名后重试';
   }
 }
 
@@ -2450,9 +2511,9 @@ async function setDetailCheck(agent,check,enabled){
     finishResource(token,patch);
     if(check==='benchmark'||check==='system-update')hydrateActiveDetail(id);
     return '';
-  }catch{
+  }catch(error){
     finishResource(token);
-    return '开关保存失败，请重试';
+    return error?.serverMessage||'开关保存失败，请重试';
   }
 }
 
@@ -2481,7 +2542,7 @@ async function acknowledgeDiskFault(agent){
     if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);
     return {ok:true};
   }catch(error){
-    const message=error.status===409?'磁盘状态已更新':'保存失败，请重试';
+    const message=error.status===409?'磁盘状态已更新':(error?.serverMessage||'保存失败，请重试');
     agentActionErrors.set(key,{faultAt:alertState.last?.started_at||0,message});
     finishResource(token);
     return {ok:false,message};
@@ -2504,8 +2565,8 @@ async function saveYouTubeRegion(agent, code) {
       unauthorized: () => location.assign('/login'),
     });
     agentState.finishMutation(mutation, {google_status: {...agents.get(id)?.google_status, manual_region: saved.region}});
-  } catch {
-    agentActionErrors.set(`${id}/youtube-region`, 'YouTube 地区保存失败');
+  } catch (error) {
+    agentActionErrors.set(`${id}/youtube-region`, error?.serverMessage || 'YouTube 地区保存失败');
   } finally {
     agentState.finishMutation(mutation);
     reconciliation.notify(id);
@@ -2977,7 +3038,7 @@ const dashboardData=DashboardData.create({state:agentState,read:readJSON,onchang
   const detail=deviceDetails.snapshot();
   if(detail.open)deviceDetails.update(agents.get(detail.id));
   render();
-},onsuccess:()=>{if(events.readyState===EventSource.OPEN){stream.textContent='实时连接';stream.classList.add('live');}},onerror:()=>{stream.textContent='部分资料读取失败';stream.classList.remove('live');}});
+},onsuccess:()=>{if(events?.readyState===EventSource.OPEN){if(panelStatus)panelStatus.setStreamState('live');else{stream.textContent='实时连接';stream.classList.add('live');}}},onerror:()=>{if(panelStatus)panelStatus.setStreamState('error');else{stream.textContent='部分资料读取失败';stream.classList.remove('live');}}});
 const reconciliation={
  notify(id){dashboardData.notify(id);if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);},
  retry(){dashboardData.retry();},cancel(id){detailJobs.get(id)?.controller.abort();detailJobs.delete(id);},
@@ -3064,33 +3125,49 @@ function refreshScores(){
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
-const events = new EventSource('/api/v1/web/events');
 let streamOpened=false;
-events.onopen = () => {
-  if (suspended) return;
-  stream.textContent = '实时连接';
-  stream.classList.add('live');
-  if(streamOpened||!agentState.refreshing())refresh();streamOpened=true;
- const active=deviceDetails.snapshot();if(active.open)hydrateActiveDetail(active.id);
-};
-events.onerror = () => {
-  stream.textContent = '正在重连';
-  stream.classList.remove('live');
-};
-events.addEventListener('agent', event => {
+function onAgentEvent(event){
  let update;try{update=JSON.parse(event.data);}catch{return;}
  const id=update.agent_id;if (revokedAgentIDs.has(update.agent_id)) return;
- const previous=agents.get(id),telemetry=!!previous&&!agentState.fullEvent(update)&&Object.keys(update).every(key=>['agent_id','state','last_seen','summary_version'].includes(key)||JSON.stringify(update[key])===JSON.stringify(previous[key]));
- if(agentState.fullEvent(update))agentState.invalidate(id,[...new Set(Object.keys(update).map(AgentState.resource))]);
+ const previous=agents.get(id),fullEvent=agentState.fullEvent(update);
+ if(fullEvent)agentState.invalidate(id,[...new Set(Object.keys(update).map(AgentState.resource))]);
  else if(agentState.event(update))render(new Set([id]));
- if(!telemetry)dashboardData.notify(id);
- else dashboardData.telemetry(id);
+ if(fullEvent||DashboardData.summaryChanged(previous,update))dashboardData.notify(id);
  const detail=deviceDetails.snapshot();
- if(detail.open&&detail.id===id&&(agentState.fullEvent(update)||(['system','security'].includes(detail.tab)&&update.system_checked_at!==previous?.system_checked_at)))hydrateActiveDetail(id);
-});
-events.addEventListener('dashboard',event=>{try{const value=JSON.parse(event.data);dashboardData.metadata(value);if(value.kind==='delete'){void lifecycleToasts?.refreshDeletions();}if(value.kind==='reattach'&&value.agent_id){if(reattachController?.isOpenFor(value.agent_id)){hydrateActiveDetail(value.agent_id);}else{const targetName=agents.get(value.agent_id)?.name||'设备';lifecycleToasts?.showReattachToast(targetName);}}if(deviceDetails.snapshot().open&&(deviceDetails.snapshot().id===value.agent_id||value.kind==='server-local')&&!value.revoked&&value.kind!=='delete')hydrateActiveDetail(deviceDetails.snapshot().id);}catch{}});
-events.addEventListener('organization',event=>{try{const value=JSON.parse(event.data);dashboardData.organization(value);}catch{}});
+ if(detail.open&&detail.id===id&&(fullEvent||(['system','security'].includes(detail.tab)&&update.system_checked_at!==previous?.system_checked_at)))hydrateActiveDetail(id);
+}
+function onDashboardEvent(event){try{const value=JSON.parse(event.data);dashboardData.metadata(value);if(value.kind==='delete'){void lifecycleToasts?.refreshDeletions();}if(value.kind==='reattach'&&value.agent_id){if(reattachController?.isOpenFor(value.agent_id)){hydrateActiveDetail(value.agent_id);}else{const targetName=agents.get(value.agent_id)?.name||'设备';lifecycleToasts?.showReattachToast(targetName);}}if(deviceDetails.snapshot().open&&(deviceDetails.snapshot().id===value.agent_id||value.kind==='server-local')&&!value.revoked&&value.kind!=='delete')hydrateActiveDetail(deviceDetails.snapshot().id);}catch{}}
+function onOrganizationEvent(event){try{const value=JSON.parse(event.data);dashboardData.organization(value);}catch{}}
+function onPanelEvent(event){try{panelStatus?.onPanelEvent(JSON.parse(event.data));}catch{}}
+function connectEvents(){
+  events?.close();
+  const source = new EventSource('/api/v1/web/events');
+  events = source;
+  source.onopen = () => {
+    if (suspended || events !== source) return;
+    if (panelStatus) panelStatus.setStreamState('live');
+    else { stream.textContent = '实时连接'; stream.classList.add('live'); }
+    if(streamOpened||!agentState.refreshing())refresh();streamOpened=true;
+    const active=deviceDetails.snapshot();if(active.open)hydrateActiveDetail(active.id);
+  };
+  source.onerror = () => {
+    if (suspended || events !== source) return;
+    if (panelStatus) panelStatus.setStreamState('reconnecting');
+    else { stream.textContent = '正在重连'; stream.classList.remove('live'); }
+  };
+  function listen(type, handler) {
+    source.addEventListener(type, event => {
+      if (!suspended && events === source) handler(event);
+    });
+  }
+  listen('agent', onAgentEvent);
+  listen('dashboard', onDashboardEvent);
+  listen('organization', onOrganizationEvent);
+  listen('panel', onPanelEvent);
+}
+connectEvents();
+void panelStatus?.load();

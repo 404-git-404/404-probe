@@ -491,7 +491,7 @@
       }catch(error){
         cities = prevCities;
         const code = error?.details?.code || '';
-        setSaveStatus(code === 'invalid_cities' ? '城市列表无效，请重试。' : '保存失败，请重试。', true);
+        setSaveStatus(code === 'invalid_cities' ? '城市列表无效，请重试。' : (error?.details?.message || '保存失败，请重试。'), true);
       }finally{
         saving = false;
         renderSelected();

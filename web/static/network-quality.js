@@ -18,7 +18,7 @@
     const el=(tag,className,text)=>{const n=doc.createElement(tag);if(className)n.className=className;if(text!=null)n.textContent=text;return n;};
     const button=(text,action,className='')=>{const b=el('button',className,text);b.type='button';b.addEventListener('click',action);return b;};
     // gate: asked once more at the moment a queued read really starts; a read nobody needs any more is dropped there.
-    const read=(key,owner,path,gate=null)=>queue.request(key,owner,signal=>gate&&!gate()?Promise.reject(Object.assign(new Error('读取已取消'),{name:'AbortError'})):C.transportLease(tracked=>state.fetchJSON(path,{signal,fetcher:tracked,unauthorized,timeoutMs:10000}),fetcher));
+    const read=(key,owner,path,gate=null)=>queue.request(key,owner,signal=>gate&&!gate()?Promise.reject(Object.assign(new Error('读取已取消'),{name:'AbortError'})):C.transportLease(tracked=>state.fetchJSON(path,{signal,fetcher:tracked,unauthorized,timeoutMs:10000}),fetcher),path);
     const path=id=>`/api/v1/web/agents/${encodeURIComponent(id)}/network-quality/`;
     const geometryVisible=card=>{const r=card.node.getBoundingClientRect();return card.node.isConnected&&r.bottom>0&&r.top<(root.innerHeight||0)&&r.right>0&&r.left<(root.innerWidth||0);};
     function fallbackVisibility(){if(!observer&&!doc.hidden)for(const card of cards.values())setVisible(card,geometryVisible(card));}
@@ -665,8 +665,10 @@
       else if(error.status===409&&error.code==='quality_quota')p.message='目标数量达到上限，请减少检测项目后再试';
       else if(error.status===409)p.message='当前 Agent 不支持自定义目标，请升级后重试';
       else if(error.status===503&&error.code==='storage_pressure')p.message='Server 存储压力大，暂时不能保存';
+      else if(error.status===503&&error.code==='panel_upstream_lost')p.message=error.message||'当班机失联，暂时不能修改';
       else if(error.status===503)p.message='地址检查繁忙，请稍后重试';
       else if(error.status===400){p.errors={};for(const d of error.details||[]){if(d.slot)(p.errors[d.slot]||(p.errors[d.slot]={}))[d.field]=d.code;else if(d.field==='slow_threshold_ms')p.errors.threshold=d.code;}p.message=Object.keys(p.errors).length?'请检查标出的输入':'保存失败：'+(C.errorText[error.details?.[0]?.code]||error.message);}
+      else if(error.code==='outcome_unknown'){p.message=error.message||'没有确认成功，请刷新看一下';}
       else{p.message='保存结果未确认，请核对实际状态';loadConfig(p.card,true);}renderPanel();
     }
     async function savePanel({confirmedEnable=false}={}){const p=panel;if(!p||p.saving||p.toggling||p.outdated||!p.base||!csrf())return;const found=C.hints(p.draft);if(Object.values(found).some(error=>Object.keys(error).length)||C.thresholdHint(p.draft)){p.errors={};p.message='请检查标出的输入';p.guard=null;renderPanel();return;}

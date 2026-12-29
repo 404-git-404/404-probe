@@ -124,6 +124,21 @@
     return bootedAt > 0 && typeof failedAt === 'number' && failedAt > 0 && failedAt < bootedAt;
   }
 
+  function panelUpdateFailure(entry, formatError) {
+    const reason = entry.failure_reason;
+    const packages = Array.isArray(reason?.packages) ? reason.packages : [];
+    const first = packages[0];
+    const name = packages.length > 1 ? `${first} 等 ${packages.length} 个` : first;
+    let detail = formatError(entry.error_code);
+    if (reason?.category === 'lock') detail = '系统正在进行其他更新';
+    if (first && reason?.category === 'install') detail = `安装 ${name} 出错`;
+    if (first && reason?.category === 'download') detail = `${name} 下载失败${reason.detail ? `：${reason.detail}` : ''}`;
+    const count = entry.upgraded_count ?? 0;
+    return count > 0
+      ? {state: 'partial', tone: 'warn', text: `部分成功（装了 ${count} 个，${detail}）`}
+      : {state: 'failed', tone: 'danger', text: `失败（${detail}）`};
+  }
+
   function resolveLastUpdateResult(panelEntry, hostUpdate, {bootedAt = 0, upgradable = null, errText = null, mode = 'detail'} = {}) {
     const formatErr = typeof errText === 'function' ? errText : (c => c || '更新失败');
     const panelActive = Boolean(panelEntry && (panelEntry.state === 'running' || panelEntry.state === 'requested'));
@@ -176,14 +191,13 @@
     }
     if (state === 'failed') {
       const stale = isUpdateFailureStale(panelTs, bootedAt, upgradable);
+      const failure = panelUpdateFailure(panelEntry, formatErr);
       return {
         kind: 'panel',
-        state,
+        state: failure.state,
         stale,
-        tone: stale ? 'muted' : 'danger',
-        text: mode === 'list'
-          ? `失败（${formatErr(panelEntry.error_code)}）`
-          : `失败（${formatErr(panelEntry.error_code)}）${atSuffix}`,
+        tone: stale ? 'muted' : failure.tone,
+        text: failure.text + (mode === 'detail' ? atSuffix : ''),
         timestamp: panelTs,
       };
     }
@@ -1106,6 +1120,7 @@
     const errText = root.BatchOperations?.systemUpdateErrorText || (c => c || '更新失败');
     const lastResult = suShown ? resolveLastUpdateResult(latest, su.last_host_update, {bootedAt, upgradable, errText, mode: 'detail'}) : null;
     const updateFailureActive = Boolean(lastResult && lastResult.state === 'failed' && !lastResult.stale);
+    const updatePartial = lastResult?.state === 'partial' && !lastResult.stale;
     const rebootFailureActive = Boolean(rebootStatus && rebootStatus.tone === 'danger');
 
     if (rebootStatus?.tone === 'danger' && !agent?.online) summaries.update = {tone: 'danger', text: '重启后未恢复连接'};
@@ -1117,7 +1132,8 @@
     else if (upgradable == null) summaries.update = noData;
     else if (updateFailureActive || rebootFailureActive) {
       summaries.update = {tone: 'warning', text: updateFailureActive ? '上次更新失败' : '上次重启失败'};
-    } else summaries.update = {tone: security > 0 ? 'warning' : 'ok', text: upgradable ? `${upgradable} 个待更新` : '已是最新'};
+    } else if (updatePartial) summaries.update = {tone: 'warning', text: '上次更新部分成功'};
+    else summaries.update = {tone: security > 0 ? 'warning' : 'ok', text: upgradable ? `${upgradable} 个待更新` : '已是最新'};
 
     let installBtn = null, rebootBtn = null;
     if (suShown && !isRunning) {
@@ -1251,11 +1267,12 @@
       }
 
       if (rebootStatus) {
-        const rebootRow = element(doc, 'div', 'su-reboot-status', rebootStatus.text);
+        const valueText = rebootStatus.text.replace(/^上次重启(?:：)?/, '') || rebootStatus.text;
+        const rebootRow = fact(packages, '上次重启', valueText);
+        rebootRow.classList.add('su-reboot-status');
         rebootRow.dataset.tone = rebootStatus.tone;
         rebootRow.dataset.state = rebootStatus.state;
         if (rebootStatus.stale) rebootRow.dataset.stale = 'true';
-        packages.append(rebootRow);
       }
 
       if (lastResult?.kind === 'panel' && latest && latest.state !== 'running' && latest.state !== 'requested' && typeof latest.log_tail === 'string' && latest.log_tail.length > 0) {
@@ -1265,6 +1282,9 @@
         const truncate = root.BatchOperations?.truncateLogTail || (s => s);
         pre.append(element(doc, 'code', '', truncate(latest.log_tail)));
         logDetails.append(pre);
+        logDetails.addEventListener('toggle', () => {
+          if (logDetails.open) pre.scrollTop = pre.scrollHeight;
+        });
         packages.append(logDetails);
       }
 
@@ -1283,7 +1303,9 @@
           } else if (entry?.state === 'skipped') {
             mainText = `已跳过（${errText(entry.error_code)}）${entryAt}`;
           } else if (entry?.state === 'failed') {
-            mainText = `失败（${errText(entry.error_code)}）${entryAt}`;
+            const failure = panelUpdateFailure(entry, errText);
+            li.dataset.state = failure.state;
+            mainText = failure.text + entryAt;
           } else if (entry?.state === 'unknown') {
             mainText = `结果未知${entryAt}`;
           } else if (entry?.state === 'running' || entry?.state === 'requested') {

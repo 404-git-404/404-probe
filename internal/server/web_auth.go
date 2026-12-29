@@ -11,10 +11,12 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"404-probe/internal/auth"
+	"404-probe/internal/panelproto"
 	"404-probe/internal/storage"
 	"404-probe/internal/webdomain"
 )
@@ -36,7 +38,8 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>404-probe · 登录</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/skin.css"></head>
 <body><main class="login"><article class="login-card"><h1>404-probe</h1><p>管理员登录</p>
-{{if .Failed}}<div class="login-error" role="alert">登录失败，请稍后重试。</div>{{end}}
+{{if .Failed}}<div class="login-error" role="alert">密码不正确。</div>{{end}}
+{{if .Unchecked}}<div class="login-error" role="alert">登录失败，请稍后重试。</div>{{end}}
 {{if .Expired}}<div class="login-error" role="alert">登录请求已过期，请重新登录。</div>{{end}}
 {{if .Busy}}<div class="login-error" role="alert" data-error="busy">服务器正忙，请稍后重试。</div>{{end}}
 <form method="post" action="/login"><input type="text" autocomplete="username" value="404-probe" hidden tabindex="-1" aria-hidden="true"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -54,6 +57,7 @@ type webAuthenticator struct {
 	passwordHash       string
 	passwordFileSHA256 string
 	publicOrigin       *url.URL
+	panelOrigin        string // the nearby panel's address, accepted besides the public one
 	secureCookie       bool
 	store              *storage.Store
 
@@ -95,6 +99,7 @@ type webTargetContextKey struct{}
 type webLoginPageView struct {
 	CSRFToken string
 	Failed    bool
+	Unchecked bool // the password could not be compared
 	Expired   bool
 	Busy      bool
 }
@@ -147,6 +152,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	a.organizationRoutes(mux)
 	a.backupRoutes(mux)
 	mux.Handle("GET /api/v1/web/debug/traffic", a.requireWebSession(http.HandlerFunc(a.handleTrafficDebug), true))
+	mux.Handle("GET /api/v1/web/batch", a.requireWebSession(http.HandlerFunc(a.handleWebReadBatch), true))
 	mux.Handle("POST /api/v1/web/debug/traffic/reset", a.requireWebMutation(http.HandlerFunc(a.handleResetTrafficDebug)))
 	mux.Handle("PUT /api/v1/web/settings/update-check", a.requireWebMutation(http.HandlerFunc(a.handlePutUpdateCheck)))
 	mux.Handle("POST /api/v1/web/settings/password", a.requireWebMutation(http.HandlerFunc(a.handleChangeWebPassword)))
@@ -156,6 +162,10 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("GET /api/v1/web/clock/search", a.requireWebSession(http.HandlerFunc(a.handleClockSearch), true))
 	mux.Handle("PUT /api/v1/web/settings/youtube-ad-free-regions", a.requireWebMutation(http.HandlerFunc(a.handleYouTubeAdFreeRegions)))
 	mux.Handle("POST /api/v1/web/expenses/estimate", a.requireWebMutation(http.HandlerFunc(a.handleExpenseEstimate)))
+	// The panel program answers this itself; a Server reached directly is not one.
+	mux.Handle("GET /api/v1/web/panel", a.requireWebSession(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"enabled": false})
+	}), true))
 	mux.Handle("GET /api/v1/web/dashboard", a.requireWebSession(http.HandlerFunc(a.handleDashboard), true))
 	mux.Handle("GET /api/v1/web/scores", a.requireWebSession(http.HandlerFunc(a.handleDeviceScores), true))
 	mux.Handle("GET /login", a.requireWebTarget(http.HandlerFunc(a.handleWebLoginPage)))
@@ -261,7 +271,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 
 func (a *App) requireWebTarget(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.webAuth == nil {
+		if a.webAuth == nil || panelRequest(r.Context()) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -290,6 +300,9 @@ func (w *webAuthenticator) allowedTarget(r *http.Request) (*webAllowedTarget, er
 		if err != nil {
 			return nil, err
 		}
+	}
+	if w.panelOrigin != "" && target.String() == w.panelOrigin {
+		return &webAllowedTarget{origin: target, policyRev: policy.Revision, credRev: credRev}, nil
 	}
 	if policy.Mode == storage.WebDomainModeExact {
 		if target.String() != w.publicOrigin.String() {
@@ -339,6 +352,11 @@ func (a *App) requireWebMutation(next http.Handler) http.Handler {
 			writeJobError(w, http.StatusForbidden, "forbidden", "request rejected")
 			return
 		}
+		if a.panel != nil {
+			// Authenticated and CSRF-verified change: invalidate both panels
+			// whether the handler succeeds or fails.
+			defer a.panel.broadcast(panelproto.EventInvalidate, struct{}{})
+		}
 		next.ServeHTTP(w, r)
 	}), true)
 }
@@ -348,6 +366,11 @@ func (a *App) requireWebSession(next http.Handler, api bool) http.Handler {
 		setWebNoStore(w)
 		if a.webAuth == nil {
 			http.NotFound(w, r)
+			return
+		}
+		if panelRequest(r.Context()) {
+			// Already authenticated by the signed identity.
+			next.ServeHTTP(w, r)
 			return
 		}
 		target, err := a.webAuth.allowedTarget(r)
@@ -440,6 +463,11 @@ func (a *App) handleWebLogin(w http.ResponseWriter, r *http.Request) {
 	valid := err == nil && credential.Revision == target.credRev && auth.VerifyPassword(credential.PasswordHash, []byte(r.PostForm.Get("password")))
 	a.webAuth.endPasswordCheck()
 	if !valid {
+		// Only a password that was compared is called wrong.
+		if err != nil || credential.Revision != target.credRev {
+			a.renderWebLoginPage(w, r, http.StatusUnauthorized, webLoginPageView{Unchecked: true})
+			return
+		}
 		a.renderWebLogin(w, r, http.StatusUnauthorized, true, false)
 		return
 	}
@@ -495,6 +523,7 @@ func (a *App) handleWebLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	a.webAuth.revokeSession(session)
 	a.webAuth.clearSessionCookie(w)
+	a.clearPanelCookie(w, webTargetFromContext(r))
 	w.Header().Set("Location", "/login")
 	w.WriteHeader(http.StatusSeeOther)
 }
@@ -506,11 +535,16 @@ func (a *App) handleWebSession(w http.ResponseWriter, r *http.Request) {
 	}
 	session := webSessionFromContext(r.Context())
 	deadline := a.webAuth.sessionDeadline(session)
-	writeJSON(w, http.StatusOK, struct {
-		Principal string `json:"principal"`
-		CSRFToken string `json:"csrf_token"`
-		ExpiresAt int64  `json:"expires_at"`
-	}{Principal: "admin", CSRFToken: session.csrfToken, ExpiresAt: deadline.UnixMilli()})
+	view := struct {
+		Principal   string `json:"principal"`
+		CSRFToken   string `json:"csrf_token"`
+		ExpiresAt   int64  `json:"expires_at"`
+		AgentOrigin string `json:"agent_origin,omitempty"`
+	}{Principal: "admin", CSRFToken: session.csrfToken, ExpiresAt: deadline.UnixMilli()}
+	if target := webTargetFromContext(r); a.panel != nil && target != nil && a.agentOrigin(target) != target.origin.String() {
+		view.AgentOrigin = a.agentOrigin(target)
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func exactWebForm(values url.Values, names ...string) bool {
@@ -614,7 +648,7 @@ func (w *webAuthenticator) createSessionForTarget(now time.Time, origin string, 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pruneSessionsLocked(now)
-	if len(w.sessions) >= webSessionLimit {
+	if w.ownSessionsLocked() >= webSessionLimit {
 		w.removeOldestSessionLocked()
 	}
 	w.sessions[session.key] = session
@@ -707,9 +741,22 @@ func (w *webAuthenticator) pruneSessionsLocked(now time.Time) {
 	}
 }
 
+func (w *webAuthenticator) ownSessionsLocked() int {
+	count := 0
+	for key := range w.sessions {
+		if !strings.HasPrefix(key, panelSessionPrefix) {
+			count++
+		}
+	}
+	return count
+}
+
 func (w *webAuthenticator) removeOldestSessionLocked() {
 	var oldest *webSession
-	for _, session := range w.sessions {
+	for key, session := range w.sessions {
+		if strings.HasPrefix(key, panelSessionPrefix) {
+			continue
+		}
 		if oldest == nil || session.createdAt.Before(oldest.createdAt) {
 			oldest = session
 		}

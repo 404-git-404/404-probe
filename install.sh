@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 readonly REPOSITORY="404-git-404/404-probe"
-readonly DEFAULT_VERSION="v1.9.0"
+readonly DEFAULT_VERSION="v2.0.0"
 readonly INSTALL_HELPER="/usr/local/sbin/404-probe-install"
 readonly SERVER_BINARY="/usr/local/bin/404-probe-server"
 readonly AGENT_BINARY="/usr/local/bin/404-probe-agent"
@@ -36,6 +36,10 @@ readonly LOCAL_AGENT_UNIT="/etc/systemd/system/404-probe-local-agent.service"
 readonly LOCAL_ROOT_STATE="/var/lib/404-probe-local-root-collector"
 readonly ROOT_COLLECTOR_STATE="/var/lib/404-probe-root-collector"
 readonly HA_CONFIG_FILE="/etc/404-probe/ha/ha.json"
+# The nearby panel program of a primary/standby pair.
+readonly PANEL_USER="404-probe-panel"
+readonly PANEL_CONFIG_DIRECTORY="/etc/404-probe-panel"
+readonly PANEL_STATE_DIRECTORY="/var/lib/404-probe-panel"
 readonly ENROLLMENT_PREFIX="404p1_"
 readonly SERVER_UPGRADE_DIRECTORY="/var/lib/404-probe-upgrade"
 readonly SERVER_UPGRADE_STATE="${SERVER_UPGRADE_DIRECTORY}/pending"
@@ -353,6 +357,7 @@ Usage:
   404-probe-install ha join         join a machine without a Server as the standby
   404-probe-install ha join-code|status|takeover [--force]|auto on|off|leave|forget-standby
   404-probe-install ha r2-key       replace this machine's R2 access key
+  404-probe-install ha nearby on|status|off   nearby access to the panel through Cloudflare (off --local without a token)
   404-probe-install ha leave --r2-lost   leave the pair when R2 is gone for good
   404-probe-install backup-now
   404-probe-install database restore-backup --key PATH (--file PATH | --from-r2 NAME [--r2-config PATH]) [--extract-to NEW_DIRECTORY]
@@ -1159,6 +1164,41 @@ EOF
 # What the other commands may do on a machine of a HA pair. Only the machine
 # that is serving has the database.
 ha_mode() { [[ -e "${HA_CONFIG_FILE}" ]]; }
+# The account of the nearby panel program. "ha nearby" asks for it and gives it back.
+nearby_account() {
+  [[ $# -eq 1 && ( "$1" == add || "$1" == remove ) ]] || die "usage: 404-probe-install internal-nearby-account add|remove"
+  local entry home shell
+  entry="$(getent passwd "${PANEL_USER}" || true)"
+  if [[ -n "${entry}" ]]; then
+    IFS=: read -r _ _ _ _ _ home shell <<<"${entry}"
+    [[ "${home}" == "${PANEL_STATE_DIRECTORY}" && ( "${shell##*/}" == nologin || "${shell##*/}" == false ) ]] \
+      || die "账户 ${PANEL_USER} 不是本程序建的，没有改动"
+    [[ "$1" == remove ]] || return 0
+    userdel "${PANEL_USER}" || die "删不掉账户 ${PANEL_USER}"
+    if getent group "${PANEL_USER}" >/dev/null 2>&1; then groupdel "${PANEL_USER}" || die "删不掉组 ${PANEL_USER}"; fi
+    return 0
+  fi
+  [[ "$1" == add ]] || return 0
+  ! getent group "${PANEL_USER}" >/dev/null 2>&1 || die "组 ${PANEL_USER} 已经存在，没有建账户"
+  shell="$(command -v nologin || true)"
+  useradd --system --user-group --no-create-home --home-dir "${PANEL_STATE_DIRECTORY}" \
+    --shell "${shell:-/usr/sbin/nologin}" --password '!' "${PANEL_USER}"
+}
+# "ha leave" already cleans up; this catches what an unfinished one left.
+remove_nearby_leftovers() {
+  local unit_dir="${SERVER_UNIT%/*}" leftover found=0
+  for leftover in 404-probe-nearby.timer 404-probe-panel-tunnel.service 404-probe-panel.service; do
+    [[ -e "${unit_dir}/${leftover}" ]] || continue
+    found=1
+    systemctl disable --now "${leftover}" >/dev/null 2>&1 || die "could not stop ${leftover}"
+  done
+  rm -f -- "${unit_dir}/404-probe-nearby.timer" "${unit_dir}/404-probe-nearby.service" \
+    "${unit_dir}/404-probe-panel-tunnel.service" "${unit_dir}/404-probe-panel.service" \
+    "${unit_dir}/404-probe-server.service.d/20-panel.conf" "${CONFIG_DIRECTORY}/panel-server.json"
+  rm -rf -- "${PANEL_CONFIG_DIRECTORY}" "${PANEL_STATE_DIRECTORY}" /var/lib/404-probe-ha/nearby
+  nearby_account remove
+  (( found == 0 )) || systemctl daemon-reload
+}
 ha_require_on_duty() {
   ha_mode || return 0
   [[ -f "${SERVER_DATABASE}" ]] && systemctl is-active --quiet 404-probe-server.service \
@@ -1601,10 +1641,12 @@ render_local_helper() {
     oneclick_consumed_hint oneclick_die oneclick_token_body oneclick_redeem_token valid_oneclick_agent_name \
     valid_agent_server_url verify_agent_authentication
   declare -f validate_service_user create_service_user prepare_directories install_server_restore_units \
-    render_server_unit internal_standby_server internal_remove_standby_server ha_with_download ha_join ha_command
+    render_server_unit internal_standby_server internal_remove_standby_server ha_with_download ha_join ha_command \
+    nearby_account remove_nearby_leftovers
   declare -p REPOSITORY DEFAULT_VERSION LOCAL_AGENT_USER LOCAL_AGENT_BINARY LOCAL_AGENT_CONFIG LOCAL_AGENT_STATE \
     LOCAL_AGENT_UNIT LOCAL_ROOT_STATE ROOT_COLLECTOR_STATE HA_CONFIG_FILE DOWNLOAD_CONNECT_TIMEOUT_SECONDS \
-    DOWNLOAD_STALL_SECONDS DOWNLOAD_SPEED_LIMIT DOWNLOAD_RETRY_MAX_SECONDS DOWNLOAD_RETRIES
+    DOWNLOAD_STALL_SECONDS DOWNLOAD_SPEED_LIMIT DOWNLOAD_RETRY_MAX_SECONDS DOWNLOAD_RETRIES \
+    PANEL_USER PANEL_CONFIG_DIRECTORY PANEL_STATE_DIRECTORY
   cat <<'HELPER'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -2159,6 +2201,7 @@ uninstall() {
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"
     remove_owned_tree "${SERVER_UPGRADE_LOCK_DIRECTORY}"
     if [[ "${2:-}" == "--confirm-delete-data" ]]; then remove_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
+    remove_nearby_leftovers
   fi
   rmdir --ignore-fail-on-non-empty "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}" 2>/dev/null || true
   systemctl daemon-reload
@@ -2257,6 +2300,7 @@ case "${1:-}" in
   internal-standby-server) shift; internal_standby_server "$@" ;;
   internal-remove-standby-server) shift; internal_remove_standby_server "$@" ;;
   internal-ha-local-agent) ha_local_agent ;;
+  internal-nearby-account) shift; nearby_account "$@" ;;
   internal-local-agent-loopback) local_agent_loopback ;;
   backup-now)
     [[ $# -eq 1 ]] || die "usage: 404-probe-install backup-now"
@@ -2678,7 +2722,7 @@ ha_join() {
 ha_command() {
   case "${1:-}" in
     join) shift; ha_join "$@" ;;
-    init|join-code|status|takeover|auto|leave|r2-key|forget-standby)
+    init|join-code|status|takeover|auto|leave|r2-key|forget-standby|nearby)
       # A standby that was leaving may already have lost its program.
       if [[ "$1" == leave && ! -x "${SERVER_BINARY}" ]] && { [[ -e "${HA_CONFIG_FILE}" || -e /var/lib/404-probe-ha/leave.json ]]; }; then
         ha_with_download "$@"
@@ -2687,7 +2731,7 @@ ha_command() {
       [[ -x "${SERVER_BINARY}" ]] || die "这台机器没有安装 Server；加入主备请用 404-probe-install ha join"
       exec "${SERVER_BINARY}" ha "$@"
       ;;
-    *) die "usage: 404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave [--r2-lost]|r2-key|forget-standby" ;;
+    *) die "usage: 404-probe-install ha init|join|join-code|status|takeover [--force]|auto on|off|leave [--r2-lost]|r2-key|forget-standby|nearby on|status|off" ;;
   esac
 }
 
@@ -4082,6 +4126,7 @@ uninstall_role() {
     remove_owned_tree "${SERVER_UPGRADE_DIRECTORY}"
     remove_owned_tree "${SERVER_UPGRADE_LOCK_DIRECTORY}"
     if [[ "${2:-}" == "--confirm-delete-data" ]]; then remove_owned_tree "${SERVER_BACKUP_RECOVERY_DIRECTORY}"; fi
+    remove_nearby_leftovers
   fi
   rmdir --ignore-fail-on-non-empty "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}" 2>/dev/null || true
   systemctl daemon-reload
@@ -4169,20 +4214,20 @@ identify_installed_server_version() {
   if version_json="$("${SERVER_BINARY}" version --json 2>/dev/null)"; then
     version="$(json_string_field "${version_json}" version)"
     release_version "${version}" && [[ "${version_json}" == *'"dirty":false'* ]] \
-      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.8.4 (PROBE_404_VERSION=v1.8.4); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+      || die "server_version_unrecognized: installed Server returned an untrusted build identity; this release cannot be installed directly; first upgrade with install.sh from release v1.8.5 (PROBE_404_VERSION=v1.8.5); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
     printf '%s\n' "${version}"
     return
   fi
-  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.8.4 (PROBE_404_VERSION=v1.8.4); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  die "server_version_unrecognized: installed Server build cannot be identified safely; this release cannot be installed directly; first upgrade with install.sh from release v1.8.5 (PROBE_404_VERSION=v1.8.5); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 # Update before each release according to the supported upgrade window.
 require_supported_server_version() {
   local comparison
-  comparison="$(compare_versions "$1" v1.8.4)" \
-    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.8.4 (PROBE_404_VERSION=v1.8.4); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+  comparison="$(compare_versions "$1" v1.8.5)" \
+    || die "server_version_unrecognized: installed Server version is invalid; this release cannot be installed directly; first upgrade with install.sh from release v1.8.5 (PROBE_404_VERSION=v1.8.5); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
   [[ "${comparison}" != -1 ]] \
-    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.8.4 (PROBE_404_VERSION=v1.8.4); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
+    || die "server_version_too_old: installed Server $1 is older than the supported window; this release cannot be installed directly; first upgrade with install.sh from release v1.8.5 (PROBE_404_VERSION=v1.8.5); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no files were changed"
 }
 
 write_server_upgrade_state() {
@@ -4574,6 +4619,7 @@ upgrade_ha_server() (
           systemctl restart "${LOCAL_AGENT_UNIT##*/}" || true
         fi
         printf '升级没有完成，已换回旧程序。\n' >&2
+        systemctl try-restart 404-probe-panel.service >/dev/null 2>&1 || true
       fi
     fi
     systemctl start 404-probe-ha.service || printf '主备守护进程没有启动，请检查 journalctl -u 404-probe-ha\n' >&2
@@ -4593,6 +4639,11 @@ upgrade_ha_server() (
   systemctl start 404-probe-ha.service || die "新版本的主备守护进程没有启动"
   "${SERVER_BINARY}" ha confirm-standby || die "备机没有继续同步"
   finished=1
+  # Only the timer: nothing is turned on by an upgrade.
+  "${SERVER_BINARY}" ha nearby install || printf '就近访问的定时任务没有装好，不影响主备。\n' >&2
+  # try-restart fails on a unit that does not exist, which is every pair without nearby access.
+  [[ ! -e "${SERVER_UNIT%/*}/404-probe-panel.service" ]] \
+    || systemctl try-restart 404-probe-panel.service || printf '面板程序没有重启，一分钟内会自动处理。\n' >&2
   note "备机已升级到 ${target}。用 404-probe-install ha status 查看。"
 )
 

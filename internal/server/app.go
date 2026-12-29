@@ -19,6 +19,7 @@ import (
 	"404-probe/internal/backup"
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/ha"
+	"404-probe/internal/panelproto"
 	"404-probe/internal/protocol"
 	"404-probe/internal/server/updatecheck"
 	"404-probe/internal/storage"
@@ -26,6 +27,7 @@ import (
 )
 
 type App struct {
+	panel                         *panelServer
 	haStatus                      func() ha.Status
 	haAuthority                   *ha.Authority
 	batches                       batchQueue
@@ -126,6 +128,13 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 			return nil, err
 		}
 	}
+	if a.panel != nil {
+		if a.webAuth == nil {
+			cancel()
+			return nil, errors.New("the panel requires Web authentication")
+		}
+		a.webAuth.panelOrigin = a.panel.panelOrigin
+	}
 	for _, state := range states {
 		a.states[state.AgentID] = state
 	}
@@ -157,6 +166,7 @@ func (a *App) Handler() http.Handler { return a.handler }
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	a.haRoutes(mux)
+	a.panelRoutes(mux)
 	a.qualityRoutes(mux)
 	mux.HandleFunc("POST /api/v1/report", a.handleReport)
 	mux.HandleFunc("POST "+protocol.MetricsBackfillPath, a.handleAgentMetricsBackfill)
@@ -204,14 +214,14 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/v1/control/agents", a.handleControlAgentCollectionMethodNotAllowed)
 	mux.HandleFunc("/api/v1/control/agents/", a.handleControlInvalidPath)
 	a.webRoutes(mux, a.staticAssets)
-	return a.meterRequests(securityHeaders(a.rejectAmbiguousJobPaths(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return a.meterRequests(securityHeaders(a.rejectAmbiguousJobPaths(a.panelIdentity(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (r.URL.Path == "/api/v1/report" || strings.HasPrefix(r.URL.Path, "/api/v1/agent/")) &&
 			r.URL.Path != "/api/v1/agent/reattach" && r.URL.Path != "/api/v1/agent/control/claim" {
 			a.reportLifecycleMu.RLock()
 			defer a.reportLifecycleMu.RUnlock()
 		}
 		mux.ServeHTTP(w, r)
-	}))))
+	})))))
 }
 
 func requirePost(w http.ResponseWriter, _ *http.Request) {
@@ -252,6 +262,10 @@ func ambiguousControlItemPath(path, prefix string) bool {
 	return strings.HasPrefix(suffix, "/") || strings.Contains(suffix, "//") || strings.Contains(suffix, "%2f") ||
 		strings.Contains(suffix, "%5c") || strings.Contains(suffix, ".") || strings.Contains(suffix, "%2e")
 }
+
+// SecurityHeaders are the headers every Web response carries; the panel program
+// sends the same ones.
+func SecurityHeaders(next http.Handler) http.Handler { return securityHeaders(next) }
 
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -862,14 +876,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !originAllowed() {
 				return
 			}
-			event := "agent"
-			var kind struct {
-				Event string `json:"event"`
-			}
-			if json.Unmarshal(message, &kind) == nil && (kind.Event == "organization" || kind.Event == "dashboard") {
-				event = kind.Event
-			}
-			frame := fmt.Appendf(nil, "event: %s\ndata: %s\n\n", event, message)
+			frame := panelFrame(panelproto.PageEvent(message), message)
 			if err := writeSSEFrame(w, controller, frame, a.now(), sseFrameWriteTimeout); err != nil {
 				return
 			}

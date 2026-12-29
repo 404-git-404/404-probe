@@ -114,6 +114,10 @@ html { scrollbar-gutter: stable; }
 .sys-page .details-fact>.details-label{align-self:baseline}
 /* The settings list styles this class as a flex line; here it is an ordinary label/value row. */
 .sys-page .details-fact.su-last-result{display:grid;font-size:14px}
+.sys-page .details-fact.su-reboot-status{display:grid;font-size:14px;line-height:1.45;color:var(--color-text)}
+.sys-page .details-fact.su-reboot-status>.details-label{color:var(--color-text-muted);font-weight:400}
+.sys-page .details-fact.su-reboot-status[data-tone=danger]>span:last-child{color:var(--color-danger-text);font-weight:600}
+.sys-page .details-fact.su-reboot-status[data-tone=muted]>span:last-child{color:var(--color-text-muted)}
 .sys-dns{display:flex;flex-direction:column;gap:8px;margin-top:4px}
 .sys-dns-value time{color:var(--color-text-muted);font-variant-numeric:tabular-nums}
 .sys-muted{color:var(--color-text-muted)}
@@ -168,10 +172,10 @@ html { scrollbar-gutter: stable; }
 #device-details .details-danger .delete-agent:disabled{background:var(--color-surface-hover);color:var(--muted);border-color:var(--line);cursor:not-allowed}
 .details-renewal-url{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-.device-details .details-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
-.device-details .details-machine{justify-content:flex-end;text-align:right;min-width:0}
-.device-details .details-title-line{justify-content:flex-end}
-.device-details .details-identity{justify-items:end}
+.device-details .details-heading{display:flex;align-items:flex-start;justify-content:flex-start;gap:1rem}
+.device-details .details-machine{justify-content:flex-start;text-align:left;min-width:0}
+.device-details .details-title-line{justify-content:flex-start}
+.device-details .details-identity{justify-items:start}
 
 .sb-section{gap:10px}
 .sb-status-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;font-size:13px;line-height:1.5}

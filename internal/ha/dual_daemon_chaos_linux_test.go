@@ -344,10 +344,6 @@ func TestDualDaemonServerChild(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !authority.Serving() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
 		if err := writeChaosRow(r.Context(), store, body.Seq, body.Token, spec.Config.Node, spec.Config.Term); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -422,15 +418,6 @@ func TestDualDaemonServerChild(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !authority.Serving() {
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
-
 	listener, err := net.Listen("tcp", spec.Listen)
 	if err != nil {
 		os.Exit(1)
@@ -444,7 +431,7 @@ func TestDualDaemonServerChild(t *testing.T) {
 		os.Exit(1)
 	}
 
-	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: 2 * time.Second}
+	httpServer := &http.Server{Handler: authority.Gate(mux), ReadHeaderTimeout: 2 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpServer.Serve(listener) }()
 
@@ -455,15 +442,11 @@ func TestDualDaemonServerChild(t *testing.T) {
 		}
 	case <-ctx.Done():
 		_ = authority.PauseServing()
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		_ = httpServer.Shutdown(shutCtx)
-		shutCancel()
+		shutdownLikeServe(httpServer, 10*time.Second)
 	case <-authority.Done():
-		_ = time.AfterFunc(250*time.Millisecond, func() { os.Exit(ExitFenced) })
+		_ = time.AfterFunc(10*time.Second, func() { os.Exit(ExitFenced) })
 		_ = authority.PauseServing()
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), 180*time.Millisecond)
-		_ = httpServer.Shutdown(shutCtx)
-		shutCancel()
+		shutdownLikeServe(httpServer, 9*time.Second)
 		cancel()
 		_ = primary.Close()
 		_ = store.Close()
@@ -719,6 +702,9 @@ func (r *chaosR2) handlerFor(node string) http.Handler {
 				return
 			}
 			w.Header().Set("ETag", cur.etag)
+			if stored := cur.headers.Get(storedHeader); stored != "" {
+				w.Header().Set("Last-Modified", stored)
+			}
 			for k, vals := range cur.headers {
 				if strings.HasPrefix(strings.ToLower(k), "x-amz-meta-") {
 					w.Header()[k] = vals
@@ -729,6 +715,7 @@ func (r *chaosR2) handlerFor(node string) http.Handler {
 			}
 		case http.MethodPut:
 			obj := fakeObject{data: body, etag: `"` + digest(body) + `"`, headers: req.Header.Clone()}
+			obj.headers.Set(storedHeader, time.Now().UTC().Format(http.TimeFormat))
 			if f.delayPut {
 				// Capture into delayed queue (can be delivered seconds/minutes later, across terms!).
 				r.delayed = append(r.delayed, delayedPut{key: key, condition: req.Header.Clone(), object: obj})

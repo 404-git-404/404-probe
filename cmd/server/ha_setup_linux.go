@@ -13,6 +13,7 @@ import (
 
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/ha"
+	"404-probe/internal/nearby"
 	"404-probe/internal/storage"
 )
 
@@ -81,6 +82,7 @@ func haSetupCommand(args []string, output io.Writer) error {
 			out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 			return string(out), err
 		}}
+	setup.Nearby = nearby.Hooks{Env: nearbyEnv(console, output)}
 	switch name {
 	case "init":
 		return setup.Init(ctx, ha.InitOptions{Name: nodeName, R2File: r2File})

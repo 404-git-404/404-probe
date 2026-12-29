@@ -49,8 +49,9 @@
       if(c.data&&now()-c.updated<REFRESH_MS){draw(c);return;}
       c.loading=true;const serial=c.serial,id=c.id;
       try{
+        const path=`/api/v1/web/agents/${encodeURIComponent(id)}/resources/history?hours=24`;
         const value=await queue.request(JSON.stringify(['traffic-hour',id]),c.owner,signal=>C.transportLease(tracked=>state.fetchJSON(
-          `/api/v1/web/agents/${encodeURIComponent(id)}/resources/history?hours=24`,{signal,fetcher:tracked,unauthorized,timeoutMs:10000}),history().boundedFetcher(fetcher)));
+          path,{signal,fetcher:tracked,unauthorized,timeoutMs:10000}),history().boundedFetcher(fetcher)),path);
         if(serial!==c.serial||!effective(c))return;
         c.data=history().validate(value,id,{hours:24});c.updated=now();c.error='';draw(c);
       }catch(error){if(serial===c.serial&&effective(c)&&error.name!=='AbortError'){c.updated=now();c.error='流量读取失败';draw(c);}}

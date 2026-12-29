@@ -35,10 +35,15 @@ func TestETagFirstSeenUsesPostReadAndThresholdUsesPreRead(t *testing.T) {
 	f := newFixture(t)
 	store, p := f.start()
 	defer store.Close()
-	must(t, p.publish(f.ctx))
 
 	var boot atomic.Int64
 	boot.Store(int64(time.Hour))
+	clock := clockAt(&boot)
+	p.now = func() time.Time {
+		now, _ := clock()
+		return now.wall
+	}
+	must(t, p.publish(f.ctx))
 	a, _ := fixtureAuthority(t, f, true, &boot)
 	_ = a
 
@@ -61,7 +66,7 @@ func TestETagFirstSeenUsesPostReadAndThresholdUsesPreRead(t *testing.T) {
 		objectStore: d.leases.objects,
 		onRead:      func() { boot.Add(int64(10 * time.Second)) },
 	}
-	d.now = clockAt(&boot)
+	d.now = clock
 
 	// Initial read starts at 1h00m00s and finishes at 1h00m10s.
 	// firstSeen MUST be recorded at post-read (1h00m10s), NOT pre-read (1h00m00s).

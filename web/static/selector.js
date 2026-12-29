@@ -167,7 +167,7 @@
         const response = await bounded(fetcher(path, {cache: 'no-store', ...options, signal: controller.signal}));
         if (response.status === 401) { unauthorized(); throw new Error('authentication required'); }
         const body = await bounded(response.json());
-        if (!response.ok) throw Object.assign(new Error(translateError(body.error?.code, body.error?.message || response.statusText)), {definitive: options.method === 'POST'});
+        if (!response.ok) throw Object.assign(new Error(translateError(body.error?.code, body.error?.message || response.statusText)), {code: body.error?.code || '', definitive: options.method === 'POST' && body.error?.code !== 'outcome_unknown'});
         return body;
       }
       const wait = ms => bounded(new Promise(resolve => {

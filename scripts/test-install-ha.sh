@@ -103,6 +103,7 @@ systemctl() {
       stop) command rm -f -- "${units}/${name}.active" ;;
       enable) : >"${units}/${name}.enabled"; ((now == 0)) || : >"${units}/${name}.active" ;;
       disable) command rm -f -- "${units}/${name}.enabled"; ((now == 0)) || command rm -f -- "${units}/${name}.active" ;;
+      try-restart) printf '%s\n' "${name}" >>"${temporary}/try-restarted" ;;
     esac
   done
 }
@@ -118,8 +119,8 @@ create_service_user() { step; }
 prepare_directories() { step || return 1; mkdir -p "${CONFIG_DIRECTORY}" "${STATE_DIRECTORY}"; }
 validate_owned_tree() { return 0; }
 write_version_program() {
-  printf '#!/bin/bash\ncase "$1 ${2:-}" in\n"version --json") printf %s ;;\n"version ") echo %s ;;\n"ha role") cat %q ;;\n"ha confirm-standby") exit $(cat %q) ;;\n"ha leave") : >%q ;;\n"ha join") : >%q ;;\nesac\n' \
-    "'{\"version\":\"$2\",\"dirty\":false}\\n'" "$2" "${scratch}/role" "${scratch}/confirm" "${scratch}/left" "${scratch}/joined" >"$1"
+  printf '#!/bin/bash\ncase "$1 ${2:-}" in\n"version --json") printf %s ;;\n"version ") echo %s ;;\n"ha role") cat %q ;;\n"ha confirm-standby") exit $(cat %q) ;;\n"ha leave") : >%q ;;\n"ha join") : >%q ;;\n"ha nearby") echo "${3:-}" >>%q ;;\nesac\n' \
+    "'{\"version\":\"$2\",\"dirty\":false}\\n'" "$2" "${scratch}/role" "${scratch}/confirm" "${scratch}/left" "${scratch}/joined" "${scratch}/nearby" >"$1"
   command chmod 0755 "$1"
 }
 
@@ -274,10 +275,20 @@ whole() { # version
   [[ "$("${SERVER_BINARY}" version)" == "$1" && "$("${LOCAL_AGENT_BINARY}" version)" == "$1" ]] && grep -Fq "helper $1" "${INSTALL_HELPER}"
 }
 upgrade_standby
+command rm -f -- "${temporary}/nearby" "${temporary}/try-restarted"
 attempt upgrade_ha_server
 expect_done "upgrade"
 whole v1.9.1 && active 404-probe-ha.service || fail "upgrade incomplete"
 pass "standby upgrade replaces the programs and restarts the daemon"
+[[ "$(cat "${temporary}/nearby")" == install ]] || fail "the upgrade did not add the nearby timer (or did more)"
+! grep -Fxq 404-probe-panel.service "${temporary}/try-restarted" 2>/dev/null || fail "a panel program that is not there was restarted"
+upgrade_standby
+command rm -f -- "${temporary}/try-restarted"
+: >"${SERVER_UNIT%/*}/404-probe-panel.service"
+attempt upgrade_ha_server
+expect_done "upgrade with nearby access on"
+grep -Fxq 404-probe-panel.service "${temporary}/try-restarted" || fail "the panel program was not restarted"
+pass "standby upgrade adds the nearby timer and restarts a panel program only where there is one"
 
 for ((n = 1; ; n++)); do
   upgrade_standby
@@ -397,3 +408,47 @@ ha_command join >"${temporary}/attempt.log" 2>&1 || fail "join on an empty machi
 [[ -e "${temporary}/joined" && ! -e "${SERVER_BINARY}" ]] || fail "join did not run from a temporary program"
 [[ -z "$(command find "$(dirname "${SERVER_BINARY}")" -name '.404-probe-ha.*')" ]] || fail "temporary program left"
 pass "join runs on a machine that has no Server program"
+
+# --- Nearby access of a pair --------------------------------------------------
+reset_tree
+mkdir -p "$(dirname "${SERVER_BINARY}")"
+command rm -f -- "${temporary}/nearby"
+write_version_program "${SERVER_BINARY}" v2.0.0
+attempt ha_command nearby status
+expect_done "ha nearby"
+[[ "$(cat "${temporary}/nearby")" == status ]] || fail "ha nearby did not reach the Server program"
+pass "ha nearby is handed to the Server program"
+
+# The account is made and removed once, and a stranger's account is left alone.
+(
+  accounts="${temporary}/accounts"
+  command rm -f -- "${accounts}"
+  getent() { [[ "$2" == "${PANEL_USER}" && -e "${accounts}" ]] || return 2; [[ "$1" == passwd ]] && cat "${accounts}" || echo "${PANEL_USER}:x:990:"; }
+  useradd() { printf '%s:x:990:990::%s:/usr/sbin/nologin\n' "${PANEL_USER}" "${PANEL_STATE_DIRECTORY}" >"${accounts}"; }
+  userdel() { command rm -f -- "${accounts}"; }
+  groupdel() { :; }
+  nearby_account add && nearby_account add && [[ -e "${accounts}" ]] || exit 1
+  nearby_account remove && nearby_account remove && [[ ! -e "${accounts}" ]] || exit 1
+  printf '%s:x:1000:1000::/home/someone:/bin/bash\n' "${PANEL_USER}" >"${accounts}"
+  ! (nearby_account remove) >/dev/null 2>&1 && [[ -e "${accounts}" ]] || exit 1
+) || fail "the panel account"
+pass "the panel account is added and removed once, and another account of that name is left alone"
+
+reset_tree
+unit_dir="${SERVER_UNIT%/*}"
+mkdir -p "${unit_dir}/404-probe-server.service.d" "${PANEL_CONFIG_DIRECTORY}" "${PANEL_STATE_DIRECTORY}" "${CONFIG_DIRECTORY}"
+for name in 404-probe-nearby.timer 404-probe-nearby.service 404-probe-panel.service 404-probe-panel-tunnel.service; do
+  : >"${unit_dir}/${name}"; : >"${units}/${name}.active"; : >"${units}/${name}.enabled"
+done
+: >"${unit_dir}/404-probe-server.service.d/20-panel.conf"
+: >"${unit_dir}/404-probe-server.service.d/10-ha.conf"
+: >"${CONFIG_DIRECTORY}/panel-server.json"
+printf secret >"${PANEL_CONFIG_DIRECTORY}/tunnel.token"
+attempt remove_nearby_leftovers
+expect_done "leftover removal"
+[[ ! -e "${PANEL_CONFIG_DIRECTORY}" && ! -e "${PANEL_STATE_DIRECTORY}" && ! -e "${CONFIG_DIRECTORY}/panel-server.json" ]] || fail "nearby files left"
+[[ -z "$(command find "${unit_dir}" -name '404-probe-panel*' -o -name '404-probe-nearby*' -o -name 20-panel.conf)" ]] || fail "nearby units left"
+[[ -e "${unit_dir}/404-probe-server.service.d/10-ha.conf" ]] || fail "another drop-in was removed"
+! active 404-probe-panel.service && ! active 404-probe-panel-tunnel.service && ! active 404-probe-nearby.timer || fail "nearby units still running"
+pass "uninstall removes what an unfinished ha leave left of nearby access"
+

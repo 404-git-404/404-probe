@@ -192,9 +192,7 @@ func executeSystemUpdate(ctx context.Context, result *protocol.SystemUpdateResul
 	}
 	tail := &updateLog{}
 	defer func() { result.LogTail = truncateUpdateLog(tail.data) }()
-	run := func(limit time.Duration, output io.Writer, args ...string) (error, bool) {
-		runCtx, cancel := context.WithTimeout(ctx, limit)
-		defer cancel()
+	runCommand := func(runCtx context.Context, output io.Writer, args ...string) (error, bool) {
 		err := env.run(runCtx, output, args...)
 		expired := runCtx.Err() != nil
 		if err != nil {
@@ -202,10 +200,15 @@ func executeSystemUpdate(ctx context.Context, result *protocol.SystemUpdateResul
 		}
 		return err, expired
 	}
+	run := func(limit time.Duration, output io.Writer, args ...string) (error, bool) {
+		runCtx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		return runCommand(runCtx, output, args...)
+	}
 	if err, _ := run(3*time.Minute, tail, "update"); err != nil {
 		return "apt_update_failed"
 	}
-	simulation := &updateSimulation{major: env.major, names: []string{}}
+	simulation := &updateSimulation{major: env.major, names: []string{}, trackAll: true}
 	if err, expired := run(time.Minute, io.MultiWriter(tail, simulation), "-s", "upgrade", "--with-new-pkgs"); err != nil {
 		if expired {
 			return "timeout"
@@ -213,27 +216,111 @@ func executeSystemUpdate(ctx context.Context, result *protocol.SystemUpdateResul
 		return "upgrade_failed"
 	}
 	simulation.consumeLine()
-	result.Packages = simulation.names
+	result.Packages = simulation.names[:min(len(simulation.names), protocol.MaxUpdatePackages)]
 	if simulation.majorChange {
 		return "major_version_change"
 	}
 	if env.upgrading() {
 		return "agent_upgrading"
 	}
-	err, expired := run(25*time.Minute, tail, "-y", "-o", "DPkg::Lock::Timeout=300",
-		"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "upgrade", "--with-new-pkgs")
+	upgradeCtx, cancel := context.WithTimeout(ctx, 25*time.Minute)
+	defer cancel()
+	upgradeArgs := []string{"-y", "-o", "DPkg::Lock::Timeout=300",
+		"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "upgrade", "--with-new-pkgs"}
+	fetchFailures := &updateLog{}
+	first := &aptUpgradeLog{fetchFailures: fetchFailures}
+	err, expired := runCommand(upgradeCtx, io.MultiWriter(tail, first), upgradeArgs...)
+	first.consumeLine()
+	switch {
+	case expired:
+		return "timeout"
+	case err == nil:
+		result.UpgradedCount = simulation.count
+		return ""
+	case first.locked:
+		return "dpkg_locked"
+	case first.dpkgFailed || len(fetchFailures.data) == 0:
+		return "upgrade_failed"
+	}
+
+	// Later output can push the original download errors out of the log tail.
+	defer func() {
+		_, _ = fmt.Fprintln(tail)
+		_, _ = tail.Write(fetchFailures.data)
+	}()
+	retry := &aptUpgradeLog{fetchFailures: fetchFailures}
+	err, expired = runCommand(upgradeCtx, io.MultiWriter(tail, retry), append(upgradeArgs, "--fix-missing")...)
+	retry.consumeLine()
+	cancel()
+
+	result.Packages = []string{}
+	remaining := &updateSimulation{trackAll: true, unconfigured: make(map[string]struct{})}
+	// Leave time for the existing package check and result export before the
+	// 30-minute systemd service timeout.
+	simulationErr, _ := run(25*time.Second, io.MultiWriter(tail, remaining), "-s", "upgrade", "--with-new-pkgs")
+	if simulationErr == nil {
+		remaining.consumeLine()
+		for _, name := range remaining.names {
+			remaining.unconfigured[name] = struct{}{}
+		}
+		for _, name := range simulation.names {
+			if _, pending := remaining.unconfigured[name]; !pending {
+				result.UpgradedCount++
+				if len(result.Packages) < protocol.MaxUpdatePackages {
+					result.Packages = append(result.Packages, name)
+				}
+			}
+		}
+	}
+	if simulationErr == nil && (remaining.count != 0 || result.UpgradedCount < simulation.count) {
+		return "upgrade_failed"
+	}
 	if expired {
 		return "timeout"
 	}
-	if err != nil {
-		output := string(tail.data)
-		if strings.Contains(output, "Unable to acquire the dpkg frontend lock") || strings.Contains(output, "Could not get lock /var/lib/dpkg/lock") || strings.Contains(output, "Unable to lock the administration directory") {
-			return "dpkg_locked"
-		}
+	if retry.locked {
+		return "dpkg_locked"
+	}
+	if err != nil || simulationErr != nil {
 		return "upgrade_failed"
 	}
-	result.UpgradedCount = simulation.count
 	return ""
+}
+
+type aptUpgradeLog struct {
+	fetchFailures *updateLog
+	line          []byte
+	locked        bool
+	dpkgFailed    bool
+}
+
+func (l *aptUpgradeLog) Write(data []byte) (int, error) {
+	n := len(data)
+	for len(data) != 0 {
+		line, rest, end := bytes.Cut(data, []byte{'\n'})
+		l.line = append(l.line, line[:min(len(line), 4096-len(l.line))]...)
+		if end {
+			l.consumeLine()
+		}
+		data = rest
+	}
+	return n, nil
+}
+
+func (l *aptUpgradeLog) consumeLine() {
+	line := strings.TrimSpace(string(l.line))
+	l.line = l.line[:0]
+	message := strings.TrimPrefix(line, "E: ")
+	switch {
+	case strings.HasPrefix(line, "E: Failed to fetch "):
+		_, _ = fmt.Fprintln(l.fetchFailures, line)
+	case strings.HasPrefix(message, "Could not get lock"), strings.HasPrefix(message, "Unable to acquire the dpkg frontend lock"),
+		strings.HasPrefix(message, "Unable to lock the administration directory"):
+		l.locked = true
+	case strings.HasPrefix(message, "dpkg: error"), strings.HasPrefix(message, "Errors were encountered while processing:"),
+		strings.HasPrefix(message, "Sub-process /usr/bin/dpkg returned an error code"):
+		l.dpkgFailed = true
+	}
 }
 
 func writeUpdateExport(file *os.File, result protocol.SystemUpdateResult, gid int) error {
@@ -312,13 +399,15 @@ func truncateUpdateLog(data []byte) string {
 }
 
 type updateSimulation struct {
-	line        []byte
-	names       []string
-	major       int
-	count       int
-	security    int
-	upgrades    map[string]struct{}
-	majorChange bool
+	line         []byte
+	names        []string
+	major        int
+	count        int
+	security     int
+	upgrades     map[string]struct{}
+	majorChange  bool
+	trackAll     bool
+	unconfigured map[string]struct{}
 }
 
 func (s *updateSimulation) Write(data []byte) (int, error) {
@@ -338,6 +427,9 @@ func (s *updateSimulation) consumeLine() {
 	line := string(s.line)
 	s.line = s.line[:0]
 	fields := strings.Fields(line)
+	if len(fields) >= 2 && fields[0] == "Conf" && s.unconfigured != nil {
+		s.unconfigured[fields[1]] = struct{}{}
+	}
 	if len(fields) < 3 || fields[0] != "Inst" {
 		return
 	}
@@ -353,7 +445,7 @@ func (s *updateSimulation) consumeLine() {
 		return // A new dependency has no installed version.
 	}
 	s.count++
-	if len(s.names) < protocol.MaxUpdatePackages {
+	if s.trackAll || len(s.names) < protocol.MaxUpdatePackages {
 		s.names = append(s.names, name)
 	}
 	if s.upgrades == nil {

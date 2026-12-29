@@ -10,34 +10,143 @@
   const ms = value => finite(value) ? `${value.toFixed(1)} ms` : '—';
   const time = value => finite(value) ? new Date(value).toLocaleString() : '未知时间';
   const aborted = () => Object.assign(new Error('质量请求已取消'), {name:'AbortError'});
-  function coordinator({limit=4, now=()=>Date.now()}={}) {
-    const jobs = new Map(); let active=0, closed=false;
+  const BATCH_LIMIT = 40;
+  // History reads are large. Each kind travels in small batches of its own, and only a couple
+  // of them at a time in all, so that each arrives inside the read timeout on a slow link.
+  // A resource history is about twice a latency history, so its batch is half the size.
+  const HISTORY_BATCH = {latency: 8, resources: 4}, HISTORY_BATCHES = 2;
+  const historyKind = path => /\/network-quality\/v3\/history\?/.test(path) ? 'latency' : /\/resources\/history\?/.test(path) ? 'resources' : '';
+  const batchPath = /^\/api\/v1\/web\/agents\/[0-9a-f]{32}\/(?:resources\/history\?hours=24|network-quality\/(?:v3\/history\?target_id=[0-9a-f]{32}&view=1day|v4\/config|v5\/card\?family=ipv[46]))$/;
+  function batchFetcher(fetcher) {
+    const waiting = new Set();
+    let timer = null;
+
+    function flush() {
+      timer = null;
+      const items = [...waiting];
+      waiting.clear();
+      for (const kind of ['', 'latency', 'resources']) {
+        const list = items.filter(item => historyKind(item.path) === kind);
+        const size = HISTORY_BATCH[kind] || BATCH_LIMIT;
+        for (let i = 0; i < list.length; i += size) void send(list.slice(i, i + size));
+      }
+    }
+
+    async function send(items) {
+      const controller = new AbortController();
+      let active = items.length;
+      const query = new URLSearchParams();
+      for (const item of items) {
+        // Told at once: the coordinator keeps the card's slot until this settles,
+        // and the card may want the same read again before the batch returns.
+        item.cancel = () => { item.reject(aborted()); if (--active === 0) controller.abort(); };
+        query.append('p', item.path);
+      }
+      try {
+        const response = await fetcher('/api/v1/web/batch?' + query, {cache: 'no-store', signal: controller.signal});
+        if (!response.ok) {
+          await response.body?.cancel?.();
+          for (const item of items) {
+            if (item.signal?.aborted) item.reject(aborted());
+            else item.resolve({ok: false, status: response.status, statusText: response.statusText});
+          }
+          return;
+        }
+        const rows = await response.json();
+        if (!Array.isArray(rows) || rows.length !== items.length) throw Error('Invalid batch response');
+        items.forEach((item, i) => {
+          const row = rows[i];
+          if (item.signal?.aborted) return item.reject(aborted());
+          if (!row || !Number.isInteger(row.status) || row.status < 200 || row.status > 599 || !Object.hasOwn(row, 'body')) {
+            return item.reject(Error('Invalid batch item'));
+          }
+          if (row.status === 200 && item.path.includes('/resources/history?')) {
+            // Preserve the resource reader's existing streamed byte limit.
+            return item.resolve(new Response(JSON.stringify(row.body)));
+          }
+          const ok = row.status < 300;
+          item.resolve({ok, status: row.status, statusText: ok ? 'OK' : 'Batch read failed', json: async () => row.body});
+        });
+      } catch (error) {
+        for (const item of items) item.reject(error);
+      } finally {
+        for (const item of items) item.cleanup();
+      }
+    }
+
+    return (path, options = {}) => {
+      if (!batchPath.test(path) || (options.method && options.method !== 'GET')) return fetcher(path, options);
+      const {signal} = options;
+      if (signal?.aborted) return Promise.reject(aborted());
+      return new Promise((resolve, reject) => {
+        const onAbort = () => item.cancel();
+        const item = {path, signal, resolve, reject, cleanup: () => signal?.removeEventListener('abort', onAbort),
+          cancel() {
+            waiting.delete(item);
+            if (!waiting.size) { clearTimeout(timer); timer = null; }
+            reject(aborted());
+          }};
+        waiting.add(item);
+        signal?.addEventListener('abort', onAbort, {once: true});
+        if (timer === null) timer = setTimeout(flush, 50);
+      });
+    };
+  }
+  function coordinator({limit=4, batch=false, now=()=>Date.now()}={}) {
+    const jobs = new Map(); let active=0, regularActive=0, historyActive=0, historyGroups=0, historyTimer=null, closed=false;
+    const ready = job => !job.flight && job.pending && job.owners.size && now()>=job.retryAt;
+    function start(key,job,done) {
+      const intent=job.pending;job.pending=null;
+      const controller=new AbortController(); job.flight={controller,intent}; active++;
+      if(!intent.batched) regularActive++;
+      if(intent.history) historyActive++;
+      let operation;
+      try {operation=intent.work(controller.signal);}catch(error){operation=Promise.reject(error);}
+      const result=operation?.result||Promise.resolve(operation);
+      const settled=operation?.settled||result;
+      const delivered=Promise.resolve(result).then(value=>{
+        if(controller.signal.aborted) throw aborted();
+        job.failures=0;job.retryAt=0;intent.resolve(value);
+      }).catch(error=>{
+        if(error.name!=='AbortError') {job.failures=Math.min(4,job.failures+1);job.retryAt=now()+Math.min(300000,30000*2**(job.failures-1));}
+        intent.reject(error);
+      });
+      Promise.allSettled([delivered,settled]).finally(()=>{
+        active--;if(!intent.batched)regularActive--;if(intent.history)historyActive--;job.flight=null;
+        if(!job.owners.size && !job.pending) jobs.delete(key);
+        done?.();
+        pump();
+      });
+    }
+    // A history read waits here, before its timeout starts, until a whole batch
+    // may leave. The reads admitted together are sent together.
+    function admitHistory() {
+      historyTimer=null;
+      while(!closed && historyGroups<HISTORY_BATCHES) {
+        const waiting=[...jobs].filter(([,job])=>ready(job)&&job.pending.history);
+        if(!waiting.length) return;
+        const kind=waiting[0][1].pending.history;
+        const group=waiting.filter(([,job])=>job.pending.history===kind).slice(0,HISTORY_BATCH[kind]);
+        historyGroups++;let left=group.length;
+        for(const [key,job] of group) start(key,job,()=>{if(--left===0) historyGroups--;});
+      }
+    }
     function pump() {
       if(closed) return;
       for(const [key,job] of jobs) {
-        if(active>=limit) break;
-        if(job.flight || !job.pending || !job.owners.size || now()<job.retryAt) continue;
-        const intent=job.pending; job.pending=null;
-        const controller=new AbortController(); job.flight={controller,intent}; active++;
-        let operation;
-        try {operation=intent.work(controller.signal);}catch(error){operation=Promise.reject(error);}
-        const result=operation?.result||Promise.resolve(operation);
-        const settled=operation?.settled||result;
-        const delivered=Promise.resolve(result).then(value=>{
-          if(controller.signal.aborted) throw aborted();
-          job.failures=0;job.retryAt=0;intent.resolve(value);
-        }).catch(error=>{
-          if(error.name!=='AbortError') {job.failures=Math.min(4,job.failures+1);job.retryAt=now()+Math.min(300000,30000*2**(job.failures-1));}
-          intent.reject(error);
-        });
-        Promise.allSettled([delivered,settled]).finally(()=>{
-          active--;job.flight=null;
-          if(!job.owners.size && !job.pending) jobs.delete(key);
-          pump();
-        });
+        if(!ready(job)) continue;
+        const intent=job.pending;
+        if(intent.history) {
+          // Deferred, so that reads asked for in the same turn share a batch.
+          if(historyGroups<HISTORY_BATCHES && historyTimer===null) historyTimer=setTimeout(admitHistory,0);
+          continue;
+        }
+        if(active-historyActive>=(batch?BATCH_LIMIT:limit)) continue;
+        if(!intent.batched && regularActive>=limit) continue;
+        start(key,job);
       }
     }
-    function request(key,owner,work) {
+    function request(key,owner,work,path) {
       if(closed) return Promise.reject(aborted());
       const job=jobs.get(key)||{owners:new Set(),pending:null,flight:null,retryAt:0,failures:0};
       jobs.set(key,job);job.owners.add(owner);
@@ -46,7 +155,8 @@
       if(job.pending) return job.pending.promise;
       if(now()<job.retryAt) return Promise.reject(Object.assign(new Error('读取失败，等待退避重试'),{name:'BackoffError'}));
       let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
-      job.pending={work,resolve,reject,promise};pump();return promise;
+      const batched=batch&&batchPath.test(path);
+      job.pending={work,resolve,reject,promise,batched,history:batched?historyKind(path):''};pump();return promise;
     }
     function release(owner,keep=new Set()) {
       for(const [key,job] of jobs) {
@@ -61,7 +171,7 @@
       }
       pump();
     }
-    return {request,release,pump,close(){closed=true;for(const job of jobs.values()){job.pending?.reject(aborted());job.flight?.controller.abort();}jobs.clear();},
+    return {request,release,pump,close(){closed=true;clearTimeout(historyTimer);for(const job of jobs.values()){job.pending?.reject(aborted());job.flight?.controller.abort();}jobs.clear();},
       snapshot:()=>({active,keys:jobs.size,queued:[...jobs.values()].filter(j=>j.pending).length})};
   }
   // Reuse the established JSON/CSRF helpers while retaining the actual fetch/body
@@ -449,6 +559,6 @@
     const fitsBelow=below+height<=viewport.clientHeight-margin;
     tip.style.top=Math.max(margin,Math.min(fitsBelow?below:above,viewport.clientHeight-height-margin))+'px';
   }
-  const api={positionCardTip,slots,names,cardSlots,MAX_OBJECTS,MAX_CARD_OBJECTS,finite,ms,time,percent,coordinator,transportLease,plotAxes,provinces,isps,intervals,subItems,adapt,slotLabel,slotShort,laneNotice,cardNotice,draftOf,slotDraft,targetSlotDefaults,clone,isDirty,sameContent,switchKind,hints,disabledSubs,errorText,literalFamily,savePayload,enabledPayload,historyKey,ratio,current,blockText,columns,cardGroup,statusNotice,THRESHOLD_MIN,THRESHOLD_MAX,THRESHOLD_DEFAULT,thresholdHint,cardLabel,normalizeCard,alertOverlapMS,blockMetricsSummary,blockView,cellDetails,cellReasons,rightView,tcpRightView,laneView,STATE_TEXT};
+  const api={positionCardTip,slots,names,cardSlots,MAX_OBJECTS,MAX_CARD_OBJECTS,finite,ms,time,percent,coordinator,batchFetcher,transportLease,plotAxes,provinces,isps,intervals,subItems,adapt,slotLabel,slotShort,laneNotice,cardNotice,draftOf,slotDraft,targetSlotDefaults,clone,isDirty,sameContent,switchKind,hints,disabledSubs,errorText,literalFamily,savePayload,enabledPayload,historyKey,ratio,current,blockText,columns,cardGroup,statusNotice,THRESHOLD_MIN,THRESHOLD_MAX,THRESHOLD_DEFAULT,thresholdHint,cardLabel,normalizeCard,alertOverlapMS,blockMetricsSummary,blockView,cellDetails,cellReasons,rightView,tcpRightView,laneView,STATE_TEXT};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.NetworkQualityCore=api;
 })(globalThis);

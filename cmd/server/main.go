@@ -33,6 +33,7 @@ import (
 	"404-probe/internal/backup"
 	"404-probe/internal/buildinfo"
 	"404-probe/internal/ha"
+	"404-probe/internal/panelproto"
 	"404-probe/internal/protocol"
 	"404-probe/internal/releasemetadata"
 	appserver "404-probe/internal/server"
@@ -79,6 +80,8 @@ func run(args []string) (err error) {
 		return releaseCommand(args[1:])
 	case "serve":
 		return serve(args[1:])
+	case "panel":
+		return panelCommand(args[1:])
 	case "ha":
 		return haCommand(args[1:], os.Stdout)
 	case "agent":
@@ -99,7 +102,7 @@ func run(args []string) (err error) {
 }
 
 func usageError() error {
-	return errors.New("usage: 404-probe-server licenses | version [--json] | release verify [flags] | database <verify|migrate-copy|migrate-protected> --db path | web-domain <list|add|remove|disable> --db path [--json] [suffix] | web-credential adopt --db path --hash-file path | serve [flags] | ha <run|status|takeover|auto|keygen|standby> [flags] | agent add <name> [--db path] | agent list [--db path] | agent revoke <id> [--db path] | probe <run|get|list> [flags] | schedule <add|list|enable|disable|delete> [flags] | remote <agent|schedule|probe> <list|get> [flags] | web password-hash")
+	return errors.New("usage: 404-probe-server licenses | version [--json] | release verify [flags] | database <verify|migrate-copy|migrate-protected> --db path | web-domain <list|add|remove|disable> --db path [--json] [suffix] | web-credential adopt --db path --hash-file path | serve [flags] | panel --config <file> | ha <run|status|takeover|auto|keygen|standby|panel-config> [flags] | agent add <name> [--db path] | agent list [--db path] | agent revoke <id> [--db path] | probe <run|get|list> [flags] | schedule <add|list|enable|disable|delete> [flags] | remote <agent|schedule|probe> <list|get> [flags] | web password-hash")
 }
 
 type webDomainCommandResult struct {
@@ -389,6 +392,7 @@ func serve(args []string) error {
 	webPublicOrigin := flags.String("web-public-origin", "", "public Web origin, normally HTTPS")
 	webAllowInsecureHTTP := flags.Bool("web-allow-insecure-http", false, "allow Web login over plain HTTP only at a loopback public origin")
 	haConfigPath := flags.String("ha-config", "", "path to primary HA configuration")
+	panelConfigPath := flags.String("panel-config", "", "path to the nearby panel configuration")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -406,6 +410,23 @@ func serve(args []string) error {
 	}
 	if *webAllowInsecureHTTP && !webConfigured {
 		return errors.New("web-allow-insecure-http requires Web authentication configuration")
+	}
+	// The nearby panel's unit drop-in names the file here, so that it need not
+	// repeat ExecStart.
+	if *panelConfigPath == "" {
+		*panelConfigPath = os.Getenv("PROBE_404_PANEL_CONFIG")
+	}
+	if *panelConfigPath != "" {
+		// Without it there is no nearby access; Agents and HA go on as they are.
+		panelConfig, err := panelproto.Load(*panelConfigPath)
+		if err == nil && !webConfigured {
+			err = errors.New("it needs Web authentication to be configured")
+		}
+		if err != nil {
+			slog.Warn("nearby panel is off: its configuration cannot be used", "error", err)
+		} else {
+			appOptions = append(appOptions, appserver.WithPanel(panelConfig))
+		}
 	}
 	if webConfigured {
 		if _, err := readWebPasswordFile(*webPasswordHashFile); err != nil {
@@ -534,15 +555,7 @@ func serve(args []string) error {
 	var fenced <-chan struct{}
 	if authority != nil {
 		fenced = authority.Done()
-		base := httpServer.Handler
-		httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !authority.Serving() {
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			base.ServeHTTP(w, r)
-		})
+		httpServer.Handler = authority.Gate(httpServer.Handler)
 		listener, err := net.Listen("tcp", *listen)
 		if err != nil {
 			return err

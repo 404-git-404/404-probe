@@ -1406,7 +1406,7 @@
     const res=await bounded(fetcher(path,{cache:'no-store',...opts,signal:controller.signal}));
     if(res.status===401){unauthorized();throw Object.assign(new Error('authentication required'),{name:'AbortError'});}
     let body=null;try{body=await bounded(res.json());}catch{}
-    if(!res.ok)throw Object.assign(new Error(translateSwitchError(body?.error?.code,body?.error?.message||res.statusText)),{definite:opts.method==='POST'&&res.status>=400&&res.status<500});
+    if(!res.ok)throw Object.assign(new Error(translateSwitchError(body?.error?.code,body?.error?.message||res.statusText)),{code:body?.error?.code||'',definite:opts.method==='POST'&&((res.status>=400&&res.status<500)||body?.error?.code==='panel_upstream_lost')});
     if(!body||typeof body!=='object')throw Object.assign(new Error('无效响应'),{definite:false});
     return body;
    }
@@ -1448,6 +1448,7 @@
    const re=edgeByKey.get(`${groupName}\0${choiceName}`);if(re)updateHighlights({edgesToUpdate:[re]});
    if(failErr?.name==='AbortError')return false;
    if(failErr?.definite)setToast('error',`切换失败：${failErr.message||'切换失败'}（已保持原出站）`,{kind:'switch-error'});
+   else if(failErr?.code==='outcome_unknown')setToast('warning',failErr.message||'没有确认成功，请刷新看一下',{kind:'switch-unknown'});
    else setToast('warning','切换结果确认中…',{kind:'switch-unknown'});
    void load(false);
    return false;
@@ -1630,7 +1631,8 @@
     run.post=null;
     if(!res.ok){
      const code=body?.error?.code||body?.code||'';
-     rejectBatch(code,translateDelayError(code));
+     const panelError=code==='panel_upstream_lost'||code==='outcome_unknown';
+     rejectBatch(code,(panelError&&body?.error?.message)||translateDelayError(code));
      return;
     }
     if(typeof body?.request_id!=='string'||!body.request_id){
