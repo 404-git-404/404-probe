@@ -250,8 +250,11 @@ func decodeAgentBody(w http.ResponseWriter, r *http.Request, limit int64) (int, 
 }
 
 func transportWriter(w http.ResponseWriter) http.ResponseWriter {
-	if meter, ok := w.(*trafficWriter); ok {
-		return meter.Unwrap()
+	for {
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+		w = unwrapper.Unwrap()
 	}
-	return w
 }

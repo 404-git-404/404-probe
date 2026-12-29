@@ -121,3 +121,15 @@ func TestHAWebEndpointsAndErrorShapes(t *testing.T) {
 		t.Fatalf("HA restore error shape mismatch: %s", res.Body.String())
 	}
 }
+
+type nestedUnwrapWriter struct{ http.ResponseWriter }
+
+func (w nestedUnwrapWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestTransportWriterUnwrapsNestedWrappers(t *testing.T) {
+	base := httptest.NewRecorder()
+	wrapped := &trafficWriter{ResponseWriter: nestedUnwrapWriter{ResponseWriter: base}}
+	if got := transportWriter(wrapped); got != base {
+		t.Fatalf("transportWriter returned %T, want base %T", got, base)
+	}
+}

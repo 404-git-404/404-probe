@@ -1,6 +1,10 @@
 package ha
 
-import "net/http"
+import (
+	"bufio"
+	"net"
+	"net/http"
+)
 
 // Gate lets requests through while this node serves. Once it is no longer on
 // duty it confirms no change: a write that was queued behind the handover runs
@@ -23,29 +27,24 @@ func (a *Authority) Gate(next http.Handler) http.Handler {
 		}
 		answer := &confirmingWriter{ResponseWriter: w, onDuty: a.Valid}
 		next.ServeHTTP(answer, r)
-		answer.confirm() // a handler that wrote nothing is about to answer 200
+		answer.confirm() // also catches buffered answers or handlers that wrote nothing
 	})
 }
 
-// confirmingWriter checks the duty at the moment an answer is about to leave.
+// confirmingWriter checks the duty whenever an answer is about to leave or finish.
 type confirmingWriter struct {
 	http.ResponseWriter
 	onDuty func() bool
-	sent   bool
 }
 
 func (w *confirmingWriter) confirm() {
-	if w.sent {
-		return
-	}
 	if !w.onDuty() {
 		panic(http.ErrAbortHandler)
 	}
-	w.sent = true
 }
 
 func (w *confirmingWriter) WriteHeader(status int) {
-	if status >= http.StatusOK { // an informational status is not the answer
+	if status >= http.StatusOK || status == http.StatusSwitchingProtocols { // an informational status is not the answer
 		w.confirm()
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -60,6 +59,13 @@ func (w *confirmingWriter) Write(data []byte) (int, error) {
 func (w *confirmingWriter) FlushError() error {
 	w.confirm()
 	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Hijack hands the connection to the handler, so it must not bypass the check
+// through Unwrap.
+func (w *confirmingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.confirm()
+	return http.NewResponseController(w.ResponseWriter).Hijack()
 }
 
 func (w *confirmingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
