@@ -154,6 +154,7 @@ type Runner struct {
 	logger                       *slog.Logger
 	epoch                        uint64
 	sessionID                    string
+	previousExit                 string
 	executor                     Executor
 	reportAgentVersion           bool
 	reportUpdaterHealth          bool
@@ -335,8 +336,18 @@ func newRunner(config Config, logger *slog.Logger, executor Executor) (*Runner, 
 func (r *Runner) Run(parent context.Context) error {
 	// Local sampling and report sequence belong to the entire session. Only
 	// the authenticated workers get a new cancellation scope after a 401.
-	ctx, cancel := context.WithCancel(parent)
+	markStopped := r.trackPreviousExit()
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(parent, func() {
+		markStopped()
+		cancel()
+		close(stopped)
+	})
 	err := r.run(ctx)
+	if !stop() {
+		<-stopped
+	}
 	cancel()
 	if terminalCredential(err) {
 		return r.stopRetiredAgent(parent, err)
@@ -933,6 +944,9 @@ func (r *Runner) post(ctx context.Context, report protocol.Report, askBackfill b
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.config.Token)
+	if r.previousExit != "" {
+		req.Header.Set(protocol.AgentPreviousExitHeader, r.previousExit)
+	}
 	req.Header.Set(protocol.QualityTCPLossHeader, protocol.QualityTCPLossSemantics)
 	req.Header.Set(protocol.SystemCheckHeader, "1")
 	if report.SystemUpdateResult != nil {

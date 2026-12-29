@@ -60,6 +60,7 @@ type App struct {
 	clock                         clockService
 	removalReceiptCleanupInterval time.Duration
 	walHealthInterval             time.Duration
+	serverRunID                   int64
 	fleetRollupBudget             time.Duration
 	fleetRollupRetry              time.Duration
 	fleetRollupInterval           time.Duration
@@ -349,6 +350,12 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	// The header only tells a current Agent from an old one (design 4.2); it is not part of the body.
 	report.QualityTargetsHeader = r.Header.Get(protocol.QualityTargetsHeader) == protocol.QualityTargetsUserV1
+	if values := r.Header.Values(protocol.AgentPreviousExitHeader); len(values) == 1 {
+		switch values[0] {
+		case protocol.AgentExitClean, protocol.AgentExitUnclean:
+			report.PreviousExit = values[0]
+		}
+	}
 	if report.NetworkQualityV2 != nil {
 		report.NetworkQualityV2.Objects = r.Header.Get(protocol.QualityObjectsHeader) == "1"
 	}
@@ -1011,6 +1018,7 @@ func (a *App) CleanupLoop() {
 	defer walHealthTicker.Stop()
 	a.cleanupExpiredRemovalReceipts()
 	a.cleanupPlanRenewalRequests()
+	lastServerHeartbeat := a.now()
 	for {
 		select {
 		case <-a.shutdown.Done():
@@ -1020,6 +1028,9 @@ func (a *App) CleanupLoop() {
 			a.cleanupPlanRenewalRequests()
 		case <-historyTicker.C:
 			a.cleanupScheduledProbeJobs()
+			if a.serverRunID != 0 {
+				a.pruneServerRuns(a.shutdown)
+			}
 			if err := a.store.CleanupDiskEvents(a.shutdown, a.now()); err != nil && a.shutdown.Err() == nil {
 				a.logger.Warn("clean disk events", "error", err)
 			}
@@ -1039,6 +1050,10 @@ func (a *App) CleanupLoop() {
 			a.expireReboots()
 			a.cleanupQuality()
 		case <-networkStatusTicker.C:
+			now := a.now()
+			if a.serverRunID != 0 && now.Sub(lastServerHeartbeat) >= time.Minute && a.touchServerRun(a.shutdown, now) {
+				lastServerHeartbeat = now
+			}
 			a.sweepNetworkStatus()
 		}
 	}

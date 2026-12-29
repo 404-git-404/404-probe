@@ -1058,60 +1058,64 @@ func (c *change) awaitBackend(ctx context.Context, node Node) error {
 	return fmt.Errorf("「%s」的后台网址 https://%s 一直打不开（最后一次：%s）：%s", node.Label, node.Host, last, why)
 }
 
-// locate takes each machine's position from its own panel program and lets the
-// user correct it.
+// locate takes each machine's position from its own panel program or the console.
 func (c *change) locate(ctx context.Context) error {
-	e, state := c.e, c.state
+	state := c.state
 	for i := range state.Nodes[:2] {
-		node := &state.Nodes[i]
-		var seen *Location
-		var prompt string
-		if node.Location != nil && node.Location.Manual {
-			prompt = fmt.Sprintf("  「%s」：用的是你填过的位置（%.2f,%.2f）。回车沿用，要改请输入「纬度,经度」：",
-				node.Label, node.Location.Latitude, node.Location.Longitude)
-		} else {
-			e.wait(ctx, locateLimit, func() bool {
-				info, ok := e.info(ctx, "https://"+node.Host, c.p)
-				if ok && info.Location != nil {
-					seen = &Location{Location: *info.Location}
-				}
-				return seen != nil
-			})
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			prompt = fmt.Sprintf("  「%s」：没有自动查到位置。请输入「纬度,经度」（例如 34.05,-118.24），直接回车先跳过：", node.Label)
-			if seen != nil {
-				prompt = fmt.Sprintf("  「%s」：在 %s 附近（%.2f,%.2f），对吗？回车表示对，不对请输入「纬度,经度」：",
-					node.Label, firstNonEmpty(seen.City, seen.Country, "下面这个位置"), seen.Latitude, seen.Longitude)
-			}
-		}
-		for attempt := 0; ; attempt++ {
-			answer, err := e.Console.Ask(prompt)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(answer) == "" {
-				break
-			}
-			typed, err := parseLocation(answer)
-			if err == nil {
-				seen = typed
-				break
-			}
-			e.say("%v", err)
-			if attempt >= 2 {
-				return err
-			}
-		}
-		if seen != nil {
-			node.Location = seen
+		if err := c.locateNode(ctx, &state.Nodes[i]); err != nil {
+			return err
 		}
 	}
 	if err := c.save(ctx); err != nil {
 		return err
 	}
 	return c.upload(ctx, state.WorkerName, c.bindings(state))
+}
+
+func (c *change) locateNode(ctx context.Context, node *Node) error {
+	e := c.e
+	var prompt string
+	if node.Location != nil && node.Location.Manual {
+		prompt = fmt.Sprintf("  「%s」：用的是你填过的位置（%.2f,%.2f）。回车沿用，要改请输入「纬度,经度」：",
+			node.Label, node.Location.Latitude, node.Location.Longitude)
+	} else {
+		var seen *Location
+		e.wait(ctx, locateLimit, func() bool {
+			info, ok := e.info(ctx, "https://"+node.Host, c.p)
+			if ok && info.Location != nil {
+				seen = &Location{Location: *info.Location}
+			}
+			return seen != nil
+		})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if seen != nil {
+			node.Location = seen
+			name := firstNonEmpty(seen.City, seen.Country, fmt.Sprintf("%.2f,%.2f", seen.Latitude, seen.Longitude))
+			e.say("  %s：%s（自动识别）\n", node.Label, name)
+			return nil
+		}
+		prompt = fmt.Sprintf("  「%s」：没有自动查到位置。请输入「纬度,经度」（例如 34.05,-118.24），直接回车先跳过：", node.Label)
+	}
+	for attempt := 0; ; attempt++ {
+		answer, err := e.Console.Ask(prompt)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(answer) == "" {
+			return nil
+		}
+		typed, err := parseLocation(answer)
+		if err == nil {
+			node.Location = typed
+			return nil
+		}
+		e.say("%v", err)
+		if attempt >= 2 {
+			return err
+		}
+	}
 }
 
 func parseLocation(text string) (*Location, error) {

@@ -60,6 +60,31 @@ func TestTrafficRangeIsForwardedWithoutCaching(t *testing.T) {
 	}
 }
 
+func TestOutagesAreForwardedWithoutCaching(t *testing.T) {
+	c := newCluster(t)
+	node := c.panel("nearby", noRefresh)
+	b := c.browser()
+	path := "/api/v1/web/agents/" + agentA + "/outages"
+	if got := b.get(node, path); got.status != http.StatusUnauthorized {
+		t.Fatalf("before login: %d", got.status)
+	}
+	b.mustLogin(node)
+	before := c.reached(http.MethodGet, path)
+	for range 2 {
+		got := b.get(node, path)
+		var out struct {
+			Details []json.RawMessage `json:"details"`
+		}
+		if got.status != http.StatusOK || got.header.Get("Cache-Control") != "no-store" ||
+			json.Unmarshal(got.body, &out) != nil || out.Details == nil {
+			t.Fatalf("outages via panel: status=%d headers=%v body=%s", got.status, got.header, got.body)
+		}
+	}
+	if count := c.reached(http.MethodGet, path) - before; count != 2 {
+		t.Fatalf("on-duty server got %d requests, want 2", count)
+	}
+}
+
 func TestEntranceAndLogin(t *testing.T) {
 	c := newCluster(t)
 	a, other := c.panel("la"), c.panel("hk")

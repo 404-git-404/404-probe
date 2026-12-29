@@ -98,6 +98,7 @@ const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinato
   acknowledgeDiskFault: agent => acknowledgeDiskFault(agent),
   diskAckError: agent => diskAckError(agent),
   readDiskEvents: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/disk-events`),
+  readOutages: (id, signal) => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/outages`, signal),
   canEditDisk: agent => canEditAgentControl(agent, 'disk'),
   requestBenchmark: id => requestAgentBenchmark(id),
   openSystemUpdate: (agent, trigger) => openSingleSystemUpdate(agent, trigger),

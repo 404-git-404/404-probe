@@ -21,7 +21,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 57
+const currentSchemaVersion = 58
 
 func SupportedSchemaVersion() int { return currentSchemaVersion }
 
@@ -1165,6 +1165,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 57: %w", err)
 		}
 	}
+	if version < 58 && !migration34Skip {
+		if err := migrateOutages58Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 58: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1642,7 +1647,7 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	if err := writeStateTx(ctx, tx, state); err != nil {
 		return State{}, false, "", err
 	}
-	if err := recordPresenceReportTx(ctx, tx, authenticatedID, received, offlineTimeout); err != nil {
+	if err := recordPresenceReportTx(ctx, tx, previous, state, r.PreviousExit, offlineTimeout); err != nil {
 		return State{}, false, "", err
 	}
 	if err := saveAgentManagementCapabilitiesTx(ctx, tx, authenticatedID, r, received); err != nil {

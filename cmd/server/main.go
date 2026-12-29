@@ -525,6 +525,10 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := app.StartPresenceTracking(ctx); err != nil {
+		app.Shutdown()
+		return fmt.Errorf("record Server start: %w", err)
+	}
 	httpServer := &http.Server{Addr: *listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	cleanupDone := make(chan struct{})
 	schedulerDone := make(chan struct{})
@@ -582,6 +586,7 @@ func serve(args []string) error {
 		if authority != nil {
 			_ = authority.PauseServing()
 		}
+		app.FinishPresenceTracking()
 		app.Shutdown()
 		return shutdownHTTPServer(httpServer, 10*time.Second)
 	case <-fenced:
