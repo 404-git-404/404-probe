@@ -47,7 +47,7 @@ async function keepShell(response){
   headers.delete('Content-Encoding');
   headers.delete('Content-Length');
   headers.set('X-Dashboard-Shell',version);
-  const saved=new Response(html,{status:200,headers});
+  const saved=new Response(html.replace('<html ','<html data-snapshot-shell '),{status:200,headers});
   await cache.put(homeURL,saved);
   await tellPages({type:'dashboard-shell',version});
   if(previous){
@@ -100,9 +100,10 @@ function picture(event,url){
     if(!good(response))return response;
     const etag=response.headers.get('ETag');
     const before=previous?.headers.get('ETag');
-    if(!etag||etag!==before){
+    const changed=etag?etag!==before:!previous||await previous.clone().text()!==await response.clone().text();
+    if(changed){
       await cache.put(url.href,response.clone());
-      if(previous&&url.pathname==='/skin.css') await tellPages({type:'dashboard-skin'});
+      if(previous)await tellPages({type:'dashboard-picture',path:url.pathname});
     }
     return response;
   });

@@ -3243,7 +3243,7 @@ onsnapshot:snapshot=>{
   const detail=deviceDetails.snapshot();
   if(detail.open)deviceDetails.update(agents.get(detail.id));
   render();
-},onsuccess:()=>{if(events?.readyState===EventSource.OPEN){if(panelStatus)panelStatus.setStreamState('live');else{stream.textContent='实时连接';stream.classList.add('live');}}},onerror:()=>{if(panelStatus)panelStatus.setStreamState('error');else{stream.textContent='部分资料读取失败';stream.classList.remove('live');}}});
+},onsuccess:()=>{if(events?.readyState===EventSource.OPEN){if(panelStatus)panelStatus.setStreamState('live');else{stream.textContent='实时连接';stream.classList.add('live');}}},onerror:()=>{if(!dashboardSnapshot?.stale())dashboardSnapshot?.revealShell();if(panelStatus)panelStatus.setStreamState('error');else{stream.textContent='部分资料读取失败';stream.classList.remove('live');}}});
 const reconciliation={
  notify(id){dashboardData.notify(id);if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);},
  retry(){dashboardData.retry();},cancel(id){detailJobs.get(id)?.controller.abort();detailJobs.delete(id);},

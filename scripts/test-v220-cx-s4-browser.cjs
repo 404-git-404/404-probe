@@ -133,6 +133,7 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
     if(name==='/api/v1/web/sessions'){json({sessions:[]});return true;}
     if(name.endsWith('/outages')){json({details:[],offline:false}); return true;}
     if(name.endsWith('/network-quality/fleet')){
+      if(state.networkDelay)await delay(state.networkDelay);
       const machines=mock.state.items.filter(a=>!url.searchParams.has('agent_id')||a.agent_id===url.searchParams.get('agent_id'))
         .map(a=>({agent_id:a.agent_id,name:a.name,status:'online',objects:[],lines:[]}));
       json({start:1,end:86400000,now:Date.now(),machines});return true;
@@ -267,18 +268,10 @@ test('session expiry, remote logout, logout, new password and restore invalidate
   for(const mode of ['expired','remote','logout','password','restore']){
     const f=await fixture(t);
     const s=await session(t,f);
+    if(mode==='expired')f.state.expires=Date.now()+3000;
     await prime(s);
     if(mode==='expired'){
-      await s.page.evaluate(()=>new Promise((resolve,reject)=>{
-        const request=indexedDB.open('404-probe-dashboard',1);
-        request.onerror=()=>reject(request.error);
-        request.onsuccess=()=>{
-          const tx=request.result.transaction('panel','readwrite'),store=tx.objectStore('panel');
-          const get=store.get('meta');
-          get.onsuccess=()=>store.put({...get.result,expiresAt:Date.now()-1},'meta');
-          tx.oncomplete=()=>{request.result.close();resolve();};
-        };
-      }));
+      await delay(Math.max(0,f.state.expires-Date.now()+50));
     }
     if(mode==='expired'||mode==='remote'){
       f.state.authenticated=false;f.state.authDelay=1000;
@@ -286,8 +279,9 @@ test('session expiry, remote logout, logout, new password and restore invalidate
       if(mode==='remote')await home(s.page);
       else assert.equal(await s.page.locator(cards).count(),0);
     }else if(mode==='logout'){
+      await s.page.waitForFunction(()=>!document.querySelector('#logout').disabled);
       await s.page.locator('#logout').evaluate(button=>button.click());
-      await s.page.getByRole('button',{name:'退出登录',exact:true}).last().click();
+      await s.page.getByRole('dialog').getByRole('button',{name:'退出登录',exact:true}).click();
     }else if(mode==='password'){
       await s.page.evaluate(()=>location.hash='password');
       await visible(s.page,'#pw-current');
@@ -300,7 +294,7 @@ test('session expiry, remote logout, logout, new password and restore invalidate
       assert.equal((await dashboardDB(s.page)).data,undefined);
       continue;
     }
-    await visible(s.page,'#login-page');
+    await visible(s.page,'#login-page').catch(error=>{throw new Error(`Login did not appear for ${mode}: ${error.message}`);});
     assert.equal(await loginDB(s.page),null,mode);
     assert.equal(await s.page.locator(cards).count(),0);
   }
@@ -330,7 +324,7 @@ test('an upgrade waits for all new assets, switches once, and respects local edi
   assert.equal(await s.page.locator('#pw-current').inputValue(),'draft-to-keep');
   await s.go();await home(s.page);
   assert.equal(await s.page.locator('meta[name="dashboard-shell"]').getAttribute('content'),f.builds[2].version);
-  assert.equal((await s.context.request.get(f.base+'/sw.js')).status(),404);
+  assert.equal(await s.page.evaluate(async()=>(await fetch('/sw.js')).status),404);
 });
 
 test('worker, IndexedDB and unsupported browser failures leave ordinary network rendering available',async t=>{
@@ -364,11 +358,13 @@ test('hover prefetch is delayed and shared, and network history reopens from mem
   assert.equal(count(),before+1);
   await s.page.keyboard.press('Escape');
   await s.page.evaluate(id=>location.hash='network/'+id,device);
-  await visible(s.page,'.net-page');
+  await visible(s.page,'#network-placeholder .net-heading');
+  await s.page.waitForFunction(()=>!document.querySelector('#network-placeholder').textContent.includes('正在读取网络状态'));
   await s.page.evaluate(()=>location.hash='');
   await visible(s.page,firstCard);
+  f.state.networkDelay=1500;
   await s.page.evaluate(id=>location.hash='network/'+id,device);
-  await visible(s.page,'.net-page');
+  await visible(s.page,'#network-placeholder .net-heading');
   assert.equal(await s.page.getByText('正在读取网络状态…').count(),0);
 });
 

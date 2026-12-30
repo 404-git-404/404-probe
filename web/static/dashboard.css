@@ -1,6 +1,7 @@
 /* Dashboard navigation and content frame. */
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 body{background:var(--color-page);color:var(--color-text)}
+html[data-snapshot-shell] :is(#server-version,#stream,#overview-scope,#empty){visibility:hidden}
 @media(max-width:620px){html{scrollbar-gutter:auto}}
 .dashboard-app{--panel-width:17.5rem;display:grid;grid-template-columns:var(--panel-width) minmax(0,1fr);align-items:start;min-height:100dvh}
 .dashboard-panel{--panel-selected:color-mix(in srgb,var(--color-text) 17%,var(--color-page));position:sticky;top:0;height:100dvh;min-width:0;display:flex;flex-direction:column;overflow:hidden;border-right:1px solid var(--color-line);background:var(--color-page);font-size:.875rem}

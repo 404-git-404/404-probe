@@ -24,7 +24,7 @@
   function privateCopy(value){
     return JSON.parse(JSON.stringify(value,(key,item)=>{
       if(sensitive.test(key))return undefined;
-      if(typeof item==='string'&&key!=='version')return safeString(item);
+      if(typeof item==='string')return safeString(item);
       return item;
     }));
   }
@@ -59,6 +59,7 @@
     status(time+' 的数据');
   }
   function onFresh(){
+    revealShell();
     freshDashboard=true;
     snapshotTime=0;
     clearTimeout(noticeTimer);clearTimeout(noticeReset);
@@ -80,11 +81,13 @@
     return data;
   }
   function show(data){
+    revealShell();
     snapshotTime=data.savedAt;
     const stream=get('stream');
     if(stream)stream.hidden=true;
     noticeTimer=setTimeout(notice,2000);
   }
+  function revealShell(){doc.documentElement.removeAttribute('data-snapshot-shell');}
   function onSession(session){
     const deadline=Number(session?.expires_at);
     if(!(deadline>0))return;
@@ -193,9 +196,31 @@
       if(login.origin===location.origin&&login.pathname==='/login')leaveForLogin(login.pathname+login.search);
       return;
     }
-    if(message?.type==='dashboard-skin'){
-      const style=doc.querySelector('link[data-snapshot-skin],link[href="/skin.css"]');
-      if(style){style.dataset.snapshotSkin='';style.href='/skin.css?panel='+Date.now();}
+    if(message?.type==='dashboard-picture'){
+      const url=new URL(message.path,location.origin);
+      if(url.origin!==location.origin)return;
+      url.searchParams.set('panel',Date.now());
+      if(url.pathname==='/skin.css'){
+        const style=doc.querySelector('link[data-snapshot-skin],link[href="/skin.css"]');
+        if(style){
+          const next=style.cloneNode();
+          next.dataset.snapshotSkin='';
+          next.addEventListener('load',()=>style.remove(),{once:true});
+          next.addEventListener('error',()=>next.remove(),{once:true});
+          next.href=url.href;
+          style.after(next);
+        }
+      }else{
+        for(const image of doc.images){
+          if(image.src&&new URL(image.src).pathname===url.pathname)image.src=url.href;
+        }
+        for(const use of doc.querySelectorAll('svg use[href]')){
+          const old=new URL(use.getAttribute('href'),location.href);
+          if(old.origin!==location.origin||old.pathname!==url.pathname)continue;
+          url.hash=old.hash;
+          use.setAttribute('href',url.href);
+        }
+      }
       return;
     }
     if(message?.type!=='dashboard-shell'||message.version===shell||swapped||interacted||
@@ -228,7 +253,7 @@
     return true;
   }
   addEventListener('pagehide',()=>{clearTimeout(saveTimer);void save(true);});
-  root.DashboardSnapshot={restore,show,receive,onSession,clear,guard,preparePictures,recoverShell,
+  root.DashboardSnapshot={restore,show,receive,onSession,clear,guard,preparePictures,recoverShell,revealShell,
     time:()=>snapshotTime||Date.now(),stale:()=>Boolean(snapshotTime),wantsFresh:()=>Boolean(worker.controller)&&!freshDashboard,
     setScores:value=>{scores=value;},setClock:value=>{clock=value;},setVersion:value=>{version=value;}};
 })(globalThis);

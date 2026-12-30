@@ -214,7 +214,7 @@ func TestOnlyWebPathsAreServed(t *testing.T) {
 	a := c.panel("la", noRefresh)
 	b := c.browser()
 	b.mustLogin(a)
-	open := regexp.MustCompile(`^(/|/(index|history|jobs|schedules|settings)\.html|/login|/logout|/style\.css|/skin\.css|/theme\.js|/favicon\.ico|/assets/.*|/api/v1/web/.*)$`)
+	open := regexp.MustCompile(`^(/|/(index|history|jobs|schedules|settings)\.html|/login|/logout|/style\.css|/skin\.css|/(theme|sw)\.js|/favicon\.ico|/assets/.*|/api/v1/web/.*)$`)
 	closed := []string{}
 	for route := range routes {
 		if !open.MatchString(route) {

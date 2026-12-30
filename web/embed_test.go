@@ -215,7 +215,7 @@ func TestAgentPauseResumeUIUsesDistinctNonDestructiveFlow(t *testing.T) {
 		`stateAction.textContent = agent.disabled_at ? '恢复监控' : '暂停…'`,
 		`const metricsStale = Boolean(!agent.online || agent.disabled_at || state.stale)`,
 		`Card.machineView(agent, observed, oldMetrics, diskFault, warnings.resources)`,
-		`Card.trafficView(agent, {old, quotaDisplay: quotaDisplay(agent.plan), quotaWarning: warnings.traffic})`,
+		`Card.trafficView(agent, {old, now:dashboardTime(), quotaDisplay: quotaDisplay(agent.plan), quotaWarning: warnings.traffic})`,
 		"/${action}`", `method: 'POST'`, `'X-CSRF-Token': mutationCSRFToken`,
 		`if (!agent.revoked) management.append(upgrade, stateAction)`,
 	} {
@@ -264,7 +264,7 @@ func TestAgentCardsUseReadableResponsiveVPSLayout(t *testing.T) {
 		`card.dataset.agentId = agent.agent_id`, `status.dataset.agentState = stateName`,
 		`remove.dataset.agentId = agent.agent_id`,
 		`Card.machineFaces(document)`, `Card.trafficFaces(document`, `Card.createModule(`,
-		`cardObservations.observe(agent)`, `for(const agent of group.items)`,
+		`cardObservations.observe(agent,dashboardTime())`, `for(const agent of group.items)`,
 		`agentNameControl(agent, state)`,
 		`googleStatusPanel(agent)`, `detailPanel.className = 'card-detail-panel'`,
 		`DeviceScores.stamp(document,'card'`, `editHint.textContent = agent.plan ? '编辑套餐 ✎' : '添加套餐 ✎'`,
