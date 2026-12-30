@@ -22,7 +22,7 @@ import (
 // upgraded first, takes over from a primary that still holds schema 57, and
 // migrates the copy. The other machine then follows it with the new program.
 func TestUpgradedStandbyMigratesSchema57OnTakeover(t *testing.T) {
-	const oldVersion, newVersion, oldSchema = "v2.0.0", "v2.1.0", 57
+	const oldVersion, newVersion, oldSchema = "v2.0.0", "v2.2.0", 57
 	newSchema := storage.SupportedSchemaVersion()
 	if newSchema <= oldSchema {
 		t.Fatalf("schema %d does not exceed %d", newSchema, oldSchema)
@@ -56,9 +56,11 @@ func TestUpgradedStandbyMigratesSchema57OnTakeover(t *testing.T) {
 			return nil
 		}))
 	}
-	// Remove everything migration 58 added.
-	execute(store, "DROP TABLE server_runs", "ALTER TABLE agent_presence_events DROP COLUMN reason",
-		"DELETE FROM schema_migrations WHERE version=58", "CREATE TABLE ha_test (id INTEGER PRIMARY KEY, value BLOB)")
+	// Match the schema 57 primary, before server runs and remembered sessions.
+	execute(store, "DROP TRIGGER web_sessions_credential_insert", "DROP TRIGGER web_sessions_credential_update",
+		"DROP TRIGGER web_sessions_policy_update", "DROP TABLE web_sessions", "DROP TABLE server_runs",
+		"ALTER TABLE agent_presence_events DROP COLUMN reason", "DELETE FROM schema_migrations WHERE version>57",
+		"CREATE TABLE ha_test (id INTEGER PRIMARY KEY, value BLOB)")
 
 	p, err := newPrimary(ctx, f.primary, store, oldVersion, nil, slog.Default())
 	must(t, err)
@@ -159,6 +161,11 @@ func TestUpgradedStandbyMigratesSchema57OnTakeover(t *testing.T) {
 	must(t, err)
 	if schema != newSchema {
 		t.Fatalf("schema after takeover = %d, want %d", schema, newSchema)
+	}
+	sessions, err := bstore.WebSessions(ctx)
+	must(t, err)
+	if len(sessions) != 0 {
+		t.Fatalf("new session table contains %d rows", len(sessions))
 	}
 	if after := upgradeRows(t, ctx, bstore); after != before {
 		t.Fatalf("data changed by the takeover:\nbefore %s\nafter  %s", before, after)
