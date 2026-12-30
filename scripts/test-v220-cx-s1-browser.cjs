@@ -212,7 +212,7 @@ for (const theme of ['light', 'dark']) {
       const dialog = page.locator('#backup-restore-password-dialog');
       await restoreButton.click();
       await dialog.waitFor();
-      assert.match(await dialog.textContent(), /2026-12-28 04:00/);
+      assert.match(await dialog.textContent(), /12 月 28 日 04:00/);
       const restorePassword = dialog.locator('input[type="password"]');
       assert((await restorePassword.evaluate(el => parseFloat(getComputedStyle(el).fontSize))) >= 16);
       await visibleWithoutOverflow(page, '#backup-restore-password-dialog');

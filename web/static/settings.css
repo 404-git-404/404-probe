@@ -200,15 +200,22 @@ body dialog.nt-dialog>form{margin:0;padding:0}
 .sessions-list svg{width:24px;height:24px;fill:none;stroke:var(--color-text-muted);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .sessions-list small{display:block;color:var(--color-text-muted);margin-top:3px}
 .session-current{display:inline-block;margin-inline-start:7px;padding:1px 6px;border-radius:6px;background:var(--color-accent-soft);color:var(--color-accent-text);font-size:12px;font-weight:600}
-#sessions :is(.sessions-list button,#sessions-revoke-all){min-height:36px}
-#sessions #sessions-revoke-all{width:100%;max-width:22rem;color:var(--color-danger-text)}
+#sessions :is(.sessions-list button,#sessions-revoke-all){min-height:40px;padding:6px 12px;border:1px solid var(--color-line);border-radius:9px;background:var(--color-card);color:var(--color-text);font:inherit;font-weight:600}
+#sessions .sessions-list button{min-width:64px}
+#sessions #sessions-revoke-all{width:100%;max-width:22rem;border-color:var(--color-danger);color:var(--color-danger-text)}
+#sessions :is(.sessions-list button,#sessions-revoke-all):enabled:hover{background:var(--color-panel-hover)}
+#sessions :is(.sessions-list button,#sessions-revoke-all).is-confirm-armed{border-color:var(--color-danger);color:var(--color-danger-text)}
 .action-password-field{margin:12px 0}
 .action-password-field label{display:block;margin-bottom:6px;color:var(--color-text)}
 body :is(#remove-agent-password,#backup-restore-password){box-sizing:border-box;width:100%;min-width:0;min-height:44px;font-size:16px}
-#backup-restore-password-dialog{width:min(400px,calc(100% - 32px));padding:20px;border-radius:18px}
+body #backup-restore-password-dialog{position:fixed;inset:14dvh 0 auto;width:min(400px,calc(100% - 32px));margin:0 auto;padding:20px;border-radius:18px;background:var(--color-card)}
 #backup-restore-password-description{color:var(--color-text-muted);overflow-wrap:anywhere}
-#backup-restore-password-dialog .dialog-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#backup-restore-password-dialog .action-password-field{margin:4px 0 0}
+#backup-restore-password-dialog .dialog-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:0;margin:12px 0 0}
+#backup-restore-password-dialog .dialog-actions button{min-height:44px}
+body .action-password-dialog .dialog-actions button.danger-action:enabled{background:var(--color-danger);border-color:var(--color-danger);color:var(--color-text-02)}
+body .action-password-dialog .dialog-actions button.danger-action:enabled:hover{filter:brightness(.92)}
 @media(max-width:44rem){
-  body dialog.action-password-dialog[open]{position:fixed;inset: min(10dvh,64px) 0 auto;margin:0 auto;max-height:calc(90dvh - 12px);overflow:auto}
+  body dialog.action-password-dialog[open],body #backup-restore-password-dialog[open]{position:fixed;inset:min(10dvh,64px) 0 auto;margin:0 auto;max-height:calc(90dvh - 12px);overflow:auto}
   #sessions :is(.sessions-list button,#sessions-revoke-all){min-height:44px}
 }

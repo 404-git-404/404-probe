@@ -1146,3 +1146,4 @@ body .cmd-box button:disabled,body .copy-block button:disabled,body .dialog-shel
 
 body .login-card .login-remember{display:flex;align-items:center;gap:11px;min-height:44px;margin:-2px 0;color:var(--color-text);font-size:15px;cursor:pointer}
 body .login-card .login-remember input{width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--color-accent)}
+body .login-card:has(.login-remember) :is(#password,button){height:48px}

@@ -401,8 +401,11 @@
       if (!canStartRestore() || !passwordDialog) return;
       clearPasswordDialog();
       const object = restoreObjects.find(item => item.name === selectedRestoreObject);
-      const label = object?.last_modified ? formatRestoreTime(object.last_modified) : selectedRestoreObject;
-      get('backup-restore-password-description').textContent = `恢复 ${label} 的备份`;
+      const stamp = formatRestoreTime(object?.last_modified);
+      const label = stamp === '—' ? selectedRestoreObject : stamp.replace(/^\d{4}-(\d{2})-(\d{2})/, (_, month, day) => `${Number(month)} 月 ${Number(day)} 日`);
+      const description = get('backup-restore-password-description');
+      description.textContent = `恢复 ${label} 的备份`;
+      description.title = selectedRestoreObject;
       passwordDialog.showModal();
       passwordCancel.focus({preventScroll: true});
     }
