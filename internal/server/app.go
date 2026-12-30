@@ -142,6 +142,12 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 		}
 		a.webAuth.panelOrigin = a.panel.panelOrigin
 	}
+	if a.webAuth != nil {
+		if err := a.webAuth.loadRememberedSessions(context.Background(), a.now()); err != nil {
+			cancel()
+			return nil, fmt.Errorf("initialize remembered Web sessions: %w", err)
+		}
+	}
 	for _, state := range states {
 		a.states[state.AgentID] = state
 	}

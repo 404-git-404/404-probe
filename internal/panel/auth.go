@@ -126,8 +126,7 @@ func (p *Program) decodeSession(value string) (session, bool) {
 // usable reports whether a session still counts; the caller holds p.mu.
 func (p *Program) usableLocked(id string, created, seen int64, credential string) bool {
 	now := p.o.Now()
-	_, revoked := p.auth.revoked[id]
-	return !revoked && credential == p.auth.credential.Version && credential != p.auth.retired &&
+	return !panelproto.SessionRevoked(p.auth.revoked, id, time.UnixMilli(created), now) && credential == p.auth.credential.Version && credential != p.auth.retired &&
 		now.Sub(time.UnixMilli(created)) < panelproto.SessionLifetime &&
 		time.UnixMilli(created).Sub(now) <= panelproto.ReadMaxAge &&
 		now.Sub(time.UnixMilli(seen)) < panelproto.SessionIdle
@@ -270,8 +269,7 @@ func (p *Program) revoke(entries []panelproto.Revocation) bool {
 	p.kick(func(s *browserStream) bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		_, revoked := p.auth.revoked[s.session.ID]
-		return revoked
+		return panelproto.SessionRevoked(p.auth.revoked, s.session.ID, time.UnixMilli(s.session.Created), now)
 	})
 	return true
 }
@@ -434,5 +432,6 @@ func (p *Program) serveSession(w http.ResponseWriter, r *http.Request, s *sessio
 		CSRFToken   string `json:"csrf_token"`
 		ExpiresAt   int64  `json:"expires_at"`
 		AgentOrigin string `json:"agent_origin"`
-	}{"admin", p.csrf(s.ID), min(s.Created+panelproto.SessionLifetime.Milliseconds(), p.o.Now().Add(panelproto.SessionIdle).UnixMilli()), p.o.Config.AgentOrigin})
+		Remembered  bool   `json:"remembered"`
+	}{"admin", p.csrf(s.ID), min(s.Created+panelproto.SessionLifetime.Milliseconds(), p.o.Now().Add(panelproto.SessionIdle).UnixMilli()), p.o.Config.AgentOrigin, false})
 }

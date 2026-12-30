@@ -48,6 +48,23 @@ type Revocation struct {
 	Expires int64  `json:"expires"` // Unix milliseconds
 }
 
+// AllSessions is a revocation marker for every session created at or before
+// the logout. It travels and expires through the same channel as a single ID.
+const AllSessions = "all"
+
+func RevokeAllSessions(now time.Time) Revocation {
+	return Revocation{Session: AllSessions, Expires: now.Add(SessionLifetime + ReadMaxAge).UnixMilli()}
+}
+
+func SessionRevoked(revoked map[string]int64, id string, created, now time.Time) bool {
+	if revoked[id] > now.UnixMilli() {
+		return true
+	}
+	expires := revoked[AllSessions]
+	return expires > now.UnixMilli() &&
+		created.UnixMilli() <= expires-(SessionLifetime+ReadMaxAge).Milliseconds()
+}
+
 // Telemetry reports whether an "agent" event only carries a runtime sample. The
 // page tells the two apart by the same keys (agent-state.js fullEvent).
 func Telemetry(data []byte) (agentID string, telemetry bool) {

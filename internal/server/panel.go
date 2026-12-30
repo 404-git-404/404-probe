@@ -223,7 +223,7 @@ func (a *App) panelSessionFor(ctx context.Context, identity panelproto.Identity)
 	}
 	if identity.Credential != credential.Version || !validWebToken(identity.Session) || !validWebToken(identity.CSRF) ||
 		identity.Created.IsZero() || now.Sub(identity.Created) >= panelproto.SessionLifetime ||
-		identity.Created.Sub(now) > panelproto.ReadMaxAge || a.panel.isRevoked(identity.Session) {
+		identity.Created.Sub(now) > panelproto.ReadMaxAge || a.panel.isRevoked(identity.Session, identity.Created, now) {
 		return nil, nil, errPanelSessionEnded
 	}
 	// The absolute timeout counts from the signed creation time, but never
@@ -237,6 +237,9 @@ func (a *App) panelSessionFor(ctx context.Context, identity panelproto.Identity)
 	wa.mu.Lock()
 	defer wa.mu.Unlock()
 	wa.pruneSessionsLocked(now)
+	if a.panel.isRevoked(identity.Session, identity.Created, now) {
+		return nil, nil, errPanelSessionEnded
+	}
 	if session := wa.sessions[key]; session != nil && session.credRev == revision && session.policyRev == policy.Revision && session.csrfToken == identity.CSRF {
 		session.lastSeen = now
 		return target, session, nil
@@ -265,11 +268,10 @@ func (w *webAuthenticator) removeOldestPanelSessionLocked() {
 	}
 }
 
-func (p *panelServer) isRevoked(session string) bool {
+func (p *panelServer) isRevoked(session string, created, now time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, revoked := p.revoked[session]
-	return revoked
+	return panelproto.SessionRevoked(p.revoked, session, created, now)
 }
 
 func (p *panelServer) revocations(now time.Time) []panelproto.Revocation {
@@ -295,7 +297,7 @@ func (a *App) revokePanelSessions(list []panelproto.Revocation) {
 	a.panel.mu.Lock()
 	for _, entry := range list {
 		entry.Expires = min(entry.Expires, latest)
-		if !validWebToken(entry.Session) || entry.Expires <= now.UnixMilli() || a.panel.revoked[entry.Session] >= entry.Expires {
+		if entry.Session != panelproto.AllSessions && !validWebToken(entry.Session) || entry.Expires <= now.UnixMilli() || a.panel.revoked[entry.Session] >= entry.Expires {
 			continue
 		}
 		if len(a.panel.revoked) >= panelRevocations {
@@ -314,8 +316,8 @@ func (a *App) revokePanelSessions(list []panelproto.Revocation) {
 	}
 	wa := a.webAuth
 	wa.mu.Lock()
-	for _, entry := range added {
-		if session := wa.sessions[panelSessionPrefix+entry.Session]; session != nil {
+	for key, session := range wa.sessions {
+		if id, ok := strings.CutPrefix(key, panelSessionPrefix); ok && a.panel.isRevoked(id, session.createdAt, now) {
 			wa.removeSessionLocked(session)
 		}
 	}

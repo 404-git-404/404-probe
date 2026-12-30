@@ -130,16 +130,11 @@ func (a *App) handleChangeWebPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	current := []byte(*request.Current)
 	if !auth.VerifyPassword(credential.PasswordHash, current) {
-		remaining := wa.recordPasswordFailure(session)
-		if remaining == 0 {
-			if id, ok := strings.CutPrefix(session.key, panelSessionPrefix); ok {
-				a.revokePanelSessions([]panelproto.Revocation{{Session: id, Expires: session.createdAt.Add(webSessionAbsoluteTimeout).UnixMilli()}})
-			}
-			wa.clearSessionCookie(w)
-			writeJobError(w, http.StatusUnauthorized, "locked_out", generic)
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, webPasswordErrorEnvelope{Error: webPasswordResponseError{Code: "wrong_current", Message: generic, Remaining: remaining}})
+		a.writeWebPasswordFailure(w, r, session, generic)
+		return
+	}
+	if !wa.clearPasswordFailures(session) {
+		writeJobError(w, http.StatusUnauthorized, "unauthorized", generic)
 		return
 	}
 	newPassword := []byte(*request.New)
@@ -171,17 +166,47 @@ func (a *App) handleChangeWebPassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (w *webAuthenticator) recordPasswordFailure(session *webSession) int {
+func (a *App) writeWebPasswordFailure(w http.ResponseWriter, r *http.Request, session *webSession, message string) {
+	wa := a.webAuth
+	remaining, err := wa.recordPasswordFailure(r.Context(), session)
+	if err != nil {
+		writeJobError(w, http.StatusInternalServerError, "internal_error", message)
+		return
+	}
+	if remaining == 0 {
+		if id, ok := strings.CutPrefix(session.key, panelSessionPrefix); ok {
+			a.revokePanelSessions([]panelproto.Revocation{{Session: id, Expires: session.createdAt.Add(webSessionAbsoluteTimeout).UnixMilli()}})
+		}
+		wa.clearSessionCookie(w)
+		writeJobError(w, http.StatusUnauthorized, "locked_out", message)
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, webPasswordErrorEnvelope{
+		Error: webPasswordResponseError{Code: "wrong_current", Message: message, Remaining: remaining},
+	})
+}
+
+func (w *webAuthenticator) recordPasswordFailure(ctx context.Context, session *webSession) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.sessions[session.key] != session {
-		return 0
+		return 0, nil
 	}
-	session.passwordFailures++
-	if session.passwordFailures >= webPasswordAttemptLimit {
-		w.removeSessionLocked(session)
+	session.passwordFailures = min(webPasswordAttemptLimit, session.passwordFailures+1)
+	if session.passwordFailures == webPasswordAttemptLimit {
+		return 0, w.revokeSessionLocked(ctx, session)
 	}
-	return webPasswordAttemptLimit - session.passwordFailures
+	return webPasswordAttemptLimit - session.passwordFailures, nil
+}
+
+func (w *webAuthenticator) clearPasswordFailures(session *webSession) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.sessions[session.key] != session || session.passwordFailures >= webPasswordAttemptLimit {
+		return false
+	}
+	session.passwordFailures = 0
+	return true
 }
 
 func (w *webAuthenticator) replacePassword(ctx context.Context, current *webSession, hash, digest string, now time.Time) error {

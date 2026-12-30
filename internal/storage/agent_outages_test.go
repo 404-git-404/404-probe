@@ -338,7 +338,7 @@ func TestMigration58InfersOnlyLargeSynchronizedOutages(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 58 {
+	if version, err := s.SchemaVersion(ctx); err != nil || version != currentSchemaVersion {
 		t.Fatalf("after schema=%d %v", version, err)
 	}
 	out := readOutages(t, s, ids[0], at.Add(time.Hour))

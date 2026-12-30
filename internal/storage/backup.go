@@ -70,8 +70,21 @@ func PauseBackupForRestore(ctx context.Context, path string, version int) error 
 		return err
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, `UPDATE offsite_backup SET state=json_set(state,
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE offsite_backup SET state=json_set(state,
 		'$.enabled',json('false'),'$.enabled_since',0,'$.scheduled',0,'$.failed',json('false'),'$.object_count',NULL) WHERE id=1`); err != nil {
+		return err
+	}
+	if version >= 59 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM web_sessions`); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	// Keep staging self-contained even if an external age archive carries a
