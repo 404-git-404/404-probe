@@ -4,19 +4,11 @@
 .ob-canvas-view{display:grid;align-content:start;gap:.85rem;min-width:0}
 
 /* Sidebar "出站" drawer */
-.outbounds-nav-arrow{margin-left:auto;width:.45rem;height:.45rem;border:solid var(--color-text-muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
-#dashboard-outbounds[aria-expanded=true] .outbounds-nav-arrow{transform:rotate(45deg)}
-.panel-collapsed .outbounds-nav-arrow{display:none!important}
 #dashboard-outbounds-machines .ob-machine-nav{padding-inline-start:.85rem}
 .ob-machine-nav .ob-nav-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ob-nav-tag{margin-left:auto;flex:none;font-size:.68rem;font-weight:500;padding:.05rem .32rem;border-radius:.28rem;white-space:nowrap;color:var(--color-text-muted);background:var(--color-surface-hover)}
 .ob-nav-tag[data-tone=warn]{display:inline-flex;align-items:center;gap:4px;padding:.05rem .4rem;border-radius:999px;border:1px solid var(--color-line);color:var(--color-warning-text);background:transparent}
 .ob-nav-tag[data-tone=warn]::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
-
-/* Selector modal footer link */
-.selector-actions-right{display:inline-flex;align-items:center;gap:10px;flex:none}
-body .dialog-shell .selector-canvas-link{display:inline-flex;align-items:center;border:0;background:transparent;color:var(--color-accent-text);padding:0 4px;font-size:13px;font-weight:600;height:36px;white-space:nowrap;text-decoration:none}
-body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canvas-link:focus-visible{text-decoration:underline;background:transparent}
 
 /* Canvas page header */
 .ob-head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.75rem}
@@ -257,7 +249,6 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
   .ob-aside[data-collapsed=true] .ob-aside-toggle{border-bottom:0}
 }
 @media (44rem <= width < 68rem){.ob-body{--ob-exit-width:11.2rem}}
-@media (width < 44rem){#dashboard-outbounds-drawer,.selector-canvas-link{display:none!important}}
 
 @media (pointer:coarse){
   .ob-body{--ob-help-height:44px}

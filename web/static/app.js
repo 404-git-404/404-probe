@@ -79,7 +79,7 @@ const cardFaces = Card.createFaceStore();
 const cardObservations = CardMetrics.createObserver();
 const agents = agentState.agents;
 let overviewReady = false;
-let organizationDialogs=null,expenseDialog=null;
+let organizationController,expenseController;
 let dialogAssetIntent=0;
 document.addEventListener('dashboard:page',()=>{dialogAssetIntent++;});
 
@@ -90,8 +90,8 @@ function withPanelAssets(group, ready, restore) {
   const host=owner||document.querySelector('#dashboard-main');
   return PanelAssets.run(group, ready, {host, restore, valid:()=>!suspended&&intent===dialogAssetIntent&&(!owner||owner.open)});
 }
-const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:openOrganizationManagement,csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
-const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:openExpense});
+const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
+const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog.open(trigger)});
 const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
 let detailController;
 const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
@@ -377,7 +377,7 @@ function clearEnrollmentDialog() {
   addAgentForm.reset();
   addAgentError.classList.add('hidden');
   addAgentSubmit.disabled = false;
-  enrollmentDialog?.reset();
+  if(enrollmentDialog) enrollmentDialog.reset();
 }
 
 function openEnrollment() {
@@ -3003,7 +3003,7 @@ function createAgentDetails(initial){
       reattachAgent:(a,trigger)=>reattachController?.open(a,trigger),canReattachAgent:a=>Boolean(mutationCSRFToken&&a&&!a.revoked&&!agentState.blocked(a.agent_id)),
       youtubeRegions,saveYouTubeRegion,canSaveYouTubeRegion,youtubeError:a=>agentActionErrors.get(`${a.agent_id}/youtube-region`)||'',serverNow:dashboardData.serverNow,
       setDetailCheck,canEditAgentControl,acknowledgeDiskFault,diskAckError,
-      edit:(a,n,mode)=>openPlanDialog(a,n,mode),renew:(a,n)=>openPlanRenewal(a,n),saveCountry:saveDetailCountry,canWrite:a=>!planActionBlocked(a),organization:(a,n)=>openOrganizationAssignment(a.agent_id,n),organizationText:a=>{const c=dashboardData.catalog();return [c.groups.find(g=>g.id===a.group_id)?.name||'未分组',...(a.tag_ids||[]).map(id=>c.tags.find(t=>t.id===id)?.name).filter(Boolean)].join(' · ');}});
+      edit:(a,n,mode)=>openPlanDialog(a,n,mode),renew:(a,n)=>openPlanRenewal(a,n),saveCountry:saveDetailCountry,canWrite:a=>!planActionBlocked(a),organization:(a,n)=>organizationDialogs.openAssignment(a.agent_id,n),organizationText:a=>{const c=dashboardData.catalog();return [c.groups.find(g=>g.id===a.group_id)?.name||'未分组',...(a.tag_ids||[]).map(id=>c.tags.find(t=>t.id===id)?.name).filter(Boolean)].join(' · ');}});
     const systemSettings=SystemChecks.settingsEditor(document,saveSystemSettings,a=>canEditAgentControl(a,'system_settings'));
     let scoreModel=DeviceScores.forAgent(agent);
     let scoreSection=DeviceScores.details(document,scoreModel);
@@ -3207,22 +3207,28 @@ async function pollActiveDetail(){
 }
 
 const organizationAPI=OrganizationAPI.create({csrf:()=>mutationCSRFToken,read:readJSON});
-function getOrganizationDialogs(){
-  organizationDialogs ||= OrganizationDialogs.create({api:organizationAPI,read:readJSON,agents,state:agentState,refresh:async id=>{await dashboardData.reload();if(id&&!suspended)renderDashboard(new Set([id]));}});
-  return organizationDialogs;
+function getOrganizationController(){
+  organizationController ||= OrganizationDialogs.create({api:organizationAPI,read:readJSON,agents,state:agentState,refresh:async id=>{await dashboardData.reload();if(id&&!suspended)renderDashboard(new Set([id]));}});
+  return organizationController;
 }
-function openOrganizationManagement(kind,trigger) {
-  return withPanelAssets('organization',()=>getOrganizationDialogs().openManage(kind,trigger),{type:'manage',kind});
-}
-function openOrganizationAssignment(id,trigger) {
-  return withPanelAssets('organization',()=>getOrganizationDialogs().openAssignment(id,trigger),{type:'assignment',id});
-}
-function openExpense(trigger) {
-  return withPanelAssets('expense',()=>{
-    expenseDialog ||= ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
-    return expenseDialog.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger);
-  },{type:'expense'});
-}
+const organizationDialogs = {
+  openManage(kind,trigger) {
+    return withPanelAssets('organization',()=>getOrganizationController().openManage(kind,trigger),{type:'manage',kind});
+  },
+  openAssignment(id,trigger) {
+    return withPanelAssets('organization',()=>getOrganizationController().openAssignment(id,trigger),{type:'assignment',id});
+  },
+  close(){organizationController?.close();},
+};
+const expenseDialog = {
+  open(trigger) {
+    return withPanelAssets('expense',()=>{
+      expenseController ||= ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
+      return expenseController.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger);
+    },{type:'expense'});
+  },
+  close(){expenseController?.close();},
+};
 
 function resumePanelAssetAction() {
   const action=globalThis.PanelAssets?.takeResume();
@@ -3232,10 +3238,10 @@ function resumePanelAssetAction() {
     case 'details': return deviceDetails.open(action.id,action.tab,null,action.options);
     case 'plan': if(agent)return openPlanDialog(agent,null,action.mode);break;
     case 'renewal': if(agent)return openPlanRenewal(agent);break;
-    case 'assignment': if(agent)return openOrganizationAssignment(action.id);break;
-    case 'manage': return openOrganizationManagement(action.kind);
+    case 'assignment': if(agent)return organizationDialogs.openAssignment(action.id);break;
+    case 'manage': return organizationDialogs.openManage(action.kind);
     case 'enrollment': return openEnrollment();
-    case 'expense': return openExpense();
+    case 'expense': return expenseDialog.open();
     case 'network-plot': return networkQuality.restoreHistory(action);
   }
 }

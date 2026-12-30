@@ -65,9 +65,10 @@ async function fixture({source = root, nearby = false} = {}) {
       res.end('<title>登录</title>');
       return true;
     }
+    if (url.pathname === '/api/v1/web/dashboard' && control.dashboardDelay) await delay(control.dashboardDelay);
     const file = revisions[control.revision].files.get(url.pathname);
     if (url.pathname.startsWith('/assets/') || file) {
-      const name = file?.name || url.pathname.split('/').at(-1);
+      const name = (file?.name || url.pathname).split('/').at(-1);
       control.hits.push({name, method: req.method, path: url.pathname, destination: req.headers['sec-fetch-dest']});
       const wait = control.delays.get(name);
       if (wait) await delay(wait);
@@ -116,8 +117,13 @@ async function fixture({source = root, nearby = false} = {}) {
       json(resources(device, Number(url.searchParams.get('hours') || 24)));
       return true;
     }
-    if (url.pathname.endsWith('/network-quality/overview')) {
-      json({start:NOW-86400000,end:NOW,now:NOW,machines:[]});
+    if (url.pathname.endsWith('/network-quality/fleet')) {
+      const machines=f.state.items.map(a=>({agent_id:a.agent_id,name:a.name,status:'online',objects:[],lines:[]}));
+      json({start:NOW-86400000,end:NOW,now:NOW,machines:machines.filter(a=>!url.searchParams.has('agent_id')||url.searchParams.get('agent_id')===a.agent_id)});
+      return true;
+    }
+    if (url.pathname.endsWith('/network-quality/alerts')) {
+      json([]);
       return true;
     }
     return false;
@@ -175,7 +181,7 @@ test('cold cards and compact view keep all home functions, idle only populates t
   assert.equal(await page.locator(card+' .country-flag').first().evaluate(image=>image.complete&&image.naturalWidth>0),true);
   assert(await page.locator('#dashboard-network svg path').first().evaluate(icon=>icon.getBBox().width>0));
   await page.locator('[data-view=compact]').click();
-  await visible(page,'#agent-compact button');
+  await visible(page,'#agent-compact .compact-card');
   await page.waitForFunction(names=>names.every(name=>performance.getEntriesByType('resource').some(entry=>entry.name.endsWith('/'+name)&&entry.responseEnd>0)),Object.values(fileGroups));
   assert.equal(await page.evaluate(()=>[typeof NetworkStatus,typeof OutboundCanvas,typeof BannerView,typeof DeviceDetails,typeof uPlot].join()),'undefined,undefined,undefined,undefined,undefined');
   for (const name of Object.values(fileGroups)) {
@@ -207,7 +213,7 @@ test('save-data skips warming and each deferred dialog opens on its original ent
   await page.locator('#overview-expense').click();
   await visible(page,'#expense-dialog[open]');
   await page.keyboard.press('Escape');
-  await page.evaluate(()=>openOrganizationManagement('groups'));
+  await page.evaluate(()=>organizationDialogs.openManage('groups'));
   await visible(page,'#organization-manage-dialog[open]');
   await page.keyboard.press('Escape');
   await page.evaluate(id=>openPlanDialog(agents.get(id)),device);
@@ -245,6 +251,12 @@ test('existing routes enter from home, also work on direct navigation and reload
     assert.deepEqual(direct.errors,[]);
     assert(control.hits.some(hit=>hit.name===fileGroups[group] && /^\/assets\/[a-f0-9]{64}\//.test(hit.path)));
   }
+  control.dashboardDelay=1100;
+  const direct = await pageFor(t,f);
+  await direct.go('#sessions');
+  await visible(direct.page,'#sessions h2');
+  assert.equal(await direct.page.evaluate(()=>dashboardData.ready()),false,'direct route loads concurrently with home data');
+  control.dashboardDelay=0;
   const list = await pageFor(t,f,{prefs:{viewMode:'list'}});
   await list.go();
   await visible(list.page,'.banner-row');
@@ -322,4 +334,144 @@ test('stale assets reload at most once and keep unsaved forms in place', async t
     }
     assert.deepEqual(errors,[]);
   }
+});
+
+test('a recovered dialog reopens after automatic refresh', async t => {
+  const {f,control}=await fixture();
+  t.after(()=>f.close());
+  const {page,go,errors}=await pageFor(t,f);
+  await go();
+  await home(page);
+  control.failure=name=>name===fileGroups.expense&&control.pages===1?404:0;
+  await page.locator('#overview-expense').click();
+  await visible(page,'#expense-dialog[open]');
+  assert.equal(control.pages,2);
+  assert.deepEqual(errors,[]);
+});
+
+const median = values => [...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
+
+async function waitForPaint(page, selector) {
+  return page.waitForFunction(selector=>{
+    const node=document.querySelector(selector);
+    return node?.getClientRects().length && performance.now();
+  },selector).then(handle=>handle.jsonValue());
+}
+
+const scenes = [
+  ['network','#network','#network-placeholder .net-fleet tbody tr'],
+  ['outbounds','#outbounds/'+device,'.ob-stage .ob-node'],
+  ['details',null,'#device-details[open] #details-pane-overview'],
+  ['settings','#sessions','#sessions h2'],
+];
+
+async function compareScreenshots(before, after) {
+  const page = await browser.newPage();
+  try {
+    return await page.evaluate(async ([before,after])=>{
+      const decode=async raw=>{
+        const image=new Image();
+        image.src='data:image/png;base64,'+raw;
+        await image.decode();
+        const canvas=document.createElement('canvas');
+        canvas.width=image.width;canvas.height=image.height;
+        const context=canvas.getContext('2d');
+        context.drawImage(image,0,0);
+        return context.getImageData(0,0,image.width,image.height).data;
+      };
+      const [a,b]=await Promise.all([decode(before),decode(after)]);
+      let changed=0;
+      for(let i=0;i<a.length;i+=4)if(a[i]!==b[i]||a[i+1]!==b[i+1]||a[i+2]!==b[i+2])changed++;
+      return {changed,pixels:a.length/4};
+    },[before.toString('base64'),after.toString('base64')]);
+  } finally { await page.close(); }
+}
+
+test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_BASE,timeout:180000}, async t=>{
+  const out = process.env.BT_OUT;
+  const checkout=fs.mkdtempSync(path.join(os.tmpdir(),'v220-s3-base-'));
+  t.after(()=>fs.rmSync(checkout,{recursive:true,force:true}));
+  const archive=execFileSync('git',['archive',process.env.V220_CX_S3_BASE,'web/static'],{maxBuffer:32*1024*1024});
+  execFileSync('tar',['-x','-C',checkout],{input:archive});
+  const shots=new Map(), result={cold:{},warm:{},screens:{}};
+  for(const [version,source] of [['before',path.join(checkout,'web/static')],['after',root]]){
+    const {f}=await fixture({source});
+    t.after(()=>f.close());
+    const repeat=[];
+    for(let i=0;i<5;i++){
+      const session=await pageFor(t,f,{cpu:6,fixedTime:true});
+      await session.go();
+      await home(session.page);
+      repeat.push(await session.page.evaluate(()=>{
+        const assets=performance.getEntriesByType('resource').filter(entry=>/\.(js|css)$/.test(entry.name));
+        return {ms:Math.round(performance.now()),bytes:assets.reduce((sum,entry)=>sum+entry.encodedBodySize,0),files:assets.length};
+      }));
+      assert.deepEqual(session.errors,[]);
+      await session.context.close();
+    }
+    result.cold[version]={runs:repeat,median:Object.fromEntries(['ms','bytes','files'].map(key=>[key,median(repeat.map(row=>row[key]))]))};
+
+    const session=await pageFor(t,f,{fixedTime:true});
+    await session.go();
+    await home(session.page);
+    const capture=async name=>{
+      await session.page.mouse.move(0,0);
+      await session.page.evaluate(()=>{document.activeElement?.blur();scrollTo(0,0);});
+      await session.page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const buffer=await session.page.screenshot({animations:'disabled',path:path.join(out,version+'-'+name+'.png')});
+      if(version==='before')shots.set(name,buffer);
+      else result.screens[name]=await compareScreenshots(shots.get(name),buffer);
+    };
+    await capture('home');
+    for(const [name,hash,selector] of scenes){
+      await session.go(hash||'');
+      if(!hash){await home(session.page);await openDetails(session.page);}
+      await visible(session.page,selector);
+      await capture(name);
+    }
+    assert.deepEqual(session.errors,[]);
+    await session.context.close();
+  }
+
+  const {f}=await fixture();
+  t.after(()=>f.close());
+  const warmed=await pageFor(t,f,{saveData:false,fixedTime:true});
+  await warmed.go();
+  await home(warmed.page);
+  await warmed.page.waitForFunction(names=>names.every(name=>performance.getEntriesByType('resource').some(e=>e.name.endsWith('/'+name)&&e.responseEnd>0)),Object.values(fileGroups));
+  const measure=async (group, action, selector)=>{
+    const start=await warmed.page.evaluate(({action,id})=>{
+      const begin=performance.now();
+      switch(action){
+        case 'network':dashboardUI.openNetwork();break;
+        case 'outbounds':dashboardUI.openOutbounds(id);break;
+        case 'details':void deviceDetails.open(id);break;
+        case 'settings':dashboardUI.openSettings('sessions');break;
+        case 'list':document.querySelector('[data-view=list]').click();break;
+        case 'enrollment':document.querySelector('#add-agent').click();break;
+        case 'expense':document.querySelector('#overview-expense').click();break;
+        case 'organization':void organizationDialogs.openManage('groups');break;
+        case 'plans':void openPlanDialog(agents.get(id));break;
+        case 'plot':document.querySelector('#details-tab-resources').click();break;
+      }
+      return begin;
+    },{action,id:device});
+    result.warm[group]=Math.round((await waitForPaint(warmed.page,selector))-start);
+  };
+  await measure('network','network','#network-placeholder .net-fleet tbody tr');
+  await measure('outbounds','outbounds','.ob-stage .ob-node');
+  await measure('settings','settings','#sessions h2');
+  await warmed.page.evaluate(()=>document.querySelector('#dashboard-devices summary').click());
+  await measure('details','details','#device-details[open] #details-pane-overview');
+  await measure('plot','plot','.resource-canvas canvas');
+  await warmed.page.keyboard.press('Escape');
+  for(const [group,selector] of [['enrollment','#add-agent-dialog[open]'],['expense','#expense-dialog[open]'],
+    ['organization','#organization-manage-dialog[open]'],['plans','#plan-dialog[open]']]){
+    await measure(group,group,selector);
+    await warmed.page.keyboard.press('Escape');
+  }
+  await measure('list','list','.banner-row');
+  assert.deepEqual(warmed.errors,[]);
+  fs.writeFileSync(path.join(out,'measurements.json'),JSON.stringify(result,null,2)+'\n');
+  console.log(JSON.stringify(result));
 });
