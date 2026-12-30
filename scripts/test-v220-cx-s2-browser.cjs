@@ -97,7 +97,7 @@ async function scenario(t, {width = 820, height = 1180, theme = 'dark', hasTouch
     type: 'touch' + type,
     touchPoints: points.map(({x, y, id = 1}) => ({x, y, id})),
   });
-  return {page, jobs, graph, touch};
+  return {page, jobs, graph, touch, session};
 }
 
 async function point(locator, fx = .5, fy = .5) {
@@ -237,14 +237,18 @@ test('touch wire port edge, 24px snap, sub-group, node move and tap help', {time
 
   const target = {x: outlet.x + outlet.width / 2, y: outlet.y - 24};
   await touch('Start', start);
+  assert.ok(await stage(page).locator('.ob-edge-drag').count(), 'the corner must start a wire drag');
   await move(touch, start, offset(target, 0, -2));
+  await frame(page);
   assert.equal(await page.locator('.is-drop-hover').count(), 0);
   await touch('End');
   assert.deepEqual(jobs, []);
   await clean(page);
 
   await touch('Start', start);
+  assert.ok(await stage(page).locator('.ob-edge-drag').count(), 'a second drag must also start at the corner');
   await move(touch, start, {...target, y: Math.ceil(target.y)});
+  await frame(page);
   assert.equal(await node(page, west).evaluate(el => el.classList.contains('is-drop-hover')), true);
   await touch('End');
   await waitCurrent(page, primary, west);
@@ -276,6 +280,9 @@ test('touch wire port edge, 24px snap, sub-group, node move and tap help', {time
 
 test('pinch midpoint, continuous scale, limits and single-finger recovery', {timeout: 35000}, async t => {
   const {page, touch, jobs} = await scenario(t, {width: 1366, height: 1024});
+  await tap(touch, await point(head(page, primary), .24));
+  const selection = await drawer(page).locator('.ob-exit-title').textContent();
+  assert.match(selection, /默认出口 可以连/);
   const center = await point(stage(page), .5, .55);
   const rect = await stage(page).boundingBox();
   const a = offset(center, -55, 0, 1), b = offset(center, 55, 0, 2);
@@ -296,6 +303,7 @@ test('pinch midpoint, continuous scale, limits and single-finger recovery', {tim
   assert.deepEqual(await view(page), minimum);
   await touch('End');
   assert.deepEqual(jobs, []);
+  assert.equal(await drawer(page).locator('.ob-exit-title').textContent(), selection);
   await clean(page);
 
   const pan = await point(stage(page), .66, .65);
@@ -338,6 +346,38 @@ test('second finger aborts a pending switch and cancellation clears the gesture'
   await clean(page);
   assert.deepEqual(jobs, []);
   await waitCurrent(page, primary, shared);
+});
+
+test('pen uses the direct drag path and touches outside the stage leave page gestures alone', {timeout: 25000}, async t => {
+  const {page, touch, session, jobs} = await scenario(t, {width: 744, height: 1133});
+  const src = await point(row(page, west), .15), left = offset(src, -35, 0);
+  const dest = await point(stage(page), .64, .58);
+  const pen = (type, point, buttons) => session.send('Input.dispatchMouseEvent', {
+    type, x: point.x, y: point.y, pointerType: 'pen', button: type === 'mouseMoved' ? 'none' : 'left',
+    buttons, clickCount: type === 'mouseMoved' ? 0 : 1,
+  });
+  await pen('mousePressed', src, 1);
+  await pen('mouseMoved', left, 1);
+  await pen('mouseMoved', dest, 1);
+  assert.ok(await page.locator('.ob-pointer-exit').isVisible());
+  await pen('mouseReleased', dest, 0);
+  await node(page, west).waitFor();
+  await clean(page);
+  assert.deepEqual(jobs, []);
+
+  const before = await view(page);
+  const a = {...await point(list(page), .5, .3), id: 1}, b = offset(a, 0, 50, 2);
+  await page.evaluate(() => {
+    window.outsideTouchMoves = [];
+    window.addEventListener('touchmove', e => window.outsideTouchMoves.push(e.defaultPrevented), {passive: true});
+  });
+  await touch('Start', a, b);
+  await touch('Move', offset(a, 0, -36), offset(b, 0, 36));
+  await touch('End');
+  assert.deepEqual(await view(page), before);
+  assert.deepEqual(await page.evaluate(() => window.outsideTouchMoves), [false]);
+  assert.deepEqual(jobs, []);
+  await clean(page);
 });
 
 test('fit on open and reset, refresh, rotation and drawer preference', {timeout: 35000}, async t => {
