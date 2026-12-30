@@ -75,9 +75,9 @@ func TestHASettingsUIAndPanelAlertAreEmbedded(t *testing.T) {
 		}
 	}
 
-	// Script /ha-settings.js is embedded and loaded before /settings.js.
-	haScript := strings.Index(html, `<script src="/ha-settings.js" defer></script>`)
-	settingsScript := strings.Index(html, `<script src="/settings.js" defer></script>`)
+	// Both scripts belong to the settings group, in dependency order.
+	haScript := strings.Index(html, panelAssetScript("settings", "ha-settings.js"))
+	settingsScript := strings.Index(html, panelAssetScript("settings", "settings.js"))
 	if haScript < 0 || settingsScript < 0 || haScript > settingsScript {
 		t.Fatalf("index.html must load /ha-settings.js before /settings.js (ha=%d settings=%d)", haScript, settingsScript)
 	}

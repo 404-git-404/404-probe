@@ -29,6 +29,10 @@ func TestAgentStateModuleIsEmbeddedBeforePageConsumers(t *testing.T) {
 	}
 }
 
+func panelAssetScript(group, name string) string {
+	return `<template data-panel-assets="` + group + `"><script src="/` + name + `"></script></template>`
+}
+
 func TestStatusRowModuleIsEmbeddedBeforePageConsumers(t *testing.T) {
 	static, err := fs.Sub(Files, "static")
 	if err != nil {
@@ -46,8 +50,8 @@ func TestStatusRowModuleIsEmbeddedBeforePageConsumers(t *testing.T) {
 	if statusIndex < 0 {
 		t.Fatal("index.html must load status-row.js")
 	}
-	for _, consumer := range []string{"banner-view.js", "app.js"} {
-		consumerIndex := strings.Index(html, `<script src="/`+consumer+`" defer>`)
+	for _, consumer := range []string{panelAssetScript("list", "banner-view.js"), `<script src="/compact-view.js" defer>`, `<script src="/app.js" defer>`} {
+		consumerIndex := strings.Index(html, consumer)
 		if consumerIndex < statusIndex {
 			t.Fatalf("index.html must load status-row.js before %s", consumer)
 		}
