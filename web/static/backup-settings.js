@@ -648,6 +648,7 @@
         void refresh();
       }
     });
+    globalThis.PanelAssets?.protect(() => dirty || busy || Boolean(draftKey));
     scheduleRefresh();
     window.addEventListener('pagehide', () => { clearInterval(refreshTimer); operation++; clearKey(); clearCredentials(); clearRestoreKey(); stopRestorePoll(); });
     syncRestoreControls();

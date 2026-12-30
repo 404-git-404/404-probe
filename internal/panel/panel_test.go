@@ -147,7 +147,7 @@ func TestEntranceAndLogin(t *testing.T) {
 	b.origin = panelOrigin
 }
 
-func TestCompactAssetsLoadThroughPanel(t *testing.T) {
+func TestDashboardAssetsLoadThroughPanel(t *testing.T) {
 	c := newCluster(t)
 	n := c.panel("la")
 	b := c.browser()
@@ -157,7 +157,12 @@ func TestCompactAssetsLoadThroughPanel(t *testing.T) {
 	if page.status != http.StatusOK {
 		t.Fatalf("panel page: %d", page.status)
 	}
-	for name, contentType := range map[string]string{"compact-view.js": "javascript", "compact-view.css": "text/css"} {
+	for name, contentType := range map[string]string{
+		"compact-view.js": "javascript", "compact-view.css": "text/css",
+		"panel-assets.js": "javascript", "network-status.css": "text/css", "network-status.js": "javascript",
+		"outbound-canvas.js": "javascript", "device-details.js": "javascript", "settings.js": "javascript",
+		"vendor/uplot/uPlot.iife.min.js": "javascript",
+	} {
 		path := regexp.MustCompile(`/assets/[0-9a-f]{64}/` + regexp.QuoteMeta(name) + `"`).Find(page.body)
 		if path == nil {
 			t.Fatalf("missing fingerprinted %s reference in the panel page", name)
@@ -166,6 +171,11 @@ func TestCompactAssetsLoadThroughPanel(t *testing.T) {
 		if got.status != http.StatusOK || !strings.Contains(got.header.Get("Content-Type"), contentType) || len(got.body) == 0 {
 			t.Fatalf("%s: status %d, content type %q, %d bytes", name, got.status, got.header.Get("Content-Type"), len(got.body))
 		}
+	}
+	old := "/assets/" + strings.Repeat("0", 64) + "/network-status.js"
+	got := b.send(b.request(n.server.URL, http.MethodHead, old, "", nil))
+	if got.status != http.StatusNotFound || got.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("old asset: status %d, cache %q", got.status, got.header.Get("Cache-Control"))
 	}
 }
 

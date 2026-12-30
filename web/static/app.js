@@ -68,8 +68,9 @@ const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coo
   onFamily: id => latencyCharts.familyChanged(id),
   onEditLibraryTarget: id => {
     if (deviceDetails?.snapshot?.().open) document.querySelector('#device-details')?.close?.();
-    dashboardUI.openSettings('targets');
-    document.dispatchEvent(new CustomEvent('404-probe:edit-network-target', {detail: {id}}));
+    dashboardUI.openSettings('targets', () => {
+      document.dispatchEvent(new CustomEvent('404-probe:edit-network-target', {detail: {id}}));
+    });
   }});
 const latencyCharts = LatencyMini.create({coordinator: monitorCoordinator, fetcher: monitorFetcher,
   family: id => networkQuality.familyOf(id), setFamily: (id,value) => networkQuality.setFamily(id,value), openSettings: (id,trigger) => networkQuality.openSettings(id,trigger)});
@@ -79,10 +80,21 @@ const cardObservations = CardMetrics.createObserver();
 const agents = agentState.agents;
 let overviewReady = false;
 let organizationDialogs=null,expenseDialog=null;
-const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs?.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
-const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog?.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger)});
+let dialogAssetIntent=0;
+document.addEventListener('dashboard:page',()=>{dialogAssetIntent++;});
+
+function withPanelAssets(group, ready, restore) {
+  if (!globalThis.PanelAssets) return ready();
+  const intent=++dialogAssetIntent;
+  const owner=[...document.querySelectorAll('dialog[open]')].at(-1);
+  const host=owner||document.querySelector('#dashboard-main');
+  return PanelAssets.run(group, ready, {host, restore, valid:()=>!suspended&&intent===dialogAssetIntent&&(!owner||owner.open)});
+}
+const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:openOrganizationManagement,csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
+const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:openExpense});
 const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
-const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
+let detailController;
+const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
   management: agent => detailsFor(agent.agent_id)?.management,
   overview: agent => detailsFor(agent.agent_id)?.overview,
@@ -104,6 +116,23 @@ const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinato
   openSystemUpdate: (agent, trigger) => openSingleSystemUpdate(agent, trigger),
   openReboot: (agent, trigger) => openRebootAgentDialog(agent, trigger),
   canWrite: agent => Boolean(mutationCSRFToken && agent && !agent.revoked && !agentState.blocked(agent.agent_id))});
+const deviceDetails = {
+  open(id,tab='overview',trigger,options) {
+    return withPanelAssets('details',()=>{
+      if(!agents.has(id))return;
+      detailController ||= createDeviceDetails();
+      detailController.open(id,tab,trigger,options);
+      if(tab==='management'&&trigger?.closest('.banner-row')){
+        requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));
+      }
+    },{type:'details',id,tab,options});
+  },
+  close(options){detailController?.close(options);},
+  update(agent){detailController?.update(agent);},
+  sync(){detailController?.sync();},
+  shutdown(){detailController?.shutdown();},
+  snapshot(){return detailController?.snapshot()||{open:false};},
+};
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({
   state: agentState, fetcher: (...args) => fetch(...args), csrf: () => mutationCSRFToken,
@@ -111,7 +140,7 @@ const selectorController = Selector.create({
 });
 const selectorView = Selector.view({
   controller: selectorController, state: agentState, csrf: () => mutationCSRFToken,
-  onopen: agentID => { planRenewal.close(); reconciliation.notify(agentID); selectorController.recover(agentID, readJSON); },
+  onopen: agentID => { planRenewal?.close(); reconciliation.notify(agentID); selectorController.recover(agentID, readJSON); },
   onOpenCanvas: agentID => dashboardUI.openOutbounds(agentID),
 });
 const editingAgentNames = new Set();
@@ -310,7 +339,8 @@ upgradeAgentForm.addEventListener('submit', async event => {
 });
 
 // One-click install: the dialog first asks how to install; the command it shows is never kept after closing.
-const enrollmentDialog = AgentEnrollment.createController({
+let enrollmentDialog;
+const createEnrollment = () => AgentEnrollment.createController({
   els: {
     dialog: addAgentDialog,
     choice: document.querySelector('#add-agent-choice'), manual: addAgentCreate, manualResult: addAgentResult,
@@ -331,7 +361,7 @@ const enrollmentDialog = AgentEnrollment.createController({
 });
 
 let manualEnrollmentGeneration=0,manualCredential='',manualEnrollmentPending=false;
-addShell.setGuard({read:()=>[document.querySelector('#add-agent-choice-name').value,document.querySelector('#add-agent-choose-oneclick').getAttribute('aria-checked'),document.querySelector('#oneclick-root-collector').checked],busy:()=>manualEnrollmentPending||enrollmentDialog.busy});
+addShell.setGuard({read:()=>[document.querySelector('#add-agent-choice-name').value,document.querySelector('#add-agent-choose-oneclick').getAttribute('aria-checked'),document.querySelector('#oneclick-root-collector').checked],busy:()=>manualEnrollmentPending||enrollmentDialog?.busy});
 upgradeShell.setGuard({busy:()=>!!pendingUpgradeAgentID&&agentState.busy(pendingUpgradeAgentID,'upgrade')});
 removeShell.setGuard({busy:()=>removeAgentBusy,guard:false});
 rebootShell?.setGuard({busy:()=>rebootAgentBusy,guard:false});
@@ -347,14 +377,18 @@ function clearEnrollmentDialog() {
   addAgentForm.reset();
   addAgentError.classList.add('hidden');
   addAgentSubmit.disabled = false;
-  enrollmentDialog.reset();
+  enrollmentDialog?.reset();
 }
 
-addAgentButton.addEventListener('click', () => {
-  clearEnrollmentDialog();
-  addAgentDialog.showModal();
-  document.querySelector('#add-agent-choice-name').focus();
-});
+function openEnrollment() {
+  return withPanelAssets('enrollment',()=>{
+    enrollmentDialog ||= createEnrollment();
+    clearEnrollmentDialog();
+    addAgentDialog.showModal();
+    document.querySelector('#add-agent-choice-name').focus();
+  },{type:'enrollment'});
+}
+addAgentButton.addEventListener('click', openEnrollment);
 
 document.querySelector('#add-agent-choice-cancel').addEventListener('click', () => addAgentDialog.close());
 document.querySelector('#oneclick-done').addEventListener('click', () => addAgentDialog.close());
@@ -1601,20 +1635,26 @@ function validateRenewalURL(){
 renewalURLInput.addEventListener('input',validateRenewalURL);
 const planFieldValues=()=>Object.fromEntries(Object.entries(planFields).map(([key,selector])=>[key,key==='currency'&&document.querySelector(selector).value==='__custom__'?document.querySelector('#plan-currency-custom').value:document.querySelector(selector).value]));
 const readPlanDraft=()=>({limited:document.querySelector('#quota-limit').value,traffic_enabled:planTrafficEnabled.checked,...planFieldValues()});
-const planEditor = PlanEditor.create({agents,read:readPlanDraft,
+let planEditor, planRenewal;
+function ensurePlanDialogs(){
+  planEditor ||= PlanEditor.create({agents,read:readPlanDraft,
   onclose: () => { pendingPlanAgentID = ''; planEditGeneration++; }, onclear: () => clearPlan(),
 });
-const planRenewal = PlanRenewal.create({agents,
+  planRenewal ||= PlanRenewal.create({agents,
   canWrite: id => Boolean(mutationCSRFToken && agents.has(id) && !agents.get(id).revoked && !agentState.blocked(id) && !agentState.busy(id,'plan')),
   csrf: () => mutationCSRFToken, begin: id => agentState.beginMutation(id,['plan']),
   finish: (token,patch) => finishPlanResource(token,patch),
   changed: () => { if(!suspended)render(); },
   opening: () => { selectorView.hide(); },
   edit: (id,trigger) => { const agent=agents.get(id);if(agent){openPlanDialog(agent,trigger);document.querySelector('#plan-renewal-date').focus();} },
-});
+  });
+}
 function openPlanRenewal(agent,trigger=null) {
   if(!agents.has(agent.agent_id)||agent.revoked||agentState.blocked(agent.agent_id))return;
-  planEditor.handoff(()=>{if(agents.has(agent.agent_id)&&!agentState.blocked(agent.agent_id))planRenewal.open(agent.agent_id,trigger);});
+  return withPanelAssets('plans',()=>{
+    ensurePlanDialogs();
+    planEditor.handoff(()=>{if(agents.has(agent.agent_id)&&!agentState.blocked(agent.agent_id))planRenewal.open(agent.agent_id,trigger);});
+  },{type:'renewal',id:agent.agent_id});
 }
 
 function togglePlanTrafficFields() {
@@ -1623,8 +1663,16 @@ function togglePlanTrafficFields() {
 
 let planDialogMode='plan',quotaOffConfirmed=true,planOrigin=null;
 function openPlanDialog(agent, trigger = null, mode='plan') {
-  if(planRenewal.unconfirmed(agent.agent_id))return;
-  planRenewal.close();
+  return withPanelAssets('plans',()=>{
+    if(!agents.has(agent.agent_id)||agentState.blocked(agent.agent_id))return;
+    ensurePlanDialogs();
+    showPlanDialog(agents.get(agent.agent_id),trigger,mode);
+  },{type:'plan',id:agent.agent_id,mode});
+}
+
+function showPlanDialog(agent, trigger, mode) {
+  if(planRenewal?.unconfirmed(agent.agent_id))return;
+  planRenewal?.close();
   planOrigin=trigger;
   planEditor.open(agent.agent_id,trigger,()=>{
   planDialogMode=mode;planDialog.dataset.mode=mode;document.querySelector('#plan-title').textContent=mode==='quota'?'流量配额':'编辑套餐';document.querySelector('#plan-information').hidden=mode==='quota';document.querySelector('#quota-information').hidden=mode!=='quota';document.querySelector('#plan-clear').hidden=mode==='quota';document.querySelector('#quota-decimal-note').hidden=mode!=='quota';quotaOffConfirmed=true;document.querySelector('#quota-off-confirm').hidden=true;
@@ -1696,7 +1744,7 @@ async function savePlanPayload(agentID, payload, signal) {
 
 planForm.addEventListener('submit', async event => {
   event.preventDefault();
-  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal.unconfirmed(pendingPlanAgentID)) return;
+  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal?.unconfirmed(pendingPlanAgentID)) return;
   if(planDialogMode==='quota'&&!planTrafficEnabled.checked&&!quotaOffConfirmed)return;
   if(planDialogMode==='plan'&&!validateRenewalURL()){renewalURLInput.focus();return;}
   let payload;try {payload=Management.planSectionPayload(agents.get(pendingPlanAgentID)?.plan||{},planDialogMode,planFieldValues(),{enabled:planTrafficEnabled.checked,limited:document.querySelector('#quota-limit').value==='limited',quotaSession:planQuotaSession});}
@@ -1710,7 +1758,7 @@ planForm.addEventListener('submit', async event => {
   try {
     const saved = await savePlanPayload(agentID, payload, controller.signal);
     const {renewal=null, ...plan} = saved||{};
-    planRenewal.invalidate(agentID);
+    planRenewal?.invalidate(agentID);
     if (!finishPlanResource(mutation, {plan:saved?plan:null, renewal})) return;
     if (pendingPlanAgentID === agentID && planEditor.snapshot().generation===editorToken&&JSON.stringify(readPlanDraft())===submittedDraft) planDialog.close();
     if(!suspended)render();
@@ -1727,7 +1775,7 @@ planForm.addEventListener('submit', async event => {
 });
 
 async function clearPlan() {
-  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal.unconfirmed(pendingPlanAgentID)) return;
+  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal?.unconfirmed(pendingPlanAgentID)) return;
   const agentID=pendingPlanAgentID,submittedDraft=JSON.stringify(readPlanDraft());
   const mutation = agentState.beginMutation(agentID, ['plan', 'country']);
   if (!mutation) return;
@@ -1735,7 +1783,7 @@ async function clearPlan() {
   const controller = new AbortController(); planWriteControllers.set(agentID, controller);
   try {
     await savePlanPayload(agentID, Management.planSectionPayload(agents.get(agentID)?.plan||{},'clear'), controller.signal);
-    planRenewal.invalidate(agentID);
+    planRenewal?.invalidate(agentID);
     if (!finishPlanResource(mutation, {plan:null, renewal:null})) return;
     if (pendingPlanAgentID === agentID && planEditor.snapshot().generation===editorToken&&JSON.stringify(readPlanDraft())===submittedDraft) planDialog.close();
     if(!suspended)render();
@@ -2227,7 +2275,7 @@ function securityBaselineFeedback(agentId) {
   return entry.digest === currentDigest ? entry.message : '';
 }
 function openSecurityBaselineDetail(agentId, trigger = null) {
-  planRenewal.close();
+  planRenewal?.close();
   deviceDetails.open(agentId, 'system', trigger, {scrollTo: '#system-security-baseline'});
 }
 async function acknowledgeSecurityBaseline(agentId, digest) {
@@ -2306,14 +2354,14 @@ let renderAll=false;
 const renderDirty=new Set();
 const groupViews=new Map();
 let bannerHost=null,bannerView=null,compactHost=null,compactView=null;
-function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onRestoreScroll:()=>dashboardUI.suppressScroll(120),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'system',trigger);}});}
-function ensureCompact(){if(compactView)return;compactHost=document.createElement('section');compactHost.id='agent-compact';container.after(compactHost);compactView=CompactView.create({host:compactHost,onOpen:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'overview',trigger);},onCollapse:id=>dashboardUI.collapse(id),onRestoreScroll:()=>dashboardUI.suppressScroll(120)});}
+function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal?.close();deviceDetails.open(id,tab,trigger);},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onRestoreScroll:()=>dashboardUI.suppressScroll(120),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'system',trigger);}});}
+function ensureCompact(){if(compactView)return;compactHost=document.createElement('section');compactHost.id='agent-compact';container.after(compactHost);compactView=CompactView.create({host:compactHost,onOpen:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'overview',trigger);},onCollapse:id=>dashboardUI.collapse(id),onRestoreScroll:()=>dashboardUI.suppressScroll(120)});}
 function render(ids){if(!ids)renderAll=true;else for(const id of ids)renderDirty.add(id);if(renderFrame)return;renderFrame=requestAnimationFrame(()=>{renderFrame=0;const dirty=renderAll?null:new Set(renderDirty);renderAll=false;renderDirty.clear();renderDashboard(dirty);});}
 function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
   const catalog=dashboardData.catalog(),model=dashboardUI.update(agents,catalog,serverBuild,overviewReady),prefs={...dashboardUI.preferences.value,viewMode:dashboardUI.effectiveView()};
   const devices=dashboardUI.page()==='devices';
-  const cards=devices&&prefs.viewMode==='cards',compact=devices&&prefs.viewMode==='compact',list=devices&&prefs.viewMode==='list';
+  const cards=devices&&prefs.viewMode==='cards',compact=devices&&prefs.viewMode==='compact',list=devices&&prefs.viewMode==='list'&&Boolean(globalThis.PanelAssets ? PanelAssets.ready('list') : globalThis.BannerView);
   container.hidden=!cards;
   if(list) ensureBanner();
   if(bannerHost) bannerHost.hidden=!list;
@@ -2375,7 +2423,7 @@ function renderDashboard(dirty=null) {
   if(!deferred.size)lastLayout=layout;else render(deferred);
   const open=deviceDetails.snapshot();if(open.open&&agents.has(open.id)){detailViews.get(open.id)?.update(agents.get(open.id));deviceDetails.update(agents.get(open.id));}
   if(reattachController){for(const a of agents.values()){if(reattachController.isOpenFor(a.agent_id))reattachController.checkReattached(a);}}
-  deviceDetails.sync();planEditor.sync();planRenewal.sync();
+  deviceDetails.sync();planEditor?.sync();planRenewal?.sync();
   globalThis.DeviceScores?.hideInactivePopup();
   for(const id of new Set([...trafficResetRequests.keys(),...trafficResetFeedback.keys(),...trafficResetControllers.keys()]))if(!agents.has(id)){trafficResetControllers.get(id)?.abort();trafficResetControllers.delete(id);trafficResetRequests.delete(id);trafficResetFeedback.delete(id);}
 }
@@ -2449,7 +2497,7 @@ function createPublicEgress(agentID) {
 }
 
 function planActionBlocked(agent) {
-  return !mutationCSRFToken || agent.revoked || agentState.busy(agent.agent_id, 'plan') || agentState.blocked(agent.agent_id) || planRenewal.unconfirmed(agent.agent_id);
+  return Boolean(!mutationCSRFToken || agent.revoked || agentState.busy(agent.agent_id, 'plan') || agentState.blocked(agent.agent_id) || planRenewal?.unconfirmed(agent.agent_id));
 }
 
 const detailUpgradeTargets=new Map(),detailUpgradeReads=new Map();
@@ -2458,9 +2506,9 @@ async function loadDetailUpgradeTargets(id){
  const task=(async()=>{try{const catalog=await readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/upgrade-targets`);if(agents.has(id)){detailUpgradeTargets.set(id,catalog.targets?.find(t=>t.supported)||catalog.targets?.[0]||null);render();}}catch{detailUpgradeTargets.set(id,null);}finally{detailUpgradeReads.delete(id);}})();detailUpgradeReads.set(id,task);return task;
 }
 async function saveDetailCountry(agent,code){
- const id=agent.agent_id;if(planActionBlocked(agent)||planDialog.open||planRenewal.unconfirmed(id))return;
+ const id=agent.agent_id;if(planActionBlocked(agent)||planDialog.open||planRenewal?.unconfirmed(id))return;
  const mutation=agentState.beginMutation(id,['plan','country']);if(!mutation)return;
- try{const plan=await savePlanPayload(id,Management.planPayload(agents.get(id)?.plan,{country_code_override:code}));planRenewal.invalidate(id);
+ try{const plan=await savePlanPayload(id,Management.planPayload(agents.get(id)?.plan,{country_code_override:code}));planRenewal?.invalidate(id);
   let country={};if(!plan?.country_code_override){try{const data=await readJSON('/api/v1/web/dashboard?ids='+encodeURIComponent(id)),row=data.items.find(a=>a.agent_id===id);if(row)country={country_code:row.country_code,country_source:row.country_source};}catch{/* Reconciliation retains responsibility if the canonical read is unavailable. */}}
   agentActionErrors.delete(`${id}/country`);
   finishPlanResource(mutation,plan===null?{plan,renewal:null,...country}:{plan,...country});}
@@ -2698,7 +2746,7 @@ function createAgentCard(initialAgent) {
     head.append(mark, identity);
     card.classList.add(`state-${stateName}`);
     card.append(head);
-    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'system',trigger);}});
+    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'system',trigger);}});
     const tags=statusRow.node;
     let warnings=DashboardModel.flags(agent,serverBuild);
     const updateTags=()=>{
@@ -2773,7 +2821,7 @@ function createAgentCard(initialAgent) {
     selectorView.refresh(agent.agent_id);
 
     const scoreStamp = DeviceScores.stamp(document,'card',trigger=>{
-      planRenewal.close();
+      planRenewal?.close();
       deviceDetails.open(agent.agent_id,'overview',trigger);
     });
     const detailToggle = scoreStamp.button;
@@ -2955,7 +3003,7 @@ function createAgentDetails(initial){
       reattachAgent:(a,trigger)=>reattachController?.open(a,trigger),canReattachAgent:a=>Boolean(mutationCSRFToken&&a&&!a.revoked&&!agentState.blocked(a.agent_id)),
       youtubeRegions,saveYouTubeRegion,canSaveYouTubeRegion,youtubeError:a=>agentActionErrors.get(`${a.agent_id}/youtube-region`)||'',serverNow:dashboardData.serverNow,
       setDetailCheck,canEditAgentControl,acknowledgeDiskFault,diskAckError,
-      edit:(a,n,mode)=>openPlanDialog(a,n,mode),renew:(a,n)=>openPlanRenewal(a,n),saveCountry:saveDetailCountry,canWrite:a=>!planActionBlocked(a),organization:(a,n)=>organizationDialogs.openAssignment(a.agent_id,n),organizationText:a=>{const c=dashboardData.catalog();return [c.groups.find(g=>g.id===a.group_id)?.name||'未分组',...(a.tag_ids||[]).map(id=>c.tags.find(t=>t.id===id)?.name).filter(Boolean)].join(' · ');}});
+      edit:(a,n,mode)=>openPlanDialog(a,n,mode),renew:(a,n)=>openPlanRenewal(a,n),saveCountry:saveDetailCountry,canWrite:a=>!planActionBlocked(a),organization:(a,n)=>openOrganizationAssignment(a.agent_id,n),organizationText:a=>{const c=dashboardData.catalog();return [c.groups.find(g=>g.id===a.group_id)?.name||'未分组',...(a.tag_ids||[]).map(id=>c.tags.find(t=>t.id===id)?.name).filter(Boolean)].join(' · ');}});
     const systemSettings=SystemChecks.settingsEditor(document,saveSystemSettings,a=>canEditAgentControl(a,'system_settings'));
     let scoreModel=DeviceScores.forAgent(agent);
     let scoreSection=DeviceScores.details(document,scoreModel);
@@ -3159,8 +3207,38 @@ async function pollActiveDetail(){
 }
 
 const organizationAPI=OrganizationAPI.create({csrf:()=>mutationCSRFToken,read:readJSON});
-organizationDialogs=OrganizationDialogs.create({api:organizationAPI,read:readJSON,agents,state:agentState,refresh:async id=>{await dashboardData.reload();if(id&&!suspended)renderDashboard(new Set([id]));}});
-expenseDialog=ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
+function getOrganizationDialogs(){
+  organizationDialogs ||= OrganizationDialogs.create({api:organizationAPI,read:readJSON,agents,state:agentState,refresh:async id=>{await dashboardData.reload();if(id&&!suspended)renderDashboard(new Set([id]));}});
+  return organizationDialogs;
+}
+function openOrganizationManagement(kind,trigger) {
+  return withPanelAssets('organization',()=>getOrganizationDialogs().openManage(kind,trigger),{type:'manage',kind});
+}
+function openOrganizationAssignment(id,trigger) {
+  return withPanelAssets('organization',()=>getOrganizationDialogs().openAssignment(id,trigger),{type:'assignment',id});
+}
+function openExpense(trigger) {
+  return withPanelAssets('expense',()=>{
+    expenseDialog ||= ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
+    return expenseDialog.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger);
+  },{type:'expense'});
+}
+
+function resumePanelAssetAction() {
+  const action=globalThis.PanelAssets?.takeResume();
+  if(!action)return;
+  const agent=agents.get(action.id);
+  switch(action.type){
+    case 'details': return deviceDetails.open(action.id,action.tab,null,action.options);
+    case 'plan': if(agent)return openPlanDialog(agent,null,action.mode);break;
+    case 'renewal': if(agent)return openPlanRenewal(agent);break;
+    case 'assignment': if(agent)return openOrganizationAssignment(action.id);break;
+    case 'manage': return openOrganizationManagement(action.kind);
+    case 'enrollment': return openEnrollment();
+    case 'expense': return openExpense();
+    case 'network-plot': return networkQuality.restoreHistory(action);
+  }
+}
 const upgradeAll=globalThis.BatchOperations?.createUpgradeAll({
   document,
   button:document.querySelector('#overview-upgrade-all'),
@@ -3179,11 +3257,23 @@ function updateSystemUpdateNavVisibility(){
   navBtn.hidden=!(hasField||upgradeAll?.isSupported());
 }
 
-loadMutationSession();
-refresh();
+if(globalThis.PanelAssets) DashboardView.startSettingsAlerts({read:readJSON,backupAvailable:dashboardUI.backupAvailable});
+const initialAssetRoute=location.href, initialDialogIntent=dialogAssetIntent;
+const initialSession=loadMutationSession();
+void refresh().then(()=>{
+  if(globalThis.PanelAssets && !suspended){
+    requestAnimationFrame(()=>{
+      PanelAssets.warmOnIdle();
+      void initialSession.then(()=>{
+        if(!suspended&&location.href===initialAssetRoute&&dialogAssetIntent===initialDialogIntent)resumePanelAssetAction();
+      });
+    });
+  }
+});
 void lifecycleToasts?.refreshDeletions();
 upgradeAll?.probe().then(()=>updateSystemUpdateNavVisibility());
 let suspended = false;
+globalThis.PanelAssets?.protect(()=>agentNameDrafts.size>0||networkQuality.snapshot().panel?.dirty);
 function refreshScores(){
   globalThis.DeviceScores?.refresh(readJSON,()=>{
     document.dispatchEvent(new Event('device-scores-changed'));
@@ -3193,7 +3283,7 @@ function refreshScores(){
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 

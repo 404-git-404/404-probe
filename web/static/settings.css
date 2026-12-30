@@ -44,7 +44,6 @@
 #backup-key>p:first-child::before{content:"";flex:none;width:16px;height:16px;margin-top:2px;background-color:var(--color-warning);-webkit-mask:var(--icon-alert-mask) center/contain no-repeat;mask:var(--icon-alert-mask) center/contain no-repeat}
 #backup-private{font-family:monospace;overflow-wrap:anywhere;user-select:all}
 #backup-key .settings-check{margin-top:.75rem}
-#panel-backup-failure{color:var(--color-danger-text)}
 #backup .settings-about{margin-top:1rem}
 .backup-restore{margin-top:1.35rem;padding-top:1.15rem;border-top:1px solid var(--color-line-soft)}
 .backup-restore h3{font-size:1rem;margin:0 0 .35rem;color:var(--color-text)}
@@ -188,8 +187,6 @@ body dialog.nt-dialog>form{margin:0;padding:0}
 .ha-events li span{min-width:0;overflow-wrap:anywhere}
 .ha-events time{color:var(--color-text-muted)}
 .ha-events .ha-gap{color:var(--color-text-muted);white-space:nowrap}
-#panel-ha-alert{color:var(--color-danger-text)}
-#panel-ha-alert[data-tone=warning]{color:var(--color-warning-text)}
 #ha .alert-banner{margin:.2rem 0 1rem}
 @media(max-width:39rem){.backup-grid{grid-template-columns:minmax(0,1fr);gap:.3rem}.backup-grid input{margin-bottom:.35rem}.skin-card{flex-direction:column;align-items:stretch}.skin-actions{justify-content:flex-start}}
 

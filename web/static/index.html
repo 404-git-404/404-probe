@@ -5,25 +5,26 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>404-probe</title>
   <script src="/theme.js"></script>
+  <script src="/panel-assets.js" defer></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/skin.css">
-  <link rel="stylesheet" href="/vendor/uplot/uPlot.min.css">
+  <template data-panel-assets="plot"><link rel="stylesheet" href="/vendor/uplot/uPlot.min.css"></template>
   <link rel="stylesheet" href="/network-quality.css">
-  <link rel="stylesheet" href="/network-status.css">
-  <link rel="stylesheet" href="/outbound-canvas.css">
+  <template data-panel-assets="network"><link rel="stylesheet" href="/network-status.css"></template>
+  <template data-panel-assets="outbounds"><link rel="stylesheet" href="/outbound-canvas.css"></template>
   <link rel="stylesheet" href="/card-layout.css">
   <link rel="stylesheet" href="/card-v7.css">
-  <link rel="stylesheet" href="/device-details.css">
-  <link rel="stylesheet" href="/plan-editor.css">
-  <link rel="stylesheet" href="/plan-renewal.css">
+  <template data-panel-assets="details"><link rel="stylesheet" href="/device-details.css"></template>
+  <template data-panel-assets="plans"><link rel="stylesheet" href="/plan-editor.css"></template>
+  <template data-panel-assets="plans"><link rel="stylesheet" href="/plan-renewal.css"></template>
   <link rel="stylesheet" href="/overview.css">
   <link rel="stylesheet" href="/dashboard.css">
-  <link rel="stylesheet" href="/settings.css">
+  <template data-panel-assets="settings"><link rel="stylesheet" href="/settings.css"></template>
   <link rel="stylesheet" href="/dashboard-dialogs.css">
-  <link rel="stylesheet" href="/banner.css">
+  <template data-panel-assets="list"><link rel="stylesheet" href="/banner.css"></template>
   <link rel="stylesheet" href="/compact-view.css">
   <link rel="stylesheet" href="/device-scores.css">
-  <link rel="stylesheet" href="/hardware-panel.css">
+  <template data-panel-assets="details"><link rel="stylesheet" href="/hardware-panel.css"></template>
   <link rel="stylesheet" href="/batch-operations.css">
 </head>
 <body>
@@ -556,44 +557,44 @@
   <script src="/dashboard-model.js" defer></script>
   <script src="/management.js" defer></script>
   <script src="/selector.js" defer></script>
-  <script src="/vendor/uplot/uPlot.iife.min.js" defer></script>
+  <template data-panel-assets="plot"><script src="/vendor/uplot/uPlot.iife.min.js"></script></template>
   <script src="/range-slider.js" defer></script>
   <script src="/network-quality-core.js" defer></script>
   <script src="/network-quality.js" defer></script>
-  <script src="/network-status-charts.js" defer></script>
-  <script src="/network-status.js" defer></script>
-  <script src="/outbound-canvas.js" defer></script>
+  <template data-panel-assets="network"><script src="/network-status-charts.js"></script></template>
+  <template data-panel-assets="network"><script src="/network-status.js"></script></template>
+  <template data-panel-assets="outbounds"><script src="/outbound-canvas.js"></script></template>
   <script src="/traffic-chart.js" defer></script>
   <script src="/latency-mini.js" defer></script>
   <script src="/card-metrics.js" defer></script>
   <script src="/card.js" defer></script>
-  <script src="/resource-history.js" defer></script>
+  <template data-panel-assets="details"><script src="/resource-history.js"></script></template>
   <script src="/system-checks.js" defer></script>
-  <script src="/hardware-panel.js" defer></script>
+  <template data-panel-assets="details"><script src="/hardware-panel.js"></script></template>
   <script src="/batch-operations.js" defer></script>
-  <script src="/device-details.js" defer></script>
+  <template data-panel-assets="details"><script src="/device-details.js"></script></template>
   <script src="/device-scores.js" defer></script>
-  <script src="/plan-editor.js" defer></script>
-  <script src="/plan-renewal.js" defer></script>
+  <template data-panel-assets="plans"><script src="/plan-editor.js"></script></template>
+  <template data-panel-assets="plans"><script src="/plan-renewal.js"></script></template>
   <script src="/overview.js" defer></script>
   <script src="/clock-widget.js" defer></script>
   <script src="/dashboard-view.js" defer></script>
   <script src="/organization-name.js" defer></script>
   <script src="/organization-api.js" defer></script>
-  <script src="/organization-dialogs.js" defer></script>
-  <script src="/expense-dialog.js" defer></script>
+  <template data-panel-assets="organization"><script src="/organization-dialogs.js"></script></template>
+  <template data-panel-assets="expense"><script src="/expense-dialog.js"></script></template>
   <script src="/plan-units.js" defer></script>
   <script src="/youtube-status.js" defer></script>
   <script src="/public-egress-check.js" defer></script>
-  <script src="/agent-enrollment.js" defer></script>
+  <template data-panel-assets="enrollment"><script src="/agent-enrollment.js"></script></template>
   <script src="/status-row.js" defer></script>
-  <script src="/banner-view.js" defer></script>
+  <template data-panel-assets="list"><script src="/banner-view.js"></script></template>
   <script src="/compact-view.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/theme-toggle.js" defer></script>
   <script src="/session.js" defer></script>
-  <script src="/backup-settings.js" defer></script>
-  <script src="/ha-settings.js" defer></script>
-  <script src="/settings.js" defer></script>
+  <template data-panel-assets="settings"><script src="/backup-settings.js"></script></template>
+  <template data-panel-assets="settings"><script src="/ha-settings.js"></script></template>
+  <template data-panel-assets="settings"><script src="/settings.js"></script></template>
 </body>
 </html>

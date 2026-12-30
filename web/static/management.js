@@ -161,6 +161,7 @@
   let origin=null,opened=false,pressed=false,baseline='',asking=false,epoch=0;
   const values=()=>read?JSON.stringify(read()):JSON.stringify([...dialog.querySelectorAll('input,select,textarea')].filter(n=>n.type!=='hidden').map(n=>[n.id||n.name,n.type==='checkbox'||n.type==='radio'?n.checked:n.value]));
   function markSaved(){baseline=values();}
+  function hasDraft(){return dialog.open&&(busy()||(dirty?dirty():values()!==baseline));}
   function setGuard(options){if(options.read)read=options.read;if(options.dirty)dirty=options.dirty;if(options.busy)busy=options.busy;if(options.title)title=options.title;if(options.guard!==undefined)guard=options.guard;markSaved();}
   function end(){if(!opened||dialog.open)return;opened=false;const i=stack.indexOf(dialog);if(i>=0)stack.splice(i,1);
    if(!stack.length&&saved){doc.body.style.overflow=saved.overflow;root.scrollTo?.(saved.x,saved.y);saved=null;}
@@ -194,7 +195,7 @@
   dialog.showModal=()=>open();dialog.close=close;
   function heading(text=title,device=subtitle){title=text;let head=dialog.querySelector(':scope > .shell-head');if(!head){head=doc.createElement('div');head.className='shell-head';const group=doc.createElement('div'),h=doc.createElement('h2'),p=doc.createElement('p');h.id=dialog.id+'-shell-title';dialog.setAttribute('aria-labelledby',h.id);group.append(h,p);head.append(group);dialog.prepend(head);}head.querySelector('h2').textContent=text;const caption=head.querySelector('p');caption.textContent=device;caption.title=device;caption.hidden=!device;caption.classList.toggle('dialog-device-name',!!device&&dialog.id!=='add-agent-dialog');}
   if(title&&decorate)heading();
-  return dialog._shell={open,close,heading,requestClose:dismiss,markSaved,setGuard,setOrigin:n=>{origin=n;}};
+  return dialog._shell={open,close,heading,requestClose:dismiss,markSaved,hasDraft,setGuard,setOrigin:n=>{origin=n;}};
  }
  function doubleConfirm(button,{onConfirm,label,confirmText='再点一次确认',timeoutMs=5000,dialog,canConfirm=null,needsSecondClick=()=>true}={}){
   if(!button)return {reset(){},setLabel(){},isArmed:()=>false,isRunning:()=>false,destroy(){}};

@@ -1415,6 +1415,7 @@
     if (event.detail !== 'clock') clockSettings?.close();
   });
   window.addEventListener('pagehide', () => { systemUpdatesSettings?.close(); clockSettings?.close(); });
+  document.dispatchEvent(new Event('dashboard:settings-ready'));
   ProbeBackupSettings.attach({
     request, session: () => sessionReady || readSession(), page: dashboardUI.page,
     backupAvailable: dashboardUI.backupAvailable, remembered: () => remembered, csrfToken: () => csrf,
@@ -1428,6 +1429,6 @@
     page: dashboardUI.page,
     version: dashboardUI.version,
   });
-  const section = dashboardUI.page();
-  if (section !== 'devices' && section !== 'network' && section !== 'outbounds' && !section.startsWith('outbounds/')) initialize(section);
+  globalThis.PanelAssets?.protect(() => !get('rg-dirty').hidden);
+  if(!globalThis.PanelAssets && document.querySelector('[data-settings][aria-current="page"]')) initialize(dashboardUI.page());
 })();
