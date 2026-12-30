@@ -139,9 +139,16 @@
 
     function scrollActiveMachine(list){
       if(!list||list.hidden) return;
-      const run=()=>{ list.querySelector('[aria-current="page"]')?.scrollIntoView?.({block:'nearest'}); };
+      const run=()=>{ if(!list.hidden) list.querySelector('[aria-current="page"]')?.scrollIntoView?.({block:'nearest'}); };
       if(typeof root.requestAnimationFrame==='function') root.requestAnimationFrame(run);
       else run();
+    }
+    let pendingMachineScroll=null;
+    function scrollPendingMachine(){
+      const list=pendingMachineScroll;
+      if(!list||list.hidden||!list.querySelector('[aria-current="page"]')) return;
+      pendingMachineScroll=null;
+      scrollActiveMachine(list);
     }
     function isMainOpen(key){
       if(key==='devices') return devicesDrawer.open;
@@ -264,8 +271,9 @@
           if(settingsAction){const action=settingsAction;settingsAction=null;action();}
         });
       }
-      if(networkPage()&&isMainOpen('network')) scrollActiveMachine(networkMachines);
-      if(outboundsPage()&&isMainOpen('outbounds')) scrollActiveMachine(outboundsMachines);
+      pendingMachineScroll=networkPage()&&isMainOpen('network')?networkMachines:
+        outboundsPage()&&isMainOpen('outbounds')?outboundsMachines:null;
+      scrollPendingMachine();
       doc.dispatchEvent(new CustomEvent('dashboard:page',{detail:page}));
       updateBackTop();
       if(devices){scheduleTags();loadList();}
@@ -699,6 +707,7 @@
       for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
       network?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.network.value));
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
+      scrollPendingMachine();
       paintCurrentMachine();
       lastSummary=model.summary;
       root.Card?.hideInactiveDiskTooltip?.(visiblePopup);

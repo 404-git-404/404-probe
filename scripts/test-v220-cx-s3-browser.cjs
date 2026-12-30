@@ -257,6 +257,15 @@ test('existing routes enter from home, also work on direct navigation and reload
   await direct.go('#sessions');
   await visible(direct.page,'#sessions h2');
   assert.equal(await direct.page.evaluate(()=>dashboardData.ready()),false,'direct route loads concurrently with home data');
+  const outbound=await pageFor(t,f);
+  await outbound.go('#outbounds/'+device);
+  await outbound.page.waitForFunction(()=>{
+    const list=document.querySelector('#dashboard-outbounds-machines');
+    const row=list.querySelector('[aria-current="page"]');
+    if(!row)return false;
+    const bounds=list.getBoundingClientRect(), active=row.getBoundingClientRect();
+    return active.top>=bounds.top-1&&active.bottom<=bounds.bottom+1;
+  });
   control.dashboardDelay=0;
   const list = await pageFor(t,f,{prefs:{viewMode:'list'}});
   await list.go();
@@ -431,6 +440,8 @@ test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_B
         await session.page.evaluate(id=>deviceDetails.open(id),ID(7));
       }
       await visible(session.page,selector);
+      // Align the same active row before comparing the two viewports.
+      if(name==='outbounds') await session.page.locator('#dashboard-outbounds-machines [aria-current="page"]').scrollIntoViewIfNeeded();
       await capture(name);
       if(name==='details'){
         await session.page.keyboard.press('Escape');
