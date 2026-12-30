@@ -109,7 +109,7 @@
     return restoreAccepted ? '/login?restored=1' : '/login';
   }
 
-  function attach({request, session, page, backupAvailable}) {
+  function attach({request, session, page, backupAvailable, remembered = () => false, csrfToken}) {
     const path = '/api/v1/web/settings/backup';
     const restoreBase = '/api/v1/web/backup';
     const get = id => document.getElementById(id);
@@ -120,6 +120,13 @@
     const restoreListEl = get('backup-restore-list');
     const restoreKeyInput = get('backup-restore-key');
     const restoreSubmitBtn = get('backup-restore-submit');
+    const passwordDialog = get('backup-restore-password-dialog');
+    const passwordForm = get('backup-restore-password-form');
+    const passwordInput = get('backup-restore-password');
+    const passwordError = get('backup-restore-password-error');
+    const passwordSubmit = get('backup-restore-password-submit');
+    const passwordCancel = get('backup-restore-password-cancel');
+    let passwordCheck;
     const restoreProgressBox = get('backup-restore-progress');
     const restoreStatusEl = get('backup-restore-status');
     const restoreBarTrack = get('backup-restore-bar-track');
@@ -388,7 +395,62 @@
         syncRestoreControls();
       }
     }
-    async function submitRestore() {
+    async function requestRestore() {
+      if (!remembered()) return submitRestore();
+      if (!canStartRestore() || !passwordDialog) return;
+      clearPasswordDialog();
+      const object = restoreObjects.find(item => item.name === selectedRestoreObject);
+      const label = object?.last_modified ? formatRestoreTime(object.last_modified) : selectedRestoreObject;
+      get('backup-restore-password-description').textContent = `恢复 ${label} 的备份`;
+      passwordDialog.showModal();
+      passwordCancel.focus({preventScroll: true});
+    }
+    function clearPasswordDialog() {
+      passwordCheck?.abort();
+      passwordCheck = undefined;
+      passwordInput.value = '';
+      passwordError.textContent = '';
+      passwordError.hidden = true;
+      passwordSubmit.disabled = false;
+    }
+    passwordForm?.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (passwordCheck || !canStartRestore()) return;
+      const controller = new AbortController();
+      passwordCheck = controller;
+      passwordSubmit.disabled = true;
+      passwordError.hidden = true;
+      let token;
+      try {
+        await session();
+        if (controller.signal.aborted) return;
+        token = await globalThis.DialogShell.confirmPassword(passwordInput.value, csrfToken(), controller.signal);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          passwordError.textContent = error.message;
+          passwordError.hidden = false;
+        }
+        return;
+      } finally {
+        if (passwordCheck === controller) {
+          passwordCheck = undefined;
+          passwordInput.value = '';
+          passwordSubmit.disabled = false;
+        }
+      }
+      if (controller.signal.aborted || !passwordDialog.open) return;
+      passwordDialog.close();
+      await submitRestore(token);
+    });
+    passwordCancel?.addEventListener('click', () => {
+      clearPasswordDialog();
+      passwordDialog.close();
+    });
+    passwordDialog?.addEventListener('cancel', clearPasswordDialog);
+    passwordDialog?.addEventListener('close', () => {
+      if (!passwordDialog.open) clearPasswordDialog();
+    });
+    async function submitRestore(confirmToken) {
       if (!canStartRestore()) return;
       const objectName = selectedRestoreObject;
       const privateKey = restoreKeyInput.value.trim();
@@ -398,7 +460,7 @@
       controls();
       try {
         await session();
-        await request(`${restoreBase}/restore`, 'POST', {object: objectName, private_key: privateKey}, 30000);
+        await request(`${restoreBase}/restore`, 'POST', {object: objectName, private_key: privateKey}, 30000, confirmToken);
         restoreSubmitting = false;
         restoreActive = true;
         restoreAccepted = true;
@@ -420,7 +482,8 @@
         dialog: null,
         label: '恢复',
         canConfirm: canStartRestore,
-        onConfirm: submitRestore,
+        onConfirm: requestRestore,
+        needsSecondClick: () => !remembered(),
       })
       : null;
     restoreListBtn?.addEventListener('click', () => { void listRestoreObjects(); });

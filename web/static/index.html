@@ -80,6 +80,7 @@
         <div class="panel-items">
           <button class="panel-item" data-settings="update" type="button">检查新版本</button>
           <button class="panel-item" data-settings="system-updates" type="button" hidden>系统更新</button>
+          <button class="panel-item" data-settings="sessions" type="button">已登录的设备</button>
           <button class="panel-item" data-settings="password" type="button">修改密码</button>
           <button class="panel-item" data-settings="targets" type="button">网络目标</button>
           <button class="panel-item" data-settings="regions" type="button">YouTube 无广告地区名单</button>
@@ -155,6 +156,12 @@
         <p id="update-check-error" class="settings-error" role="alert"></p>
       </section>
       <section id="system-updates" hidden aria-labelledby="system-updates-title"></section>
+      <section id="sessions" hidden aria-labelledby="sessions-title">
+        <h2 id="sessions-title">已登录的设备</h2>
+        <p id="sessions-status" class="settings-note" role="status"></p>
+        <ul id="sessions-list" class="sessions-list"></ul>
+        <button id="sessions-revoke-all" type="button" disabled>全部退出</button>
+      </section>
       <section id="password" hidden aria-labelledby="password-title">
         <h2 id="password-title">修改密码</h2>
         <p>改好后所有浏览器都要重新登录</p>
@@ -456,8 +463,26 @@
     <div id="remove-agent-delete-cmd-box" class="copy-block" hidden><code id="remove-agent-delete-command" data-root="true">sudo 404-probe-install uninstall agent --confirm-delete-data</code><button type="button" data-copy-target="remove-agent-delete-command">复制</button></div>
     <p id="remove-agent-delete-warning" class="remove-warning" hidden></p>
     <form id="remove-agent-form" autocomplete="off">
+      <div id="remove-agent-password-field" class="action-password-field" hidden>
+        <label for="remove-agent-password">再输一次密码</label>
+        <input id="remove-agent-password" type="password" autocomplete="current-password" placeholder="登录密码" aria-describedby="remove-agent-error">
+      </div>
       <div id="remove-agent-error" class="dialog-error hidden" role="alert">移除失败，请重试。</div>
       <div class="dialog-actions"><button id="remove-agent-cancel" type="button">取消</button><button id="remove-agent-confirm" class="danger-action" type="button">确认撤销</button></div>
+    </form>
+  </dialog>
+  <dialog id="backup-restore-password-dialog" class="agent-dialog action-password-dialog" aria-labelledby="backup-restore-password-title">
+    <h2 id="backup-restore-password-title">再输一次密码</h2>
+    <p id="backup-restore-password-description"></p>
+    <form id="backup-restore-password-form">
+      <div class="action-password-field">
+        <input id="backup-restore-password" type="password" required autocomplete="current-password" placeholder="登录密码" aria-label="登录密码" aria-describedby="backup-restore-password-error">
+      </div>
+      <p id="backup-restore-password-error" class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="backup-restore-password-cancel" type="button">取消</button>
+        <button id="backup-restore-password-submit" class="danger-action" type="submit">恢复</button>
+      </div>
     </form>
   </dialog>
   <dialog id="reboot-agent-dialog" class="agent-dialog" aria-labelledby="reboot-agent-title">

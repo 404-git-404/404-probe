@@ -857,7 +857,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return true
 		}
 		if !a.webAuth.sessionOriginAllowed(r.Context(), session) {
-			a.webAuth.revokeSession(session)
+			_ = a.webAuth.revokeSession(r.Context(), session)
 			return false
 		}
 		originChecked = now
@@ -881,7 +881,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 			sessionTimer.Reset(delay)
 		case <-sessionPolicyCheck:
 			if !a.webAuth.sessionOriginAllowed(r.Context(), session) {
-				a.webAuth.revokeSession(session)
+				_ = a.webAuth.revokeSession(r.Context(), session)
 				return
 			}
 			originChecked = a.now()

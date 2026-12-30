@@ -46,7 +46,7 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
 {{if .Busy}}<div class="login-error" role="alert" data-error="busy">服务器正忙，请稍后重试。</div>{{end}}
 <form method="post" action="/login"><input type="text" autocomplete="username" value="404-probe" hidden tabindex="-1" aria-hidden="true"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <label for="password">密码</label><input id="password" name="password" type="password" maxlength="1024" required autocomplete="current-password" autofocus>
-{{if .AllowRemember}}<label class="login-remember"><input type="checkbox" name="remember" value="1"{{if .Remember}} checked{{end}}>在这台设备上保持登录 30 天</label>{{end}}
+{{if .AllowRemember}}<label class="login-remember"><input type="checkbox" name="remember" value="1" {{.RememberAttribute}}>在这台设备上保持登录 30 天</label>{{end}}
 {{if .DeviceHint}}<input type="hidden" name="multi_touch" value="0">{{end}}
 <button type="submit">登录</button></form></article></main></body></html>`))
 
@@ -110,14 +110,15 @@ type webSessionContextKey struct{}
 type webTargetContextKey struct{}
 
 type webLoginPageView struct {
-	CSRFToken     string
-	AllowRemember bool
-	Remember      bool
-	DeviceHint    bool
-	Failed        bool
-	Unchecked     bool // the password could not be compared
-	Expired       bool
-	Busy          bool
+	CSRFToken         string
+	AllowRemember     bool
+	Remember          bool
+	RememberAttribute template.HTMLAttr
+	DeviceHint        bool
+	Failed            bool
+	Unchecked         bool // the password could not be compared
+	Expired           bool
+	Busy              bool
 }
 
 func WithWebAuthentication(config WebAuthenticationConfig) Option {
@@ -522,6 +523,9 @@ func (a *App) renderWebLoginPage(w http.ResponseWriter, r *http.Request, status 
 	w.WriteHeader(status)
 	view.CSRFToken = token
 	view.AllowRemember = !target.nearby
+	if view.Remember {
+		view.RememberAttribute = template.HTMLAttr("checked")
+	}
 	view.DeviceHint = true
 	_ = loginTemplate.Execute(w, view)
 }

@@ -180,23 +180,27 @@ func decodeWebSessionJSON(w http.ResponseWriter, r *http.Request, limit int64, d
 
 func (a *App) handleRevokeWebSessions(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		ID  string `json:"id"`
-		All *bool  `json:"all"`
+		ID  *string `json:"id"`
+		All *bool   `json:"all"`
 	}
 	if !decodeWebSessionJSON(w, r, 1024, &request) ||
-		(request.All == nil && request.ID != nearbySessionsID && !validWebToken(request.ID)) ||
-		(request.All != nil && (!*request.All || request.ID != "")) {
+		(request.All == nil && (request.ID == nil || *request.ID != nearbySessionsID && !validWebToken(*request.ID))) ||
+		(request.All != nil && (!*request.All || request.ID != nil)) {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid session revocation")
 		return
 	}
 	current := webSessionFromContext(r.Context())
 	now := a.now()
-	currentEnded, err := a.webAuth.revokeBrowserSessions(r.Context(), current, request.ID, request.All != nil)
+	var id string
+	if request.ID != nil {
+		id = *request.ID
+	}
+	currentEnded, err := a.webAuth.revokeBrowserSessions(r.Context(), current, id, request.All != nil)
 	if err != nil {
 		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not end sessions")
 		return
 	}
-	if a.panel != nil && (request.All != nil || request.ID == nearbySessionsID) {
+	if a.panel != nil && (request.All != nil || id == nearbySessionsID) {
 		a.revokePanelSessions([]panelproto.Revocation{panelproto.RevokeAllSessions(now)})
 	}
 	if currentEnded {
