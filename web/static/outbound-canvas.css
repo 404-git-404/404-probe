@@ -118,6 +118,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 
 /* Selector current & child group drawer */
 .ob-selector-current{display:flex;align-items:baseline;gap:.15rem;padding:.46rem .72rem .38rem;font-size:.76rem;color:var(--color-text-secondary)}
+.ob-selector-current-label{flex:none;white-space:nowrap}
 .ob-selector-current-val{min-width:0;color:var(--color-text);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ob-selector-current-val.is-switching{color:var(--color-outbound-canvas-edge-switching)}
 .ob-drawer{padding:.15rem .5rem .5rem}

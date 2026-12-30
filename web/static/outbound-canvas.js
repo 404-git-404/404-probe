@@ -2111,7 +2111,10 @@
   function movePointerGhost(ghost,e,offsetX,offsetY){
    if(!ghost.isConnected)doc.body.append(ghost);
    const direct=isDirectPointer(e);
-   if(direct){offsetX=ghost.offsetWidth/2;offsetY=ghost.offsetHeight+16/zoom;}
+   if(direct){
+    offsetX=ghost.offsetWidth/2;
+    offsetY=ghost.offsetHeight+EXIT_PLACEMENT_HEIGHT/2+8/zoom;
+   }
    ghost.style.transform=`translate(${e.clientX-offsetX*zoom}px, ${e.clientY-offsetY*zoom}px) scale(${zoom})`;
   }
 
@@ -2270,6 +2273,7 @@
    ignoreTouchClick=true;
    const contacts=[...touches.values()];
    const onCanvas=contacts.some(p=>p.onStage)||(exitDrag?.moved&&contacts.some(p=>hitTestCanvasAt(p.x,p.y).inCanvas));
+   if(onCanvas)cancelPanDrag(false);
    cancelAllDrags();
    hideEdgeTip();nameTip.hidden=true;
    if(onCanvas){

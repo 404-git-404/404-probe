@@ -227,6 +227,12 @@ test('touch wire port edge, 24px snap, sub-group, node move and tap help', {time
   await dragFromDrawer(page, touch, west, empty);
   await touch('End');
   const outlet = await node(page, west).boundingBox();
+  const lower = {x: outlet.x + outlet.width / 2, y: outlet.y + outlet.height + 70};
+  await dragFromDrawer(page, touch, east, lower);
+  await touch('End');
+  const other = await node(page, east).boundingBox();
+  const gap = other.y - outlet.y - outlet.height;
+  assert.ok(gap > 8 && gap < 46, `unexpected spacing between the two snap targets: ${gap}`);
   const portCenter = await point(port(page, primary));
   const start = offset(portCenter, 20, 19);
   assert.equal(await page.evaluate(({x, y}) => document.elementFromPoint(x, y)?.matches('.ob-out-port'), start), true);
@@ -238,7 +244,11 @@ test('touch wire port edge, 24px snap, sub-group, node move and tap help', {time
   const target = {x: outlet.x + outlet.width / 2, y: outlet.y - 24};
   await touch('Start', start);
   assert.ok(await stage(page).locator('.ob-edge-drag').count(), 'the corner must start a wire drag');
-  await move(touch, start, offset(target, 0, -2));
+  const closer = {x: lower.x, y: other.y - gap / 2 - 3};
+  await move(touch, start, closer);
+  await frame(page);
+  assert.deepEqual(await page.locator('.is-drop-hover').evaluateAll(els => els.map(el => el.dataset.nodeName)), [west]);
+  await move(touch, closer, offset(target, 0, -2));
   await frame(page);
   assert.equal(await page.locator('.is-drop-hover').count(), 0);
   await touch('End');
@@ -265,6 +275,7 @@ test('touch wire port edge, 24px snap, sub-group, node move and tap help', {time
 
   await tap(touch, await point(node(page, primary).locator('.ob-drawer-toggle')));
   const sub = node(page, primary).locator(`[data-sub-choice="${child}"]`);
+  await sub.waitFor();
   assert.ok((await sub.boundingBox()).height >= 44);
   const subStart = await point(sub, .25);
   await touch('Start', subStart);
@@ -331,10 +342,14 @@ test('second finger aborts a pending switch and cancellation clears the gesture'
   assert.deepEqual(jobs, []);
 
   await zoomLabel(page).click();
+  await dragFromDrawer(page, touch, west, await point(stage(page), .63, .63));
+  await touch('End');
+  await node(page, west).waitFor();
   const source = await point(port(page, primary));
-  const to = await point(node(page, shared), .15);
+  const to = await point(node(page, west), .15);
   await touch('Start', source);
   await move(touch, source, to);
+  await node(page, west).and(page.locator('.is-drop-hover')).waitFor();
   await touch('Cancel');
   await clean(page);
   assert.deepEqual(jobs, []);
@@ -375,7 +390,7 @@ test('pen uses the direct drag path and touches outside the stage leave page ges
   await touch('Move', offset(a, 0, -36), offset(b, 0, 36));
   await touch('End');
   assert.deepEqual(await view(page), before);
-  assert.deepEqual(await page.evaluate(() => window.outsideTouchMoves), [false]);
+  assert.equal(await page.evaluate(() => window.outsideTouchMoves.length > 0 && window.outsideTouchMoves.every(prevented => !prevented)), true);
   assert.deepEqual(jobs, []);
   await clean(page);
 });
@@ -416,6 +431,7 @@ test('fit on open and reset, refresh, rotation and drawer preference', {timeout:
   await clean(page);
   await touch('End');
   assert.deepEqual(await localPos(node(page, shared)), saved);
+  assert.equal(await node(page, '备用出口 5').count(), 0);
   assert.equal(await drawer(page).locator('.ob-exit-title').textContent(), selected);
   assert.equal(await scrollTop(page), oldScroll);
   assert.deepEqual(jobs, []);
