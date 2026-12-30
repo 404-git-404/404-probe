@@ -237,6 +237,21 @@
 }
 .net-traffic-head { flex-wrap: wrap; row-gap: 4px; }
 .net-traffic-head .net-toolbar-right { flex-wrap: wrap; }
+.net-traffic-over { font-size: .75rem; color: var(--color-text-secondary); }
+.net-over { stroke: var(--color-status-18); stroke-width: 3; }
+.net-hold { display: block; visibility: hidden; }
+/* On one device's page the range and series choices stay in view while scrolling. */
+@media not all and (max-width: 44rem) {
+  #network-placeholder .net-controls.is-device {
+    position: sticky; top: 0; z-index: 40;
+    margin-block: -.5rem; padding-block: .5rem;
+    background: var(--color-page);
+  }
+  /* Room for that row when the keyboard moves focus to something under it. */
+  #network-placeholder .net-controls.is-device ~ * :is(button, select, input, a, [tabindex]) {
+    scroll-margin-top: 6.5rem;
+  }
+}
 .net-traffic-down { color: var(--color-net-traffic-down); }
 .net-traffic-up { color: var(--color-net-traffic-up); }
 .net-traffic-line {

@@ -3,6 +3,13 @@
   const charts=root.NetworkStatusCharts;
   const HOUR=3600000, DAY=24*HOUR, BEIJING=8*HOUR, TRAFFIC_FRESH_MS=60000;
   const windows={'1h':HOUR,'24h':DAY,'7d':7*DAY,'30d':30*DAY};
+  // The traffic chart's top in bytes per second; one choice for every device, kept in this browser.
+  const SCALE_KEY='404-probe.traffic-scale.v1';
+  const trafficScales={'1':1e6,'10':1e7,'100':1e8,auto:null};
+  function savedTrafficScale(){
+    try{const value=root.localStorage.getItem(SCALE_KEY);if(Object.hasOwn(trafficScales,value))return value;}catch{/* Storage may be disabled. */}
+    return '10';
+  }
   const labels={normal:'正常',slow:'偏慢或失败多',alert:'告警',no_data:'没数据',disabled:'未启用',offline:'离线',paused:'暂停'};
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const number=value=>Number.isFinite(value)?(Math.abs(value)>=100?value.toFixed(0):Number(value.toFixed(1)).toString()):'—';
@@ -55,11 +62,11 @@
   function create({host,nav,read,select}){
     const state={agent:null,window:'24h',family:'ipv4',protocol:'tcp',metric:'p50_ms',chart:'latency',smooth:false,
       customOpen:false,custom:null,zoom:null,hidden:new Set(),heatSlot:null,heatMetric:'p50_ms',
-      alertTarget:'all',alertLimit:20};
+      alertTarget:'all',alertLimit:20,trafficScale:savedTrafficScale()};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
     let pageRead,heatRead,chartView,lastResult,heatResult,heatError='',loadError='',customError='';
-    let trafficRead=null;
+    let trafficRead=null,paintedAgent=null,heldHeight=0;
     let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
     const now=()=>Date.now()+clockOffset;
     const heatDays=()=>state.window==='30d'&&!state.custom?30:7;
@@ -144,7 +151,8 @@
           '<label>到 <input name="end" type="datetime-local" required value="'+inputTime(range[1])+'"></label><button type="submit">应用</button>'+
           '<small class="net-muted">北京时间，最多 30 天前</small><span role="alert" class="net-custom-error">'+escape(customError)+'</span></form>';
       }
-      return '<div class="net-controls">'+win+family+proto+detail+'</div>'+custom;
+      // Only a device page pins this row while scrolling (network-status.css).
+      return '<div class="net-controls'+(state.agent?' is-device':'')+'">'+win+family+proto+detail+'</div>'+custom;
     }
 
     function renderFleetTable(result,machines){
@@ -470,13 +478,16 @@
     function renderMachine(result){
       const machine=result.machines[0], loss=lossName(state.protocol), lines=objectLines(result);
       return renderMachineHeader(machine)+controls()+
-        (lines.length?chartSection(result,lines,loss)+heatSection(lines):'<p class="net-empty">还没有监测目标</p>')+
-        trafficSection(!lines.length)+alertSection(result,lines);
+        (lines.length?chartSection(result,lines,loss)+trafficSection(false)+heatSection(lines):
+          '<p class="net-empty">还没有监测目标</p>'+trafficSection(true))+
+        alertSection(result,lines);
     }
 
     function trafficSection(showReset){
       return '<section class="net-panel net-traffic-panel" aria-label="流量">'+
         '<header class="net-panel-head net-traffic-head"><h3>流量<span class="net-traffic-unit"></span></h3>'+
+          segment('trafficScale','流量刻度',[['1','1 MB/s'],['10','10 MB/s'],['100','100 MB/s'],['auto','自动']],state.trafficScale)+
+          '<span class="net-traffic-over" role="status" hidden>有超出刻度的时段</span>'+
           '<div class="net-toolbar-right">'+
             (showReset&&state.zoom?'<button type="button" class="net-reset-btn" data-net-reset>重置</button>':'')+
             '<span class="net-traffic-down">↓ 下载</span><span class="net-traffic-up">↑ 上传</span>'+
@@ -498,7 +509,10 @@
       const hasRates=Boolean(data?.points.some(Boolean));
       const resolution=data?.resolution_ms;
       panel.querySelector('.net-traffic-resolution').textContent=resolution?'分辨率 '+charts.resolutionLabel(resolution):'';
-      if(!hasRates)panel.querySelector('.net-traffic-unit').textContent='';
+      if(!hasRates){
+        panel.querySelector('.net-traffic-unit').textContent='';
+        panel.querySelector('.net-traffic-over').hidden=true;
+      }
       panel.querySelector('[data-net-traffic-plot]').hidden=!hasRates;
       const message=panel.querySelector('.net-traffic-message');
       if(trafficRead?.error){
@@ -622,7 +636,8 @@
         rail:host.querySelector('.net-legend-rail'),
         tooltipEl:host.querySelector('.net-tooltip'),
         trafficBox,
-        trafficTip:host.querySelector('.net-traffic-tip')
+        trafficTip:host.querySelector('.net-traffic-tip'),
+        trafficLimit:()=>trafficScales[state.trafficScale]
       });
       chartView.setTraffic(traffic);
     }
@@ -630,11 +645,15 @@
     function repaint(){
       chartView?.dispose();chartView=null;
       if(state.agent==null)return;
+      paintedAgent=state.agent;
       if(loading||loadError||!lastResult){
         const name=agents.find(m=>m.agent_id===state.agent)?.name||summaries.find(m=>m.agent_id===state.agent)?.name;
         host.innerHTML=title(escape(name||'网络状态'),name?'网络状态':'')+controls()+
           (loadError?'<p class="net-empty" role="alert">读取网络状态失败 <button type="button" data-net-retry>重试</button></p>':'<p class="net-empty" role="status">正在读取网络状态…</p>')+
-          (state.agent?trafficSection(true):'');
+          (state.agent?trafficSection(true):'')+
+          // Keeps the page as tall as it was, so reading the same device again does not throw
+          // someone who is scrolled down back to the top. An attribute, not an inline style (CSP).
+          (loading&&heldHeight?'<svg class="net-hold" width="1" height="'+heldHeight+'" aria-hidden="true"></svg>':'');
         paintTraffic();
         return;
       }
@@ -647,6 +666,7 @@
       pageRead?.abort();heatRead?.abort();
       const request=pageRead=new AbortController(),signal=request.signal,id=state.agent,range=timeParams(),params={...baseParams(),...range};
       void loadTraffic(id,range,refreshTraffic);
+      heldHeight=id&&id===paintedAgent?host.offsetHeight:0;
       loading=true;loadError='';heatResult=null;heatError='';repaint();
       try{
         const result=await read(fleetURL+'?'+query({...params,...(id?{agent_id:id}:{view:'card'})}),signal);
@@ -701,6 +721,13 @@
       const control=e.target.closest('[data-net-control]');
       if(control){
         const key=control.dataset.netControl,value=control.dataset.netValue;
+        if(key==='trafficScale'){
+          // Only the traffic chart is drawn again: nothing is read, and a zoom stays.
+          state.trafficScale=value;
+          try{root.localStorage.setItem(SCALE_KEY,value);}catch{/* The choice still holds for this page. */}
+          for(const button of control.parentNode.children)button.setAttribute('aria-pressed',String(button===control));
+          paintTraffic();return;
+        }
         if(key==='window'){
           customError='';
           if(value==='custom'){state.customOpen=true;repaint();host.querySelector('.net-custom input')?.focus();return;}
