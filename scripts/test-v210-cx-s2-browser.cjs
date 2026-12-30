@@ -654,6 +654,7 @@ test('traffic sits below the latency and loss panel and above the heatmap', asyn
   await page.locator('.net-heat-cell').first().waitFor();
   assert.deepEqual(await panels(page), ['net-charts', 'net-traffic-panel', 'net-heat-panel', 'net-alerts']);
   await selectMachine(page, 1);
+  await waitText(page.locator('.net-empty'), '还没有监测目标');
   await chart(page, 'traffic').locator('svg').waitFor();
   assert.deepEqual(await panels(page), ['net-empty', 'net-traffic-panel', 'net-alerts']);
 });
@@ -718,6 +719,7 @@ test('every device shares one scale, kept across reloads; a bad stored value giv
   await scaleIs(page, '10');
   assert.deepEqual(await ticks(page), ['0', '2', '4', '6', '8', '10']);
   await selectMachine(page, 1);
+  await waitText(page.locator('.net-empty'), '还没有监测目标');
   await chart(page, 'traffic').locator('svg').waitFor();
   assert.deepEqual(await ticks(page), ['0', '2', '4', '6', '8', '10'], 'a hundred times less traffic, the same scale');
   assert.equal(await traffic(page).locator('h3').textContent(), '流量 · MB/s');
