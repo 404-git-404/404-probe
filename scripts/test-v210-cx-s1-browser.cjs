@@ -948,22 +948,21 @@ for (const width of [1280, 900]) {
     const panelBounds = await drawer(page).boundingBox();
     const toggle = drawer(page).locator('.ob-exit-toggle');
     assert.ok(bounds.width >= 500, JSON.stringify(bounds));
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.ok(panelBounds.x > bounds.x + bounds.width);
+    assert.equal(panelBounds.height, bounds.height);
     if (width === 1280) {
-      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-      assert.ok(panelBounds.x > bounds.x + bounds.width);
       await screenshot(page, 'dark-1280');
       await toggle.click();
       await page.reload({waitUntil: 'domcontentloaded'});
       await node(page, 'Primary').waitFor();
-      assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     } else {
-      assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-      assert.ok(panelBounds.y >= bounds.y + bounds.height);
-      assert.ok(panelBounds.height <= 384);
       await screenshot(page, 'dark-900');
       await begin(page, row(page, 'East'), await point(stage(page), .7, .62), .12);
       await page.mouse.up();
-      assert.equal(await node(page, 'East').count(), 0);
+      assert.equal(await node(page, 'East').count(), 1);
+      assert.equal(jobs.length, 0);
       await head(page, 'Primary').click({position: {x: 24, y: 14}});
       await row(page, 'East').locator('button').click();
       await switched(page, 'Primary', 'East');
