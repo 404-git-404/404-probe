@@ -799,7 +799,7 @@ func (w *webAuthenticator) sessionStillActive(ctx context.Context, session *webS
 	current := w.sessions[session.key]
 	if current != session || !now.Before(sessionDeadline(session)) {
 		if current == session {
-			w.removeSessionLocked(session)
+			w.expireSessionLocked(session)
 		}
 		return time.Time{}, false
 	}
@@ -862,13 +862,17 @@ func (w *webAuthenticator) endPasswordCheck() { <-w.passwordSlots }
 func (w *webAuthenticator) pruneSessionsLocked(now time.Time) {
 	for _, session := range w.sessions {
 		if !now.Before(sessionDeadline(session)) {
-			// Expired entries are unusable even if SQLite is unavailable.
-			if session.remembered {
-				_ = w.store.DeleteWebSession(context.Background(), session.id)
-			}
-			w.removeSessionLocked(session)
+			w.expireSessionLocked(session)
 		}
 	}
+}
+
+func (w *webAuthenticator) expireSessionLocked(session *webSession) {
+	// Expiry is final even if SQLite cannot be cleaned up until the next start.
+	if session.remembered {
+		_ = w.store.DeleteWebSession(context.Background(), session.id)
+	}
+	w.removeSessionLocked(session)
 }
 
 func (w *webAuthenticator) oldestOwnSessionLocked(remembered bool) (int, *webSession) {

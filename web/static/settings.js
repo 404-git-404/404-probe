@@ -1365,7 +1365,10 @@
       updateSkinControls();
       updateTargetControls();
       if (versionReady) check.disabled = !csrf;
-    }, () => passwordStatus('读取会话失败，请刷新后重试。'));
+    }, () => {
+      passwordStatus('读取会话失败，请刷新后重试。');
+      sessionsStatus.textContent = '读取会话失败，请刷新后重试。';
+    });
 
     if ((section === 'update' || section === 'about') && !versionReady) {
       versionReady = request('/api/v1/web/version').then(view => {

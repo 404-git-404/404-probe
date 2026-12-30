@@ -168,7 +168,9 @@ func (a *App) handleChangeWebPassword(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) writeWebPasswordFailure(w http.ResponseWriter, r *http.Request, session *webSession, message string) {
 	wa := a.webAuth
-	remaining, err := wa.recordPasswordFailure(r.Context(), session)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	remaining, err := wa.recordPasswordFailure(ctx, session)
 	if err != nil {
 		writeJobError(w, http.StatusInternalServerError, "internal_error", message)
 		return

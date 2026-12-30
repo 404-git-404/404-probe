@@ -79,6 +79,7 @@
 
   function translateRestoreSubmitError(code, message) {
     switch (code) {
+      case 'password_required': return '密码确认已过期，请再输一次密码。';
       case 'invalid_private_key': return '私钥格式不对';
       case 'object_not_found': return '这份备份不存在';
       case 'restore_running': return '已有恢复在进行';
