@@ -196,7 +196,7 @@
   if(title&&decorate)heading();
   return dialog._shell={open,close,heading,requestClose:dismiss,markSaved,setGuard,setOrigin:n=>{origin=n;}};
  }
- function doubleConfirm(button,{onConfirm,label,confirmText='再点一次确认',timeoutMs=5000,dialog,canConfirm=null}={}){
+ function doubleConfirm(button,{onConfirm,label,confirmText='再点一次确认',timeoutMs=5000,dialog,canConfirm=null,needsSecondClick=()=>true}={}){
   if(!button)return {reset(){},setLabel(){},isArmed:()=>false,isRunning:()=>false,destroy(){}};
   const targetDialog=dialog!==undefined?dialog:button.closest?.('dialog')||null;
   let baseLabel=label!==undefined?String(label):(button.textContent||'').trim();
@@ -235,7 +235,7 @@
    if(event){event.preventDefault();event.stopPropagation();}
    if(running||button.disabled)return;
    if(canConfirm&&!canConfirm())return;
-   if(!armed){arm();return;}
+   if(!armed&&needsSecondClick()){arm();return;}
    clearTimer();
    armed=false;
    running=true;
@@ -270,5 +270,21 @@
   if(message){const body=doc.createElement('div');body.className='shell-content';const p=doc.createElement('p');p.textContent=message;if(messageTitle)p.title=messageTitle;body.append(p);d.append(body,actions);}else{d.append(actions);}
   return new Promise(resolve=>{let accepted=false,dc=null;const accept=()=>{accepted=true;shell.close();};if(useDoubleConfirm){dc=doubleConfirm(yes,{dialog:d,label:confirmText,onConfirm:accept});}else{yes.addEventListener('click',accept);}cancel.addEventListener('click',shell.close);settle=()=>{dc?.destroy();resolve(accepted);d.remove();};shell.open(trigger);cancel.focus({preventScroll:true});});
  }
- const api={attach,confirm,doubleConfirm};if(typeof module==='object'&&module.exports)module.exports.DialogShell=api;else root.DialogShell=api;
+ async function confirmPassword(password,csrf,signal){
+  const response=await fetch('/api/v1/web/confirm-password',{
+   method:'POST',cache:'no-store',signal,
+   headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({password}),
+  });
+  const result=await response.json().catch(()=>null);
+  if(response.status===401)location.assign('/login');
+  if(!response.ok||!result?.token){
+   const error=result?.error;
+   const message=error?.code==='wrong_current'&&Number.isInteger(error.remaining)
+    ? `密码不正确，还能试 ${error.remaining} 次`
+    : response.status===429?'服务器正忙，请稍后重试。':'密码确认失败，请重试。';
+   throw new Error(message);
+  }
+  return result.token;
+ }
+ const api={attach,confirm,doubleConfirm,confirmPassword};if(typeof module==='object'&&module.exports)module.exports.DialogShell=api;else root.DialogShell=api;
 })(globalThis);

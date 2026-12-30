@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -25,11 +26,12 @@ const (
 	webSessionIdleTimeout     = 30 * time.Minute
 	webSessionAbsoluteTimeout = 12 * time.Hour
 	webSessionLimit           = 16
+	webRememberedLifetime     = 30 * 24 * time.Hour
 	webLoginTokenTTL          = 10 * time.Minute
 	webLoginTokenLimit        = 128
 	webLoginBodyBytes         = 2 << 10
 	// Form encoding can use three bytes per password byte plus the CSRF field.
-	webLoginFormBytes = 3*auth.WebPasswordMaxBytes + 128
+	webLoginFormBytes = 3*auth.WebPasswordMaxBytes + 192
 	// Login never locks out. Login and password changes share the hashing cap.
 	webPasswordCheckSlots = 2
 )
@@ -44,6 +46,8 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
 {{if .Busy}}<div class="login-error" role="alert" data-error="busy">服务器正忙，请稍后重试。</div>{{end}}
 <form method="post" action="/login"><input type="text" autocomplete="username" value="404-probe" hidden tabindex="-1" aria-hidden="true"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
 <label for="password">密码</label><input id="password" name="password" type="password" maxlength="1024" required autocomplete="current-password" autofocus>
+{{if .AllowRemember}}<label class="login-remember"><input type="checkbox" name="remember" value="1" {{.RememberAttribute}}>在这台设备上保持登录 30 天</label>{{end}}
+{{if .DeviceHint}}<input type="hidden" name="multi_touch" value="0">{{end}}
 <button type="submit">登录</button></form></article></main></body></html>`))
 
 type WebAuthenticationConfig struct {
@@ -69,6 +73,14 @@ type webAuthenticator struct {
 
 type webSession struct {
 	key              string
+	id               string
+	deviceType       string
+	deviceName       string
+	remembered       bool
+	expiresAt        time.Time
+	lastTouchAttempt time.Time
+	confirmKey       string
+	confirmExpires   time.Time
 	csrfToken        string
 	createdAt        time.Time
 	lastSeen         time.Time
@@ -91,17 +103,22 @@ type webAllowedTarget struct {
 	origin    *url.URL
 	policyRev int64
 	credRev   int64
+	nearby    bool
 }
 
 type webSessionContextKey struct{}
 type webTargetContextKey struct{}
 
 type webLoginPageView struct {
-	CSRFToken string
-	Failed    bool
-	Unchecked bool // the password could not be compared
-	Expired   bool
-	Busy      bool
+	CSRFToken         string
+	AllowRemember     bool
+	Remember          bool
+	RememberAttribute template.HTMLAttr
+	DeviceHint        bool
+	Failed            bool
+	Unchecked         bool // the password could not be compared
+	Expired           bool
+	Busy              bool
 }
 
 func WithWebAuthentication(config WebAuthenticationConfig) Option {
@@ -151,6 +168,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	a.skinRoutes(mux)
 	a.organizationRoutes(mux)
 	a.backupRoutes(mux)
+	a.webSessionRoutes(mux)
 	mux.Handle("GET /api/v1/web/debug/traffic", a.requireWebSession(http.HandlerFunc(a.handleTrafficDebug), true))
 	mux.Handle("GET /api/v1/web/batch", a.requireWebSession(http.HandlerFunc(a.handleWebReadBatch), true))
 	mux.Handle("POST /api/v1/web/debug/traffic/reset", a.requireWebMutation(http.HandlerFunc(a.handleResetTrafficDebug)))
@@ -229,7 +247,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("/api/v1/web/agents/{agent_id}/benchmark", a.requireWebSession(http.HandlerFunc(a.handleBenchmarkMethodNotAllowed), true))
 	mux.Handle("/api/v1/web/agents/{agent_id}/public-egress/check", a.requireWebSession(http.HandlerFunc(a.handleWebPublicEgressMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/revoke", a.requireWebMutation(http.HandlerFunc(a.handleRevokeWebAgent)))
-	mux.Handle("POST /api/v1/web/agents/{agent_id}/delete", a.requireWebMutation(http.HandlerFunc(a.handleDeleteWebAgent)))
+	mux.Handle("POST /api/v1/web/agents/{agent_id}/delete", a.requireWebMutation(a.requireWebPasswordConfirmation(http.HandlerFunc(a.handleDeleteWebAgent))))
 	mux.Handle("/api/v1/web/agents/{agent_id}/revoke", a.requireWebSession(http.HandlerFunc(a.handleWebAgentRevokeMethodNotAllowed), true))
 	mux.Handle("POST /api/v1/web/agents/{agent_id}/remove", a.requireWebMutation(http.HandlerFunc(a.handleCreateWebAgentRemoval)))
 	mux.Handle("/api/v1/web/agents/{agent_id}/remove", a.requireWebSession(http.HandlerFunc(a.handleWebAgentRemovalMethodNotAllowed), true))
@@ -302,7 +320,7 @@ func (w *webAuthenticator) allowedTarget(r *http.Request) (*webAllowedTarget, er
 		}
 	}
 	if w.panelOrigin != "" && target.String() == w.panelOrigin {
-		return &webAllowedTarget{origin: target, policyRev: policy.Revision, credRev: credRev}, nil
+		return &webAllowedTarget{origin: target, policyRev: policy.Revision, credRev: credRev, nearby: true}, nil
 	}
 	if policy.Mode == storage.WebDomainModeExact {
 		if target.String() != w.publicOrigin.String() {
@@ -337,7 +355,7 @@ func (w *webAuthenticator) sessionOriginAllowed(ctx context.Context, session *we
 }
 
 func (t *webAllowedTarget) matchesSession(session *webSession) bool {
-	return session != nil && session.origin == t.origin.String() && session.policyRev == t.policyRev && session.credRev == t.credRev
+	return session != nil && session.origin == t.origin.String() && session.policyRev == t.policyRev && session.credRev == t.credRev && !(t.nearby && session.remembered)
 }
 
 func (a *App) requireWebMutation(next http.Handler) http.Handler {
@@ -384,7 +402,7 @@ func (a *App) requireWebSession(next http.Handler, api bool) http.Handler {
 			a.writeWebUnauthenticated(w, r, api)
 			return
 		}
-		session := a.webAuth.authenticate(cookie.Value, a.now())
+		session := a.webAuth.authenticateForTarget(r.Context(), cookie.Value, a.now(), target)
 		if !target.matchesSession(session) {
 			// An older background response can arrive after a password change
 			// has revoked all sessions. Clear stale cookies on page loads.
@@ -419,7 +437,7 @@ func (a *App) handleWebLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cookie, err := r.Cookie(a.webAuth.sessionCookieName()); err == nil {
-		if session := a.webAuth.authenticate(cookie.Value, a.now()); target.matchesSession(session) {
+		if session := a.webAuth.authenticateForTarget(r.Context(), cookie.Value, a.now(), target); target.matchesSession(session) {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
@@ -445,18 +463,19 @@ func (a *App) handleWebLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, webLoginFormBytes)
-	if err := r.ParseForm(); err != nil || !exactWebForm(r.PostForm, "csrf_token", "password") {
+	if err := r.ParseForm(); err != nil || !validWebLoginForm(r.PostForm, !target.nearby) {
 		writeJobError(w, http.StatusBadRequest, "invalid_request", "invalid login request")
 		return
 	}
+	remember := r.PostForm.Get("remember") == "1"
 	loginCookie, err := r.Cookie(a.webAuth.loginCookieName())
 	if err != nil || !a.webAuth.consumeLoginToken(loginCookie.Value, r.PostForm.Get("csrf_token"), target.origin.String(), target.policyRev, a.now()) {
-		a.renderWebLogin(w, r, http.StatusForbidden, false, true)
+		a.renderWebLoginPage(w, r, http.StatusForbidden, webLoginPageView{Expired: true, Remember: remember})
 		return
 	}
 	if !a.webAuth.beginPasswordCheck() {
 		w.Header().Set("Retry-After", "1")
-		a.renderWebLoginPage(w, r, http.StatusTooManyRequests, webLoginPageView{Busy: true})
+		a.renderWebLoginPage(w, r, http.StatusTooManyRequests, webLoginPageView{Busy: true, Remember: remember})
 		return
 	}
 	credential, err := a.webAuth.currentCredential(r.Context())
@@ -465,18 +484,20 @@ func (a *App) handleWebLogin(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		// Only a password that was compared is called wrong.
 		if err != nil || credential.Revision != target.credRev {
-			a.renderWebLoginPage(w, r, http.StatusUnauthorized, webLoginPageView{Unchecked: true})
+			a.renderWebLoginPage(w, r, http.StatusUnauthorized, webLoginPageView{Unchecked: true, Remember: remember})
 			return
 		}
-		a.renderWebLogin(w, r, http.StatusUnauthorized, true, false)
+		a.renderWebLoginPage(w, r, http.StatusUnauthorized, webLoginPageView{Failed: true, Remember: remember})
 		return
 	}
-	plain, _, err := a.webAuth.createSessionForTarget(a.now(), target.origin.String(), target.policyRev, credential.Revision)
+	now := a.now()
+	device, name := webDeviceName(r.UserAgent(), r.PostForm.Get("multi_touch") == "1")
+	plain, session, err := a.webAuth.createBrowserSession(r.Context(), now, target, credential, remember, device, name)
 	if err != nil {
-		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not create session")
+		a.renderWebLoginPage(w, r, http.StatusInternalServerError, webLoginPageView{Unchecked: true, Remember: remember})
 		return
 	}
-	a.webAuth.setSessionCookie(w, plain, a.now())
+	a.webAuth.setSessionCookie(w, plain, now, session.remembered)
 	a.webAuth.clearLoginCookie(w)
 	w.Header().Set("Location", "/")
 	w.WriteHeader(http.StatusSeeOther)
@@ -501,6 +522,11 @@ func (a *App) renderWebLoginPage(w http.ResponseWriter, r *http.Request, status 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	view.CSRFToken = token
+	view.AllowRemember = !target.nearby
+	if view.Remember {
+		view.RememberAttribute = template.HTMLAttr("checked")
+	}
+	view.DeviceHint = true
 	_ = loginTemplate.Execute(w, view)
 }
 
@@ -521,7 +547,10 @@ func (a *App) handleWebLogout(w http.ResponseWriter, r *http.Request) {
 		writeJobError(w, http.StatusForbidden, "forbidden", "request rejected")
 		return
 	}
-	a.webAuth.revokeSession(session)
+	if err := a.webAuth.revokeSession(r.Context(), session); err != nil {
+		writeJobError(w, http.StatusInternalServerError, "internal_error", "could not end session")
+		return
+	}
 	a.webAuth.clearSessionCookie(w)
 	a.clearPanelCookie(w, webTargetFromContext(r))
 	w.Header().Set("Location", "/login")
@@ -540,11 +569,29 @@ func (a *App) handleWebSession(w http.ResponseWriter, r *http.Request) {
 		CSRFToken   string `json:"csrf_token"`
 		ExpiresAt   int64  `json:"expires_at"`
 		AgentOrigin string `json:"agent_origin,omitempty"`
-	}{Principal: "admin", CSRFToken: session.csrfToken, ExpiresAt: deadline.UnixMilli()}
+		Remembered  bool   `json:"remembered"`
+	}{Principal: "admin", CSRFToken: session.csrfToken, ExpiresAt: deadline.UnixMilli(), Remembered: session.remembered}
 	if target := webTargetFromContext(r); a.panel != nil && target != nil && a.agentOrigin(target) != target.origin.String() {
 		view.AgentOrigin = a.agentOrigin(target)
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func validWebLoginForm(values url.Values, allowRemember bool) bool {
+	names := []string{"csrf_token", "password"}
+	if v, ok := values["remember"]; ok {
+		if !allowRemember || len(v) != 1 || v[0] != "1" {
+			return false
+		}
+		names = append(names, "remember")
+	}
+	if v, ok := values["multi_touch"]; ok {
+		if len(v) != 1 || v[0] != "0" && v[0] != "1" {
+			return false
+		}
+		names = append(names, "multi_touch")
+	}
+	return exactWebForm(values, names...)
 }
 
 func exactWebForm(values url.Values, names ...string) bool {
@@ -636,26 +683,62 @@ func newWebSession(now time.Time, origin string, policyRev, credRev int64) (stri
 	if err != nil {
 		return "", nil, err
 	}
-	session := &webSession{key: webTokenKey(plain), csrfToken: csrf, createdAt: now, lastSeen: now, done: make(chan struct{}), origin: origin, policyRev: policyRev, credRev: credRev}
+	id, err := randomWebToken()
+	if err != nil {
+		return "", nil, err
+	}
+	session := &webSession{id: id, key: webTokenKey(plain), csrfToken: csrf, createdAt: now, lastSeen: now, done: make(chan struct{}), origin: origin, policyRev: policyRev, credRev: credRev}
 	return plain, session, nil
 }
 
 func (w *webAuthenticator) createSessionForTarget(now time.Time, origin string, policyRev, credRev int64) (string, *webSession, error) {
-	plain, session, err := newWebSession(now, origin, policyRev, credRev)
+	target, err := webdomain.ParseRequestOrigin(origin)
+	if err != nil {
+		return "", nil, err
+	}
+	device, name := webDeviceName("", false)
+	return w.createBrowserSession(context.Background(), now, &webAllowedTarget{origin: target, policyRev: policyRev},
+		storage.WebCredential{Revision: credRev}, false, device, name)
+}
+
+func (w *webAuthenticator) createBrowserSession(ctx context.Context, now time.Time, target *webAllowedTarget,
+	credential storage.WebCredential, remember bool, device, name string) (string, *webSession, error) {
+	plain, session, err := newWebSession(now, target.origin.String(), target.policyRev, credential.Revision)
 	if err != nil {
 		return "", nil, err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pruneSessionsLocked(now)
-	if w.ownSessionsLocked() >= webSessionLimit {
-		w.removeOldestSessionLocked()
+	session.deviceType, session.deviceName = device, name
+	session.remembered = remember
+	if remember {
+		session.expiresAt = now.Add(webRememberedLifetime).Truncate(time.Millisecond)
+		session.csrfToken = rememberedCSRF(plain)
+		session.lastTouchAttempt = now
+	}
+	count, oldest := w.oldestOwnSessionLocked(remember)
+	if count < webSessionLimit {
+		oldest = nil
+	}
+	if remember {
+		var evicted []string
+		if oldest != nil {
+			evicted = []string{oldest.id}
+		}
+		row := session.storageRow(credential)
+		if err := w.store.SaveWebSession(ctx, row, credential.Revision, evicted); err != nil {
+			return "", nil, err
+		}
+	}
+	if oldest != nil {
+		w.removeSessionLocked(oldest)
 	}
 	w.sessions[session.key] = session
 	return plain, session, nil
 }
 
-func (w *webAuthenticator) authenticate(plain string, now time.Time) *webSession {
+func (w *webAuthenticator) authenticateForTarget(ctx context.Context, plain string, now time.Time, target *webAllowedTarget) *webSession {
 	if !validWebToken(plain) {
 		return nil
 	}
@@ -667,8 +750,37 @@ func (w *webAuthenticator) authenticate(plain string, now time.Time) *webSession
 	if session == nil {
 		return nil
 	}
+	if target != nil && !target.matchesSession(session) {
+		if session.remembered && (target.policyRev > session.policyRev || target.credRev > session.credRev) {
+			_ = w.revokeSessionLocked(ctx, session)
+		}
+		return nil
+	}
+	if session.passwordFailures >= webPasswordAttemptLimit {
+		_ = w.revokeSessionLocked(ctx, session)
+		return nil
+	}
+	if session.remembered {
+		if session.csrfToken == "" {
+			session.csrfToken = rememberedCSRF(plain)
+		}
+		if now.Sub(session.lastTouchAttempt) >= time.Hour {
+			session.lastTouchAttempt = now
+			_ = w.store.TouchWebSession(ctx, session.id, now.UnixMilli())
+		}
+	}
 	session.lastSeen = now
 	return session
+}
+
+func (w *webAuthenticator) authenticate(plain string, now time.Time) *webSession {
+	return w.authenticateForTarget(context.Background(), plain, now, nil)
+}
+
+func rememberedCSRF(plain string) string {
+	mac := hmac.New(sha256.New, []byte(plain))
+	mac.Write([]byte("404-probe/web-session/csrf/v1"))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func (w *webAuthenticator) sessionDeadline(session *webSession) time.Time {
@@ -679,7 +791,7 @@ func (w *webAuthenticator) sessionDeadline(session *webSession) time.Time {
 
 func (w *webAuthenticator) sessionStillActive(ctx context.Context, session *webSession, now time.Time) (time.Time, bool) {
 	if !w.sessionOriginAllowed(ctx, session) {
-		w.revokeSession(session)
+		_ = w.revokeSession(ctx, session)
 		return time.Time{}, false
 	}
 	w.mu.Lock()
@@ -687,7 +799,7 @@ func (w *webAuthenticator) sessionStillActive(ctx context.Context, session *webS
 	current := w.sessions[session.key]
 	if current != session || !now.Before(sessionDeadline(session)) {
 		if current == session {
-			w.removeSessionLocked(session)
+			w.expireSessionLocked(session)
 		}
 		return time.Time{}, false
 	}
@@ -695,6 +807,9 @@ func (w *webAuthenticator) sessionStillActive(ctx context.Context, session *webS
 }
 
 func sessionDeadline(session *webSession) time.Time {
+	if session.remembered {
+		return session.expiresAt
+	}
 	absolute := session.createdAt.Add(webSessionAbsoluteTimeout)
 	idle := session.lastSeen.Add(webSessionIdleTimeout)
 	if idle.Before(absolute) {
@@ -703,12 +818,23 @@ func sessionDeadline(session *webSession) time.Time {
 	return absolute
 }
 
-func (w *webAuthenticator) revokeSession(session *webSession) {
+func (w *webAuthenticator) revokeSession(ctx context.Context, session *webSession) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.sessions[session.key] == session {
-		w.removeSessionLocked(session)
+	return w.revokeSessionLocked(ctx, session)
+}
+
+func (w *webAuthenticator) revokeSessionLocked(ctx context.Context, session *webSession) error {
+	if w.sessions[session.key] != session {
+		return nil
 	}
+	if session.remembered {
+		if err := w.store.DeleteWebSession(ctx, session.id); err != nil {
+			return err
+		}
+	}
+	w.removeSessionLocked(session)
+	return nil
 }
 
 func (w *webAuthenticator) shutdown() {
@@ -736,34 +862,37 @@ func (w *webAuthenticator) endPasswordCheck() { <-w.passwordSlots }
 func (w *webAuthenticator) pruneSessionsLocked(now time.Time) {
 	for _, session := range w.sessions {
 		if !now.Before(sessionDeadline(session)) {
-			w.removeSessionLocked(session)
+			w.expireSessionLocked(session)
 		}
 	}
 }
 
-func (w *webAuthenticator) ownSessionsLocked() int {
-	count := 0
-	for key := range w.sessions {
-		if !strings.HasPrefix(key, panelSessionPrefix) {
-			count++
-		}
+func (w *webAuthenticator) expireSessionLocked(session *webSession) {
+	// Expiry is final even if SQLite cannot be cleaned up until the next start.
+	if session.remembered {
+		_ = w.store.DeleteWebSession(context.Background(), session.id)
 	}
-	return count
+	w.removeSessionLocked(session)
 }
 
-func (w *webAuthenticator) removeOldestSessionLocked() {
+func (w *webAuthenticator) oldestOwnSessionLocked(remembered bool) (int, *webSession) {
 	var oldest *webSession
+	var oldestAt time.Time
+	count := 0
 	for key, session := range w.sessions {
-		if strings.HasPrefix(key, panelSessionPrefix) {
+		if strings.HasPrefix(key, panelSessionPrefix) || session.remembered != remembered {
 			continue
 		}
-		if oldest == nil || session.createdAt.Before(oldest.createdAt) {
-			oldest = session
+		count++
+		at := session.createdAt
+		if remembered {
+			at = session.lastSeen
+		}
+		if oldest == nil || at.Before(oldestAt) || at.Equal(oldestAt) && session.createdAt.Before(oldest.createdAt) {
+			oldest, oldestAt = session, at
 		}
 	}
-	if oldest != nil {
-		w.removeSessionLocked(oldest)
-	}
+	return count, oldest
 }
 
 func (w *webAuthenticator) removeSessionLocked(session *webSession) {
@@ -808,9 +937,13 @@ func (w *webAuthenticator) loginCookieName() string {
 	return "404-probe-dev-login"
 }
 
-func (w *webAuthenticator) setSessionCookie(writer http.ResponseWriter, value string, now time.Time) {
+func (w *webAuthenticator) setSessionCookie(writer http.ResponseWriter, value string, now time.Time, remembered bool) {
+	lifetime := webSessionAbsoluteTimeout
+	if remembered {
+		lifetime = webRememberedLifetime
+	}
 	http.SetCookie(writer, &http.Cookie{Name: w.sessionCookieName(), Value: value, Path: "/", Secure: w.secureCookie,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(webSessionAbsoluteTimeout.Seconds()), Expires: now.Add(webSessionAbsoluteTimeout)})
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds()), Expires: now.Add(lifetime)})
 }
 
 func (w *webAuthenticator) clearSessionCookie(writer http.ResponseWriter) {

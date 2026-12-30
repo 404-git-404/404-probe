@@ -733,3 +733,42 @@ func TestServerAtThePanelAddress(t *testing.T) {
 		t.Fatalf("panel state on the Server: %s", got.body)
 	}
 }
+
+func TestWebSessionsNearbyGroupRevoke(t *testing.T) {
+	c := newCluster(t)
+	left, right := c.panel("la"), c.panel("hk")
+	first, second := c.browser(), c.browser()
+	first.mustLogin(left)
+	second.mustLogin(right)
+	unseen := c.browser()
+	unseen.mustLogin(right)
+	stolen := first.clone()
+	if got := first.get(left, "/api/v1/web/session"); got.status != http.StatusOK ||
+		!strings.Contains(string(got.body), `"remembered":false`) {
+		t.Fatalf("nearby session status %d", got.status)
+	}
+	eventually(t, "three nearby browser logins are counted", func() bool {
+		got := first.get(left, "/api/v1/web/sessions")
+		return got.status == http.StatusOK && strings.Contains(string(got.body), `"id":"nearby"`) &&
+			strings.Contains(string(got.body), `"current":true`) &&
+			strings.Contains(string(got.body), `"nearby_count":3`)
+	})
+	stream, _ := second.events(right)
+	waitEvent(t, stream, "panel", `"upstream":"ok"`)
+	got := first.change(left, http.MethodPost, "/api/v1/web/sessions/revoke", map[string]string{"id": "nearby"})
+	if got.status != http.StatusOK || !strings.Contains(string(got.body), `"current_ended":true`) {
+		t.Fatalf("revoke nearby sessions status %d: %s", got.status, got.body)
+	}
+	waitClosed(t, stream)
+	for _, browser := range []*browser{stolen, second, unseen} {
+		eventually(t, "nearby browser signed out on both machines", func() bool {
+			return browser.get(left, "/api/v1/web/session").status == http.StatusUnauthorized &&
+				browser.get(right, "/api/v1/web/session").status == http.StatusUnauthorized
+		})
+	}
+	fresh := c.browser()
+	fresh.mustLogin(right)
+	if got := fresh.get(left, "/api/v1/web/session"); got.status != http.StatusOK {
+		t.Fatalf("new login after group revocation status %d", got.status)
+	}
+}

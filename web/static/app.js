@@ -129,6 +129,8 @@ const planWriteControllers = new Map();
 const agentActionErrors = new Map();
 let planEditGeneration = 0;
 let mutationCSRFToken = '';
+let rememberedSession = false;
+let removePasswordCheck;
 let pendingRemoveAgentID = '';
 let pendingRebootAgentID = '';
 let pendingRebootAgentName = '';
@@ -200,6 +202,7 @@ async function loadMutationSession() {
   try {
     const session = await readJSON('/api/v1/web/session');
     mutationCSRFToken = session.csrf_token || '';
+    rememberedSession = session.remembered === true;
     // Opened from the panel address, Agents still connect to the Agent address.
     for(const node of document.querySelectorAll('[data-agent-server]'))node.textContent=session.agent_origin||location.origin;
     serverBuild = await readJSON('/api/v1/web/version');
@@ -405,6 +408,11 @@ addAgentForm.addEventListener('submit', async event => {
 });
 
 function clearRemoveAgentDialog() {
+  removePasswordCheck?.abort();
+  removePasswordCheck = undefined;
+  removeAgentPassword.value = '';
+  removeAgentPasswordField.hidden = true;
+  removeAgentDialog.classList.remove('action-password-dialog');
   pendingRemoveAgentID = '';
   pendingRemoveAgentName = '';
   permanentAgentRemoval = false;
@@ -455,7 +463,10 @@ function openRemoveAgentDialog(agent, permanent = false, notice = '') {
   pendingRemoveAgentID = agent.agent_id;
   pendingRemoveAgentName = deviceLabel;
   removeAgentName.textContent = deviceLabel;
-  removeAgentDoubleConfirm.reset(actionLabel);
+  const requiresPassword = permanent && rememberedSession;
+  removeAgentPasswordField.hidden = !requiresPassword;
+  removeAgentDialog.classList.toggle('action-password-dialog', requiresPassword);
+  removeAgentDoubleConfirm.reset(requiresPassword ? '确认删除' : actionLabel);
   removeAgentConfirm.disabled = false;
   if (notice) {
     removeAgentError.textContent = notice;
@@ -471,6 +482,32 @@ async function executeRemoveAgent() {
   const permanent = permanentAgentRemoval;
   const mode = pendingDeleteMode;
   if (!mutationCSRFToken || !agentID || removeAgentBusy) return;
+  let confirmToken;
+  if (permanent && rememberedSession) {
+    if (!removeAgentPassword.value) {
+      removeAgentPassword.focus();
+      return;
+    }
+    const controller = new AbortController();
+    removePasswordCheck = controller;
+    removeAgentError.classList.add('hidden');
+    try {
+      confirmToken = await DialogShell.confirmPassword(removeAgentPassword.value, mutationCSRFToken, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        removeAgentError.textContent = error.message;
+        removeAgentError.classList.remove('hidden');
+        removeAgentPassword.select();
+      }
+      return;
+    } finally {
+      if (removePasswordCheck === controller) {
+        removeAgentPassword.value = '';
+        removePasswordCheck = undefined;
+      }
+    }
+    if (!removeAgentDialog.open || controller.signal.aborted || pendingRemoveAgentID !== agentID) return;
+  }
   const barrier = agentState.beginDelete(agentID);
   if (!barrier) return;
   reconciliation.cancel(agentID);
@@ -493,6 +530,7 @@ async function executeRemoveAgent() {
       body: '{}',
     };
     if (permanent) request.body = JSON.stringify({name: agentName, delete_mode: mode});
+    if (confirmToken) request.headers['X-Confirm-Token'] = confirmToken;
     const action = permanent ? '/delete' : '/revoke';
     const response = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentID)}${action}`, request);
     if (response.status === 401) {
@@ -556,6 +594,7 @@ async function executeRemoveAgent() {
         agent_online: deleteAgentOnlineMessage,
         agent_server_local: '这是 Server 本机的 Agent，不能删除。',
         agent_name_mismatch: '设备名称已经更改，请刷新后重新确认。',
+        password_required: '密码确认已过期，请再输一次密码。',
         delete_mode_changed: '设备状态已变化，请刷新后重新确认。',
         agent_not_found: '设备已不存在。',
       };
@@ -572,13 +611,29 @@ async function executeRemoveAgent() {
   }
 }
 
+const removeAgentPassword = document.querySelector('#remove-agent-password');
+const removeAgentPasswordField = document.querySelector('#remove-agent-password-field');
 const removeAgentDoubleConfirm = DialogShell.doubleConfirm(removeAgentConfirm, {
   dialog: removeAgentDialog,
   label: '确认撤销',
   onConfirm: executeRemoveAgent,
+  needsSecondClick: () => !(permanentAgentRemoval && rememberedSession),
 });
-removeAgentForm.addEventListener('submit', event => event.preventDefault());
-document.querySelector('#remove-agent-cancel').addEventListener('click', () => removeAgentDialog.close());
+removeAgentForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (!removeAgentPasswordField.hidden) removeAgentConfirm.click();
+});
+removeAgentPassword.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    removeAgentConfirm.click();
+  }
+});
+removeAgentDialog.addEventListener('cancel', () => removePasswordCheck?.abort());
+document.querySelector('#remove-agent-cancel').addEventListener('click', () => {
+  removePasswordCheck?.abort();
+  removeAgentDialog.close();
+});
 removeAgentDialog.addEventListener('close', () => { if (!removeAgentDialog.open) clearRemoveAgentDialog(); });
 
 function clearRebootAgentDialog() {

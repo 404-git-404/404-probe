@@ -93,7 +93,7 @@ func TestWebCredentialPasswordChangeReconciliation(t *testing.T) {
 				}
 				current = rootPassword
 			}
-			cookie := credentialWebLogin(t, app.Handler(), current)
+			cookie := credentialWebLogin(t, app.Handler(), current, false)
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/web/session", nil)
 			request.Host = "probe.test"
 			request.AddCookie(cookie)
@@ -144,7 +144,7 @@ func TestWebCredentialPasswordChangeReconciliation(t *testing.T) {
 	}
 }
 
-func credentialWebLogin(t *testing.T, handler http.Handler, password string) *http.Cookie {
+func credentialWebLogin(t *testing.T, handler http.Handler, password string, remember bool) *http.Cookie {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/login", nil)
 	request.Host = "probe.test"
@@ -155,6 +155,9 @@ func credentialWebLogin(t *testing.T, handler http.Handler, password string) *ht
 		t.Fatalf("login form status=%d, proof count=%d", response.Code, len(proof))
 	}
 	form := url.Values{"csrf_token": {proof[1]}, "password": {password}}
+	if remember {
+		form.Set("remember", "1")
+	}
 	request = httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
 	request.Host = "probe.test"
 	request.Header.Set("Origin", "https://probe.test")
@@ -245,5 +248,84 @@ func TestWebCredentialStartupAndAdopt(t *testing.T) {
 	}
 	if got, err := store.WebCredential(ctx); err != nil || got.Revision != 4 || got.FileSHA256 != replaced.FileSHA256 {
 		t.Fatal("adopt failed to advance the revision", err)
+	}
+}
+
+func TestWebRememberedCredentialResetAndRevisionZeroFileReplacement(t *testing.T) {
+	for _, adopt := range []bool{false, true} {
+		name := "revision_zero_file"
+		if adopt {
+			name = "installer_reset"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			database, hashFile := filepath.Join(dir, "server.db"), filepath.Join(dir, "password.hash")
+			writeHash := func(password string) {
+				t.Helper()
+				hash, err := auth.HashPassword([]byte(password))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(hashFile, []byte(hash+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := func() (*appserver.App, *storage.Store) {
+				t.Helper()
+				store, err := openStore(database)
+				if err != nil {
+					t.Fatal(err)
+				}
+				file, err := reconcileWebPasswordFile(ctx, store, hashFile, time.Now())
+				if err != nil {
+					store.Close()
+					t.Fatal(err)
+				}
+				app, err := appserver.NewApp(store, time.Minute, nil, appserver.WithWebAuthentication(appserver.WebAuthenticationConfig{
+					PasswordHash: file.PasswordHash, PasswordFileSHA256: file.FileSHA256, PublicOrigin: "https://probe.test",
+				}))
+				if err != nil {
+					store.Close()
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { app.Shutdown(); _ = store.Close() })
+				return app, store
+			}
+			const oldPassword = "original fixture password"
+			writeHash(oldPassword)
+			first, original := open()
+			cookie := credentialWebLogin(t, first.Handler(), oldPassword, true)
+			if rows, err := original.WebSessions(ctx); err != nil || len(rows) != 1 {
+				t.Fatalf("remembered session missing, error=%v", err)
+			}
+			first.Shutdown()
+			if err := original.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			writeHash("replaced fixture password")
+			if adopt {
+				// web-password reset invokes this command with the new file.
+				if err := webCredentialCommand([]string{"adopt", "--db", database, "--hash-file", hashFile}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restarted, store := open()
+			if credential, err := store.WebCredential(ctx); err != nil || (credential.Revision != 0) != adopt {
+				t.Fatalf("unexpected credential revision, error=%v", err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/web/session", nil)
+			request.Host = "probe.test"
+			request.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			restarted.Handler().ServeHTTP(response, request)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("old session after replaced password: %d", response.Code)
+			}
+			if rows, err := store.WebSessions(ctx); err != nil || len(rows) != 0 {
+				t.Fatalf("old persistent session remained, error=%v", err)
+			}
+		})
 	}
 }
