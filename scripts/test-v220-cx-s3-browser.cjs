@@ -176,6 +176,7 @@ test('cold cards and compact view keep all home functions, idle only populates t
   await go();
   await home(page);
   for (const name of Object.values(fileGroups)) assert(!control.hits.some(hit=>hit.name===name),name);
+  assert(control.hits.some(hit=>hit.name==='resource-history.js'),'card traffic needs the shared history reader');
   await visible(page,'#panel-backup-failure');
   await visible(page,'#panel-ha-alert');
   assert.equal(await page.locator(card+' .country-flag').first().evaluate(image=>image.complete&&image.naturalWidth>0),true);
@@ -399,7 +400,7 @@ test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_B
     t.after(()=>f.close());
     const repeat=[];
     for(let i=0;i<5;i++){
-      const session=await pageFor(t,f,{cpu:6,fixedTime:true});
+      const session=await pageFor(t,f,{cpu:6});
       await session.go();
       await home(session.page);
       repeat.push(await session.page.evaluate(()=>{
@@ -428,6 +429,10 @@ test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_B
       if(!hash){await home(session.page);await openDetails(session.page);}
       await visible(session.page,selector);
       await capture(name);
+      if(name==='details'){
+        await session.page.keyboard.press('Escape');
+        await session.page.locator('#device-details[open]').waitFor({state:'hidden'});
+      }
     }
     assert.deepEqual(session.errors,[]);
     await session.context.close();
@@ -435,7 +440,9 @@ test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_B
 
   const {f}=await fixture();
   t.after(()=>f.close());
-  const warmed=await pageFor(t,f,{saveData:false,fixedTime:true});
+  fs.writeFileSync(path.join(out,'measurements.json'),JSON.stringify(result,null,2)+'\n');
+  const warmed=await pageFor(t,f,{saveData:false});
+  await warmed.page.bringToFront();
   await warmed.go();
   await home(warmed.page);
   await warmed.page.waitForFunction(names=>names.every(name=>performance.getEntriesByType('resource').some(e=>e.name.endsWith('/'+name)&&e.responseEnd>0)),Object.values(fileGroups));

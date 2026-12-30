@@ -93,7 +93,7 @@ function withPanelAssets(group, ready, restore) {
 const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
 const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog.open(trigger)});
 const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
-let detailController;
+let deviceDetailsController;
 const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
   management: agent => detailsFor(agent.agent_id)?.management,
@@ -120,18 +120,18 @@ const deviceDetails = {
   open(id,tab='overview',trigger,options) {
     return withPanelAssets('details',()=>{
       if(!agents.has(id))return;
-      detailController ||= createDeviceDetails();
-      detailController.open(id,tab,trigger,options);
+      deviceDetailsController ||= createDeviceDetails();
+      deviceDetailsController.open(id,tab,trigger,options);
       if(tab==='management'&&trigger?.closest('.banner-row')){
         requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));
       }
     },{type:'details',id,tab,options});
   },
-  close(options){detailController?.close(options);},
-  update(agent){detailController?.update(agent);},
-  sync(){detailController?.sync();},
-  shutdown(){detailController?.shutdown();},
-  snapshot(){return detailController?.snapshot()||{open:false};},
+  close(options){deviceDetailsController?.close(options);},
+  update(agent){deviceDetailsController?.update(agent);},
+  sync(){deviceDetailsController?.sync();},
+  shutdown(){deviceDetailsController?.shutdown();},
+  snapshot(){return deviceDetailsController?.snapshot()||{open:false};},
 };
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({

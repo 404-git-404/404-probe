@@ -262,6 +262,7 @@ test('device filters switch back to the devices page and leave the other drawers
 
 test('previous / next visit a machine listed in several groups once, at its first position', {timeout: 60000}, async t => {
   const {page, errors} = await openPanel(t);
+  await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
   const picked = await page.evaluate(() => {
     const agent = id => ({agent_id: id, name: id, online: true, version: 'v1.8.3'});
     const map = new Map(['a1', 'a2', 'a3'].map(id => [id, agent(id)]));

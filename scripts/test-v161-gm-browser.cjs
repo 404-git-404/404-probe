@@ -267,6 +267,7 @@ async function openScenario({width = 1440, height = 900, theme = 'dark', skinCSS
   });
 
   const env = await open(browser, {width, height, theme, n: 7});
+  await env.page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
   if (tourDone) {
     await env.page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
   } else {
@@ -1011,6 +1012,7 @@ test('browser: switch result vs refresh separation via wire-drag (success+refres
   const f = await open(browser, {n: 1, width: 1440, height: 900, theme: 'dark'});
   const {page} = f;
   try {
+    await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
     await page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
     const res = await page.evaluate(async () => {
       const makePayload = current => ({
@@ -1163,6 +1165,7 @@ test('browser: v1 group layout reads y with auto x, v3 persists __proto__/constr
   const f = await open(browser, {n: 1, width: 1440, height: 900, theme: 'dark'});
   const {page} = f;
   try {
+    await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
     await page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
     const result = await page.evaluate(async () => {
       const make = choices => ({
@@ -1349,6 +1352,7 @@ test('browser: 300-node fixture has no >50ms longtask on refresh and records wir
   });
   const {page} = f;
   try {
+    await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
     await page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
     const perf = await page.evaluate(async () => {
       const host = document.createElement('div');

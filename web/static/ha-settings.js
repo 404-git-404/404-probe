@@ -371,7 +371,7 @@
     function render(view) {
       state = view;
       renderJoinCommands();
-      globalThis.DashboardView.renderHAAlert(panelAlert,view);
+      globalThis.DashboardView?.renderHAAlert(panelAlert,view);
       if (loadingEl) loadingEl.hidden = true;
       if (errorEl) {
         errorEl.textContent = '';
@@ -405,7 +405,7 @@
       clearPollTimer();
       clearSavedTimer();
       if (menuButton) menuButton.hidden = true;
-      globalThis.DashboardView.renderHAAlert(panelAlert,null);
+      globalThis.DashboardView?.renderHAAlert(panelAlert,null);
       if (loadingEl) loadingEl.hidden = true;
       if (disabledBox) disabledBox.hidden = true;
       if (enabledBox) enabledBox.hidden = true;
