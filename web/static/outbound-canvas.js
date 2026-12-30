@@ -548,7 +548,7 @@
   let fitPending=true,pinch=null,ignoreTouchClick=false;
   const touches=new Map();
   let switching=null,toast=null,toastTimer=null,mergeTimer=null,fetchController=null,refreshTimer=null,lastLoadedAt=0;
-  let wireDrag=null,subDrag=null,nodeDrag=null,panDrag=null,suppressNextHeaderClick=false;
+  let wireDrag=null,subDrag=null,nodeDrag=null,panDrag=null,drawerTap=null,suppressNextHeaderClick=false;
   let svgBoundsW=800,svgBoundsH=500,tourState=null,tourCheckedForShow=false;
   // Traffic flow state (canvas only)
   let trafficAnswered=false,trafficState=null,trafficEdges=new Map(),trafficTimer=null,trafficController=null,hoveredEdgeKey=null;
@@ -1160,7 +1160,7 @@
   }
 
   const canSwitch=()=>Boolean(data&&!data.stale&&!switching&&csrf());
-  const isDragging=()=>Boolean(wireDrag||subDrag||nodeDrag||panDrag||exitDrag||pinch);
+  const isDragging=()=>Boolean(wireDrag||subDrag||nodeDrag||panDrag||exitDrag||pinch||drawerTap);
 
   function syncExitCollapse(){
    exitCollapsed=exitCollapsePreference==='1';
@@ -2089,7 +2089,7 @@
    if(restore&&panDrag.moved){panX=panDrag.startPanX;panY=panDrag.startPanY;applyTransform();}
    releaseCap(panDrag.pointerId);stage.classList.remove('is-panning');panDrag=null;
   }
-  function cancelAllDrags(){cancelWireDrag();cancelSubDrag();finishNodeDrag();cancelExitDrag();cancelPanDrag();}
+  function cancelAllDrags(){drawerTap=null;cancelWireDrag();cancelSubDrag();finishNodeDrag();cancelExitDrag();cancelPanDrag();}
 
   function freeSpot(name,point,width,height){
    return nearestOpenSpot(point,width,height,positions,n=>nodeWidths.get(n)||GROUP_WIDTH,
@@ -2455,7 +2455,11 @@
     return;
    }
 
-   if(e.target.closest('.ob-drawer-toggle'))return;
+   const drawerBtn=e.target.closest('.ob-drawer-toggle');
+   if(drawerBtn){
+    if(isDirectPointer(e))drawerTap={button:drawerBtn,pointerId:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
+    return;
+   }
 
    const head=e.target.closest('.ob-node-head');
    if(head){
@@ -2476,6 +2480,10 @@
 
   root.addEventListener('pointermove',e=>{
    if(moveTouch(e))return;
+   if(drawerTap?.pointerId===e.pointerId){
+    if(Math.hypot(e.clientX-drawerTap.x,e.clientY-drawerTap.y)>=DRAG_THRESHOLD)drawerTap.moved=true;
+    return;
+   }
    if(exitDrag?.pointerId===e.pointerId){
     const drag=exitDrag,dx=e.clientX-drag.startClientX,dy=e.clientY-drag.startClientY;
     if(!drag.moved){
@@ -2537,7 +2545,11 @@
 
   root.addEventListener('pointerup',e=>{
    if(endTouch(e))return;
-   if(exitDrag?.pointerId===e.pointerId){
+   if(drawerTap?.pointerId===e.pointerId){
+    const {button,moved}=drawerTap;drawerTap=null;
+    ignoreTouchClick=true;
+    if(!moved&&doc.elementFromPoint(e.clientX,e.clientY)?.closest('.ob-drawer-toggle')===button)toggleDrawer(button.dataset.drawerGroup);
+   }else if(exitDrag?.pointerId===e.pointerId){
     const {name,moved}=exitDrag,drop=moved?exitDrop(e,exitDrag):null;
     if(moved&&isDirectPointer(e))ignoreTouchClick=true;
     cancelExitDrag();
@@ -2591,7 +2603,7 @@
    if(clearTouches)touches.clear();
    cancelAllDrags();hideEdgeTip();nameTip.hidden=true;finishDrag();
   }
-  const ownsDrag=id=>[exitDrag,wireDrag,subDrag,nodeDrag,panDrag].some(drag=>drag?.pointerId===id);
+  const ownsDrag=id=>[exitDrag,wireDrag,subDrag,nodeDrag,panDrag,drawerTap].some(drag=>drag?.pointerId===id);
   root.addEventListener('pointercancel',e=>{
    if(ownsDrag(e.pointerId)||pinch?.ids.includes(e.pointerId))cancelInteraction();
    touches.delete(e.pointerId);
