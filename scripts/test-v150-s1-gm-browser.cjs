@@ -242,8 +242,7 @@ test('Devices summary click follows all 5 desktop rules including search and ove
     assert.equal(await isOpen(), false);
     await page.locator('#dashboard-settings > summary').click();
     await page.locator('[data-settings=appearance]').click();
-    await settle(page);
-    assert.equal(await page.locator('#appearance').isVisible(), true);
+    await page.locator('#appearance').waitFor();
     await summary.click();
     await settle(page);
     assert.equal(await page.locator('#appearance').isVisible(), false);
