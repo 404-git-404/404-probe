@@ -204,7 +204,7 @@ body dialog.nt-dialog>form{margin:0;padding:0}
 #sessions #sessions-revoke-all{width:100%;max-width:22rem;color:var(--color-danger-text)}
 .action-password-field{margin:12px 0}
 .action-password-field label{display:block;margin-bottom:6px;color:var(--color-text)}
-body .action-password-field input{box-sizing:border-box;width:100%;min-width:0;min-height:44px;font-size:16px}
+body :is(#remove-agent-password,#backup-restore-password){box-sizing:border-box;width:100%;min-width:0;min-height:44px;font-size:16px}
 #backup-restore-password-dialog{width:min(400px,calc(100% - 32px));padding:20px;border-radius:18px}
 #backup-restore-password-description{color:var(--color-text-muted);overflow-wrap:anywhere}
 #backup-restore-password-dialog .dialog-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}

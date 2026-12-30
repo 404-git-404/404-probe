@@ -171,8 +171,15 @@ func (p *Program) authenticate(w http.ResponseWriter, r *http.Request) *session 
 	if now.Sub(time.UnixMilli(s.Seen)) >= reissueAfter {
 		s.Seen = now.UnixMilli()
 		p.cookie(w, name, p.encodeSession(s), time.UnixMilli(s.Created).Add(panelproto.SessionLifetime).Sub(now))
+		p.reportBrowserSession(&s)
 	}
 	return &s
+}
+
+// The browser can still sign in and renew its cookie when upstream is lost.
+func (p *Program) reportBrowserSession(s *session) {
+	identity := p.identity(s)
+	go p.fetch("/api/v1/web/session", identity)
 }
 
 // setCredential takes what the channel says is current.
@@ -386,6 +393,7 @@ func (p *Program) serveLogin(w http.ResponseWriter, r *http.Request) {
 	name, _ := panelproto.CookieNames(p.secure)
 	p.cookie(w, name, p.encodeSession(s), panelproto.SessionLifetime)
 	p.cookie(w, loginCookie, "", 0)
+	p.reportBrowserSession(&s)
 	w.Header().Set("Location", "/")
 	w.WriteHeader(http.StatusSeeOther)
 }

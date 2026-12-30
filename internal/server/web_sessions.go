@@ -72,8 +72,9 @@ func webDeviceName(userAgent string, multiTouch bool) (deviceType, name string) 
 	ua := strings.ToLower(userAgent)
 	device := "其他设备"
 	deviceType = "computer"
+	isMac := strings.Contains(ua, "macintosh") || strings.Contains(ua, "mac os")
 	switch {
-	case strings.Contains(ua, "ipad"), multiTouch && strings.Contains(ua, "macintosh") && !strings.Contains(ua, "iphone"):
+	case strings.Contains(ua, "ipad"), multiTouch && isMac && !strings.Contains(ua, "iphone"):
 		device, deviceType = "iPad", "tablet"
 	case strings.Contains(ua, "iphone"):
 		device, deviceType = "iPhone", "phone"
@@ -84,7 +85,7 @@ func webDeviceName(userAgent string, multiTouch bool) (deviceType, name string) 
 		}
 	case strings.Contains(ua, "windows"):
 		device = "Windows"
-	case strings.Contains(ua, "macintosh"), strings.Contains(ua, "mac os"):
+	case isMac:
 		device = "Mac"
 	case strings.Contains(ua, "linux"):
 		device = "Linux"

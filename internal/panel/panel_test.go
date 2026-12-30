@@ -747,18 +747,15 @@ func TestWebSessionsNearbyGroupRevoke(t *testing.T) {
 		!strings.Contains(string(got.body), `"remembered":false`) {
 		t.Fatalf("nearby session status %d", got.status)
 	}
-	if got := second.get(right, "/api/v1/web/sessions"); got.status != http.StatusOK {
-		t.Fatalf("register second nearby session: %d", got.status)
-	}
-	got := first.get(left, "/api/v1/web/sessions")
-	if got.status != http.StatusOK || !strings.Contains(string(got.body), `"id":"nearby"`) ||
-		!strings.Contains(string(got.body), `"current":true`) ||
-		!strings.Contains(string(got.body), `"nearby_count":2`) {
-		t.Fatalf("nearby sessions status %d: %s", got.status, got.body)
-	}
+	eventually(t, "three nearby browser logins are counted", func() bool {
+		got := first.get(left, "/api/v1/web/sessions")
+		return got.status == http.StatusOK && strings.Contains(string(got.body), `"id":"nearby"`) &&
+			strings.Contains(string(got.body), `"current":true`) &&
+			strings.Contains(string(got.body), `"nearby_count":3`)
+	})
 	stream, _ := second.events(right)
 	waitEvent(t, stream, "panel", `"upstream":"ok"`)
-	got = first.change(left, http.MethodPost, "/api/v1/web/sessions/revoke", map[string]string{"id": "nearby"})
+	got := first.change(left, http.MethodPost, "/api/v1/web/sessions/revoke", map[string]string{"id": "nearby"})
 	if got.status != http.StatusOK || !strings.Contains(string(got.body), `"current_ended":true`) {
 		t.Fatalf("revoke nearby sessions status %d: %s", got.status, got.body)
 	}
