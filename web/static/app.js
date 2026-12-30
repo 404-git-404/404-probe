@@ -2368,7 +2368,7 @@ async function ignoreSystemCheck(agentId, kind, item) {
   await dashboardData.reload();
   if (!suspended) renderDashboard(new Set([agentId]));
 }
-let renderFrame=0,lastLayout='';
+let renderFrame=0,lastLayout='',snapshotViewportDrawn=false;
 let renderAll=false;
 const renderDirty=new Set();
 const groupViews=new Map();
@@ -2383,6 +2383,15 @@ function renderDashboard(dirty=null) {
   const devices=dashboardUI.page()==='devices';
   const cards=devices&&prefs.viewMode==='cards',compact=devices&&prefs.viewMode==='compact',list=devices&&prefs.viewMode==='list'&&Boolean(globalThis.PanelAssets ? PanelAssets.ready('list') : globalThis.BannerView);
   container.hidden=!cards;
+  // A restored page can paint the visible rows in one frame, then use the
+  // usual render budget for cards below the viewport.
+  let firstViewport=0;
+  if(cards&&dashboardSnapshot?.stale()&&!snapshotViewportDrawn){
+    const rootFont=parseFloat(getComputedStyle(document.documentElement).fontSize)||16;
+    const columns=Math.max(1,Math.floor((container.clientWidth+14)/(22*rootFont+14)));
+    firstViewport=columns*Math.max(1,Math.ceil(innerHeight/532));
+    snapshotViewportDrawn=true;
+  }
   if(list) ensureBanner();
   if(bannerHost) bannerHost.hidden=!list;
   if(compact) ensureCompact();
@@ -2423,7 +2432,7 @@ function renderDashboard(dirty=null) {
       const order=stackOrder--;
       if(!view&&dormantCards.has(agent.agent_id)){view=dormantCards.get(agent.agent_id);dormantCards.delete(agent.agent_id);agentCards.set(agent.agent_id,view);}
       if(remount||dirty===null||dirty.has(agent.agent_id)){
-       if(updated&&performance.now()>=deadline){deferred.add(agent.agent_id);if(!view)continue;}
+       if(firstViewport?updated>=firstViewport:updated&&performance.now()>=deadline){deferred.add(agent.agent_id);if(!view)continue;}
        else{const key=cardRenderKey(agent);updated++;
        if(!view){view=createAgentCard(agent);agentCards.set(agent.agent_id,view);}else if(renderedCardKeys.get(agent.agent_id)!==key)view.update(agent);
        renderedCardKeys.set(agent.agent_id,key);
@@ -3235,14 +3244,15 @@ onsnapshot:snapshot=>{
   dashboardSnapshot.receive(data,full);
   if(thaw){panelClock?.updateTimes();render();}
 },onchange:ids=>{
+  const firstSnapshot=dashboardSnapshot?.stale()&&!overviewReady;
   overviewReady=true;
   const nextRegions=youtubeRegions().join(',');
-  if(nextRegions===youtubeRegionKey){render(ids);return;}
+  if(nextRegions===youtubeRegionKey){if(firstSnapshot)renderDashboard(ids);else render(ids);return;}
   youtubeRegionKey=nextRegions;
   youtubeRegionGeneration++;
   const detail=deviceDetails.snapshot();
   if(detail.open)deviceDetails.update(agents.get(detail.id));
-  render();
+  if(firstSnapshot)renderDashboard();else render();
 },onsuccess:()=>{if(events?.readyState===EventSource.OPEN){if(panelStatus)panelStatus.setStreamState('live');else{stream.textContent='实时连接';stream.classList.add('live');}}},onerror:()=>{if(!dashboardSnapshot?.stale())dashboardSnapshot?.revealShell();if(panelStatus)panelStatus.setStreamState('error');else{stream.textContent='部分资料读取失败';stream.classList.remove('live');}}});
 const reconciliation={
  notify(id){dashboardData.notify(id);if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);},

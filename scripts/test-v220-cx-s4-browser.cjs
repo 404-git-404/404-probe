@@ -44,10 +44,12 @@ function shell(root,revision){
   const files=new Map();
   const pathFor=new Map();
   let html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+  const hasSnapshot=html.includes('name="dashboard-shell"');
   html=html.replace(/((?:src|href)=")\/([^"\s]+\.(?:js|css))"/g,(_,attr,name)=>{
     const raw=name==='skin.css'?Buffer.alloc(0):fs.readFileSync(path.join(root,name));
     const value=revision&&name==='app.js'?Buffer.concat([raw,Buffer.from('\n// next synthetic shell\n')]):raw;
-    const url=name==='skin.css'?'/skin.css':`/assets/${digest(value)}/${name}`;
+    const legacy=name==='skin.css'||(name==='style.css'&&!hasSnapshot);
+    const url=legacy?'/'+name:`/assets/${digest(value)}/${name}`;
     files.set(url,value);
     pathFor.set(name,url);
     return `${attr}${url}"`;
@@ -94,10 +96,10 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       res.writeHead(200,{'Content-Type':'text/css','Cache-Control':'private, no-cache',ETag:`"skin-${state.skin}"`});
       res.end(`/* synthetic skin ${state.skin} */`);return true;
     }
-    if(name.startsWith('/assets/')){
+    if(name.startsWith('/assets/')||name==='/style.css'){
       const file=version.files.get(name);
       if(file&&!(state.assetError&&name.endsWith('/app.js'))){
-        res.writeHead(200,{'Content-Type':mime[path.extname(name)],'Cache-Control':'public, max-age=31536000, immutable'});
+        res.writeHead(200,{'Content-Type':mime[path.extname(name)],'Cache-Control':name==='/style.css'?'private, no-cache':'public, max-age=31536000, immutable'});
         res.end(file);
       }else{res.writeHead(404,{'Cache-Control':'no-store'});res.end();}
       return true;
@@ -421,15 +423,34 @@ test('benchmark repeat open at 300 ms RTT and save desktop and mobile recordings
   const baseline=path.join(checkout,'web/static');
   const out=process.env.BT_OUT;
   const results={};
+  async function watchPaint(s,width){
+    await s.context.addInitScript(({cards,width})=>{
+      const visibleCount=width===390?2:6;
+      const measured=window.cx4Paint={};
+      function update(){
+        const count=document.querySelectorAll(cards).length;
+        if(count>=visibleCount&&measured.viewport===undefined)measured.viewport=Math.round(performance.now());
+        if(count>=28)measured.all=Math.round(performance.now());
+        else requestAnimationFrame(update);
+      }
+      requestAnimationFrame(update);
+    },{cards,width});
+  }
   async function sample(s){
-    await s.go();await home(s.page);
-    return s.page.evaluate(()=>Math.round(performance.now()));
+    await s.go();
+    await s.page.waitForFunction(()=>window.cx4Paint?.all!==undefined);
+    return s.page.evaluate(()=>{
+      const nav=performance.getEntriesByType('navigation')[0];
+      return {...cx4Paint,response:Math.round(nav.responseStart),interactive:Math.round(nav.domInteractive),
+        contentLoaded:Math.round(nav.domContentLoadedEventEnd)};
+    });
   }
   for(const width of [1440,390]){
     const before=await fixture(t,{root:baseline,latency:300});
     const after=await fixture(t,{latency:300});
     const old=await session(t,before,{width});
     const updated=await session(t,after,{width});
+    await watchPaint(old,width);await watchPaint(updated,width);
     await old.go();await home(old.page);
     await prime(updated);
     const runs={before:[],after:[],offline:[]};
@@ -441,7 +462,9 @@ test('benchmark repeat open at 300 ms RTT and save desktop and mobile recordings
     for(let i=0;i<5;i++)runs.offline.push(await sample(updated));
     await updated.context.setOffline(false);
     await record(updated.context,updated.page,path.join(out,`repeat-${width}.webm`),()=>sample(updated));
-    const median=Object.fromEntries(Object.entries(runs).map(([key,values])=>[key,[...values].sort((a,b)=>a-b)[2]]));
+    const median=Object.fromEntries(Object.entries(runs).map(([key,values])=>[key,
+      Object.fromEntries(Object.keys(values[0]).map(field=>[field,values.map(value=>value[field]).sort((a,b)=>a-b)[2]])),
+    ]));
     results[width]={runs,median};
   }
   fs.writeFileSync(path.join(out,'measurements.json'),JSON.stringify(results,null,2));
