@@ -45,7 +45,7 @@
      const data=await request;
      if(!state.validCycle(context)||closed)return;
      const before=new Map(state.agents);
-     if(!state.commitList(context,data.items.map(normalize)))return;
+     if(!state.commitList(context,data.items.map(row=>normalize(row))))return;
      acceptCatalog(data);ready=true;ondata(data,true);onsuccess();
      onchange(new Set([...before.keys(),...state.agents.keys()]),{full:true});
     }catch(error){if(!closed&&error.name!=='AbortError')onerror(error);}
