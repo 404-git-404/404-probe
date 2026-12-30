@@ -471,6 +471,16 @@ for (const [width, height, theme, hasTouch] of [
       assert.equal(await drawer(page).locator('select').evaluate(el => getComputedStyle(el).fontSize), '16px');
       assert.equal(await page.locator('.ob-toolbar button:visible').evaluateAll(nodes => nodes.every(el => el.offsetHeight >= 44)), true);
       assert.equal(await name.evaluate(el => el.scrollWidth > el.clientWidth), true);
+      if (width === 820 && theme === 'light') {
+        // Keep the native pointer sequence while testing click events that lack input metadata.
+        await page.evaluate(() => {
+          const pointerType = Object.getOwnPropertyDescriptor(PointerEvent.prototype, 'pointerType').get;
+          Object.defineProperty(PointerEvent.prototype, 'pointerType', {
+            get() { return this.type === 'click' ? '' : pointerType.call(this); },
+          });
+          Object.defineProperty(MouseEvent.prototype, 'sourceCapabilities', {get() { return null; }});
+        });
+      }
       await tap(touch, await point(name));
       assert.equal(await page.locator('.ob-name-tip').textContent(), shared);
       assert.ok(await page.locator('.ob-name-tip').isVisible());

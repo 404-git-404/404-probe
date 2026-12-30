@@ -545,7 +545,7 @@
   const tabletScreen=root.matchMedia('(44rem <= width < 82rem)'),coarsePointer=root.matchMedia('(pointer: coarse)');
   let exitDrag=null,switchingPlacement=null,queuedGraph=null,drawerSortFrame=null;
   let selectedGroup=null,showAllCandidates=false,panX=0,panY=0,zoom=1;
-  let fitPending=true,pinch=null,ignoreTouchClick=false;
+  let fitPending=true,pinch=null,ignoreTouchClick=false,lastPressWasDirect=false;
   const touches=new Map();
   let switching=null,toast=null,toastTimer=null,mergeTimer=null,fetchController=null,refreshTimer=null,lastLoadedAt=0;
   let wireDrag=null,subDrag=null,nodeDrag=null,panDrag=null,drawerTap=null,suppressNextHeaderClick=false;
@@ -2259,11 +2259,14 @@
   }
 
   const isDirectPointer=e=>e.pointerType==='touch'||e.pointerType==='pen';
-  const directClick=e=>isDirectPointer(e)||e.sourceCapabilities?.firesTouchEvents;
+  // Some browsers deliver the tap as a MouseEvent without pointer metadata.
+  const directClick=e=>isDirectPointer(e)||e.sourceCapabilities?.firesTouchEvents||
+   (!e.pointerType&&e.isTrusted&&e.detail>0&&lastPressWasDirect);
   const pinchMetrics=([a,b])=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2,distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))});
 
   function startTouch(e){
    if(mode!=='canvas'||!layout?.hasGroups)return;
+   lastPressWasDirect=isDirectPointer(e);
    if(!touches.size){ignoreTouchClick=false;nameTip.hidden=true;hideEdgeTip();}
    if(e.pointerType!=='touch')return;
    const onStage=stage.contains(e.target);
@@ -2674,7 +2677,7 @@
   function startTimer(){stopTimer();refreshTimer=setInterval(()=>{if(mode==='canvas'&&activeId&&!doc.hidden)void load(false);},refreshMs);}
 
   function resetCanvasRuntime(){
-   pinch=null;touches.clear();ignoreTouchClick=false;nameTip.hidden=true;
+   pinch=null;touches.clear();ignoreTouchClick=false;lastPressWasDirect=false;nameTip.hidden=true;
    cancelAllDrags();closeTour(false);switching?.controller.abort();switching=null;clearSwitchingPath();clearGhost();
    fetchController?.abort();fetchController=null;setToast('','');stopTimer();
    stopTrafficPolling();stopDelayRun();
