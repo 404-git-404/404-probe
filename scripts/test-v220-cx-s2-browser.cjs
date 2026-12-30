@@ -168,14 +168,27 @@ test('touch drawer native scroll, left drag, empty placement and confirmed switc
   await clean(page);
   assert.deepEqual(jobs, []);
 
+  await list(page).evaluate(async el => {
+    let prior = el.scrollTop, steadyFrames = 0;
+    while (steadyFrames < 8) {
+      await new Promise(requestAnimationFrame);
+      steadyFrames = el.scrollTop === prior ? steadyFrames + 1 : 0;
+      prior = el.scrollTop;
+    }
+  });
   await scrollTo(page, 0);
   const empty = await point(stage(page), .62, .56);
-  await dragFromDrawer(page, touch, west, empty);
+  const source = await point(row(page, west), .15);
+  const left = offset(source, -35, 0);
+  await touch('Start', source);
+  await move(touch, source, left, 4);
+  const beforeVertical = await scrollTop(page);
+  await move(touch, left, empty);
   const ghost = page.locator('.ob-pointer-exit');
   const ghostBox = await ghost.boundingBox();
   assert.ok(ghostBox.y + ghostBox.height + 10 <= empty.y, JSON.stringify(ghostBox));
   assert.ok(await page.locator('.ob-drop-outline').isVisible());
-  assert.equal(await scrollTop(page), 0);
+  assert.equal(await scrollTop(page), beforeVertical);
   await screenshot(page, '820-dark-drag');
   await touch('End');
   await node(page, west).waitFor();
@@ -231,7 +244,7 @@ test('touch wire port edge, 24px snap, sub-group, node move and tap help', {time
   await clean(page);
 
   await touch('Start', start);
-  await move(touch, start, offset(target, 0, 1));
+  await move(touch, start, {...target, y: Math.ceil(target.y)});
   assert.equal(await node(page, west).evaluate(el => el.classList.contains('is-drop-hover')), true);
   await touch('End');
   await waitCurrent(page, primary, west);

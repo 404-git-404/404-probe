@@ -270,7 +270,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
   :is(.ob-node-sub,.ob-node-delay,.ob-node-badge,.ob-sub-note,.ob-row-meta,.ob-exit-number,.ob-exit-sub,.ob-exit-on-canvas,.ob-exit-empty,.ob-edge-tip,.ob-tour-step){font-size:12px}
   .ob-node-head.is-group-head{padding-right:24px}
   .ob-exit-row{gap:.32rem;padding-inline:.3rem}
-  .ob-out-port{right:-22px;width:44px;height:44px;margin-top:-22px;border:0;background:none;box-shadow:none;scale:var(--ob-unzoom,1)}
+  .ob-out-port{right:-22px;width:44px;height:44px;margin-top:-22px;border:0;border-radius:0;background:none;box-shadow:none;scale:var(--ob-unzoom,1)}
   .ob-out-port::before{content:"";position:absolute;inset:11px;box-sizing:border-box;border:3px solid var(--color-outbound-canvas-node-bg);border-radius:50%;background:var(--color-outbound-canvas-edge-current);box-shadow:0 0 0 1.5px var(--color-outbound-canvas-edge-current)}
   .ob-out-port:is(.is-urltest,.is-switching){background:none;box-shadow:none}
   .ob-out-port.is-urltest::before{background:var(--color-outbound-canvas-port-urltest-bg);box-shadow:0 0 0 1.5px var(--color-outbound-canvas-port-urltest-border)}
