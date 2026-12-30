@@ -19,6 +19,7 @@ test('three modes cycle with current labels and persist through navigation/reloa
  }
  await p.goto(new URL('/',p.url()).href);await p.evaluate(()=>ProbeTheme.set('dark'));await p.reload();await waitTheme(p,'dark');assert.equal(await p.evaluate(()=>localStorage.getItem('404-probe.theme.v1')),'dark');
  await p.locator('#dashboard-settings > summary').click();await p.locator('[data-settings=appearance]').click();
+ await p.locator('#appearance').waitFor();
  assert.equal(await p.locator('[data-appearance-mode=dark]').getAttribute('aria-pressed'),'true');
  for(const path of ['/history.html?id='+'1'.padStart(32,'0'),'/jobs.html','/schedules.html']){await p.goto(new URL(path,p.url()).href);assert.equal(await p.locator('[data-theme-toggle]').count(),1);assert.deepEqual(await theme(p),{mode:'dark',resolved:'dark'});assert.equal(await p.locator('[data-theme-toggle]').getAttribute('title'),'当前：深色');assert.equal(await p.evaluate(()=>[...document.styleSheets].filter(s=>s.href?.endsWith('/style.css')).some(s=>[...s.cssRules].some(r=>r.cssText.startsWith('@view-transition')))),false);}
 }));
