@@ -47,7 +47,7 @@ test('390px overlay closes on backdrop, left swipe and Escape, preserving stacke
  assert((await dialog.boundingBox()).width<=390*.75);
  assert.equal(await dialog.locator('#panel-mobile-close').count(),0);
  await p.mouse.click(380,250);
- await dialog.waitFor({state:'hidden',timeout:10000});
+ assert.equal(await dialog.isVisible(),false);
  await opener.click();
  await dialog.evaluate(n=>{
   for(const [type,x] of [['touchstart',215],['touchend',85]]){

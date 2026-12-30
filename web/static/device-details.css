@@ -1,4 +1,3 @@
-html { scrollbar-gutter: stable; }
 .device-details { box-sizing:border-box; width:min(80vw,1200px); max-width:calc(100vw - 32px); max-height:calc(100dvh - 48px); padding:0; border:1px solid var(--color-line-24); border-radius:18px; background:var(--color-surface-23); color:var(--color-text-15); color-scheme:var(--theme-color-scheme); overflow:hidden; box-shadow:0 24px 90px var(--color-shadow-06); }
 .device-details[open] { display:flex; flex-direction:column; }
 .device-details .details-header,.device-details .details-tabs { flex-shrink:0; }
@@ -32,7 +31,6 @@ html { scrollbar-gutter: stable; }
 .details-range-error { color:var(--color-text-19); font-size:12px; }
 .traffic-history { font-size:11px; padding:3px 7px; }
 @media(max-width:620px) {
- html { scrollbar-gutter:auto; }
  .device-details { width:100vw; max-width:100vw; height:100dvh; max-height:100dvh; margin:0; border:0; border-radius:0; }
  .device-details .details-header { padding:18px 16px 12px; }
  .details-tabs { padding:0 10px 10px; gap:0; }
