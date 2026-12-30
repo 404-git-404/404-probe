@@ -635,3 +635,196 @@ test('freshly installed and paused/offline machines render partial traffic safel
   await waitText(traffic(page).locator('dl'), '14.4 MB');
   assert.equal(await chart(page, 'traffic').locator('.net-gap').count(), 1);
 });
+
+// Traffic below the latency panel, choices pinned while scrolling, and one scale for every device.
+const scaled = (factor, tx = factor) => ({data}) => ({body: {...data,
+  points: data.points.map(p => p && [p[0] * factor, p[1] * tx, p[2] * factor, p[3] * tx].map(Math.round))}});
+const panels = page => page.locator('#network-placeholder > .net-panel, #network-placeholder > .net-empty')
+  .evaluateAll(nodes => nodes.map(n => ['net-charts', 'net-traffic-panel', 'net-heat-panel', 'net-alerts', 'net-empty'].find(c => n.classList.contains(c))));
+const ticks = page => chart(page, 'traffic').locator('.net-y-tick').allTextContents();
+const note = page => page.locator('.net-traffic-over');
+const overLines = page => chart(page, 'traffic').locator('.net-over');
+const controls = page => page.locator('.net-controls');
+const scaleIs = async (page, value) => assert.equal(await control(page, 'trafficScale', value).getAttribute('aria-pressed'), 'true');
+
+test('traffic sits below the latency and loss panel and above the heatmap', async t => {
+  const {page} = await harness(t);
+  await selectMachine(page, 0);
+  await ready(page);
+  await page.locator('.net-heat-cell').first().waitFor();
+  assert.deepEqual(await panels(page), ['net-charts', 'net-traffic-panel', 'net-heat-panel', 'net-alerts']);
+  await selectMachine(page, 1);
+  await chart(page, 'traffic').locator('svg').waitFor();
+  assert.deepEqual(await panels(page), ['net-empty', 'net-traffic-panel', 'net-alerts']);
+});
+
+test('the choices stay at the top of a device page while it scrolls, and nothing focused hides under them', async t => {
+  const {page} = await harness(t);
+  assert.equal(await controls(page).evaluate(el => getComputedStyle(el).position), 'static', 'the overview is unchanged');
+  await selectMachine(page, 0);
+  await ready(page);
+  await page.locator('.net-heat-cell').first().waitFor();
+  await page.setViewportSize({width: 1440, height: 520});
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  const pinned = () => controls(page).evaluate(el => {
+    const r = el.getBoundingClientRect(), button = el.querySelector('[data-net-value="7d"]').getBoundingClientRect();
+    const hit = document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2);
+    return {top: Math.round(r.top), bottom: r.bottom, clickable: hit?.dataset.netValue === '7d',
+      // Nothing below shows through the row.
+      opaque: getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'};
+  });
+  const before = await pinned();
+  assert.deepEqual({...before, bottom: 0}, {top: 0, bottom: 0, clickable: true, opaque: true});
+
+  // Walk back up with the keyboard: what has focus is never behind the row.
+  await page.locator('.net-alert-filter').focus();
+  let checked = 0;
+  for (let i = 0; i < 14; i++) {
+    await page.keyboard.press('Shift+Tab');
+    const state = await page.evaluate(() => {
+      const el = document.activeElement, bar = document.querySelector('.net-controls');
+      if (!el.closest('#network-placeholder > .net-panel')) return null;
+      const r = el.getBoundingClientRect();
+      return {name: el.className || el.tagName, top: r.top, bar: bar.getBoundingClientRect().bottom};
+    });
+    if (!state) continue;
+    checked++;
+    assert(state.top >= state.bar - .5, `hidden under the row: ${JSON.stringify(state)}`);
+  }
+  assert(checked >= 4, `only ${checked} controls below the row were reached`);
+
+  // Reading the same device again does not throw the reader back to the top.
+  await page.evaluate(() => scrollTo(0, 420));
+  const at = await page.evaluate(() => scrollY);
+  await control(page, 'window', '7d').click();
+  await ready(page, '5 分钟');
+  assert.equal(await page.evaluate(() => scrollY), at);
+  assert.equal((await pinned()).top, 0);
+  assert.equal(await page.locator('.net-hold').count(), 0);
+  await control(page, 'metric', 'p95_ms').click();
+  assert.equal(await page.evaluate(() => scrollY), at);
+
+  // The custom form scrolls away as before.
+  await control(page, 'window', 'custom').click();
+  assert.equal(await page.locator('.net-custom').evaluate(el => getComputedStyle(el).position), 'static');
+  await page.setViewportSize({width: 390, height: 640});
+  assert.equal(await controls(page).evaluate(el => getComputedStyle(el).position), 'static', 'phones are unchanged');
+});
+
+test('every device shares one scale, kept across reloads; a bad stored value gives the default', async t => {
+  const {page} = await harness(t, {trafficResponse: args => args.id === ID(1) ? scaled(.01)(args) : scaled(.5)(args)});
+  await selectMachine(page, 0);
+  await ready(page);
+  await scaleIs(page, '10');
+  assert.deepEqual(await ticks(page), ['0', '2', '4', '6', '8', '10']);
+  await selectMachine(page, 1);
+  await chart(page, 'traffic').locator('svg').waitFor();
+  assert.deepEqual(await ticks(page), ['0', '2', '4', '6', '8', '10'], 'a hundred times less traffic, the same scale');
+  assert.equal(await traffic(page).locator('h3').textContent(), '流量 · MB/s');
+  await control(page, 'trafficScale', '1').click();
+  assert.deepEqual(await ticks(page), ['0', '0.2', '0.4', '0.6', '0.8', '1']);
+  await control(page, 'trafficScale', '100').click();
+  assert.deepEqual(await ticks(page), ['0', '20', '40', '60', '80', '100']);
+  await control(page, 'trafficScale', 'auto').click();
+  assert.equal(await traffic(page).locator('h3').textContent(), '流量 · KB/s', 'automatic picks its own unit');
+  const reopen = async () => {
+    await page.reload({waitUntil: 'domcontentloaded'});
+    await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && agents.size === 3);
+    await page.locator('#dashboard-network').click();
+    await page.locator('.net-fleet tbody tr').first().waitFor();
+    await selectMachine(page, 0);
+    await ready(page);
+  };
+  await reopen();
+  await scaleIs(page, 'auto');
+  await control(page, 'trafficScale', '100').click();
+  await reopen();
+  await scaleIs(page, '100');
+  await page.evaluate(() => localStorage.setItem('404-probe.traffic-scale.v1', '1000'));
+  await reopen();
+  await scaleIs(page, '10');
+});
+
+test('traffic over a fixed scale runs along the top, marked and named', async t => {
+  let make = scaled(1);
+  const {page} = await harness(t, {trafficResponse: args => make(args)});
+  await selectMachine(page, 0);
+  await ready(page);
+  const top = () => chart(page, 'traffic').evaluate(box => {
+    const svg = box.querySelector('svg'), grid = [...svg.querySelectorAll('.net-grid, .net-grid-base')].map(l => Number(l.getAttribute('y1')));
+    const ys = [...svg.querySelectorAll('.net-traffic-line')].flatMap(p => [...p.getAttribute('d').matchAll(/[ML][\d.]+ ([\d.]+)/g)].map(m => Number(m[1])));
+    return {edge: Math.min(...grid), highest: Math.min(...ys), marks: [...svg.querySelectorAll('.net-over')].map(l => Number(l.getAttribute('y1')))};
+  });
+  await note(page).waitFor();
+  assert.equal(await note(page).textContent(), '有超出刻度的时段');
+  const over = await top();
+  assert.equal(over.highest, over.edge, 'the line reaches the top and goes no further');
+  assert(over.marks.length > 0 && over.marks.every(y => y === over.edge));
+  assert.notEqual(await overLines(page).first().evaluate(el => getComputedStyle(el).stroke), 'none');
+  // Totals and peaks stay exact.
+  assert(!(await traffic(page).locator('dl .net-traffic-down').textContent()).startsWith('10 MB/s'));
+  await control(page, 'trafficScale', '100').click();
+  assert(await note(page).isHidden());
+  assert.equal(await overLines(page).count(), 0);
+  await control(page, 'trafficScale', 'auto').click();
+  assert(await note(page).isHidden());
+  await control(page, 'trafficScale', '10').click();
+  await note(page).waitFor();
+
+  const again = async factory => {
+    make = factory;
+    await control(page, 'window', '7d').click();
+    await ready(page, '5 分钟');
+    await control(page, 'window', '24h').click();
+    await ready(page);
+  };
+  // Upload alone counts.
+  await again(scaled(.1, 8));
+  await note(page).waitFor();
+  assert(await overLines(page).count() > 0);
+  // Exactly the top is not over it.
+  await again(({data}) => ({body: {...data, points: data.points.map(p => p && [1e7, 1e7, 1e7, 1e7])}}));
+  assert(await note(page).isHidden());
+  assert.equal(await overLines(page).count(), 0);
+});
+
+test('changing the scale draws only the traffic chart again: no request, same zoom', async t => {
+  const {page, fixture} = await harness(t);
+  await selectMachine(page, 0);
+  await ready(page);
+  await page.locator('.net-heat-cell').first().waitFor();
+  await startDrag(page, 'traffic');
+  await page.mouse.up();
+  await page.locator('[data-net-reset]').waitFor();
+  await ready(page);
+  await page.locator('.net-heat-cell').first().waitFor();
+  const times = () => chart(page, 'traffic').locator('svg text:not(.net-y-tick)').allTextContents();
+  const zoomed = await times();
+  const upper = await chart(page, 'main').locator('svg').elementHandle();
+  const requests = fixture.requests.length;
+  for (const value of ['1', '100', 'auto', '10']) {
+    await control(page, 'trafficScale', value).click();
+    await scaleIs(page, value);
+    assert.deepEqual(await times(), zoomed);
+  }
+  await delay(200);
+  assert.equal(fixture.requests.length, requests);
+  assert.equal(await page.locator('[data-net-reset]').count(), 1);
+  assert(await upper.evaluate(el => el.isConnected), 'the latency chart was left alone');
+});
+
+test('at 390px the scale choices and the note wrap without overflowing', async t => {
+  const {page} = await harness(t, {width: 390});
+  await selectMachine(page, 0);
+  await ready(page);
+  await note(page).waitFor();
+  const layout = await traffic(page).evaluate(panel => {
+    const box = panel.getBoundingClientRect();
+    return {overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      outside: [...panel.querySelectorAll('.net-traffic-head *')].filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.width && (r.left < box.left - .5 || r.right > box.right + .5);
+      }).length};
+  });
+  assert.deepEqual(layout, {overflow: 0, outside: 0});
+});

@@ -119,7 +119,7 @@
 
   let uidSeq=0;
 
-  function attach(boxes,{start,end,lines,metric,lossKey,smooth,threshold,onZoom,tooltip,rail,tooltipEl,trafficBox,trafficTip}){
+  function attach(boxes,{start,end,lines,metric,lossKey,smooth,threshold,onZoom,tooltip,rail,tooltipEl,trafficBox,trafficTip,trafficLimit}){
     const uid=++uidSeq;
     const mainBox=boxes[0], lossBox=boxes[1];
     const span=Math.max(1,end-start);
@@ -378,14 +378,26 @@
         .filter(p=>p.start<end&&p.start+traffic.resolution_ms>start);
       const values=[points.map(p=>p.values?.[0]??null),points.map(p=>p.values?.[1]??null)];
       const maxRate=Math.max(0,...values[0],...values[1]);
-      const {factor,unit}=trafficScale(maxRate);
+      // A fixed top is always in MB/s with five steps; without one the chart picks its own.
+      const limit=trafficLimit?.()??null;
+      const {factor,unit}=limit?{factor:1e6,unit:'MB'}:trafficScale(maxRate);
       const scaledMax=maxRate/factor||1;
       const magnitude=10**Math.floor(Math.log10(scaledMax/4));
-      const step=[1,2,2.5,5,10].find(n=>n*magnitude>=scaledMax/4)*magnitude;
-      const ticks=Math.ceil(scaledMax/step);
+      const step=limit?limit/factor/5:[1,2,2.5,5,10].find(n=>n*magnitude>=scaledMax/4)*magnitude;
+      const ticks=limit?5:Math.ceil(scaledMax/step);
       const yTop=ticks*step;
       const y=value=>low-(low-top)*value/(factor*yTop);
-      trafficBox.closest('.net-traffic-panel').querySelector('.net-traffic-unit').textContent=' · '+unit+'/s';
+      // Above a fixed top the line runs along it and the stretch is marked.
+      const drawn=limit?values.map(series=>series.map(v=>v==null?null:Math.min(v,limit))):values;
+      const over=[];
+      if(limit)points.forEach((point,i)=>{
+        if(!(values[0][i]>limit||values[1][i]>limit))return;
+        const until=point.start+traffic.resolution_ms,last=over[over.length-1];
+        if(last&&last[1]===point.start)last[1]=until;else over.push([point.start,until]);
+      });
+      const panel=trafficBox.closest('.net-traffic-panel');
+      panel.querySelector('.net-traffic-unit').textContent=' · '+unit+'/s';
+      panel.querySelector('.net-traffic-over').hidden=!over.length;
       let svg='<defs>'+
         '<linearGradient id="net-ev-traffic-'+uid+'" x1="0" y1="0" x2="0" y2="1">'+
         '<stop offset="0%" stop-color="'+esc(cEvTop)+'"/><stop offset="100%" stop-color="'+esc(cEvBot)+'"/></linearGradient>'+
@@ -415,12 +427,14 @@
         svg+='<line class="'+(v===0?'net-grid-base':'net-grid')+'" x1="'+L+'" x2="'+(W-R)+'" y1="'+py.toFixed(1)+'" y2="'+py.toFixed(1)+'"/>';
         svg+='<text class="net-y-tick" x="'+(L-8)+'" y="'+(py+4).toFixed(1)+'" text-anchor="end">'+trafficNumber(v)+'</text>';
       }
-      const down=buildPath(points,values[0],x,y), up=buildPath(points,values[1],x,y);
+      const down=buildPath(points,drawn[0],x,y), up=buildPath(points,drawn[1],x,y);
       const area=down.segments.map(seg=>seg.d+' L'+seg.x1.toFixed(1)+' '+low+' L'+seg.x0.toFixed(1)+' '+low+' Z').join(' ');
       svg+='<g clip-path="url(#net-clip-traffic-'+uid+')">'+
         '<path class="net-traffic-fill" d="'+area+'"/>'+
         '<path class="net-traffic-line net-traffic-down" d="'+down.linePath+'"/>'+
         '<path class="net-traffic-line net-traffic-up" d="'+up.linePath+'"/></g>'+
+        over.map(([from,to])=>{const a=x(from),b=Math.min(W-R,Math.max(x(to),a+2));
+          return '<line class="net-over" x1="'+a.toFixed(1)+'" x2="'+b.toFixed(1)+'" y1="'+top+'" y2="'+top+'"/>';}).join('')+
         '<line class="net-cross" y1="'+top+'" y2="'+low+'" visibility="hidden"/>'+
         '<rect class="net-brush" y="'+top+'" height="'+(low-top)+'" visibility="hidden"/>';
       trafficBox.innerHTML='<svg width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" aria-hidden="true">'+svg+'</svg>';
