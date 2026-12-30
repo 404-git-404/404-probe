@@ -50,6 +50,7 @@ async function audit({source=path.resolve(__dirname,'../..'),onResult=()=>{}}={}
  await run('IPv6',egress+' [data-family=ipv6]');
  await p.locator('#dashboard-settings:not([open]) > summary').click();
  await p.locator('[data-settings=appearance]').click();
+ await p.locator('#appearance').waitFor();
  await run('theme','#appearance-mode [data-appearance-mode=light],#appearance-mode [data-appearance-mode=dark]','theme');
  await p.evaluate(()=>dashboardUI.clear());
  await run('quick','#overview-health','quick');await p.evaluate(()=>dashboardUI.clear());
