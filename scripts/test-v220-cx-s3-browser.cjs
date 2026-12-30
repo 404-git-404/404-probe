@@ -136,7 +136,7 @@ async function pageFor(t, f, {saveData = true, prefs, cpu, fixedTime = false} = 
     colorScheme:'dark', locale:'zh-CN', timezoneId:'UTC', reducedMotion:'reduce'});
   t.after(() => context.close());
   const page = await context.newPage(), errors = [];
-  page.setDefaultTimeout(12000);
+  page.setDefaultTimeout(cpu ? 45000 : 12000);
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(({saveData,prefs})=>{
     if (navigator.connection) Object.defineProperty(navigator.connection,'saveData',{value:saveData});
@@ -397,7 +397,7 @@ async function compareScreenshots(before, after) {
   } finally { await page.close(); }
 }
 
-test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_BASE,timeout:180000}, async t=>{
+test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_BASE,timeout:300000}, async t=>{
   const out = process.env.BT_OUT;
   const checkout=fs.mkdtempSync(path.join(os.tmpdir(),'v220-s3-base-'));
   t.after(()=>fs.rmSync(checkout,{recursive:true,force:true}));

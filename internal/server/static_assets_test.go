@@ -387,7 +387,8 @@ func TestStaticAssetsStartupOnlyAndPerAppIsolation(t *testing.T) {
 	}
 	t.Logf("startup directory: legacy=%d immutable=%d page aliases=%d retained bytes=%d", len(b.legacy), len(b.immutable), len(b.pages), retained)
 	// Device scores add three assets, R45 adds the backup settings controller, S2 adds status-row.js, v1.6.0 adds outbound-canvas.js/css, v1.7.0 adds hardware-panel.js/css and batch-operations.js/css, v1.8.2 adds clock-widget.js, v1.9.0 adds ha-settings.js, and v2.1.0 adds compact-view.js/css. The cap is 4 MiB.
-	if len(b.legacy) != 360 || retained > 4<<20 {
+	// The dashboard loader adds one registered asset.
+	if len(b.legacy) != 361 || retained > 4<<20 {
 		t.Fatal("unexpected resource footprint")
 	}
 }
