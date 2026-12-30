@@ -279,9 +279,12 @@ test('session expiry, remote logout, logout, new password and restore invalidate
       if(mode==='remote')await home(s.page);
       else assert.equal(await s.page.locator(cards).count(),0);
     }else if(mode==='logout'){
+      f.state.dashboardDelay=6500;
+      await s.go();await home(s.page);
       await s.page.waitForFunction(()=>!document.querySelector('#logout').disabled);
       await s.page.locator('#logout').evaluate(button=>button.click());
       await s.page.getByRole('dialog').getByRole('button',{name:'退出登录',exact:true}).click();
+      await s.page.getByRole('dialog').getByRole('button',{name:'再点一次确认',exact:true}).click();
     }else if(mode==='password'){
       await s.page.evaluate(()=>location.hash='password');
       await visible(s.page,'#pw-current');

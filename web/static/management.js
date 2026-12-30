@@ -264,8 +264,9 @@
   }
   return {reset,setLabel,isArmed:()=>armed,isRunning:()=>running,destroy};
  }
- function confirm({title,device='',message,messageTitle='',cancelText='取消',confirmText='确认',danger=false,doubleConfirm:useDoubleConfirm=danger,trigger=null}={}){
+ function confirm({title,device='',message,messageTitle='',cancelText='取消',confirmText='确认',danger=false,doubleConfirm:useDoubleConfirm=danger,dashboardLogout=false,trigger=null}={}){
   const doc=root.document,d=doc.createElement('dialog');d.id='action-confirm';doc.body.append(d);
+  if(dashboardLogout)d.dataset.dashboardLogout='';
   let settle=()=>{};const shell=attach(d,{size:'small',title,subtitle:device,onclose:()=>settle()});
   const actions=doc.createElement('div');actions.className='shell-actions';const cancel=doc.createElement('button'),yes=doc.createElement('button');cancel.type=yes.type='button';cancel.textContent=cancelText;yes.textContent=confirmText;yes.className=danger?'danger-action':'primary-action';actions.append(cancel,yes);
   if(message){const body=doc.createElement('div');body.className='shell-content';const p=doc.createElement('p');p.textContent=message;if(messageTitle)p.title=messageTitle;body.append(p);d.append(body,actions);}else{d.append(actions);}

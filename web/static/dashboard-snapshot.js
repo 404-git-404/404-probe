@@ -29,7 +29,7 @@
     }));
   }
 
-  let blocked=false,interacted=false,expiresAt=0,sessionReadAt=0,lastWrite=0,disabled=false;
+  let blocked=false,interacted=false,expiresAt=0,sessionReadAt=0,sessionAttemptAt=0,lastWrite=0,disabled=false;
   let dashboard,scores,clock=[],version='',snapshotTime=0,noticeTimer,noticeReset,saveTimer,registration;
   let resolveFresh;
   const fresh=new Promise(resolve=>{resolveFresh=resolve;});
@@ -93,6 +93,7 @@
     if(!(deadline>0))return;
     expiresAt=deadline;
     sessionReadAt=Date.now();
+    sessionAttemptAt=sessionReadAt;
     if(dashboard&&!saveTimer&&!lastWrite)scheduleSave();
   }
   function receive(data,full){
@@ -105,7 +106,7 @@
     scheduleSave();
   }
   function scheduleSave(){
-    if(!dashboard||blocked||disabled||saveTimer)return;
+    if(!dashboard||blocked||disabled||saveTimer||!sessionReadAt)return;
     saveTimer=setTimeout(()=>{saveTimer=undefined;void save();},Math.max(0,lastWrite+30000-Date.now()));
   }
   async function save(leaving=false){
@@ -114,7 +115,8 @@
     try{
       const basis=await storageTime;
       if(!basis||blocked)return;
-      if(!leaving&&(!sessionReadAt||lastWrite-sessionReadAt>=300000)){
+      if(!leaving&&lastWrite-sessionAttemptAt>=300000){
+        sessionAttemptAt=lastWrite;
         const response=await fetch(dashboardPath+'session',{cache:'no-store'});
         if(!response.ok)return;
         onSession(await response.json());
@@ -180,7 +182,7 @@
   ].join(',');
   doc.addEventListener('click',event=>{
     const button=event.target.closest?.(writeControls);
-    if(!snapshotTime||!button||button.id==='logout')return;
+    if(!snapshotTime||!button||button.closest('#logout,[data-dashboard-logout]'))return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const route=location.href;

@@ -23,7 +23,7 @@ if (logout) {
     if (!csrfToken) return;
     logout.disabled = true;
     if (logout.closest('#dashboard-panel') && !await DialogShell.confirm({
-      title:'退出登录？',confirmText:'退出登录',danger:true,trigger:logout,
+      title:'退出登录？',confirmText:'退出登录',danger:true,dashboardLogout:true,trigger:logout,
     })) {
       logout.disabled = false;
       logout.focus();
