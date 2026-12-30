@@ -216,7 +216,7 @@
 /* =====================================================================
    Chart Card + Right 260px Legend Rail (Height = Latency + Loss Combined)
    ===================================================================== */
-.net-charts {
+.net-charts, .net-traffic-panel {
   container-type: inline-size;
 }
 .net-chart-body {
@@ -235,6 +235,57 @@
   position: relative;
   min-width: 0;
 }
+.net-traffic-head { flex-wrap: wrap; row-gap: 4px; }
+.net-traffic-head .net-toolbar-right { flex-wrap: wrap; }
+.net-traffic-over { font-size: .75rem; color: var(--color-text-secondary); }
+.net-over { stroke: var(--color-status-18); stroke-width: 3; }
+.net-hold { display: block; visibility: hidden; }
+/* On one device's page the range and series choices stay in view while scrolling. */
+@media not all and (max-width: 44rem) {
+  #network-placeholder .net-controls.is-device {
+    position: sticky; top: 0; z-index: 40;
+    margin-block: -.5rem; padding-block: .5rem;
+    background: var(--color-page);
+  }
+  /* Room for that row when the keyboard moves focus to something under it. */
+  #network-placeholder .net-controls.is-device ~ * :is(button, select, input, a, [tabindex]) {
+    scroll-margin-top: 6.5rem;
+  }
+}
+.net-traffic-down { color: var(--color-net-traffic-down); }
+.net-traffic-up { color: var(--color-net-traffic-up); }
+.net-traffic-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.55;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.net-traffic-fill { fill: var(--color-net-traffic-down); fill-opacity: .16; }
+.net-traffic-tip[hidden] { display: none; }
+.net-traffic-tip-rates { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.net-traffic-stats {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--color-line-soft);
+}
+.net-traffic-stats[hidden] { display: none; }
+.net-traffic-stats dt, .net-traffic-stats small {
+  color: var(--color-text-muted);
+  font-size: .72rem;
+  line-height: 1.25;
+}
+.net-traffic-stats dd {
+  margin: 1px 0 0;
+  font-size: .92rem;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.net-traffic-stats small { display: block; margin-top: 1px; font-weight: 400; }
 .net-loss-section {
   margin-top: 10px;
   padding-top: 10px;
@@ -446,6 +497,13 @@
     gap: 12px 0;
   }
   .net-rail-wrap { position: static; }
+  .net-traffic-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    padding: 10px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--color-line-soft);
+  }
   .net-legend-rail {
     position: static;
     height: auto;
@@ -529,7 +587,7 @@
 .net-brush { fill: var(--color-net-series-1); fill-opacity: .16; stroke: var(--color-net-series-1); stroke-opacity: .45; pointer-events: none; }
 
 /* Chart Hover Tooltip */
-.net-tooltip {
+:is(.net-tooltip, .net-traffic-tip) {
   position: absolute;
   z-index: 30;
   top: 10px;
@@ -548,6 +606,7 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.net-traffic-tip { min-width: min(174px, 100%); }
 .net-tip-head {
   display: flex;
   align-items: center;

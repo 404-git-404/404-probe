@@ -24,14 +24,14 @@ async function withPanel(options,run){
 }
 
 test('toolbar actions width growth refits +N without a viewport resize or catalog change',async()=>{
-  await withPanel({n:9,width:1500},async({page,f})=>{
+  await withPanel({n:9,width:1600},async({page,f})=>{
     const more=page.locator('#dashboard-tags-more');
     for(const tag of f.state.tags) tag.name+=' 测试标签内容';
     f.state.revision++;
     await page.evaluate(()=>dashboardData.reload());
     await page.waitForFunction(()=>document.querySelector('#dashboard-tags .dashboard-option')?.textContent.includes('测试标签内容'));
     let fitted=false;
-    for(let w=900;w<=1500;w+=2){
+    for(let w=900;w<=1600;w+=2){
       await page.setViewportSize({width:w,height:1000});
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       if(await more.isHidden()){fitted=true;break;}

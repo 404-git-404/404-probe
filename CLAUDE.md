@@ -20,21 +20,20 @@ Server、Agent 和发布元数据分别在 `cmd/server`、`cmd/agent`、`cmd/rel
 - 全仓测试使用非 root。Linux root 安装器测试经 `scripts/installer-fixture.py`，要求金丝雀、宿主路径和服务快照、设备 mode/uid/gid/ctime 比对通过。禁止在真实安装主机上用 root 直接跑全仓测试。明确记录 PASS、SKIP 和首次失败，复测保留独立日志。
 - 旧 Node 基线是改用编译机之前在本机环境记录的：`test-p1-agent-state.cjs`（24/51）、`test-p2c-google-ui.cjs`（3/2）、`test-n3-network-quality.cjs`（10/4）以及 `test-m02-real-chain.cjs` 的 R33 焦点检查（6/1）。只有核对为相同基线的失败才归入历史问题。编译机（Node 24）上 2026-12-23 按默认 `node` 阶段跑 `6451fb2bb`：`test-m02-real-chain.cjs` 和 `test-p1-agent-state.cjs` 通过，`test-p2c-google-ui.cjs` 仍是 2 个已知失败，`test-n3-network-quality.cjs` 不在默认选择里、没有跑。Go 偶发和 root 夹具历史见 v1.3.1 发布报告，先保留首次结果再针对性复测。
 - 编译机上的布局差异：`test-v183-gm-s1-browser.cjs` 的 A/B/C 用例在 `rail rows fit without clipping` 断言失败，v1.8.5 的代码在该机上同样失败，不是回归。它没有记入 `release-node-known-failures.json`，所以 `node` 阶段退出码为 1，要人工核对失败的只有这一条。
-- 已知偶发（v1.5.0 S2 评审登记）：`internal/server` 的 `TestPlanRenewalCleanupRealBatchesStartupTickerAndShutdown` 在本机 WSL2 Debian 的 `-race` 下偶发 `plan_renewal_retention_test.go:124: database is locked (5) (SQLITE_BUSY)`（约 4 秒处失败）。`-count=20` 单跑该用例：本版之前的基线 `c4e18b6e9` 和候选各有失败轮次，基线上也有，不是回归（续期相关文件自 v1.4.1 起没有改动）；Windows 的 `-race` 没见到，编译机上没有专门复现过。遇到时保留首次失败，单独重跑，不把重跑通过写成首次通过。这一版不修。
 - 仓库文本一律 LF，Git 使用 `core.autocrlf=false`。提交用 `type(scope): subject`，作者邮箱为 `305518817+404-git-404@users.noreply.github.com`。同一版本指定一方负责数据库迁移。
 
 ## 发布
 
-1. 各批次互审后，从 `main` 开出 `dev/v2.0.0`。合入已评审的前端、后端和文档改动，全部合并后统一跑一次全量测试，再做发布准备并推送开发分支。通过后进入 C 段发布和真机验证。
+1. 各批次互审后合入 `dev/v2.1.0`（已包含 `main` 上的 v2.0.0）。全部合并后统一跑一次全量测试，做发布准备并推送开发分支。先用本地构建的测试版装到测试机给维护者试用，试用通过后才进入 C 段正式发布。没改到主备和就近访问的产品代码时，不跑 `chaos`、面板随机故障、`internal/ha` 的 `race` 和真机换班。
 2. 准备 UTF-8 LF 的发布说明，再用下列命令生成候选。输出路径使用仓库外的 ASCII 正斜杠路径。
 
    ```powershell
-   python -B scripts/release.py prepare --version v2.0.0 --from-version v1.9.0 --upgrade-floor v1.8.5 --out D:/Claude-Github/release-records/v2.0.0/tmp-rel/prepare --notes D:/Claude-Github/release-records/v2.0.0/tmp-rel/RELEASE_NOTES_v2.0.0.md
+   python -B scripts/release.py prepare --version v2.1.0 --from-version v2.0.0 --upgrade-floor v1.9.0 --out D:/Claude-Github/release-records/v2.1.0/tmp-rel/prepare --notes D:/Claude-Github/release-records/v2.1.0/tmp-rel/RELEASE_NOTES_v2.1.0.md
    ```
 
-   命令在独立克隆产生候选提交。快速档用 `bt` 在编译机上跑：`quick`、`fixtures`（动态安装器夹具，零跳过）、`release.py shell`，再用 `release.py build` 和 `verify` 生成和校验七件产物。新增或改动的前端测试沿用交叉评审结果或单独补测。A 段沿用改动包的竞态检查结果。
-3. v2.0.0 支持从 v1.9.0 或 v1.8.5 升级，最低数据库 schema 为 56，当前 schema 为 57，本版没有新迁移。C 段在测试机做主备升级和单机升级验证。单机日常升级先升 Server，再由面板升级 Agent；主备模式只能先升级备机，步骤见 [docs/ha.md](docs/ha.md)。就近访问开着时，备机升级会一起换掉面板程序。升级窗口由安装器保证。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
-4. C 段将验收通过的候选合入 `main` 并推到 `release/v2.0.0`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，把 v2.0.0 标为 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
+   命令在独立克隆产生候选提交。快速档用 `bt` 在编译机上跑：`quick`、`node`、`fixtures`（动态安装器夹具，零跳过）、`release.py shell`，再用 `release.py build` 和 `verify` 生成和校验七件产物。A 段沿用改动包的竞态检查结果。
+3. v2.1.0 支持从 v2.0.0 或 v1.9.0 升级，最低数据库 schema 为 57，当前 schema 为 58。本版有一个迁移（58，离线记录），Server 第一次启动时执行，升级成功后不能直接换回旧程序。单机日常升级先升 Server，再由面板升级 Agent；主备模式只能先升级备机，数据库在备机接手、新版本第一次启动时迁移，步骤和退回办法见 [docs/ha.md](docs/ha.md)。就近访问开着时，备机升级会一起换掉面板程序。升级窗口由安装器保证。R31 登记表在下版补入正式 tag 提交、schema 和表增删。
+4. C 段将验收通过的候选合入 `main` 并推到 `release/v2.1.0`，注释 tag 指向候选提交。创建 release 时先用 `--latest=false`，附七件资产和 `SHA256SUMS` 自身摘要。下载回核对全部资产以及正文摘要，再执行测试机升级和验收。维护者确认后进入 D 段，把 v2.1.0 标为 latest 并整理 ROADMAP。推送传输中断先用 `git ls-remote` 核对状态，状态明确且未变时可原样重试。
 
 Web 升级按精确 tag 解析目标版本。目标 release 必须是已发布的正式版本，草稿和预发布均不可用。测试 Server 必须运行该 release 对应的提交。
 

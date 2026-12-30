@@ -525,6 +525,9 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := app.StartPresenceTracking(ctx); err != nil {
+		slog.Error("record Server start", "error", err)
+	}
 	httpServer := &http.Server{Addr: *listen, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	cleanupDone := make(chan struct{})
 	schedulerDone := make(chan struct{})
@@ -579,9 +582,7 @@ func serve(args []string) error {
 		}
 		return err
 	case <-ctx.Done():
-		if authority != nil {
-			_ = authority.PauseServing()
-		}
+		finishPresenceOnContextDone(authority, app.FinishPresenceTracking)
 		app.Shutdown()
 		return shutdownHTTPServer(httpServer, 10*time.Second)
 	case <-fenced:
@@ -597,6 +598,24 @@ func serve(args []string) error {
 type httpShutdownController interface {
 	Shutdown(context.Context) error
 	Close() error
+}
+
+type shutdownAuthority interface {
+	Serving() bool
+	Valid() bool
+	PauseServing() error
+}
+
+func finishPresenceOnContextDone(authority shutdownAuthority, finish func()) {
+	if authority == nil {
+		finish()
+		return
+	}
+	wasServing := authority.Serving()
+	_ = authority.PauseServing()
+	if wasServing && authority.Valid() {
+		finish()
+	}
 }
 
 func shutdownHTTPServer(server httpShutdownController, timeout time.Duration) error {

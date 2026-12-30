@@ -360,7 +360,9 @@ func renewalFileApp(t *testing.T) (*App, *storage.Store, *sql.DB, string) {
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA foreign_keys=ON`); err != nil {
+	// The App writes through its own connection; wait for it instead of failing
+	// with SQLITE_BUSY.
+	if _, err := db.Exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { a.Shutdown(); db.Close(); s.Close() })

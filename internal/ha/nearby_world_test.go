@@ -74,21 +74,21 @@ type nbBox struct {
 	lat, lon float64
 	city     string
 
-	mu           sync.Mutex
-	active       map[string]bool
-	enabled      map[string]bool
-	restarts     map[string]int
+	mu                 sync.Mutex
+	active             map[string]bool
+	enabled            map[string]bool
+	restarts           map[string]int
 	account            bool
 	serverPanel        bool
 	serverRefusesPanel bool
 	serverPaused       bool // handing duty over: everything is 503
 	serverStatus       int  // if non-zero, override Server HTTP status
 	panelVersion       string
-	failStart    string // a unit that does not start
-	real         nbReal // nil: nothing really runs
-	oldFlag      bool   // cloudflared without --token-file
-	output       *nbConsole
-	env          *nearby.Env
+	failStart          string // a unit that does not start
+	real               nbReal // nil: nothing really runs
+	oldFlag            bool   // cloudflared without --token-file
+	output             *nbConsole
+	env                *nearby.Env
 }
 
 // nbReal stands in for the simulation where processes really run.
@@ -521,7 +521,7 @@ func (m *nbBox) clean() {
 func (w *nbWorld) on(answers ...string) error {
 	w.t.Helper()
 	if answers == nil {
-		answers = []string{"panel.example.com", "洛杉矶", "法兰克福", "y", "", ""}
+		answers = []string{"panel.example.com", "洛杉矶", "法兰克福", "y"}
 	}
 	w.fresh()
 	w.primary.output.mu.Lock()

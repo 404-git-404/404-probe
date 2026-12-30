@@ -154,6 +154,9 @@ type Runner struct {
 	logger                       *slog.Logger
 	epoch                        uint64
 	sessionID                    string
+	previousExit                 string
+	previousExitSent             atomic.Bool
+	exitMarkTimeout              time.Duration
 	executor                     Executor
 	reportAgentVersion           bool
 	reportUpdaterHealth          bool
@@ -335,8 +338,33 @@ func newRunner(config Config, logger *slog.Logger, executor Executor) (*Runner, 
 func (r *Runner) Run(parent context.Context) error {
 	// Local sampling and report sequence belong to the entire session. Only
 	// the authenticated workers get a new cancellation scope after a 401.
-	ctx, cancel := context.WithCancel(parent)
+	markStopped := r.trackPreviousExit()
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(parent, func() {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			markStopped()
+		}()
+		wait := r.exitMarkTimeout
+		if wait <= 0 {
+			wait = defaultExitMarkTimeout
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			r.logger.Warn("write Agent exit marker timed out", "timeout", wait)
+		}
+		cancel()
+		close(stopped)
+	})
 	err := r.run(ctx)
+	if !stop() {
+		<-stopped
+	}
 	cancel()
 	if terminalCredential(err) {
 		return r.stopRetiredAgent(parent, err)
@@ -914,6 +942,9 @@ func (r *Runner) updaterHealth(ctx context.Context) protocol.UpdaterHealth {
 func (r *Runner) post(ctx context.Context, report protocol.Report, askBackfill bool) (response protocol.ReportResponse, err error) {
 	defer func() {
 		r.outboundGraphSupported.Store(err == nil && response.Accepted && response.Capabilities.OutboundGraph)
+		if err == nil && response.Accepted {
+			r.previousExitSent.Store(true)
+		}
 	}()
 	body, err := json.Marshal(report)
 	if err != nil {
@@ -933,6 +964,9 @@ func (r *Runner) post(ctx context.Context, report protocol.Report, askBackfill b
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.config.Token)
+	if r.previousExit != "" && !r.previousExitSent.Load() {
+		req.Header.Set(protocol.AgentPreviousExitHeader, r.previousExit)
+	}
 	req.Header.Set(protocol.QualityTCPLossHeader, protocol.QualityTCPLossSemantics)
 	req.Header.Set(protocol.SystemCheckHeader, "1")
 	if report.SystemUpdateResult != nil {

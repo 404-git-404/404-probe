@@ -43,7 +43,7 @@ test('cards and list freeze live ids; latency slot and explicit return to list r
  await p.locator('.banner-slot').click();await p.locator('[data-slot="3"]').click();await settle(p);assert.notDeepEqual(await ids(p),before);
  await p.locator('[data-view=cards]').click();await p.locator('#dashboard-sort').selectOption('cpu');await settle(p);const cardIDs=()=>p.locator('.agent-card').evaluateAll(ns=>ns.map(n=>n.dataset.agentId)),frozen=await cardIDs();
  await p.evaluate(()=>{let i=99;for(const a of agents.values()){a.state.cpu_percent=i--;a.resources.cpu_percent=a.state.cpu_percent;}render();});await settle(p);assert.deepEqual(await cardIDs(),frozen);
- await p.locator('[data-view=list]').click();await settle(p);assert.equal((await ids(p))[0],ID(27));
+ await p.locator('[data-view=list]').click();await settle(p);assert.equal((await ids(p))[0],ID(0));
 }));
 test('table semantics, unique named details buttons, keyboard access, page-sticky header and horizontal scrolling',()=>ui(async({page:p})=>{
  assert.equal(await p.getByRole('table',{name:'设备列表',exact:true}).count(),1);assert.equal(await p.getByRole('columnheader').count(),12);

@@ -361,13 +361,14 @@ func TestMigration56To57CopiesExistingRebootsAndHistoryMatching(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reopen: migration 57 runs.
-	s, err := Open(ctx, path)
+	// Reopen through the current schema and check the migrated reboot records.
+	// Schema 56 is below the direct upgrade floor, so open without it.
+	s, err := openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 57 {
+	if v, err := s.SchemaVersion(ctx); err != nil || v != currentSchemaVersion {
 		t.Fatalf("schema version = %d, err = %v", v, err)
 	}
 

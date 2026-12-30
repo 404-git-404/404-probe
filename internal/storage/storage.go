@@ -21,12 +21,12 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 57
+const currentSchemaVersion = 58
 
 func SupportedSchemaVersion() int { return currentSchemaVersion }
 
 // 每个版本发布前按升级支持策略更新。v1.2.1 uses schema 37; v1.3.0 and v1.3.1 use schema 38.
-const minimumUpgradeSchemaVersion = 56
+const minimumUpgradeSchemaVersion = 57
 
 var (
 	ErrUnauthorized             = errors.New("unauthorized")
@@ -34,7 +34,7 @@ var (
 	ErrAgentDisabled            = fmt.Errorf("agent disabled: %w", ErrUnauthorized)
 	ErrUnsupportedSchemaVersion = errors.New("unsupported newer schema version")
 	ErrDatabaseWriterBusy       = errors.New("database directory already has an incompatible Server writer")
-	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.8.5 (PROBE_404_VERSION=v1.8.5); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
+	ErrSchemaTooOld             = errors.New("database_schema_too_old: database version is too old for a direct upgrade to this release; first upgrade with install.sh from release v1.9.0 (PROBE_404_VERSION=v1.9.0); if that installer also reports that your version is too old, follow its instructions to upgrade step by step; no database migrations were run")
 	ErrUpgradeNotFound          = errors.New("upgrade operation not found")
 	ErrUpgradeConflict          = errors.New("agent already has an active upgrade")
 	ErrUpgradeTransition        = errors.New("invalid upgrade status transition")
@@ -50,6 +50,7 @@ type Store struct {
 	dashboardSlots      dashboardSlotCache
 	db                  *sql.DB
 	networkStatusDB     *sql.DB
+	trafficRangeDB      *sql.DB
 	databasePath        string
 	releaseWriter       func() error
 	checkpointHook      atomic.Pointer[func(context.Context) (WALHealth, error)]
@@ -57,6 +58,8 @@ type Store struct {
 	qualityBudgetCache  qualityBudget
 	qualityBudgetAt     time.Time
 	qualityDiskObserve  func() (qualityDisk, error)
+	qualityRollupMu     sync.Mutex
+	qualityRollupHours  qualityDirtyHours
 }
 
 type DatabaseVerification struct {
@@ -271,7 +274,8 @@ func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bo
 			db.Close()
 			return nil, err
 		}
-		reader, err := sql.Open("sqlite", sqliteReadOnlyDSN(readerPath)+"&_pragma=busy_timeout%285000%29")
+		dsn := sqliteReadOnlyDSN(readerPath) + "&_pragma=busy_timeout%285000%29"
+		reader, err := sql.Open("sqlite", dsn)
 		if err != nil {
 			db.Close()
 			return nil, err
@@ -280,6 +284,16 @@ func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bo
 		// not occupy the only connection that accepts Agent reports.
 		reader.SetMaxOpenConns(1)
 		s.networkStatusDB = reader
+		// A cold traffic scan can read much of minute_metrics. Keep its
+		// connection separate from the other network status reads.
+		trafficReader, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			reader.Close()
+			db.Close()
+			return nil, err
+		}
+		trafficReader.SetMaxOpenConns(1)
+		s.trafficRangeDB = trafficReader
 	}
 	return s, nil
 }
@@ -312,6 +326,9 @@ func (s *Store) Close() error {
 	var readerErr error
 	if s.networkStatusDB != nil {
 		readerErr = s.networkStatusDB.Close()
+	}
+	if s.trafficRangeDB != nil {
+		readerErr = errors.Join(readerErr, s.trafficRangeDB.Close())
 	}
 	dbErr := s.db.Close()
 	if s.releaseWriter != nil {
@@ -1148,6 +1165,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 57: %w", err)
 		}
 	}
+	if version < 58 && !migration34Skip {
+		if err := migrateOutages58Tx(ctx, tx); err != nil {
+			return fmt.Errorf("migration 58: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -1625,7 +1647,7 @@ func (s *Store) ProcessReportWithOfflineTimeout(ctx context.Context, authenticat
 	if err := writeStateTx(ctx, tx, state); err != nil {
 		return State{}, false, "", err
 	}
-	if err := recordPresenceReportTx(ctx, tx, authenticatedID, received, offlineTimeout); err != nil {
+	if err := recordPresenceReportTx(ctx, tx, previous, state, r.PreviousExit, offlineTimeout); err != nil {
 		return State{}, false, "", err
 	}
 	if err := saveAgentManagementCapabilitiesTx(ctx, tx, authenticatedID, r, received); err != nil {

@@ -24,8 +24,8 @@ type PresenceHistory struct {
 	Events        []PresenceEvent `json:"events"`
 }
 
-func recordPresenceReportTx(ctx context.Context, tx *sql.Tx, id string, received time.Time, timeout time.Duration) error {
-	at := received.UnixMilli()
+func recordPresenceReportTx(ctx context.Context, tx *sql.Tx, previous, current State, previousExit string, timeout time.Duration) error {
+	id, at := current.AgentID, current.LastSeen
 	var deadline int64
 	err := tx.QueryRowContext(ctx, `SELECT offline_at FROM agent_presence WHERE agent_id=?`, id).Scan(&deadline)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -37,7 +37,11 @@ func recordPresenceReportTx(ctx context.Context, tx *sql.Tx, id string, received
 		}
 	}
 	if deadline < at {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_presence_events(agent_id,at,kind) VALUES(?,?,'online')`, id, at); err != nil {
+		reason, err := outageRecoveryReason(ctx, tx, previous, current, previousExit)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_presence_events(agent_id,at,kind,reason) VALUES(?,?,'online',NULLIF(?,''))`, id, at, reason); err != nil {
 			return err
 		}
 	}
@@ -74,7 +78,13 @@ func (s *Store) SweepPresence(ctx context.Context, now time.Time) error {
 		) ON CONFLICT(agent_id) DO UPDATE SET kind=excluded.kind`, cutoff, cutoff); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_presence_events WHERE at<?`, cutoff); err != nil {
+	// Keep the original start of an outage crossing the retention boundary.
+	if _, err := tx.ExecContext(ctx, `WITH last_before_cutoff AS MATERIALIZED (
+		SELECT e.id FROM agent_presence_events e WHERE e.at<? AND e.kind IN ('offline','resumed')
+			AND e.id=(SELECT p.id FROM agent_presence_events p
+				WHERE p.agent_id=e.agent_id AND p.at<? ORDER BY p.at DESC,p.id DESC LIMIT 1)
+	)
+	DELETE FROM agent_presence_events WHERE at<? AND id NOT IN (SELECT id FROM last_before_cutoff)`, cutoff, cutoff, cutoff); err != nil {
 		return err
 	}
 	return tx.Commit()

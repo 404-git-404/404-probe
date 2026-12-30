@@ -1,6 +1,6 @@
 // v1.6.1 GM-S1 acceptance suite: Outbound Canvas Interaction Redesign
 // Covers: dynamic visibility & auto-collapse, single header output port (selector green / urltest purple),
-// wire-drag & child-group drawer drag + merge animation, free 2D node drag & v:2/v:1 layout storage,
+// wire-drag & child-group drawer drag + merge animation, free 2D node drag & v:3/v:1 layout storage,
 // wheel/Shift+wheel/blank-drag pan with bounds clamping, first-time guided tour & '?' replay,
 // right sidebar legend/help contrast, XSS safety, switch/refresh separation, 300-node performance
 // (refresh longtask + wire-drag & sub-drag frame times), and dark/light screenshots.
@@ -109,9 +109,9 @@ function makeRichGraph(now) {
 
 // ---------------------------------------------------------------------------
 // 1. Unit tests: dynamic visibility, auto-collapse, shared child/exit retention,
-//    multi-depth longest-path layering, cycle safety, v:2/v:1 storage, CSS tokens
+//    multi-depth longest-path layering, cycle safety, v:3/v:1 storage, CSS tokens
 // ---------------------------------------------------------------------------
-test('unit: visibility rules, auto-collapse, shared retention, no column labels, cycle safety, v2/v1 storage, and CSS tokens', () => {
+test('unit: visibility rules, auto-collapse, shared retention, no column labels, cycle safety, v3/v1 storage, and CSS tokens', () => {
   const rich = makeRichGraph(Date.now());
   const layout = OutboundCanvas.computeLayout(rich.graph);
   assert.equal(layout.hasGroups, true);
@@ -121,14 +121,13 @@ test('unit: visibility rules, auto-collapse, shared retention, no column labels,
   // Active child groups Auto-HK & Manual-JP are visible; unused Backup-Sub is hidden.
   assert.deepEqual(layout.columns[1].map(n => n.name), ['Auto-HK', 'Manual-JP']);
   assert.equal(layout.nodes.has('Backup-Sub'), false);
-  // Exits: union of direct exit members of visible groups; sg-only & orphan-exit excluded.
+  // The drawer has the union of visible group exit members. The canvas has current exits.
   const exitNames = layout.columns[2].map(n => n.name);
-  assert.equal(exitNames.includes('sg-only'), false);
-  assert.equal(exitNames.includes('orphan-exit'), false);
-  assert.equal(exitNames.filter(n => n === 'direct').length, 1);
-  assert.equal(exitNames.filter(n => n === 'us-vless').length, 1);
-  assert.equal(exitNames.includes('hk-hy2'), true);
-  assert.equal(exitNames.includes('jp-vless'), true);
+  assert.deepEqual(exitNames, ['hk-hy2', 'jp-vless']);
+  assert.deepEqual([...layout.exits.keys()], ['direct', 'us-vless', 'hk-hy2', 'hk-ss', 'jp-vless']);
+  assert.equal(layout.exits.has('sg-only'), false);
+  assert.equal(layout.exits.has('orphan-exit'), false);
+  assert.deepEqual(layout.exits.get('direct').groups, ['Streaming', 'Proxy', 'Auto-HK', 'Manual-JP']);
 
   // Switch Streaming to direct -> Auto-HK and its unique exits (hk-hy2, hk-ss) collapse; direct stays.
   const collapsedGraph = structuredClone(rich.graph);
@@ -183,7 +182,7 @@ test('unit: visibility rules, auto-collapse, shared retention, no column labels,
   const noGroups = OutboundCanvas.computeLayout({nodes: [{name: 'direct', type: 'direct'}]});
   assert.equal(noGroups.hasGroups, false);
 
-  // Storage v:2 write/read + v:1 backward-compatible read (auto X, saved Y)
+  // Storage v:3 write/read + v:1 backward-compatible group read (auto X, saved Y)
   const store = new Map();
   const mockStorage = {
     getItem: k => store.has(k) ? store.get(k) : null,
@@ -191,17 +190,17 @@ test('unit: visibility rules, auto-collapse, shared retention, no column labels,
     removeItem: k => store.delete(k),
   };
   mockStorage.setItem(OutboundCanvas.LAYOUT_KEY_PREFIX + 'ag1', JSON.stringify({v: 1, positions: [['Streaming', 195], ['__proto__', 310]]}));
-  const loadedV1 = OutboundCanvas.readSavedLayout(mockStorage, 'ag1', new Set(['Streaming', '__proto__']));
+  const loadedV1 = OutboundCanvas.readSavedLayout(mockStorage, 'ag1', new Map([['Streaming', {type: 'selector'}], ['__proto__', {type: 'urltest'}]]));
   assert.deepEqual(loadedV1.get('Streaming'), {x: null, y: 195});
   assert.deepEqual(loadedV1.get('__proto__'), {x: null, y: 310});
 
-  const v2Map = new Map([['__proto__', {x: 120, y: 210}], ['constructor', {x: 420, y: 150}]]);
-  OutboundCanvas.writeSavedLayout(mockStorage, 'ag2', v2Map);
-  const rawV2 = JSON.parse(mockStorage.getItem(OutboundCanvas.LAYOUT_KEY_PREFIX + 'ag2'));
-  assert.equal(rawV2.v, 2);
-  const loadedV2 = OutboundCanvas.readSavedLayout(mockStorage, 'ag2', new Set(['__proto__', 'constructor']));
-  assert.deepEqual(loadedV2.get('__proto__'), {x: 120, y: 210});
-  assert.deepEqual(loadedV2.get('constructor'), {x: 420, y: 150});
+  const v3Map = new Map([['__proto__', {x: 120, y: 210}], ['constructor', {x: 420, y: 150}]]);
+  OutboundCanvas.writeSavedLayout(mockStorage, 'ag2', v3Map);
+  const rawV3 = JSON.parse(mockStorage.getItem(OutboundCanvas.LAYOUT_KEY_PREFIX + 'ag2'));
+  assert.equal(rawV3.v, 3);
+  const loadedV3 = OutboundCanvas.readSavedLayout(mockStorage, 'ag2', new Map([['__proto__', {type: 'selector'}], ['constructor', {type: 'vless'}]]));
+  assert.deepEqual(loadedV3.get('__proto__'), {x: 120, y: 210});
+  assert.deepEqual(loadedV3.get('constructor'), {x: 420, y: 150});
 
   // Sidebar badges & Selector error translations
   assert.deepEqual(OutboundCanvas.navBadge({version: 'v1.6.0', outbounds: {configured: false}}), {text: '无 sing-box', tone: 'muted'});
@@ -379,6 +378,18 @@ async function openScenario({width = 1440, height = 900, theme = 'dark', skinCSS
 // ---------------------------------------------------------------------------
 // 2. Full Desktop Browser E2E (both dark & light themes + all required screenshots)
 // ---------------------------------------------------------------------------
+async function pullCanvasExit(page, name, x, y) {
+  const stage = await page.locator('.ob-stage').boundingBox();
+  const row = page.locator('.ob-exit-row[data-exit-name="' + name + '"]');
+  await row.scrollIntoViewIfNeeded();
+  const box = await row.boundingBox();
+  await page.mouse.move(box.x + Math.min(15, box.width / 2), box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stage.x + stage.width * x, stage.y + stage.height * y, {steps: 8});
+  await page.mouse.up();
+  await page.locator('.ob-node[data-node-name="' + name + '"]').waitFor({state: 'visible'});
+}
+
 for (const theme of ['dark', 'light']) {
   test(`browser (${theme}): tour, visibility, wire-drag, drawer drag/merge/fail, auto-collapse, free drag, pan/scroll, states & screenshots`, async () => {
     const s = await openScenario({width: 1440, height: 900, theme, tourDone: false});
@@ -419,22 +430,24 @@ for (const theme of ['dark', 'light']) {
       assert.equal(await page.locator('.ob-title').textContent(), 'Tokyo-Edge-1 · 出站画布');
       assert.match(await page.locator('.ob-subtitle').textContent(), /^更新于 .+前$/);
 
-      // --- First-time guided tour (4 steps) ---
+      // --- First-time guided tour (5 steps) ---
       const tourLayer = page.locator('.ob-tour-layer');
       await tourLayer.waitFor({state: 'visible'});
-      assert.equal(await page.locator('.ob-tour-step').textContent(), '1 / 4');
-      assert.equal(await page.locator('.ob-tour-title').textContent(), '拖线切换出口');
+      assert.equal(await page.locator('.ob-tour-step').textContent(), '1 / 5');
+      assert.equal(await page.locator('.ob-tour-title').textContent(), '从抽屉拖出出口');
       await capture(page, `${theme}-08-tour-step1`);
 
-      // Click backdrop to advance step 1 -> 2 -> 3 -> 4
       await page.locator('.ob-tour-backdrop').click({position: {x: 40, y: 40}});
-      assert.equal(await page.locator('.ob-tour-step').textContent(), '2 / 4');
+      assert.equal(await page.locator('.ob-tour-step').textContent(), '2 / 5');
+      assert.equal(await page.locator('.ob-tour-title').textContent(), '拖线切换出口');
+      await page.locator('.ob-tour-next').click();
+      assert.equal(await page.locator('.ob-tour-step').textContent(), '3 / 5');
       assert.equal(await page.locator('.ob-tour-title').textContent(), '拖出子分组');
       await page.locator('.ob-tour-next').click();
-      assert.equal(await page.locator('.ob-tour-step').textContent(), '3 / 4');
+      assert.equal(await page.locator('.ob-tour-step').textContent(), '4 / 5');
       assert.equal(await page.locator('.ob-tour-title').textContent(), '自动收起');
       await page.locator('.ob-tour-next').click();
-      assert.equal(await page.locator('.ob-tour-step').textContent(), '4 / 4');
+      assert.equal(await page.locator('.ob-tour-step').textContent(), '5 / 5');
       assert.equal(await page.locator('.ob-tour-title').textContent(), '调整画面');
       assert.equal(await page.locator('.ob-tour-next').textContent(), '完成');
       await capture(page, `${theme}-09-tour-last`);
@@ -446,7 +459,7 @@ for (const theme of ['dark', 'light']) {
       // '?' button replays tour; '跳过' dismisses it
       await page.locator('.ob-tour-btn[aria-label="操作引导"]').click();
       await tourLayer.waitFor({state: 'visible'});
-      assert.equal(await page.locator('.ob-tour-step').textContent(), '1 / 4');
+      assert.equal(await page.locator('.ob-tour-step').textContent(), '1 / 5');
       await page.locator('.ob-tour-skip').click();
       await tourLayer.waitFor({state: 'hidden'});
 
@@ -483,6 +496,9 @@ for (const theme of ['dark', 'light']) {
       await capture(page, `${theme}-01-default`);
       await captureTo(v170ScreensDir, page, `${theme}-01-canvas-default`);
 
+      const pull = (name, x, y) => pullCanvasExit(page, name, x, y);
+      await pull('direct', 0.73, 0.55);
+      await pull('hk-ss', 0.73, 0.71);
       // --- Selection & candidate lines (only visible exits) ---
       await page.locator('.ob-node[data-node-name="Streaming"] .ob-node-head').click();
       const selFacts = await page.evaluate(() => ({
@@ -584,6 +600,7 @@ for (const theme of ['dark', 'light']) {
       assert.equal(await page.locator('.ob-node[data-node-name="Manual-JP"]').count(), 1);
       // Now switch Proxy to us-vless -> Manual-JP and jp-vless auto-collapse, while us-vless and direct remain!
       const proxyPort = await page.locator('.ob-out-port[data-out-port-group="Proxy"]').boundingBox();
+      await pull('us-vless', 0.72, 0.72);
       const usBox = await page.locator('.ob-node[data-node-name="us-vless"]').boundingBox();
       await page.mouse.move(proxyPort.x + proxyPort.width / 2, proxyPort.y + proxyPort.height / 2);
       await page.mouse.down();
@@ -703,14 +720,15 @@ for (const theme of ['dark', 'light']) {
       });
       assert.ok(afterFree.left >= beforeFree.left + 60, `expected free X move: ${beforeFree.left} -> ${afterFree.left}`);
       assert.ok(afterFree.top >= beforeFree.top + 60, `expected free Y move: ${beforeFree.top} -> ${afterFree.top}`);
-      const storedV2 = await page.evaluate(k => JSON.parse(localStorage.getItem(k) || 'null'), layoutKey);
-      assert.equal(storedV2?.v, 2);
-      const storedMap = new Map(storedV2.positions.map(([n, x, y]) => [n, [x, y]]));
+      const storedV3 = await page.evaluate(k => JSON.parse(localStorage.getItem(k) || 'null'), layoutKey);
+      assert.equal(storedV3?.v, 3);
+      const storedMap = new Map(storedV3.positions.map(([n, x, y]) => [n, [x, y]]));
       assert.deepEqual(storedMap.get('Manual-JP'), [Math.round(afterFree.left), Math.round(afterFree.top)]);
       await capture(page, `${theme}-07-node-freely-dragged`);
 
       // Collapse Manual-JP (both Streaming & Proxy switch to direct) -> Manual-JP disappears,
       // then switch Streaming back to Manual-JP via wire/drawer -> Manual-JP returns to its saved position!
+      await pull('direct', 0.72, 0.66);
       for (const grp of ['Streaming', 'Proxy']) {
         const pBox = await page.locator(`.ob-out-port[data-out-port-group="${grp}"]`).boundingBox();
         const dBox = await page.locator('.ob-node[data-node-name="direct"]').boundingBox();
@@ -771,6 +789,7 @@ for (const theme of ['dark', 'light']) {
       await page.locator('.ob-stale-banner').waitFor({state: 'visible'});
       assert.match(await page.locator('.ob-stale-banner').textContent(), /数据已过期，.+前更新/);
       const stalePort = page.locator('.ob-out-port[data-out-port-group="Streaming"]');
+      await pull('direct', 0.72, 0.57);
       const staleExit = page.locator('.ob-node[data-node-name="direct"]');
       assert.match(await stalePort.getAttribute('class'), /\bis-disabled\b/);
       const requestsBeforeStaleDrag = s.switchRequests.length;
@@ -806,7 +825,7 @@ for (const theme of ['dark', 'light']) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Tour edge cases: no child groups (3 steps, highlights exit col) & localStorage unavailable
+// 3. Tour edge cases: no child groups (4 steps, highlights exits) & localStorage unavailable
 // ---------------------------------------------------------------------------
 test('browser: tour skips step 2 when no child groups exist and handles unavailable localStorage without error', async () => {
   const s = await openScenario({
@@ -835,13 +854,16 @@ test('browser: tour skips step 2 when no child groups exist and handles unavaila
     await page.locator(`#dashboard-outbounds-machines .ob-machine-nav[data-ob-agent="${ID(0)}"]`).click();
     await page.locator('.ob-tour-layer').waitFor({state: 'visible'});
 
-    assert.equal(await page.locator('.ob-tour-step').textContent(), '1 / 3');
+    assert.equal(await page.locator('.ob-tour-step').textContent(), '1 / 4');
+    assert.equal(await page.locator('.ob-tour-title').textContent(), '从抽屉拖出出口');
+    await page.locator('.ob-tour-next').click();
+    assert.equal(await page.locator('.ob-tour-step').textContent(), '2 / 4');
     assert.equal(await page.locator('.ob-tour-title').textContent(), '拖线切换出口');
     await page.locator('.ob-tour-next').click();
-    assert.equal(await page.locator('.ob-tour-step').textContent(), '2 / 3');
+    assert.equal(await page.locator('.ob-tour-step').textContent(), '3 / 4');
     assert.equal(await page.locator('.ob-tour-title').textContent(), '自动收起');
     await page.locator('.ob-tour-next').click();
-    assert.equal(await page.locator('.ob-tour-step').textContent(), '3 / 3');
+    assert.equal(await page.locator('.ob-tour-step').textContent(), '4 / 4');
     assert.equal(await page.locator('.ob-tour-title').textContent(), '调整画面');
     assert.equal(await page.locator('.ob-tour-next').textContent(), '完成');
     await page.locator('.ob-tour-next').click();
@@ -884,7 +906,7 @@ test('browser: tour skips step 2 when no child groups exist and handles unavaila
       host.remove();
       return {opened, stepText, closed};
     });
-    assert.deepEqual(noStorageOk, {opened: true, stepText: '1 / 3', closed: true});
+    assert.deepEqual(noStorageOk, {opened: true, stepText: '1 / 4', closed: true});
     assert.deepEqual(s.errors, []);
   } finally {
     await s.close();
@@ -1059,6 +1081,14 @@ test('browser: switch result vs refresh separation via wire-drag (success+refres
       });
 
       const wireSwitch = targetName => {
+        if (!host.querySelector('.ob-node[data-node-name="' + targetName + '"]')) {
+          const row = host.querySelector('[data-exit-name="' + targetName + '"]');
+          const stage = host.querySelector('.ob-stage').getBoundingClientRect();
+          row.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, clientX: row.getBoundingClientRect().x, clientY: row.getBoundingClientRect().y}));
+          const drop = {button: 0, clientX: stage.x + stage.width * .75, clientY: stage.y + stage.height * .65};
+          window.dispatchEvent(new PointerEvent('pointermove', drop));
+          window.dispatchEvent(new PointerEvent('pointerup', drop));
+        }
         const port = host.querySelector('.ob-out-port[data-out-port-group="g"]');
         const target = host.querySelector(`.ob-node[data-node-name="${targetName}"]`);
         const pr = port.getBoundingClientRect();
@@ -1129,7 +1159,7 @@ test('browser: switch result vs refresh separation via wire-drag (success+refres
 // ---------------------------------------------------------------------------
 // 7. Layout storage edge cases: v:1 reading, v:2 __proto__/constructor, new node appended
 // ---------------------------------------------------------------------------
-test('browser: v1 layout reads y with auto x, v2 persists __proto__/constructor freely, new node appends to column bottom', async () => {
+test('browser: v1 group layout reads y with auto x, v3 persists __proto__/constructor, new exit appends to drawer', async () => {
   const f = await open(browser, {n: 1, width: 1440, height: 900, theme: 'dark'});
   const {page} = f;
   try {
@@ -1141,7 +1171,9 @@ test('browser: v1 layout reads y with auto x, v2 persists __proto__/constructor 
         graph: {
           nodes: [
             {name: 'g', type: 'selector', current: 'a', choices},
-            ...choices.map(name => ({name, type: 'direct'})),
+            {name: '__proto__', type: 'selector', current: 'p', choices: ['p']},
+            {name: 'constructor', type: 'selector', current: 'c', choices: ['c']},
+            ...[...choices, 'p', 'c'].map(name => ({name, type: 'direct'})),
           ],
         },
       });
@@ -1150,10 +1182,10 @@ test('browser: v1 layout reads y with auto x, v2 persists __proto__/constructor 
       document.body.append(host);
 
       const key = OutboundCanvas.LAYOUT_KEY_PREFIX + 'layoutedge';
-      // Seed v:1 format -> 'a' must keep auto X (332) and saved Y (215)
-      localStorage.setItem(key, JSON.stringify({v: 1, positions: [['a', 215]]}));
+      // Seed v:1 format -> 'g' must keep auto X (32) and saved Y (215)
+      localStorage.setItem(key, JSON.stringify({v: 1, positions: [['g', 215]]}));
 
-      let payload = make(['a', '__proto__', 'constructor']);
+      let payload = make(['a']);
       const view = OutboundCanvas.create({host, read: async () => structuredClone(payload)});
       const getPos = name => {
         for (const el of host.querySelectorAll('.ob-node')) {
@@ -1174,7 +1206,7 @@ test('browser: v1 layout reads y with auto x, v2 persists __proto__/constructor 
 
       view.show('layoutedge');
       await view.refresh();
-      const v1RestoredA = getPos('a');
+      const v1RestoredGroup = getPos('g');
 
       // Drag __proto__ and constructor freely in 2D
       dragNode('__proto__', 85, 75);
@@ -1187,28 +1219,31 @@ test('browser: v1 layout reads y with auto x, v2 persists __proto__/constructor 
       await view.refresh();
       const reopened = {proto: getPos('__proto__'), ctor: getPos('constructor')};
 
-      // Clean storage -> refresh inserts 'new' at index 0 -> 'new' appends to column bottom
+      // Clean storage -> refresh inserts 'new' at member index 0 -> 'new' appends to the drawer
       view.show(null);
       localStorage.removeItem(key);
       view.show('layoutedge');
       await view.refresh();
       const beforeNew = [getPos('a').y, getPos('__proto__').y, getPos('constructor').y];
-      payload = make(['new', 'a', '__proto__', 'constructor']);
+      payload = make(['new', 'a']);
       await view.refresh();
-      const afterNew = [getPos('new').y, getPos('a').y, getPos('__proto__').y, getPos('constructor').y];
+      const afterNew = [getPos('a').y, getPos('__proto__').y, getPos('constructor').y];
+      const drawerOrder = [...host.querySelectorAll('[data-exit-name]')].map(row => row.dataset.exitName);
+      const newCanvasPosition = getPos('new');
 
       view.close();
       host.remove();
       localStorage.removeItem(key);
-      return {v1RestoredA, afterDrag, savedRaw, reopened, beforeNew, afterNew};
+      return {v1RestoredGroup, afterDrag, savedRaw, reopened, beforeNew, afterNew, drawerOrder, newCanvasPosition};
     });
 
-    assert.equal(result.v1RestoredA.x, 332); // PAD_X (32) + 1 * COL_STEP (300)
-    assert.equal(result.v1RestoredA.y, 215);
-    assert.equal(result.savedRaw.v, 2);
+    assert.equal(result.v1RestoredGroup.x, 32); // First column PAD_X
+    assert.equal(result.v1RestoredGroup.y, 215);
+    assert.equal(result.savedRaw.v, 3);
     assert.deepEqual(result.reopened, result.afterDrag);
-    assert.deepEqual(result.afterNew.slice(1), result.beforeNew);
-    assert.ok(result.afterNew[0] > result.beforeNew[2]);
+    assert.deepEqual(result.afterNew, result.beforeNew);
+    assert.deepEqual(result.drawerOrder, ['a', 'p', 'c', 'new']);
+    assert.equal(result.newCanvasPosition, null);
     assert.deepEqual(f.errors, []);
   } finally {
     await f.close();
@@ -1218,7 +1253,7 @@ test('browser: v1 layout reads y with auto x, v2 persists __proto__/constructor 
 // ---------------------------------------------------------------------------
 // 7b. v:2 saved layout positions stay unchanged after removing column headers
 // ---------------------------------------------------------------------------
-test('browser: pre-existing v:2 saved layout restores exact node coordinates without shifting', async () => {
+test('browser: pre-existing v:2 layout restores exact group positions and discards exit positions', async () => {
   const s = await openScenario({width: 1440, height: 900, theme: 'dark', tourDone: true});
   const {page} = s;
   try {
@@ -1229,6 +1264,7 @@ test('browser: pre-existing v:2 saved layout restores exact node coordinates wit
         ['Streaming', 48, 40],
         ['Manual-JP', 375, 224],
         ['direct', 690, 152],
+        ['hk-hy2', 690, 200],
       ],
     };
     await page.evaluate(({k, v}) => localStorage.setItem(k, JSON.stringify(v)), {k: layoutKey, v: savedV2});
@@ -1247,6 +1283,7 @@ test('browser: pre-existing v:2 saved layout restores exact node coordinates wit
         streaming: posOf('Streaming'),
         manualJp: posOf('Manual-JP'),
         direct: posOf('direct'),
+        activeExit: posOf('hk-hy2'),
         autoHk: posOf('Auto-HK'),
       };
     });
@@ -1254,7 +1291,10 @@ test('browser: pre-existing v:2 saved layout restores exact node coordinates wit
     assert.equal(facts.colHeaderCount, 0);
     assert.deepEqual(facts.streaming, {x: 48, y: 40});
     assert.deepEqual(facts.manualJp, {x: 375, y: 224});
-    assert.deepEqual(facts.direct, {x: 690, y: 152});
+    assert.equal(facts.direct, null);
+    assert.notDeepEqual(facts.activeExit, {x: 690, y: 200});
+    const migrated = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), layoutKey);
+    assert.deepEqual(migrated, {v: 3, positions: [['Streaming', 48, 40], ['Manual-JP', 375, 224]]});
     // Unpinned nodes in column 1 still auto-place cleanly without crashing
     assert.ok(facts.autoHk && Number.isFinite(facts.autoHk.y));
     assert.deepEqual(s.errors, []);
@@ -1276,6 +1316,8 @@ test('browser: 300-node fixture has no >50ms longtask on refresh and records wir
   const groups = Array.from({length: groupCount}, (_, i) => {
     const choices = Array.from({length: 50}, (_, j) => exits[(i * 5 + j) % exits.length].name);
     if (i === 0) choices.push('sub-extra');
+    if (i === 1) choices.unshift('e000');
+    if (i === 2) choices.unshift('e001');
     return {name: 'g' + String(i).padStart(2, '0'), type: i % 5 === 4 ? 'urltest' : 'selector', current: choices[0], choices};
   });
   let graphRequests = 0;
@@ -1327,13 +1369,14 @@ test('browser: 300-node fixture has no >50ms longtask on refresh and records wir
       const t0 = performance.now();
       canvas.show('perf-agent');
       for (let i = 0; i < 400; i++) {
-        if (host.querySelectorAll('.ob-node').length === 300) break;
+        if (host.querySelectorAll('.ob-exit-row').length === 250) break;
         await new Promise(r => setTimeout(r, 10));
       }
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       const initialMs = Math.round(performance.now() - t0);
       const initialCounts = {
         nodes: host.querySelectorAll('.ob-node').length,
+        drawerRows: host.querySelectorAll('.ob-exit-row').length,
         paths: host.querySelectorAll('.ob-edges path').length,
       };
 
@@ -1427,7 +1470,8 @@ test('browser: 300-node fixture has no >50ms longtask on refresh and records wir
     });
 
     console.log('PERF_METRICS:', JSON.stringify(perf));
-    assert.equal(perf.initialCounts.nodes, 300);
+    assert.equal(perf.initialCounts.nodes, 99);
+    assert.equal(perf.initialCounts.drawerRows, 250);
     assert.equal(perf.after.sameDomNode, true);
     assert.equal(perf.after.addedNodes, 0);
     assert.equal(perf.after.selected, true);

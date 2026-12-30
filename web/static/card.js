@@ -223,6 +223,9 @@
     activeDiskTip.node.remove();
     activeDiskTip=null;
   }
+  function hideInactiveDiskTooltip(isVisible){
+    if(activeDiskTip&&!isVisible(activeDiskTip.target))hideDiskTooltip();
+  }
   function showDiskTooltip(doc,target,model){
     if(!doc||!target||!model?.rich)return;
     hideDiskTooltip();
@@ -351,6 +354,6 @@
     const hours=Math.floor(minutes/60);return hours<48?`${hours} 小时前`:`${Math.floor(hours/24)} 天前`;
   }
   const statusHint=a=>a.revoked?'已撤销':a.disabled_at?'已暂停':a.online?'在线':a.state?'离线':'未知';
-  const api={statusHint,agoText,HINT,MODULES,parseFaces,flipAll,createFaceStore,sig3,ringTone,ringDash,machineView,trafficView,trafficDetail,resetText,hasCycle,cycleDays,unlimitedQuota,basisMark,ipRow,attachFlip,createModule,machineFaces,trafficFaces,diskAlertSVG,showDiskTooltip,hideDiskTooltip,INTERACTIVE};
+  const api={statusHint,agoText,HINT,MODULES,parseFaces,flipAll,createFaceStore,sig3,ringTone,ringDash,machineView,trafficView,trafficDetail,resetText,hasCycle,cycleDays,unlimitedQuota,basisMark,ipRow,attachFlip,createModule,machineFaces,trafficFaces,diskAlertSVG,showDiskTooltip,hideDiskTooltip,hideInactiveDiskTooltip,INTERACTIVE};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.Card=api;
 })(globalThis);

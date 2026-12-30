@@ -166,6 +166,10 @@ func TestBackfillMinuteMetricsWholeMinuteSkipWindowAndIdempotency(t *testing.T) 
 	if got := readMinuteRow(t, store, id, base.Add(time.Minute)); got != want {
 		t.Fatalf("inserted bucket=%+v want %+v", got, want)
 	}
+	traffic, err := store.TrafficRange(ctx, id, base.UnixMilli(), now.UnixMilli(), now)
+	if err != nil || traffic.Points[1] == nil || *traffic.Points[1] != (TrafficPoint{1000, 500, 1000, 500}) {
+		t.Fatalf("backfilled minute missing from traffic range: %+v, %v", traffic, err)
+	}
 
 	res, err = store.BackfillMinuteMetrics(ctx, id, req, now)
 	if err != nil || res != (protocol.MetricsBackfillResponse{Accepted: true, SkippedBuckets: 3, RejectedBuckets: 2}) {

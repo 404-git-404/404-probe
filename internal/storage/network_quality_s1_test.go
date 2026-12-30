@@ -13,6 +13,11 @@ import (
 
 func s1Bucket(t *testing.T, s *Store, target string, res, stamp int64) qualityBucketData {
 	t.Helper()
+	if res > qualityMinuteMS {
+		if _, err := s.RefreshNetworkFleet(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var wire []byte
 	if err := s.db.QueryRow(`SELECT b.data FROM quality_buckets b JOIN quality_series x ON x.id=b.series_id WHERE x.target_id=? AND b.resolution=? AND b.bucket_start=?`, target, res, stamp/res*res).Scan(&wire); err != nil {
 		t.Fatal(err)
@@ -341,6 +346,9 @@ func TestS1HistorySurvivesRawExpiry(t *testing.T) {
 		qualitySave(t, s, id, time.UnixMilli(start+90000), sample)
 	}
 	queryNow := time.UnixMilli(start + 90000).Add(9 * time.Hour)
+	if _, err := s.RefreshNetworkFleet(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 10; i++ {
 		_, more, err := s.CleanupQualityBatch(context.Background(), queryNow)
 		if err != nil {
@@ -386,6 +394,9 @@ func TestS1OpenHistoryExcludesFutureAndMeanExact(t *testing.T) {
 	a := qualitySample(target, cfg.Revision, 1, now.Add(-time.Second), 10.13, "success")
 	b := qualitySample(target, cfg.Revision, 2, now.Add(time.Second), 40.01, "success")
 	qualitySave(t, s, id, now, a, b)
+	if _, err := s.RefreshNetworkFleet(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	h, err := s.QualityHistoryRollup(context.Background(), id, target.ID, "1mo", now)
 	if err != nil {
 		t.Fatal(err)

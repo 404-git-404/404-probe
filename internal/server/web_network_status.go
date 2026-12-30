@@ -28,9 +28,11 @@ func (a *App) networkStatusRoutes(mux *http.ServeMux) {
 	}
 	register(networkFleetPath, a.handleNetworkFleet)
 	register(networkAgentPath+"network-quality/range", a.handleNetworkRange)
+	register(networkAgentPath+"traffic/range", a.handleTrafficRange)
 	register(networkAgentPath+"network-quality/heatmap", a.handleNetworkHeatmap)
 	register(networkAgentPath+"network-quality/alerts", a.handleNetworkAlerts)
 	register(networkAgentPath+"presence", a.handleAgentPresence)
+	register(networkAgentPath+"outages", a.handleAgentOutages)
 }
 
 func networkQuery(r *http.Request, required, optional string) (url.Values, bool) {
@@ -121,6 +123,19 @@ func (a *App) handleNetworkHeatmap(w http.ResponseWriter, r *http.Request) {
 	networkStatusResponse(w, result, err)
 }
 
+func (a *App) handleTrafficRange(w http.ResponseWriter, r *http.Request) {
+	q, valid := networkQuery(r, "", "start end window")
+	now := a.now()
+	start, end, rangeOK := networkRange(q, now)
+	id := r.PathValue("agent_id")
+	if !valid || !rangeOK || !validWebAgentID(id) || r.URL.EscapedPath() != webAgentPathPrefix+id+"/traffic/range" {
+		writeJobError(w, 400, "invalid_query", "choose start and end or window")
+		return
+	}
+	result, err := a.store.TrafficRange(r.Context(), id, start, end, now)
+	networkStatusResponse(w, result, err)
+}
+
 func (a *App) handleNetworkAlerts(w http.ResponseWriter, r *http.Request) {
 	if !qualityWebPath(r, "alerts") || r.URL.RawQuery != "" {
 		writeJobError(w, 400, "invalid_query", "invalid alert request")
@@ -140,5 +155,15 @@ func (a *App) handleAgentPresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.AgentPresenceHistory(r.Context(), id, start, end, now)
+	networkStatusResponse(w, result, err)
+}
+
+func (a *App) handleAgentOutages(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("agent_id")
+	if !validWebAgentID(id) || r.URL.EscapedPath() != webAgentPathPrefix+id+"/outages" || r.URL.RawQuery != "" {
+		writeJobError(w, http.StatusBadRequest, "invalid_query", "invalid outage request")
+		return
+	}
+	result, err := a.store.AgentOutages(r.Context(), id, a.now())
 	networkStatusResponse(w, result, err)
 }

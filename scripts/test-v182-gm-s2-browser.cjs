@@ -248,14 +248,14 @@ test('v1.8.2 GM-S2 browser: 20 copy items, canvas right drawer, left panel selec
     await page.locator(`.agent-card[data-agent-id="${ID(0)}"]`).waitFor({state: 'visible'});
     await page.waitForFunction(() => !document.querySelector('#add-agent').disabled);
     // Pre-mark outbound canvas tour done so tour modal doesn't obscure canvas interactions/screenshots
-    await page.evaluate(() => localStorage.setItem('probe.outboundCanvas.tourDone', '1'));
+    await page.evaluate(() => localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1'));
 
     // Capture Screenshot 1: Cards view
     await capture(page, 'cards');
 
     // --- Verify representative copy items (1..20) ---
     // Item 1 (S010): collapsed view toggle tooltip
-    assert.equal(await page.locator('#panel-view-toggle').getAttribute('title'), '切换到列表', 'S010');
+    assert.equal(await page.locator('#panel-view-toggle').getAttribute('title'), '切换到简洁', 'S010');
 
     // Item 2 (S016): left panel filter summaries removed
     assert.equal(await page.locator('#dashboard-groups summary .panel-summary, #dashboard-countries summary .panel-summary, #dashboard-statuses summary .panel-summary').count(), 0, 'S016');
@@ -405,12 +405,14 @@ test('v1.8.2 GM-S2 browser: 20 copy items, canvas right drawer, left panel selec
     assert.match(asideText, /urltest：自动选择，只看不切/, 'S688 kept verbatim');
     assert.match(asideText, /滚轮上下平移，Shift \+ 滚轮左右平移/, 'S694 kept verbatim');
 
-    // Verify drawer default expanded on first visit
+    // Verify the default, then open the legend before checking its expanded layout.
     const obBody = page.locator('#outbound-canvas-page .ob-body');
     const obAside = page.locator('#outbound-canvas-page .ob-aside');
     const obToggle = page.locator('#outbound-canvas-page .ob-aside-toggle');
     const obStage = page.locator('#outbound-canvas-page .ob-stage');
-    assert.equal(await obToggle.getAttribute('aria-expanded'), 'true', 'drawer defaults to expanded');
+    assert.equal(await obToggle.getAttribute('aria-expanded'), 'false', 'legend defaults to collapsed');
+    await obToggle.click();
+    assert.equal(await obToggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await obAside.getAttribute('data-collapsed'), 'false');
     assert.equal(await page.locator('#outbound-canvas-page .ob-aside-body').isVisible(), true);
     const expandedStageW = (await obStage.boundingBox()).width;

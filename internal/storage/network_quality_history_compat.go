@@ -34,9 +34,29 @@ func (s *Store) QualityHistoryV2(ctx context.Context, id, target string, hours i
 	}
 	res := int64(300000)
 	first := now.UnixMilli()/res*res - 287*res
-	stored, err := s.qualityStoredBuckets(ctx, id, target, res, first, now.UnixMilli())
+	// Ingest accepts backfill up to six hours old. The archive path still
+	// needs the retained coarse buckets for the older part of this window.
+	live := now.Add(-7*time.Hour).UnixMilli() / res * res
+	stored, err := s.qualityStoredBuckets(ctx, id, target, res, first, live-1)
 	if err != nil {
 		return out, err
+	}
+	minutes, err := s.qualityReadBuckets(ctx, id, target, qualityMinuteMS, res, live, now.UnixMilli())
+	if err != nil {
+		return out, err
+	}
+	gaps, err := s.qualityStoredGaps(ctx, id, live, now.UnixMilli())
+	if err != nil {
+		return out, err
+	}
+	for sem, byTime := range minutes {
+		if stored[sem] == nil {
+			stored[sem] = make(map[int64]qualityBucketData, len(byTime))
+		}
+		for at, bucket := range byTime {
+			setQualityBucketGaps(&bucket, at, res, gaps)
+			stored[sem][at] = bucket
+		}
 	}
 	out.WindowStart = first
 	out.HistogramGridMS, out.PercentileMaxErrorMS = QualityHistogramGridMS, QualityPercentileMaxErrorMS

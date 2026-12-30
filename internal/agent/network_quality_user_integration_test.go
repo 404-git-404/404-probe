@@ -242,6 +242,9 @@ func TestN2bRealServerFallbackLostACKAndUniqueMinute(t *testing.T) {
 	advance.Store(int64(63 * time.Second))
 	r.quality.signal()
 	waitForAgentCondition(t, "duplicate after lost committed response", func() bool { return duplicates.Load() > 0 })
+	// That round's probes run on their own goroutines. Let all six count themselves first, or a late
+	// one looks like sampling after the Agent was disabled.
+	waitForAgentCondition(t, "second round probed", func() bool { return probes.Load() == 12 })
 	history, err := stagedGroup(s, ctx, id, first.TargetID)
 	if err != nil || history == nil {
 		t.Fatal(err, history)

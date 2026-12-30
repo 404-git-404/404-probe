@@ -18,6 +18,49 @@
     const mobileOpen = get('panel-mobile-open'), collapseButton = get('panel-collapse');
     const phone = root.matchMedia('(max-width:44rem)'), narrow = root.matchMedia('(max-width:80rem)');
     const order = M.createOrder();
+    let lastInteractionAt = -Infinity, suppressScrollUntil = 0, pointerX, pointerY;
+    const pressedPointers = new Set();
+    const markInteraction = () => { lastInteractionAt = Date.now(); };
+    const onScrollInteraction = () => { if (Date.now() >= suppressScrollUntil) lastInteractionAt = Date.now(); };
+    function onPointerMove(event) {
+      // Browsers can deliver move events while layout changes under a stationary mouse.
+      if (!event.isTrusted || (event.screenX === pointerX && event.screenY === pointerY)) return;
+      pointerX = event.screenX;
+      pointerY = event.screenY;
+      markInteraction();
+    }
+    function onPointerDown(event) {
+      pressedPointers.add(event.pointerId);
+      pointerX = event.screenX;
+      pointerY = event.screenY;
+      markInteraction();
+    }
+    function onPointerEnd(event) {
+      if (pressedPointers.delete(event.pointerId)) markInteraction();
+    }
+    function onWindowBlur() {
+      if (pressedPointers.size) markInteraction();
+      pressedPointers.clear();
+    }
+    const interactionEvents = {
+      pointermove: onPointerMove, pointerdown: onPointerDown, pointerup: onPointerEnd,
+      pointercancel: onPointerEnd, click: markInteraction, keydown: markInteraction,
+      wheel: markInteraction, contextmenu: markInteraction,
+    };
+    for (const [type,listener] of Object.entries(interactionEvents)) doc.addEventListener(type, listener, {capture: true, passive: true});
+    root.addEventListener?.('blur', onWindowBlur);
+    root.addEventListener?.('scroll', onScrollInteraction, {capture: true, passive: true});
+    function visiblePopup(node) {
+      return Boolean(node?.getClientRects().length && (node.checkVisibility?.({
+        visibilityProperty: true, opacityProperty: true, contentVisibilityAuto: true,
+      }) ?? root.getComputedStyle(node).visibility === 'visible'));
+    }
+    function isUIInteracting() {
+      if (pressedPointers.size) return true;
+      const popups = doc.querySelectorAll('dialog[open], #dashboard-tags-more[open], .banner-slot-picker[open], .agent-name-editor, [role="dialog"]:not(dialog), [role="alertdialog"], [role="menu"], [role="tooltip"], :is(select:open, [popover]:popover-open)');
+      for (const popup of popups) if (visiblePopup(popup)) return true;
+      return false;
+    }
     const text = (node,value) => { if(node.textContent!==String(value)) node.textContent = value; };
     const pressed = (node,value) => node.setAttribute('aria-pressed',String(value));
     const element = (tag,className) => {
@@ -222,8 +265,10 @@
     function change(){ preferences.save(); onchange(); }
     function showDirection(){
       const descending = p.sortDir==='desc';
+      const hint = M.sortDirectionHint(p.sort, p.sortDir);
       text(direction,descending?'↓':'↑');
-      direction.setAttribute('aria-label',descending?'降序，点击切换升序':'升序，点击切换降序');
+      direction.title = hint;
+      direction.setAttribute('aria-label', hint);
     }
     for(const [key,label] of Object.entries(M.SORTS)){
       if(key==='name') continue;
@@ -232,37 +277,48 @@
       option.textContent = '排序：'+label;
       sort.append(option);
     }
-    direction.addEventListener('click',()=>{p.sortDir=p.sortDir==='desc'?'asc':'desc';showDirection();change();});
+    direction.addEventListener('click',()=>{p.sortDir=p.sortDir==='desc'?'asc':'desc';order.reset();showDirection();change();});
     showDirection();
     search.value = p.search;
     sort.value = p.sort;
     function sortBy(key){
-      p.sortDir = p.sort===key&&p.sortDir!=='desc'?'desc':'asc';
+      if(!Object.hasOwn(M.SORTS,key)) return;
+      p.sortDir = p.sort===key ? (p.sortDir==='desc'?'asc':'desc') : M.defaultSortDir(key);
       p.sort = sort.value = key;
+      order.reset();
       showDirection();
       change();
     }
-    sort.addEventListener('change',()=>{p.sort=sort.value;change();});
+    sort.addEventListener('change',()=>{p.sort=sort.value;p.sortDir=M.defaultSortDir(p.sort);order.reset();showDirection();change();});
     search.addEventListener('input',()=>{p.search=search.value;if(page!=='devices')openDevicesPage();change();});
+    const VIEW_ORDER=['cards','compact','list'],VIEW_NAMES={cards:'卡片',compact:'简洁',list:'列表'};
     const views = [...doc.querySelectorAll('[data-view]')];
+    const effectiveView = () => p.viewMode==='list'&&phone.matches?'cards':p.viewMode;
+    let lastView;
     function paintView(){
-      for(const button of views) pressed(button,button.dataset.view===p.viewMode);
+      const activeView = effectiveView();
+      if(lastView!==activeView){order.reset();lastView=activeView;}
+      for(const button of views) pressed(button,button.dataset.view===activeView);
       if(viewToggle){
-        const cards = p.viewMode==='cards';
-        const tip = cards ? '切换到列表' : '切换到卡片';
+        const idx = VIEW_ORDER.indexOf(p.viewMode);
+        const next = VIEW_ORDER[(idx<0?0:idx+1)%VIEW_ORDER.length];
+        const tip = '切换到' + VIEW_NAMES[next];
         viewToggle.title = tip;
         viewToggle.setAttribute('aria-label', tip);
         viewToggle.dataset.currentView = p.viewMode;
       }
     }
     function setView(next){
-      if(p.viewMode!==next&&next==='list') order.reset();
+      if(!VIEW_ORDER.includes(next)) return;
       p.viewMode=next;
       paintView();
       change();
     }
     for(const button of views) button.addEventListener('click',()=>setView(button.dataset.view));
-    viewToggle?.addEventListener('click',()=>setView(p.viewMode==='cards'?'list':'cards'));
+    viewToggle?.addEventListener('click',()=>{
+      const idx = VIEW_ORDER.indexOf(p.viewMode);
+      setView(VIEW_ORDER[(idx<0?0:idx+1)%VIEW_ORDER.length]);
+    });
     paintView();
 
     function clearUpper(){
@@ -396,7 +452,7 @@
       layout();
     }
     collapseButton.addEventListener('click',()=>setCollapsed(!app.classList.contains('panel-collapsed')));
-    function breakpoint(){manualExpanded=false;layout();onchange();}
+    function breakpoint(){manualExpanded=false;layout();paintView();onchange();}
     phone.addEventListener('change',breakpoint);
     narrow.addEventListener('change',breakpoint);
     function openMobile(focusSearch=false){
@@ -591,7 +647,7 @@
           ||buttons[Math.min(focusedIndex,buttons.length-1)];
         if(next) next.focus();
         else {
-          const deviceArea=get('agent-list')?.hidden===false?get('agent-list'):get('agents');
+          const deviceArea=get('agent-list')?.hidden===false?get('agent-list'):get('agent-compact')?.hidden===false?get('agent-compact'):get('agents');
           deviceArea.tabIndex=-1;
           deviceArea.focus();
         }
@@ -607,7 +663,9 @@
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
       paintCurrentMachine();
       lastSummary=model.summary;
-      order.apply(model,catalog,p);
+      root.Card?.hideInactiveDiskTooltip?.(visiblePopup);
+      root.StatusRow?.hideInactivePopup?.(visiblePopup);
+      order.apply(model,catalog,p,{now:Date.now(),lastInteractionAt,busy:isUIInteracting});
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
         p.quick=[];
         preferences.save();
@@ -679,7 +737,9 @@
       try{const view=await read('/api/v1/web/version');if(!closed) updateVersion(view);}catch{}finally{versionBusy=false;}
     }
     return {
-      preferences, page:()=>page, effectiveView:()=>p.viewMode==='list'&&phone.matches?'cards':p.viewMode,
+      preferences, page:()=>page, effectiveView,
+      suppressScroll(ms=100){suppressScrollUntil=Math.max(suppressScrollUntil,Date.now()+ms);},
+      resetOrder(){order.reset();},
       update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
       openNetwork(id){setMainDrawer('network',true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
       openOutbounds(id){setMainDrawer('outbounds',true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
@@ -688,6 +748,9 @@
       collapse(id){p.collapsed=p.collapsed.includes(id)?p.collapsed.filter(value=>value!==id):[...p.collapsed,id];change();},
       close(){
         closed=true;
+        for (const [type,listener] of Object.entries(interactionEvents)) doc.removeEventListener(type, listener, true);
+        root.removeEventListener?.('blur', onWindowBlur);
+        root.removeEventListener?.('scroll', onScrollInteraction, {capture: true});
         network?.close();
         outbounds?.close();
         tagResize.disconnect();
@@ -700,7 +763,7 @@
         narrow.removeEventListener('change',breakpoint);
         mobileShell.close();
       },
-      snapshot:()=>({state:{...p}})
+      snapshot:()=>({state:{...p},lastInteractionAt,lastResortAt:order.lastResortAt()})
     };
   }
   const RECONNECT_COOLDOWN_MS = 60 * 1000;

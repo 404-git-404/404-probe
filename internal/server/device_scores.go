@@ -399,10 +399,13 @@ func (a *App) calculateDeviceScores(ctx context.Context, now time.Time) (*device
 	return snapshot, nil
 }
 
-func (a *App) maintainDeviceScores() {
-	ticker := time.NewTicker(deviceScoreInterval)
-	defer ticker.Stop()
+func (a *App) maintainDeviceScores(refresh <-chan struct{}) {
 	for {
+		select {
+		case <-a.shutdown.Done():
+			return
+		case <-refresh:
+		}
 		previous := a.deviceScores.Load()
 		ctx, cancel := context.WithTimeout(a.shutdown, 2*time.Minute)
 		snapshot, err := a.calculateDeviceScores(ctx, a.now())
@@ -412,11 +415,6 @@ func (a *App) maintainDeviceScores() {
 			a.deviceScores.CompareAndSwap(previous, snapshot)
 		} else if a.shutdown.Err() == nil {
 			a.logger.Warn("device score refresh failed", "error", err)
-		}
-		select {
-		case <-a.shutdown.Done():
-			return
-		case <-ticker.C:
 		}
 	}
 }

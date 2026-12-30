@@ -12,6 +12,10 @@ func (s *Store) CleanupQualityBatch(ctx context.Context, now time.Time) (int64, 
 	if err != nil || pending {
 		return int64(n), pending, err
 	}
+	minuteCutoff := now.Add(-qualityBucketRetentions[0]).UnixMilli() / qualityMinuteMS * qualityMinuteMS
+	if _, _, err := s.refreshNetworkFleet(ctx, minuteCutoff, 0); err != nil {
+		return 0, false, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
@@ -66,7 +70,14 @@ func (s *Store) CleanupQualityBatch(ctx context.Context, now time.Time) (int64, 
 		return 0, false, err
 	}
 	for i, res := range qualityResolutions {
-		if err = exec(`DELETE FROM quality_buckets WHERE (series_id,resolution,bucket_start) IN(SELECT series_id,resolution,bucket_start FROM quality_buckets WHERE resolution=? AND bucket_start<? ORDER BY bucket_start,series_id LIMIT 500)`, res, now.Add(-qualityBucketRetentions[i]).UnixMilli()/res*res); err != nil {
+		// A marker can arrive after the refresh and before this transaction.
+		// Retain all its minute sources until that marker commits its result.
+		if err = exec(`DELETE FROM quality_buckets WHERE (series_id,resolution,bucket_start) IN(
+			SELECT b.series_id,b.resolution,b.bucket_start FROM quality_buckets b
+			WHERE b.resolution=? AND b.bucket_start<? AND (b.resolution<>60000 OR NOT EXISTS (
+				SELECT 1 FROM quality_fleet_dirty d WHERE d.series_id=b.series_id
+				AND d.day_start=b.bucket_start/86400000*86400000
+			)) ORDER BY b.bucket_start,b.series_id LIMIT 500)`, res, now.Add(-qualityBucketRetentions[i]).UnixMilli()/res*res); err != nil {
 			return 0, false, err
 		}
 	}

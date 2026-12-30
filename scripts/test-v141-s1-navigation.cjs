@@ -37,7 +37,7 @@ test('Devices row clears all filters, preserves sort and view, shows 28 vs 3 / 2
   await page.locator('[data-view=list]').click();
   await settle(page);
   assert.equal(await page.locator('#dashboard-sort').inputValue(),'cpu');
-  assert.equal(await page.locator('#dashboard-direction').textContent(),'↓');
+  assert.equal(await page.locator('#dashboard-direction').textContent(),'↑');
   assert.equal(await page.locator('[data-view=list]').getAttribute('aria-pressed'),'true');
 
   // Apply group, country, status, YouTube, quick, tag, and search filters.
@@ -79,7 +79,7 @@ test('Devices row clears all filters, preserves sort and view, shows 28 vs 3 / 2
     viewMode:dashboardUI.preferences.value.viewMode,
   })),{
     groups:[],countries:[],statuses:[],youtubeRegions:[],quick:[],tags:[],search:'',
-    sort:'cpu',sortDir:'desc',viewMode:'list',
+    sort:'cpu',sortDir:'asc',viewMode:'list',
   });
 
   // Rule 4: Clicking Devices row on devices page with no filters while drawer is open collapses it.
@@ -184,8 +184,17 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       assert.equal(await page.locator('.dashboard-views').isVisible(),false);
       const toggle=page.locator('#panel-view-toggle');
       assert.equal(await toggle.isVisible(),true);
-      assert.equal(await toggle.getAttribute('title'),'切换到列表');
+      assert.equal(await toggle.getAttribute('title'),'切换到简洁');
       assert.equal(await toggle.locator('.view-icon-cards').isVisible(),true);
+      assert.equal(await toggle.locator('.view-icon-compact').isVisible(),false);
+      assert.equal(await toggle.locator('.view-icon-list').isVisible(),false);
+
+      await toggle.click();
+      await settle(page);
+      assert.equal(await page.locator('#agent-compact').isVisible(),true);
+      assert.equal(await toggle.getAttribute('title'),'切换到列表');
+      assert.equal(await toggle.locator('.view-icon-cards').isVisible(),false);
+      assert.equal(await toggle.locator('.view-icon-compact').isVisible(),true);
       assert.equal(await toggle.locator('.view-icon-list').isVisible(),false);
 
       await toggle.click();
@@ -193,12 +202,13 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       assert.equal(await page.locator('#agent-list').isVisible(),true);
       assert.equal(await toggle.getAttribute('title'),'切换到卡片');
       assert.equal(await toggle.locator('.view-icon-cards').isVisible(),false);
+      assert.equal(await toggle.locator('.view-icon-compact').isVisible(),false);
       assert.equal(await toggle.locator('.view-icon-list').isVisible(),true);
 
       await toggle.click();
       await settle(page);
       assert.equal(await page.locator('#agents .agent-card').count(),28);
-      assert.equal(await toggle.getAttribute('title'),'切换到列表');
+      assert.equal(await toggle.getAttribute('title'),'切换到简洁');
 
       // Collapsed Add Agent icon button sits at bottom and opens dialog.
       const collapsedAdd=page.locator('#add-agent');
@@ -213,13 +223,16 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       await page.keyboard.press('Escape');
       assert.equal(await page.locator('#add-agent-dialog').isVisible(),false);
 
-      // Mobile ☰ panel hides view switch and keeps Add Agent at bottom.
+      // Mobile ☰ panel shows cards/compact view switch, hides list button, and keeps Add Agent at bottom.
       await page.locator('#panel-collapse').click();
       await page.setViewportSize({width:390,height:844});
       await settle(page);
       await page.locator('#panel-mobile-open').click();
       assert.equal(await page.locator('#panel-mobile-dialog').isVisible(),true);
-      assert.equal(await page.locator('.panel-view-switch').isVisible(),false);
+      assert.equal(await page.locator('.panel-view-switch').isVisible(),true);
+      assert.equal(await page.locator('.panel-view-switch [data-view=cards]').isVisible(),true);
+      assert.equal(await page.locator('.panel-view-switch [data-view=compact]').isVisible(),true);
+      assert.equal(await page.locator('.panel-view-switch [data-view=list]').isVisible(),false);
       assert.equal(await page.locator('#add-agent').isVisible(),true);
       assert.equal(await page.locator('#add-agent span').isVisible(),true);
       await page.locator('#add-agent').click();
