@@ -77,7 +77,7 @@ async function scene(page,name){
  if(name==='Upgrade'){await page.evaluate(id=>openUpgradeAgentDialog(agents.get(id)),id);return;}
  if(name==='Revoke'){await page.evaluate(id=>openRemoveAgentDialog(agents.get(id)),id);return;}
  if(name==='Plan'||name==='Quota'){await page.evaluate(({id,mode})=>openPlanDialog(agents.get(id),null,mode),{id,mode:name==='Quota'?'quota':'plan'});return;}
- if(name==='Renewal'){await page.evaluate(id=>planRenewal.open(id),id);return;}
+ if(name==='Renewal'){await page.evaluate(id=>openPlanRenewal(agents.get(id)),id);return;}
  if(name==='Assign'){await page.evaluate(id=>organizationDialogs.openAssignment(id),id);await page.waitForFunction(()=>document.querySelector('#organization-group')?.options.length>1);return;}
  if(name==='Groups'||name==='Tags'){await page.evaluate(kind=>organizationDialogs.openManage(kind),name==='Groups'?'groups':'tags');await page.waitForSelector('.organization-manage-row');return;}
  if(name==='Expense'){await page.locator('#overview-expense').click();await page.waitForFunction(()=>document.querySelector('#expense-monthly').textContent.startsWith('$'));return;}

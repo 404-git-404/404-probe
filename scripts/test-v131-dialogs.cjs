@@ -6,7 +6,7 @@ const SCREENS=process.env.V131_SCREENS;
 const testCases=[
  ['编辑套餐','#plan-dialog',`openPlanDialog(agents.get('${ID(0)}'))`,'#plan-renewal-price'],
  ['流量配额','#plan-dialog',`openPlanDialog(agents.get('${ID(0)}'),null,'quota')`,'#plan-traffic-enabled'],
- ['续费','#renewal-dialog',`planRenewal.open('${ID(0)}')`],
+ ['续费','#renewal-dialog',`openPlanRenewal(agents.get('${ID(0)}'))`],
  ['详情','#device-details',`deviceDetails.open('${ID(0)}')`],
  ['分组和标签','#organization-dialog',`organizationDialogs.openAssignment('${ID(0)}')`,'#organization-tag-input'],
  ['管理分组和标签','#organization-manage-dialog',`organizationDialogs.openManage('groups')`,'#organization-create-name'],
@@ -51,7 +51,7 @@ async function run(theme,browser){
   }
   console.log('PASS '+theme+' '+name+' close, Esc, backdrop'+(field?', value comparison, keep, discard, cancel':''));
  }
- await p.evaluate(id=>planRenewal.open(id),ID(1));await p.locator('#renewal-dates').waitFor();assert.equal(await p.locator('#renewal-go').isVisible(),false);assert.equal(await p.getByText('还没填续费网址',{exact:false}).count(),0);await shot('renewal-no-url');await p.keyboard.press('Escape');
+ await p.evaluate(id=>openPlanRenewal(agents.get(id)),ID(1));await p.locator('#renewal-dates').waitFor();assert.equal(await p.locator('#renewal-go').isVisible(),false);assert.equal(await p.getByText('还没填续费网址',{exact:false}).count(),0);await shot('renewal-no-url');await p.keyboard.press('Escape');
  // Details' custom range is a draft until applied; abandoning it must not survive reopening.
  const details= p.locator('#device-details');
  const openCustom=async()=>{await p.evaluate(id=>deviceDetails.open(id,'resources'),ID(0));if(!await details.locator('.details-custom').isVisible())await details.getByRole('button',{name:'自定义时间…',exact:true}).click();};
