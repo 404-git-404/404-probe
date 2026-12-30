@@ -362,7 +362,8 @@ func TestMigration56To57CopiesExistingRebootsAndHistoryMatching(t *testing.T) {
 	}
 
 	// Reopen through the current schema and check the migrated reboot records.
-	s, err := Open(ctx, path)
+	// Schema 56 is below the direct upgrade floor, so open without it.
+	s, err := openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
