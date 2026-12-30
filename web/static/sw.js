@@ -59,7 +59,7 @@ async function keepShell(response){
 function checkShell(url=homeURL){
   // Each caller gets its own readable copy, including cold navigations.
   if(!checking){
-    const fetched=fetch(url,{cache:'no-store'});
+    const fetched=fetch(url,{cache:'no-store',signal:AbortSignal.timeout(5000)});
     const update=fetched.then(async response=>{
       if(response.redirected&&new URL(response.url).pathname==='/login'){
         await DashboardSnapshotDB.clear().catch(()=>{});

@@ -147,7 +147,7 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
   const proxy=https.createServer(tls,async(req,res)=>{
     state.requests.push(req.url);
     if(state.latency)await delay(state.latency);
-    if(req.destroyed)return;
+    if(req.destroyed||state.stall)return;
     const forwarded=http.request(mock.base+req.url,{method:req.method,headers:req.headers},result=>{
       res.writeHead(result.statusCode,result.headers);result.pipe(res);
     });
@@ -461,14 +461,14 @@ test('benchmark repeat open at 300 ms RTT and save desktop and mobile recordings
     await watchPaint(old,width);await watchPaint(updated,width);
     await old.go();await home(old.page);
     await prime(updated);
-    const runs={before:[],after:[],offline:[]};
+    const runs={before:[],after:[],unresponsive:[]};
     for(let i=0;i<5;i++){
       runs.before.push(await sample(old));
       runs.after.push(await sample(updated));
     }
-    await updated.context.setOffline(true);
-    for(let i=0;i<5;i++)runs.offline.push(await sample(updated));
-    await updated.context.setOffline(false);
+    after.state.stall=true;
+    for(let i=0;i<5;i++)runs.unresponsive.push(await sample(updated));
+    after.state.stall=false;
     const shown=after.mock.state.items[7];
     shown.state.cpu_percent=22.4;
     shown.resources.cpu_percent=22.4;

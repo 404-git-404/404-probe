@@ -180,15 +180,18 @@
     '#device-details button[type="submit"]','#device-details .details-action-row button',
     '#dashboard-main form button[type="submit"]',
   ].join(',');
+  const waitingControls=new WeakSet();
   doc.addEventListener('click',event=>{
     const button=event.target.closest?.(writeControls);
     if(!snapshotTime||!button||button.closest('#logout,[data-dashboard-logout]'))return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if(waitingControls.has(button))return;
+    waitingControls.add(button);
     const route=location.href;
     void guard(()=>{
       if(button.isConnected&&location.href===route)button.click();
-    });
+    }).finally(()=>waitingControls.delete(button));
   },true);
   worker.addEventListener('message',event=>{
     if(event.source!==worker.controller)return;
@@ -251,11 +254,12 @@
     const url=new URL(location.href);
     url.searchParams.set('_panel_shell','network');
     sessionStorage.setItem(browserVersionKey,'pending');
+    swapped=true;
     location.replace(url.href);
     return true;
   }
   addEventListener('pagehide',()=>{clearTimeout(saveTimer);void save(true);});
-  root.DashboardSnapshot={restore,show,receive,onSession,clear,guard,preparePictures,recoverShell,revealShell,
+  root.DashboardSnapshot={restore,show,receive,onSession,clear,guard,preparePictures,recoverShell,revealShell,swapped:()=>swapped,
     time:()=>snapshotTime||Date.now(),stale:()=>Boolean(snapshotTime),wantsFresh:()=>Boolean(worker.controller)&&!freshDashboard,
     setScores:value=>{scores=value;},setClock:value=>{clock=value;},setVersion:value=>{version=value;}};
 })(globalThis);

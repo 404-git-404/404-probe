@@ -98,7 +98,7 @@
         }
         const stale = failure === 'stale';
         const draft = stale && hasDraft();
-        if (stale && canReload && !draft && recovery?.route !== route()) {
+        if (stale && canReload && !draft && recovery?.route !== route() && !globalThis.DashboardSnapshot?.swapped()) {
           try {
             recovery = {route: route(), name, resume: restore};
             sessionStorage.setItem(recoveryKey, JSON.stringify(recovery));
