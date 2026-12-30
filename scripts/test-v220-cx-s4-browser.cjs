@@ -22,6 +22,7 @@ const mime={'.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.h
 const cards='.agent-card';
 const firstCard=`.agent-card[data-agent-id="${device}"]`;
 let browser,tls,directory;
+const browserCase=(name,run)=>test(name,{timeout:60000},run);
 
 before(async()=>{
   directory=fs.mkdtempSync(path.join(os.tmpdir(),'cx4-tls-'));
@@ -199,7 +200,7 @@ const loginDB=page=>page.evaluate(()=>new Promise((resolve,reject)=>{
   };
 }));
 
-test('reopen draws cached cards, holds the notice for two seconds, and updates the mounted cards',async t=>{
+browserCase('reopen draws cached cards, holds the notice for two seconds, and updates the mounted cards',async t=>{
   const f=await fixture(t,{nearby:true});
   const s=await session(t,f);
   f.mock.state.items[0].state.public_egress={ipv4:{ip:'203.0.113.237'},ipv6:{ip:'2001:db8:85a3::77'}};
@@ -233,7 +234,7 @@ test('reopen draws cached cards, holds the notice for two seconds, and updates t
   assert.deepEqual(s.errors,[]);
 });
 
-test('an offline reopen keeps the last screen and times out a queued mutating action',async t=>{
+browserCase('an offline reopen keeps the last screen and times out a queued mutating action',async t=>{
   const f=await fixture(t);
   const s=await session(t,f);
   await prime(s);
@@ -247,7 +248,7 @@ test('an offline reopen keeps the last screen and times out a queued mutating ac
   assert.equal(f.state.hits.filter(hit=>hit.method==='PUT').length,0);
 });
 
-test('a switch clicked on a snapshot opens against the fresh selector and posts just once',async t=>{
+browserCase('a switch clicked on a snapshot opens against the fresh selector and posts just once',async t=>{
   const f=await fixture(t);
   const s=await session(t,f);
   await prime(s);
@@ -266,7 +267,7 @@ test('a switch clicked on a snapshot opens against the fresh selector and posts 
   assert.deepEqual(f.mock.requests.filter(request=>request.path.endsWith('/outbounds/switch')).map(request=>request.body.choice),['新出口']);
 });
 
-test('session expiry, remote logout, logout, new password and restore invalidate the snapshot',async t=>{
+browserCase('session expiry, remote logout, logout, new password and restore invalidate the snapshot',async t=>{
   for(const mode of ['expired','remote','logout','password','restore']){
     const f=await fixture(t);
     const s=await session(t,f);
@@ -305,7 +306,7 @@ test('session expiry, remote logout, logout, new password and restore invalidate
   }
 });
 
-test('an upgrade waits for all new assets, switches once, and respects local edits and rollback',async t=>{
+browserCase('an upgrade waits for all new assets, switches once, and respects local edits and rollback',async t=>{
   const f=await fixture(t);
   const s=await session(t,f);
   await prime(s);
@@ -332,7 +333,7 @@ test('an upgrade waits for all new assets, switches once, and respects local edi
   assert.equal(await s.page.evaluate(async()=>(await fetch('/sw.js')).status),404);
 });
 
-test('worker, IndexedDB and unsupported browser failures leave ordinary network rendering available',async t=>{
+browserCase('worker, IndexedDB and unsupported browser failures leave ordinary network rendering available',async t=>{
   for(const failure of ['worker','db','unsupported','http']){
     const f=await fixture(t);
     f.state.workerError=failure==='worker';
@@ -345,7 +346,7 @@ test('worker, IndexedDB and unsupported browser failures leave ordinary network 
   }
 });
 
-test('hover prefetch is delayed and shared, and network history reopens from memory',async t=>{
+browserCase('hover prefetch is delayed and shared, and network history reopens from memory',async t=>{
   const f=await fixture(t);
   const s=await session(t,f,{saveData:false});
   await prime(s);
@@ -407,7 +408,14 @@ async function record(context,page,out,action){
       await new Promise(resolve=>setTimeout(resolve,900));
       recorder.stop();await done;
       const blob=new Blob(chunks,{type:'video/webm'});
-      return new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(blob);});
+      const check=document.createElement('video');
+      const url=URL.createObjectURL(blob);
+      try{
+        check.src=url;
+        await new Promise((resolve,reject)=>{check.onloadedmetadata=resolve;check.onerror=reject;});
+        if(check.videoWidth!==canvas.width||check.videoHeight!==canvas.height)throw new Error('recording dimensions changed');
+        return await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(blob);});
+      }finally{URL.revokeObjectURL(url);}
     },frames);
     fs.writeFileSync(out,Buffer.from(video,'base64'));
   }finally{await clip.close();}
@@ -461,6 +469,9 @@ test('benchmark repeat open at 300 ms RTT and save desktop and mobile recordings
     await updated.context.setOffline(true);
     for(let i=0;i<5;i++)runs.offline.push(await sample(updated));
     await updated.context.setOffline(false);
+    const shown=after.mock.state.items[7];
+    shown.state.cpu_percent=22.4;
+    shown.resources.cpu_percent=22.4;
     await record(updated.context,updated.page,path.join(out,`repeat-${width}.webm`),()=>sample(updated));
     const median=Object.fromEntries(Object.entries(runs).map(([key,values])=>[key,
       Object.fromEntries(Object.keys(values[0]).map(field=>[field,values.map(value=>value[field]).sort((a,b)=>a-b)[2]])),
