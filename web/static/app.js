@@ -358,6 +358,10 @@ const createEnrollment = () => AgentEnrollment.createController({
   available: () => Boolean(serverBuild.one_click_install),
   unavailableReason: () => '这个 Server 不是正式版，只能手动安装',
   unauthorized: () => location.assign('/login'),
+  onManual: name => {
+    addAgentName.value = name;
+    addAgentForm.requestSubmit();
+  },
 });
 
 let manualEnrollmentGeneration=0,manualCredential='',manualEnrollmentPending=false;
@@ -392,7 +396,6 @@ addAgentButton.addEventListener('click', openEnrollment);
 
 document.querySelector('#add-agent-choice-cancel').addEventListener('click', () => addAgentDialog.close());
 document.querySelector('#oneclick-done').addEventListener('click', () => addAgentDialog.close());
-document.querySelector('#add-agent-next').addEventListener('click', () => { if(document.querySelector('#add-agent-choice').classList.contains('hidden')) { addAgentName.value=document.querySelector('#add-agent-choice-name').value; if(!addAgentCreate.classList.contains('hidden'))addAgentForm.requestSubmit(); } });
 
 document.querySelector('#add-agent-cancel').addEventListener('click', () => addAgentDialog.close());
 document.querySelector('#add-agent-done').addEventListener('click', () => addAgentDialog.close());

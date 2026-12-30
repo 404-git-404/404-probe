@@ -48,7 +48,7 @@ test('cards and list freeze live ids; latency slot and explicit return to list r
 test('table semantics, unique named details buttons, keyboard access, page-sticky header and horizontal scrolling',()=>ui(async({page:p})=>{
  assert.equal(await p.getByRole('table',{name:'设备列表',exact:true}).count(),1);assert.equal(await p.getByRole('columnheader').count(),12);
  const name=p.locator('.banner-name').first();assert.equal(await name.getAttribute('aria-label'),'查看 '+await name.textContent()+' 详情');assert.equal(await p.locator('.banner-row[tabindex],.banner-row[role=button]').count(),0);
- await name.focus();await p.keyboard.press('Enter');assert(await p.locator('#device-details').isVisible());await p.keyboard.press('Escape');assert(await name.evaluate(n=>n===document.activeElement));
+ await name.focus();await p.keyboard.press('Enter');await p.locator('#device-details[open]').waitFor();await p.keyboard.press('Escape');assert(await name.evaluate(n=>n===document.activeElement));
  const host=p.locator('#agent-list');assert(await host.evaluate(n=>n.scrollHeight===n.clientHeight&&n.scrollWidth>n.clientWidth));
  assert.equal(await host.evaluate(n=>getComputedStyle(n.querySelector('.banner-cell')).boxShadow),'none');
  await host.evaluate(n=>n.scrollLeft=240);await p.evaluate(()=>scrollTo(0,1000));await p.waitForFunction(()=>document.querySelector('#agent-list').classList.contains('is-scrolled'));
@@ -73,7 +73,7 @@ test('offline/paused rows dim only nonidentity cells and graph colors differ fro
  for(const percent of [125,150]){await p.evaluate(s=>document.documentElement.style.fontSize=s+'%',percent);for(const id of ['#panel-collapse'])assert(await p.locator(id).evaluate(n=>{const r=n.getBoundingClientRect();return Math.abs(r.width-r.height)<1;}));}
 }));
 test('quota bar always edits quota; plan links to quota; three interval labels and future start are visible',()=>ui(async({page:p,f})=>{
- await p.locator('[data-view=cards]').click();const card=p.locator(`.agent-card[data-agent-id="${ID(0)}"]`);await card.locator('.c7-quota').click();assert.equal(await p.locator('#plan-title').textContent(),'流量配额');
+ await p.locator('[data-view=cards]').click();const card=p.locator(`.agent-card[data-agent-id="${ID(0)}"]`);await card.locator('.c7-quota').click();await p.locator('#plan-dialog[open]').waitFor();assert.equal(await p.locator('#plan-title').textContent(),'流量配额');
  for(const [kind,label,help]of [['monthly','每隔几个月',''],['yearly','每隔几年',''],['days','每隔几天','']]){await p.locator('#plan-cycle-kind').selectOption(kind);assert.equal(await p.locator('#quota-cycle-count-label').textContent(),label);assert.equal(await p.locator('#quota-cycle-help').textContent(),help);}
  await p.locator('#plan-cycle-kind').selectOption('monthly');await p.locator('#quota-cycle-day').fill('30');const want=await p.evaluate(()=>Management.monthlyQuotaAnchor(30,Date.now(),'UTC'));assert.equal(await p.locator('#plan-cycle-anchor').inputValue(),want);
  await p.locator('#plan-dismiss').click();if(await p.locator('#plan-confirmation').isVisible())await p.locator('#plan-discard').click();

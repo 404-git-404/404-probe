@@ -38,7 +38,7 @@
 
   function createController({els,csrf=()=>'',fetcher=(...a)=>root.fetch(...a),now=()=>Date.now(),
     setTimer=(f,ms)=>root.setInterval(f,ms),clearTimer=id=>root.clearInterval(id),
-    clipboard=()=>root.navigator&&root.navigator.clipboard,available=()=>true,unavailableReason=()=>'',unauthorized=()=>{}}){
+    clipboard=()=>root.navigator&&root.navigator.clipboard,available=()=>true,unavailableReason=()=>'',unauthorized=()=>{},onManual=()=>{}}){
     const panes=['choice','manual','manualResult','oneclick','oneclickResult'];
     let state=null,timer=null,submitting=false,revoking=false,copyReset=null,method='oneclick',generation=0;
 
@@ -201,7 +201,12 @@
     if(els.next){
       const select=value=>{method=value;els.chooseOneClick.setAttribute('aria-checked',String(value==='oneclick'));els.chooseManual.setAttribute('aria-checked',String(value==='manual'));if(els.rootOption)els.rootOption.hidden=value!=='oneclick';};
       els.chooseOneClick.addEventListener('click',()=>select('oneclick'));els.chooseManual.addEventListener('click',()=>select('manual'));
-      els.next.addEventListener('click',()=>{if(!els.choiceName.reportValidity())return;if(method==='oneclick'&&!els.chooseOneClick.disabled){chooseOneClick();return submit();}else chooseManual();});
+      els.next.addEventListener('click',()=>{
+        if(!els.choiceName.reportValidity())return;
+        if(method==='oneclick'&&!els.chooseOneClick.disabled){chooseOneClick();return submit();}
+        chooseManual();
+        onManual(els.choiceName.value);
+      });
     }else{els.chooseOneClick.addEventListener('click',chooseOneClick);els.chooseManual.addEventListener('click',chooseManual);}
     els.regenerate?.addEventListener('click',()=>{stopTimer();clearSecret();show('oneclick');submit();});
     els.oneclickBack.addEventListener('click',back);

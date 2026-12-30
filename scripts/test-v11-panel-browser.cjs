@@ -36,7 +36,7 @@ test('short windows scroll navigation independently and enforce two-level accord
  assert.equal(await p.locator('#dashboard-statuses').evaluate(n=>n.open),true);
  await p.locator('#dashboard-groups > summary').click();
  await p.locator('#manage-groups').click();
- assert(await p.locator('#organization-manage-dialog').isVisible());
+ await p.locator('#organization-manage-dialog[open]').waitFor();
 }));
 test('390px overlay closes on backdrop, left swipe and Escape, preserving stacked scroll locking',()=>ui(async({page:p})=>{
  const opener=p.locator('#panel-mobile-open'), dialog=p.locator('#panel-mobile-dialog');
@@ -47,7 +47,7 @@ test('390px overlay closes on backdrop, left swipe and Escape, preserving stacke
  assert((await dialog.boundingBox()).width<=390*.75);
  assert.equal(await dialog.locator('#panel-mobile-close').count(),0);
  await p.mouse.click(380,250);
- assert.equal(await dialog.isVisible(),false);
+ await dialog.waitFor({state:'hidden',timeout:10000});
  await opener.click();
  await dialog.evaluate(n=>{
   for(const [type,x] of [['touchstart',215],['touchend',85]]){

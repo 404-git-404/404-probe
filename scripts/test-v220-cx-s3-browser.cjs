@@ -426,7 +426,10 @@ test('benchmark and matched 1440px screenshots', {skip:!process.env.V220_CX_S3_B
     await capture('home');
     for(const [name,hash,selector] of scenes){
       await session.go(hash||'');
-      if(!hash){await home(session.page);await openDetails(session.page);}
+      if(!hash){
+        await home(session.page);
+        await session.page.evaluate(id=>deviceDetails.open(id),ID(7));
+      }
       await visible(session.page,selector);
       await capture(name);
       if(name==='details'){
