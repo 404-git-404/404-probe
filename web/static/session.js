@@ -30,6 +30,7 @@ if (logout) {
       return;
     }
     try {
+      await (globalThis.DashboardSnapshot?.clear()||globalThis.DashboardSnapshotDB?.clear())?.catch(()=>{});
       const body = new URLSearchParams({csrf_token: csrfToken});
       const response = await fetch('/logout', {method: 'POST', body, redirect: 'follow'});
       if (!response.ok) throw new Error(response.statusText);

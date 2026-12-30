@@ -3,7 +3,7 @@
   const M = root.DashboardModel;
   const settings = ['update', 'system-updates', 'sessions', 'password', 'targets', 'regions', 'backup', 'ha', 'clock', 'appearance', 'about'];
 
-  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),onSwitched=()=>{}}={}){
+  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),displayNow=()=>Date.now(),onSwitched=()=>{}}={}){
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
     const search = get('dashboard-search'), sort = get('dashboard-sort'), direction = get('dashboard-direction');
     const devicesDrawer = get('dashboard-devices'), devicesSummary = devicesDrawer.querySelector('summary');
@@ -703,7 +703,7 @@
     function update(agents,catalog,server,ready){
       if(ready) preferences.validate(catalog);
       lastAgents=agents;
-      const model=M.select(agents,catalog,p,server);
+      const model=M.select(agents,catalog,p,server,displayNow());
       for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
       network?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.network.value));
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));

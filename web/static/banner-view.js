@@ -163,7 +163,7 @@
    }
    return {node,update,destroy(){statusRow?.destroy();},key:''};
   }
-  function render(model,prefs,{dirty=null,server,catalog,youtubeRegions,deadline=Infinity}={}){
+  function render(model,prefs,{dirty=null,server,catalog,youtubeRegions,deadline=Infinity,now=Date.now()}={}){
    const names=model.list.map(a=>a.name||a.state?.hostname||'未命名 VPS'),nk=JSON.stringify(names);
    if(nk!==namesKey){namesKey=nk;const context=doc.createElement('canvas').getContext('2d'),fontSize=parseFloat(root.getComputedStyle(host).fontSize);context.font=`600 ${fontSize*13/12}px system-ui`;const longest=Math.max(0,...names.map(n=>context.measureText(n).width));grid.style.setProperty('--device-width',Math.min(14*13/12,Math.max(8,(longest+62)/fontSize))+'em');}
    sticky.style.setProperty('--device-width',grid.style.getPropertyValue('--device-width'));sync();const deferred=new Set(),visible=new Set(),live=new Set(model.list.map(a=>a.agent_id));let updates=0;
@@ -175,7 +175,7 @@
     if(changed){if(gv.node!==position){if(gv.node.parentNode===grid&&grid.moveBefore)grid.moveBefore(gv.node,position);else grid.insertBefore(gv.node,position);}position=gv.node.nextElementSibling;}if(collapsed)continue;
     let rowPosition=gv.body.firstElementChild;
     for(const a of group.items){const id=a.agent_id;visible.add(id);let rv=rows.get(id);if(!rv||dirty===null||dirty.has(id)){
-      if(updates&&performance.now()>=deadline){deferred.add(id);if(!rv)continue;}else{const v=projection(a,{slot:prefs.latencySlot||1,server,catalog,youtubeRegions,csrf:csrf(),blocked:blocked(id)}),key=JSON.stringify([v,root.DeviceScores?.version()]);updates++;if(!rv){rv=row(a);rows.set(id,rv);}if(key!==rv.key){rv.update(v,a);rv.key=key;}}
+      if(updates&&performance.now()>=deadline){deferred.add(id);if(!rv)continue;}else{const v=projection(a,{slot:prefs.latencySlot||1,server,catalog,now,youtubeRegions,csrf:csrf(),blocked:blocked(id)}),key=JSON.stringify([v,root.DeviceScores?.version()]);updates++;if(!rv){rv=row(a);rows.set(id,rv);}if(key!==rv.key){rv.update(v,a);rv.key=key;}}
      }if(changed||rv.node.parentNode!==gv.body){if(rv.node!==rowPosition){if(rv.node.parentNode===gv.body&&gv.body.moveBefore)gv.body.moveBefore(rv.node,rowPosition);else gv.body.insertBefore(rv.node,rowPosition);}}rowPosition=rv.node.nextElementSibling;
     }
    }

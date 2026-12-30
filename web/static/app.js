@@ -61,6 +61,8 @@ const removeShell = DialogShell.attach(removeAgentDialog,{size:'small',title:'�
 const rebootShell = rebootAgentDialog ? DialogShell.attach(rebootAgentDialog,{size:'small',title:'重启设备',guard:false}) : null;
 const reattachShell = reattachAgentDialog ? DialogShell.attach(reattachAgentDialog,{size:'medium',title:'重新接入',guard:false,onclose:()=>reattachController?.onClose()}) : null;
 const agentState = AgentState.create();
+const dashboardSnapshot = globalThis.DashboardSnapshot;
+const dashboardTime = () => dashboardSnapshot?.time() ?? Date.now();
 const monitorCoordinator = NetworkQualityCore.coordinator({batch: true});
 const monitorFetcher = NetworkQualityCore.batchFetcher((...args) => fetch(...args));
 const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator, fetcher: monitorFetcher,
@@ -90,9 +92,10 @@ function withPanelAssets(group, ready, restore) {
   const host=owner||document.querySelector('#dashboard-main');
   return PanelAssets.run(group, ready, {host, restore, valid:()=>!suspended&&intent===dialogAssetIntent&&(!owner||owner.open)});
 }
-const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
+const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),displayNow:dashboardTime,onSwitched:id=>dashboardData.notify(id)});
 const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog.open(trigger)});
-const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
+const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),displayNow:dashboardTime,
+  onCities:value=>dashboardSnapshot?.setClock(value),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
 let deviceDetailsController;
 const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
@@ -103,14 +106,15 @@ const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monit
   conceal: () => { resetDetailPoll(); securityBaselineFeedbackMap.clear(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
   onTabChange: resetDetailPoll,
   resourceFacts: agent => resourceFactsFor(agent).filter(row=>row[0]==='DISK'),
-  hydrate: id => hydrateActiveDetail(id), serverNow: () => dashboardData.serverNow(),
+  hydrate: id => hydrateActiveDetail(id,{opening:true}), serverNow: () => dashboardData.serverNow(),
   acknowledgeSecurityBaseline: (id, digest) => acknowledgeSecurityBaseline(id, digest),
   securityBaselineFeedback: id => securityBaselineFeedback(id),
   readSecurityBaseline: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/security-baseline`),
   acknowledgeDiskFault: agent => acknowledgeDiskFault(agent),
   diskAckError: agent => diskAckError(agent),
   readDiskEvents: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/disk-events`),
-  readOutages: (id, signal) => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/outages`, signal),
+  readOutages: id => readOverviewOutages(id),
+  cachedOutages: id => overviewOutages.get(id)?.data,
   canEditDisk: agent => canEditAgentControl(agent, 'disk'),
   requestBenchmark: id => requestAgentBenchmark(id),
   openSystemUpdate: (agent, trigger) => openSingleSystemUpdate(agent, trigger),
@@ -122,6 +126,7 @@ const deviceDetails = {
       if(!agents.has(id))return;
       deviceDetailsController ||= createDeviceDetails();
       deviceDetailsController.open(id,tab,trigger,options);
+      if(tab==='overview'||tab==='management')hydrateActiveDetail(id,{opening:true});
       if(tab==='management'&&trigger?.closest('.banner-row')){
         requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));
       }
@@ -213,6 +218,9 @@ const panelStatus = globalThis.PanelStatus?.create({
 
 function observedFetch(url, options) {
   const method = (options?.method || 'GET').toUpperCase();
+  if(url==='/api/v1/web/dashboard'&&dashboardSnapshot?.wantsFresh()){
+    options={...options,headers:{...options?.headers,'X-404-Probe-Dashboard-Fresh':'1'}};
+  }
   return fetch(url, options).then(response => {
     if (method === 'GET' || method === 'HEAD') panelStatus?.observeResponse(response);
     return response;
@@ -230,12 +238,14 @@ async function readOptionalJSON(path, signal) {
 async function loadMutationSession() {
   try {
     const session = await readJSON('/api/v1/web/session');
+    dashboardSnapshot?.onSession(session);
     mutationCSRFToken = session.csrf_token || '';
     rememberedSession = session.remembered === true;
     // Opened from the panel address, Agents still connect to the Agent address.
     for(const node of document.querySelectorAll('[data-agent-server]'))node.textContent=session.agent_origin||location.origin;
     serverBuild = await readJSON('/api/v1/web/version');
     serverVersion.textContent = serverBuild.version || 'unknown';
+    dashboardSnapshot?.setVersion(serverBuild.version||'unknown');
     dashboardUI.updateVersion(serverBuild);
     addAgentButton.disabled = !mutationCSRFToken;
     render();
@@ -256,6 +266,7 @@ upgradeReleaseSelect.addEventListener('change', () => { upgradeBetaConfirm.check
 upgradeBetaConfirm.addEventListener('change', refreshUpgradeSelection);
 
 async function openUpgradeAgentDialog(agent) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openUpgradeAgentDialog(live);});
   if (agent?.server_local) return;
   upgradeShell.heading('升级 Agent',agent.name);
   upgradeCatalogController?.abort();
@@ -385,6 +396,7 @@ function clearEnrollmentDialog() {
 }
 
 function openEnrollment() {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(openEnrollment);
   return withPanelAssets('enrollment',()=>{
     enrollmentDialog ||= createEnrollment();
     clearEnrollmentDialog();
@@ -463,6 +475,7 @@ function clearRemoveAgentDialog() {
 }
 
 function openRemoveAgentDialog(agent, permanent = false, notice = '') {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openRemoveAgentDialog(live,permanent,notice);});
   clearRemoveAgentDialog();
   permanentAgentRemoval = permanent;
   const deviceLabel = agent.name || '未命名 Agent';
@@ -691,6 +704,7 @@ function clearRebootAgentDialog() {
 }
 
 function openRebootAgentDialog(agent, trigger = null) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openRebootAgentDialog(live,trigger);});
   if (!agent || !rebootAgentDialog || !rebootShell) return;
   clearRebootAgentDialog();
   const deviceLabel = agent.name || '未命名 Agent';
@@ -1653,6 +1667,7 @@ function ensurePlanDialogs(){
   });
 }
 function openPlanRenewal(agent,trigger=null) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openPlanRenewal(live,trigger);});
   if(!agents.has(agent.agent_id)||agent.revoked||agentState.blocked(agent.agent_id))return;
   return withPanelAssets('plans',()=>{
     ensurePlanDialogs();
@@ -1666,6 +1681,7 @@ function togglePlanTrafficFields() {
 
 let planDialogMode='plan',quotaOffConfirmed=true,planOrigin=null;
 function openPlanDialog(agent, trigger = null, mode='plan') {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openPlanDialog(live,trigger,mode);});
   return withPanelAssets('plans',()=>{
     if(!agents.has(agent.agent_id)||agentState.blocked(agent.agent_id))return;
     ensurePlanDialogs();
@@ -2269,7 +2285,7 @@ function setCardText(node, value) {
 const renderedCardKeys=new Map();
 const dormantCards=new Map();
 let youtubeRegionKey='',youtubeRegionGeneration=0;
-function cardRenderKey(a){return JSON.stringify([globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.disk_alert,a.disk_count,a.unused_disk_count,a.delete_mode,a.reattached_at,a.lost_contact_days,a.system_update,a.server_local,a.system_attention,a.security_baseline,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
+function cardRenderKey(a){return JSON.stringify([dashboardSnapshot?.stale(),globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.disk_alert,a.disk_count,a.unused_disk_count,a.delete_mode,a.reattached_at,a.lost_contact_days,a.system_update,a.server_local,a.system_attention,a.security_baseline,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
 const securityBaselineFeedbackMap = new Map();
 function securityBaselineFeedback(agentId) {
   const entry = securityBaselineFeedbackMap.get(agentId);
@@ -2362,6 +2378,7 @@ function ensureCompact(){if(compactView)return;compactHost=document.createElemen
 function render(ids){if(!ids)renderAll=true;else for(const id of ids)renderDirty.add(id);if(renderFrame)return;renderFrame=requestAnimationFrame(()=>{renderFrame=0;const dirty=renderAll?null:new Set(renderDirty);renderAll=false;renderDirty.clear();renderDashboard(dirty);});}
 function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
+  const now=dashboardTime();
   const catalog=dashboardData.catalog(),model=dashboardUI.update(agents,catalog,serverBuild,overviewReady),prefs={...dashboardUI.preferences.value,viewMode:dashboardUI.effectiveView()};
   const devices=dashboardUI.page()==='devices';
   const cards=devices&&prefs.viewMode==='cards',compact=devices&&prefs.viewMode==='compact',list=devices&&prefs.viewMode==='list'&&Boolean(globalThis.PanelAssets ? PanelAssets.ready('list') : globalThis.BannerView);
@@ -2385,8 +2402,8 @@ function renderDashboard(dirty=null) {
   selectorView.refreshActive();
   empty.classList.toggle('hidden',model.list.length>0);empty.textContent=agents.size?'没有符合筛选的设备':'还没有设备';
   if(!devices)empty.classList.add('hidden');
-  if(list)for(const id of bannerView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline}))deferred.add(id);
-  if(compact)for(const id of compactView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline}))deferred.add(id);
+  if(list)for(const id of bannerView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline,now}))deferred.add(id);
+  if(compact)for(const id of compactView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline,now}))deferred.add(id);
   const liveGroups=new Set(model.sections.map(g=>g.id)),layout=JSON.stringify([dashboardUI.page(),prefs.viewMode,model.segmented,model.sections.map(g=>[g.id,prefs.collapsed.includes(g.id),g.items.map(a=>a.agent_id)])]);
   const cardsReordering=cards&&layout!==lastLayout;
   const activeCardEl=cardsReordering?document.activeElement:null;
@@ -2448,7 +2465,7 @@ function cardRuntimeShort(agent, oldMetrics) {
 
 function resourceFactsFor(agent) {
   const s=agent?.state||{},old=!agent?.online||agent?.disabled_at||s.stale,prefix=old?'旧数据 · ':'';
-  const observed=agent?cardObservations.observe(agent):{cpu:'unknown',io:'unknown',stale:true},stale=old||observed.stale;
+  const observed=agent?cardObservations.observe(agent,dashboardTime()):{cpu:'unknown',io:'unknown',stale:true},stale=old||observed.stale;
   const notes=[CardMetrics.annotation('cpu',s.cpu_percent,observed.cpu,stale),CardMetrics.annotation('memory',s.ram_percent,CardMetrics.tone(s.ram_percent),stale),CardMetrics.annotation('disk',s.disk_percent,CardMetrics.tone(s.disk_percent),stale,observed.io)];
   const suffix=i=>[notes[i].capacity,notes[i].io].filter(Boolean).map(text=>' · '+text).join('');
   return [['CPU',`${prefix}${CardMetrics.pct(s.cpu_percent)} · ${s.cpu_cores||'未知'} 核 · steal ${CardMetrics.pct(s.cpu_steal_percent)}${suffix(0)}`],
@@ -2484,7 +2501,7 @@ function createPublicEgress(agentID) {
       const raw=p?.[family],masked=agent.masked_egress?.[family];
       const observation=(raw?.checked_at||0)>=(masked?.checked_at||0)&&raw?.checked_at?raw:masked;
       const status=observation?.status||'unknown';
-      const stale=Boolean(lifecycle||observation?.stale||!observation?.checked_at||!observation?.valid_until||Date.now()>=observation.valid_until);
+      const stale=Boolean(lifecycle||observation?.stale||!observation?.checked_at||!observation?.valid_until||dashboardTime()>=observation.valid_until);
       const available=status==='available'&&typeof observation?.ip==='string'&&observation.ip.length>0;
       if(!available||stale)continue;
       const mask=observation===masked?masked.ip:PublicEgressCheck.maskIP(observation.ip);
@@ -2575,6 +2592,7 @@ async function requestAgentBenchmark(id) {
 }
 
 function openSingleSystemUpdate(agent, trigger) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openSingleSystemUpdate(live,trigger);});
   if (!agent || !globalThis.BatchOperations) return;
   BatchOperations.openSystemUpdateConfirm({
     document,
@@ -2699,7 +2717,7 @@ function createAgentCard(initialAgent) {
     const state = agent.state || {};
     const hasState = Boolean(agent.state);
     const metricsStale = Boolean(!agent.online || agent.disabled_at || state.stale);
-    const observed = cardObservations.observe(agent);
+    const observed = cardObservations.observe(agent,dashboardTime());
     const oldMetrics = metricsStale || observed.stale;
     const lifecycleLabels = {online:'在线',offline:'离线',paused:'暂停',revoked:'已撤销',unknown:'状态未知'};
     const card = document.createElement('article');
@@ -2751,7 +2769,7 @@ function createAgentCard(initialAgent) {
     card.append(head);
     const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'system',trigger);}});
     const tags=statusRow.node;
-    let warnings=DashboardModel.flags(agent,serverBuild);
+    let warnings=DashboardModel.flags(agent,serverBuild,dashboardTime());
     const updateTags=()=>{
       statusRow.update(StatusRow.items(agent,{catalog:dashboardData.catalog(),server:serverBuild,warnings,score:DeviceScores.forAgent(agent)}));
       const tone=DashboardModel.diskTone(agent),health=agent.state?.host_health;
@@ -2770,8 +2788,8 @@ function createAgentCard(initialAgent) {
     const quotaDisplay = plan => { try { return plan?.quota_value ? PlanUnits.display(plan.quota_value, plan.quota_unit) : null; } catch (_) { return null; } };
     const trafficFaces = Card.trafficFaces(document, {chart: trafficNode, onEditPlan: trigger => openPlanDialog(agent, trigger,'quota')});
     const updateTraffic = () => {
-      const old = Boolean(!agent.online || agent.disabled_at || agent.state?.stale || cardObservations.observe(agent).stale);
-      trafficFaces.update(Card.trafficView(agent, {old, quotaDisplay: quotaDisplay(agent.plan), quotaWarning: warnings.traffic}), Card.trafficDetail(agent));
+      const old = Boolean(!agent.online || agent.disabled_at || agent.state?.stale || cardObservations.observe(agent,dashboardTime()).stale);
+      trafficFaces.update(Card.trafficView(agent, {old, now:dashboardTime(), quotaDisplay: quotaDisplay(agent.plan), quotaWarning: warnings.traffic}), Card.trafficDetail(agent));
       trafficFaces.emptyButton.disabled = trafficFaces.quotaButton.disabled = planActionBlocked(agent);
     };
     const trafficModule = Card.createModule({document, key: 'traffic', label: '流量', host: document.createElement('section'), a: trafficFaces.a, b: trafficFaces.b,
@@ -2875,7 +2893,7 @@ function createAgentCard(initialAgent) {
     const offlinePill = document.createElement('span'); offlinePill.className = 'c7-offline-pill'; offlinePill.textContent = '离线';
     const offlineNote = document.createElement('span'); offlineNote.className = 'c7-offline-note';
     offline.append(offlinePill, offlineNote);
-    const showOffline = () => { offline.hidden = cardLifecycle(agent) !== 'offline' || agent.startup_disk_failure; setCardText(offlineNote, '最后在线 ' + Card.agoText(agent.last_seen)); };
+    const showOffline = () => { offline.hidden = cardLifecycle(agent) !== 'offline' || agent.startup_disk_failure; setCardText(offlineNote, '最后在线 ' + Card.agoText(agent.last_seen,dashboardTime())); };
     showOffline();
     card.append(offline);
 
@@ -2884,10 +2902,10 @@ function createAgentCard(initialAgent) {
       updateScore();
       const state = agent.state || {}, hasState = Boolean(agent.state);
       const metricsStale = Boolean(!agent.online || agent.disabled_at || state.stale);
-      const observed = cardObservations.observe(agent), oldMetrics = metricsStale || observed.stale;
+      const observed = cardObservations.observe(agent,dashboardTime()), oldMetrics = metricsStale || observed.stale;
       const stateName = cardLifecycle(agent);
       card.className = `card agent-card c7 state-${stateName}`;
-      warnings=DashboardModel.flags(agent,serverBuild);
+      warnings=DashboardModel.flags(agent,serverBuild,dashboardTime());
       const diskFault=updateTags();
       card.setAttribute('aria-label', `Agent ${agent.name || '未命名'}，${lifecycleLabels[stateName]}`);
       status.className = `status ${stateName}`; status.dataset.agentState = stateName;
@@ -3136,9 +3154,32 @@ async function readAgentUpgrade(id, context, signal) {
 
 const pendingTelemetry = new Map();
 const detailJobs=new Map();
-function hydrateActiveDetail(id){
+const prefetchedDetails=new Map();
+const overviewOutages=new Map();
+function readOverviewOutages(id,preload=false){
+ const previous=overviewOutages.get(id);
+ if(previous?.pending)return previous.pending;
+ if(!preload&&previous?.preloaded&&performance.now()-previous.at<10000){
+  previous.preloaded=false;
+  return Promise.resolve(previous.data);
+ }
+ const entry={data:previous?.data,preloaded:preload,at:performance.now(),controller:new AbortController()};
+ entry.pending=readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/outages`,entry.controller.signal).then(data=>{
+  if(!Array.isArray(data?.details))throw new Error('invalid outage response');
+  entry.data=data;
+  return data;
+ }).finally(()=>{entry.pending=null;if(!entry.data)overviewOutages.delete(id);});
+ overviewOutages.set(id,entry);
+ return entry.pending;
+}
+function hydrateActiveDetail(id,{opening=false}={}){
  if(!agents.has(id)||suspended)return;
- if(detailJobs.has(id)){detailJobs.get(id).again=true;return detailJobs.get(id).task;}
+ if(detailJobs.has(id)){const job=detailJobs.get(id);if(!opening)job.again=true;return job.task;}
+ const preloaded=prefetchedDetails.get(id);
+ if(opening&&preloaded?.unused&&agents.get(id)?.detail_loaded&&performance.now()-preloaded.at<10000){
+  preloaded.unused=false;
+  return;
+ }
  const controller=new AbortController();
  const task=Promise.allSettled([readAgentDetail(id,controller.signal),readAgentUpgrade(id,null,controller.signal)]).finally(()=>{
   const job=detailJobs.get(id);if(job?.controller!==controller)return;
@@ -3148,7 +3189,52 @@ function hydrateActiveDetail(id){
  });
  detailJobs.set(id,{controller,task,again:false});return task;
 }
-const dashboardData=DashboardData.create({state:agentState,read:readJSON,onchange:ids=>{
+let prefetching=0,hoveredDevice,hoverTimer;
+const prefetchDevice = id => {
+ if(!id||!agents.has(id)||suspended||prefetching>=2||navigator.connection?.saveData)return;
+ const previous=prefetchedDetails.get(id);
+ const at=performance.now();
+ if(previous&&at-previous.at<10000)return;
+ prefetching++;
+ prefetchedDetails.set(id,{at,unused:true});
+ void Promise.allSettled([hydrateActiveDetail(id),readOverviewOutages(id,true)]).finally(()=>{prefetching--;});
+};
+const deviceAt=target=>target?.closest?.('.agent-card[data-agent-id],.banner-row[data-agent-id],.compact-card[data-agent-id]')?.dataset.agentId;
+document.addEventListener('pointerover',event=>{
+ const id=deviceAt(event.target);
+ if(event.pointerType!=='mouse'||!id||id===hoveredDevice)return;
+ clearTimeout(hoverTimer);
+ hoveredDevice=id;
+ hoverTimer=setTimeout(()=>prefetchDevice(id),100);
+});
+document.addEventListener('pointerout',event=>{
+ if(deviceAt(event.target)!==hoveredDevice||deviceAt(event.relatedTarget)===hoveredDevice)return;
+ clearTimeout(hoverTimer);
+ hoveredDevice=undefined;
+});
+document.addEventListener('pointerdown',event=>{
+ if(event.pointerType==='touch')prefetchDevice(deviceAt(event.target));
+},{passive:true});
+addEventListener('pagehide',()=>{
+ clearTimeout(hoverTimer);
+ for(const entry of overviewOutages.values())entry.controller.abort();
+ overviewOutages.clear();
+});
+const dashboardData=DashboardData.create({state:agentState,read:readJSON,restore:dashboardSnapshot?.restore,
+onsnapshot:snapshot=>{
+  dashboardSnapshot.show(snapshot);
+  if(snapshot.version&&serverBuild.version==='unknown')serverVersion.textContent=snapshot.version;
+  if(!panelClock?.cities().length)panelClock?.setCities(snapshot.clock);
+  if(DeviceScores.restore(snapshot.scores)){
+    dashboardSnapshot.setScores(snapshot.scores);
+    document.dispatchEvent(new Event('device-scores-changed'));
+  }
+},ondata:(data,full)=>{
+  if(!dashboardSnapshot)return;
+  const thaw=full&&dashboardSnapshot.stale();
+  dashboardSnapshot.receive(data,full);
+  if(thaw){panelClock?.updateTimes();render();}
+},onchange:ids=>{
   overviewReady=true;
   const nextRegions=youtubeRegions().join(',');
   if(nextRegions===youtubeRegionKey){render(ids);return;}
@@ -3270,6 +3356,7 @@ if(globalThis.PanelAssets) DashboardView.startSettingsAlerts({read:readJSON,back
 const initialAssetRoute=location.href, initialDialogIntent=dialogAssetIntent;
 const initialSession=loadMutationSession();
 void refresh().then(()=>{
+  requestAnimationFrame(()=>dashboardSnapshot?.preparePictures());
   if(globalThis.PanelAssets && !suspended){
     requestAnimationFrame(()=>{
       PanelAssets.warmOnIdle();
@@ -3287,7 +3374,7 @@ function refreshScores(){
   globalThis.DeviceScores?.refresh(readJSON,()=>{
     document.dispatchEvent(new Event('device-scores-changed'));
     render();
-  });
+  },dashboardSnapshot?.setScores);
 }
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);

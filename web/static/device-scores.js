@@ -460,7 +460,13 @@
     }
   }
 
-  async function refresh(read, changed){
+  function restore(snapshot){
+    if(!snapshot?.computed_at||computedAt>=snapshot.computed_at)return false;
+    items=snapshot.items||{};
+    computedAt=snapshot.computed_at;
+    return true;
+  }
+  async function refresh(read, changed, onData){
     if(request || performance.now()<nextRead) return;
     request = new AbortController();
     nextRead = performance.now()+30000;
@@ -469,11 +475,8 @@
       if(!snapshot.computed_at) return;
       const untilRefresh = snapshot.computed_at+refreshInterval-(snapshot.server_now||Date.now());
       nextRead = performance.now()+Math.max(30000,Math.min(refreshInterval,untilRefresh+1000));
-      if(snapshot.computed_at!==computedAt){
-        items = snapshot.items || {};
-        computedAt = snapshot.computed_at;
-        changed();
-      }
+      onData?.(snapshot);
+      if(restore(snapshot)) changed();
     }catch{
       // Retry after the same delay if the panel is still open.
     }finally{
@@ -507,6 +510,6 @@
   });
   root.addEventListener?.('resize',hide);
   root.addEventListener?.('pagehide',()=>{request?.abort();hide();});
-  root.DeviceScores = {stamp,isHighValue,valueMedalTip,networkBadge,forAgent,refresh,setOverflow,hideInactivePopup,unobserve:node=>overflowObserver?.unobserve(node),version:()=>computedAt,
+  root.DeviceScores = {stamp,isHighValue,valueMedalTip,networkBadge,forAgent,refresh,restore,setOverflow,hideInactivePopup,unobserve:node=>overflowObserver?.unobserve(node),version:()=>computedAt,
     details:(doc,model)=>breakdown(doc,model,'overall','detail')};
 })(globalThis);

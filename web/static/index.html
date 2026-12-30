@@ -3,8 +3,11 @@
 <head>
   <meta charset="utf-8"><meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="dashboard-shell" content="">
   <title>404-probe</title>
   <script src="/theme.js"></script>
+  <script src="/dashboard-snapshot-db.js" defer></script>
+  <script src="/dashboard-snapshot.js" defer></script>
   <script src="/panel-assets.js" defer></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/skin.css">
@@ -128,7 +131,7 @@
         </div>
       </section>
       <button id="add-agent" class="panel-add-agent" type="button" disabled aria-label="添加 Agent" title="添加 Agent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg><span>添加 Agent</span></button>
-      <div class="panel-status"><a id="panel-update" hidden target="_blank" rel="noopener noreferrer"><span></span></a><span id="stream" class="stream" role="status">正在连接</span><span id="served-by" title="离你最近的一台" hidden></span><a id="panel-backup-failure" href="#backup" hidden>备份失败</a><a id="panel-ha-alert" href="#ha" hidden></a></div>
+      <div class="panel-status"><a id="panel-update" hidden target="_blank" rel="noopener noreferrer"><span></span></a><span id="stream" class="stream" role="status">正在连接</span><span id="snapshot-stream" class="stream" role="status" hidden></span><span id="served-by" title="离你最近的一台" hidden></span><a id="panel-backup-failure" href="#backup" hidden>备份失败</a><a id="panel-ha-alert" href="#ha" hidden></a></div>
     </div>
   </aside>
   <main id="dashboard-main">

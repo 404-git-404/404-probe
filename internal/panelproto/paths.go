@@ -38,7 +38,7 @@ func Page(p string) bool { return pages[p] }
 
 // Open is a static file served without a session.
 func Open(p string) bool {
-	return p == "/style.css" || p == "/skin.css" || p == "/theme.js" || p == "/favicon.ico"
+	return p == "/style.css" || p == "/skin.css" || p == "/theme.js" || p == "/sw.js" || p == "/favicon.ico"
 }
 
 // StaticPath reports whether p has the form of one of the three picture paths

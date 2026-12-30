@@ -102,7 +102,7 @@
           try {
             recovery = {route: route(), name, resume: restore};
             sessionStorage.setItem(recoveryKey, JSON.stringify(recovery));
-            location.reload();
+            if(!globalThis.DashboardSnapshot?.recoverShell())location.reload();
             return;
           } catch { /* Show the error when the reload guard cannot be persisted. */ }
         }
@@ -165,6 +165,7 @@
     run, warmOnIdle,
     ready: name => Boolean(groups.get(name)?.ready),
     protect: check => draftChecks.push(check),
+    hasDraft,
     takeResume() { const result = resume; resume = null; return result; },
   };
 })();

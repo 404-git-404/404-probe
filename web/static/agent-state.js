@@ -218,7 +218,7 @@
         removal: null, traffic: null, plan: null, ...detail,
         detail_public_egress: detail.public_egress_check?.enabled===false?{}:detailEgress});
     }
-    function commitList(value, records) {
+    function commitList(value, records, {seed=false}={}) {
       if (!validCycle(value)) return false;
       const present = new Set();
       for (const record of records) {
@@ -232,6 +232,12 @@
         if (!present.has(id) && e.revision <= value.start && !e.pending.size && !e.deleting) {
           agents.delete(id); entries.delete(id); revokedAgentIDs.delete(id);
         }
+      }
+      if(seed){
+        // The network request was already in flight. Cached rows become its
+        // starting state without counting as newer events or mutations.
+        value.start=clock;
+        value.before=new Map([...entries].map(([id,e])=>[id,new Map(e.versions)]));
       }
       return true;
     }

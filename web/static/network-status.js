@@ -65,6 +65,7 @@
       alertTarget:'all',alertLimit:20,trafficScale:savedTrafficScale()};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
+    const viewed=new Map();
     let pageRead,heatRead,chartView,lastResult,heatResult,heatError='',loadError='',customError='';
     let trafficRead=null,paintedAgent=null,heldHeight=0;
     let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
@@ -646,7 +647,7 @@
       chartView?.dispose();chartView=null;
       if(state.agent==null)return;
       paintedAgent=state.agent;
-      if(loading||loadError||!lastResult){
+      if(!lastResult){
         const name=agents.find(m=>m.agent_id===state.agent)?.name||summaries.find(m=>m.agent_id===state.agent)?.name;
         host.innerHTML=title(escape(name||'网络状态'),name?'网络状态':'')+controls()+
           (loadError?'<p class="net-empty" role="alert">读取网络状态失败 <button type="button" data-net-retry>重试</button></p>':'<p class="net-empty" role="status">正在读取网络状态…</p>')+
@@ -665,11 +666,13 @@
     async function load(refreshTraffic=false){
       pageRead?.abort();heatRead?.abort();
       const request=pageRead=new AbortController(),signal=request.signal,id=state.agent,range=timeParams(),params={...baseParams(),...range};
+      const location=fleetURL+'?'+query({...params,...(id?{agent_id:id}:{view:'card'})});
       void loadTraffic(id,range,refreshTraffic);
       heldHeight=id&&id===paintedAgent?host.offsetHeight:0;
+      lastResult=viewed.get(location)||null;
       loading=true;loadError='';heatResult=null;heatError='';repaint();
       try{
-        const result=await read(fleetURL+'?'+query({...params,...(id?{agent_id:id}:{view:'card'})}),signal);
+        const result=await read(location,signal);
         if(request!==pageRead||signal.aborted)return;
         clockOffset=result.now-Date.now();
         if(id){
@@ -688,6 +691,9 @@
           summaries=result.machines;renderNav();
         }
         if(request!==pageRead||signal.aborted)return;
+        viewed.delete(location);
+        viewed.set(location,result);
+        if(viewed.size>12)viewed.delete(viewed.keys().next().value);
         lastResult=result;loading=false;repaint();
       }catch(error){
         if(request!==pageRead||signal.aborted)return;

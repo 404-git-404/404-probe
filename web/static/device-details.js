@@ -292,7 +292,7 @@
     return parts.filter(([value]) => value).map(([value, unit]) => value + ' ' + unit).join(' ');
   }
 
-  function createOutageHistory({el, button, read, shortTime}) {
+  function createOutageHistory({el, button, read, cached, shortTime}) {
     const node = el('section', 'details-box details-outages');
     const heading = el('div', 'details-box-head');
     const title = el('h2', '', '离线记录');
@@ -366,6 +366,7 @@
         if (data.offline) nextUpdate = setTimeout(load, 60000);
       } catch {
         if (request !== controller) return;
+        if(value)return;
         value = null;
         status('读取失败', true);
       } finally {
@@ -379,11 +380,12 @@
         const next = agent.revoked ? 'revoked' : agent.disabled_at ? 'paused' : agent.online ? 'online' : 'offline';
         if (id === agent.agent_id && lifecycle === next) return;
         if (id !== agent.agent_id) {
-          value = null;
+          value = cached(agent.agent_id)||null;
           expanded = false;
         }
         id = agent.agent_id;
         lifecycle = next;
+        if(value)render();
         void load();
       },
       clear() {
@@ -400,7 +402,7 @@
     unauthorized=()=>root.location.assign('/login'),Plot,Resize=root.ResizeObserver,
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
-    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,canEditDisk=null,
+    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,cachedOutages=()=>null,canEditDisk=null,
     requestBenchmark=null,openSystemUpdate=null,openReboot=null,onTabChange=()=>{},canWrite=()=>false}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
@@ -474,7 +476,7 @@
     function renderManagement(){const pane=panes.management,focused=pane.contains(doc.activeElement)?doc.activeElement?.dataset?.focusKey:null;
       const node=management(agents.get(current));if(node){node.hidden=false;if(node.parentNode!==pane)pane.replaceChildren(node);if(focused)pane.querySelector(`[data-focus-key="${focused}"]`)?.focus({preventScroll:true});}}
     const shortTime=(v,seconds=false)=>{if(!v)return '未知';const d=new Date(v),p=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+(seconds?':'+p(d.getSeconds()):'');};
-    const outageHistory = readOutages && createOutageHistory({el, button, read: readOutages, shortTime});
+    const outageHistory = readOutages && createOutageHistory({el, button, read: readOutages, cached:cachedOutages, shortTime});
     function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.disabled_at,agent?.system_checks,agent?.system_attention,agent?.security_baseline,agent?.system_update,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
       if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;
       panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{

@@ -141,6 +141,8 @@
     unauthorized = () => {},
     storage = null,
     now = () => Date.now(),
+    displayNow = now,
+    onCities = () => {},
     refreshMs = DEFAULT_WEATHER_REFRESH_MS,
   } = {}){
     const getStorage = () => {
@@ -169,7 +171,7 @@
 
     function updateTimes(){
       if(!timeEls.length) return;
-      const d = new Date(now());
+      const d = new Date(displayNow());
       for(const {el, timezone} of timeEls){
         const val = formatCityTime(d, timezone);
         if(el.textContent !== val) el.textContent = val;
@@ -199,7 +201,7 @@
       const visible = collapsed ? cities.slice(0, 1) : cities.slice(0, MAX_CITIES);
       const frag = doc.createDocumentFragment();
       const nextTimeEls = [];
-      const d = new Date(now());
+      const d = new Date(displayNow());
       for(const city of visible){
         const row = doc.createElement('div');
         row.className = 'clock-row';
@@ -247,6 +249,7 @@
 
     function setCities(next){
       cities = Array.isArray(next) ? next.slice(0, MAX_CITIES) : [];
+      onCities(cities);
       render();
     }
 
@@ -317,6 +320,7 @@
     return {
       refresh,
       setCities,
+      updateTimes,
       cities: () => cities.slice(),
       collapsed: () => collapsed,
       close(){

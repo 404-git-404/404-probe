@@ -284,6 +284,7 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	})
 	mux.Handle("GET /style.css", a.requireWebTarget(static))
 	mux.Handle("GET /theme.js", a.requireWebTarget(static))
+	mux.Handle("GET /sw.js", a.requireWebTarget(static))
 	mux.Handle("/", a.requireWebSession(static, false))
 }
 

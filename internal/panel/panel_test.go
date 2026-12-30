@@ -151,6 +151,10 @@ func TestDashboardAssetsLoadThroughPanel(t *testing.T) {
 	c := newCluster(t)
 	n := c.panel("la")
 	b := c.browser()
+	if worker := b.get(n, "/sw.js"); worker.status != http.StatusOK || worker.header.Get("Cache-Control") != "private, no-cache" ||
+		!strings.Contains(worker.header.Get("Content-Type"), "javascript") {
+		t.Fatalf("dashboard worker without a session: %d %v", worker.status, worker.header)
+	}
 	b.mustLogin(n)
 
 	page := b.get(n, "/")
@@ -161,6 +165,7 @@ func TestDashboardAssetsLoadThroughPanel(t *testing.T) {
 		"compact-view.js": "javascript", "compact-view.css": "text/css",
 		"panel-assets.js": "javascript", "network-status.css": "text/css", "network-status.js": "javascript",
 		"outbound-canvas.js": "javascript", "device-details.js": "javascript", "settings.js": "javascript",
+		"dashboard-snapshot.js": "javascript", "dashboard-snapshot-db.js": "javascript", "style.css": "text/css",
 		"vendor/uplot/uPlot.iife.min.js": "javascript",
 	} {
 		path := regexp.MustCompile(`/assets/[0-9a-f]{64}/` + regexp.QuoteMeta(name) + `"`).Find(page.body)
@@ -521,6 +526,11 @@ func TestWhileTheServerIsGone(t *testing.T) {
 	// The stream stays; the last data stays readable.
 	if names, got := b.names(a); got.status != http.StatusOK || names[agentA] != "alpha" {
 		t.Fatalf("overview while lost: %d %v", got.status, names)
+	}
+	fresh := b.request(a.server.URL, http.MethodGet, "/api/v1/web/dashboard", "", nil)
+	fresh.Header.Set("X-404-Probe-Dashboard-Fresh", "1")
+	if got := b.send(fresh); got.status != http.StatusServiceUnavailable {
+		t.Fatalf("fresh dashboard while lost: %d", got.status)
 	}
 	if got := b.detailName(a, agentB); got != "beta" {
 		t.Fatalf("detail while lost: %q", got)
