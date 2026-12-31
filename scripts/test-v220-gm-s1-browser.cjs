@@ -824,12 +824,17 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
 
 test('S3: phone idle warmup skips desktop canvas/list and warms mobile outbounds without saveData', async t => {
   const {f, state} = await mobileFixture(t);
-  const {page, errors} = await openPhone(t, f);
-  await page.waitForFunction(() =>
-    performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/mobile-outbounds.js')),
-    null, {timeout: 8000});
+  const ctx = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, locale: 'zh-CN'});
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.goto(f.base + '/', {waitUntil: 'domcontentloaded'});
+  await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && !state.hits.some(h => h.name === 'mobile-outbounds.js')) await delay(50);
   // Wait briefly after mobile-outbounds warms so any remaining idle groups finish too.
-  await delay(400);
+  await delay(600);
   const bad = state.hits.filter(h => /^(?:outbound-canvas\.(?:js|css)|banner-view\.js|banner\.css)$/.test(h.name));
   assert.deepEqual(bad, [], `phone idle warmup must not request desktop canvas/list assets: ${JSON.stringify(bad)}`);
   assert.equal(state.hits.some(h => h.name === 'mobile-outbounds.js'), true, 'phone idle warmup should warm mobile-outbounds.js');

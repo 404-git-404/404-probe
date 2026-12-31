@@ -42,6 +42,93 @@
   const THEME_LABELS = {dark: '深色', light: '浅色', system: '跟随系统'};
   const VALID_TAG_COLOR = c => typeof c === 'string' && /^(blue|sky|cyan|teal|indigo|purple|pink|gray)$/.test(c) ? c : '';
 
+  // Shared pointer-hold guard: defer DOM rebuilds while a finger/pointer is pressed inside a region,
+  // flushing only after pointer release and click dispatch complete so live updates never swallow taps.
+  function createPressGuard(container, {document: doc = root.document} = {}) {
+    if (!container) return {defer: () => false, close() {}};
+    const pointers = new Set();
+    let postRelease = false;
+    let pending = null;
+    let releaseTimer = 0;
+    let flushTimer = 0;
+    const isHeld = () => pointers.size > 0 || postRelease;
+    const flush = () => {
+      clearTimeout(flushTimer);
+      flushTimer = 0;
+      if (isHeld() || !pending) return;
+      const fn = pending;
+      pending = null;
+      fn();
+    };
+    const onDown = event => {
+      clearTimeout(releaseTimer);
+      releaseTimer = 0;
+      clearTimeout(flushTimer);
+      flushTimer = 0;
+      postRelease = false;
+      pointers.add(event.pointerId);
+    };
+    const onUp = event => {
+      if (!pointers.delete(event.pointerId) || pointers.size > 0) return;
+      postRelease = true;
+      clearTimeout(releaseTimer);
+      releaseTimer = setTimeout(() => {
+        releaseTimer = 0;
+        postRelease = false;
+        flush();
+      }, 80);
+    };
+    const onCancel = event => {
+      if (!pointers.delete(event.pointerId) || pointers.size > 0) return;
+      clearTimeout(releaseTimer);
+      releaseTimer = 0;
+      postRelease = false;
+      if (!flushTimer) flushTimer = setTimeout(flush, 0);
+    };
+    const onClickCapture = () => {
+      if (!postRelease) return;
+      clearTimeout(releaseTimer);
+      releaseTimer = 0;
+      postRelease = false;
+      if (pending && !flushTimer) flushTimer = setTimeout(flush, 0);
+    };
+    const onBlur = () => {
+      if (!pointers.size && !postRelease) return;
+      pointers.clear();
+      clearTimeout(releaseTimer);
+      releaseTimer = 0;
+      postRelease = false;
+      if (!flushTimer) flushTimer = setTimeout(flush, 0);
+    };
+    container.addEventListener('pointerdown', onDown, {capture: true, passive: true});
+    doc.addEventListener('pointerup', onUp, {capture: true, passive: true});
+    doc.addEventListener('pointercancel', onCancel, {capture: true, passive: true});
+    doc.addEventListener('click', onClickCapture, {capture: true, passive: true});
+    root.addEventListener?.('blur', onBlur);
+    return {
+      defer(retry) {
+        if (isHeld()) {
+          pending = retry;
+          return true;
+        }
+        pending = null;
+        return false;
+      },
+      close() {
+        clearTimeout(releaseTimer);
+        clearTimeout(flushTimer);
+        pointers.clear();
+        postRelease = false;
+        pending = null;
+        container.removeEventListener('pointerdown', onDown, {capture: true});
+        doc.removeEventListener('pointerup', onUp, {capture: true});
+        doc.removeEventListener('pointercancel', onCancel, {capture: true});
+        doc.removeEventListener('click', onClickCapture, {capture: true});
+        root.removeEventListener?.('blur', onBlur);
+      },
+    };
+  }
+
   function create({
     document: doc = root.document,
     dashboardUI,
@@ -139,6 +226,11 @@
     chipsRow.hidden = true;
 
     chromeTop.replaceChildren(topHeader, searchBar, snapshotBar, chipsRow);
+
+    const topGuard = createPressGuard(topHeader, {document: doc});
+    const chipsGuard = createPressGuard(chipsRow, {document: doc});
+    const filterGuard = createPressGuard(filterSheet, {document: doc});
+    const settingsGuard = createPressGuard(settingsHome, {document: doc});
 
     searchInput.addEventListener('input', () => {
       dashboardUI.setSearch(searchInput.value);
@@ -306,7 +398,7 @@
         detailAgentID = decodeURIComponent(page.slice(8));
         const agent = agents.get(detailAgentID);
         title = agent?.name || agent?.state?.hostname || '网络详情';
-        backTo = () => dashboardUI.openNetwork();
+        backTo = () => dashboardUI.navigateBack('network');
       } else if (page === 'outbounds' || page.startsWith('outbounds/')) {
         title = '出站';
         sub = typeof outboundCount === 'number' ? `${outboundCount} 台` : '';
@@ -314,11 +406,12 @@
         title = '设置';
       } else if (Object.hasOwn(SETTINGS_TITLES, page)) {
         title = SETTINGS_TITLES[page];
-        backTo = () => dashboardUI.openSettingsHome();
+        backTo = () => dashboardUI.navigateBack('settings');
       }
 
-      const key = JSON.stringify([title, sub, Boolean(backTo), detailAgentID, showSearch, searchOpen, searchActive, filterActive]);
+      const key = JSON.stringify([page, title, sub, Boolean(backTo), detailAgentID, showSearch, searchOpen, searchActive, filterActive]);
       if (key === lastTopKey) return;
+      if (topGuard.defer(() => paintTopBar())) return;
       lastTopKey = key;
 
       const children = [];
@@ -396,6 +489,7 @@
       }
       const key = JSON.stringify(items);
       if (key === lastChipsKey) return;
+      if (chipsGuard.defer(() => paintQuickChips())) return;
       lastChipsKey = key;
 
       chipsRow.replaceChildren(...items.map(item => {
@@ -419,7 +513,7 @@
       const {agents, catalog, model, prefs} = lastState;
       const activeView = dashboardUI.effectiveView();
 
-      const totals = {groups: new Map(), tags: new Map(), countries: new Map()};
+      const totals = {groups: new Map(), tags: new Map(), countries: new Map(), statuses: new Map()};
       const groupNames = new Map(catalog.groups.map(g => [g.id, g.name]));
       groupNames.set(M.UNGROUPED, '未分组');
       const bump = (k, id) => totals[k].set(id, (totals[k].get(id) || 0) + 1);
@@ -428,19 +522,24 @@
         bump('groups', groupNames.has(a.group_id) ? a.group_id : M.UNGROUPED);
         for (const tid of a.tag_ids || []) bump('tags', tid);
         bump('countries', a.country_code || 'unknown');
+        bump('statuses', M.lifecycle(a));
       }
       const sortedGroups = [...catalog.groups].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
       const ungroupedCount = totals.groups.get(M.UNGROUPED) || 0;
+      const showUngrouped = ungroupedCount > 0 && sortedGroups.length > 0;
       const countryRows = [...totals.countries].sort(([a], [b]) => a.localeCompare(b))
         .map(([code, n]) => [code, dashboardUI.countryName(code), n]);
       const tagRows = catalog.tags.map(t => [t.id, t.name, totals.tags.get(t.id) || 0, t.color || '']);
 
       const structKey = JSON.stringify([
-        sortedGroups.map(g => [g.id, g.name, totals.groups.get(g.id) || 0]),
-        ungroupedCount, tagRows, countryRows,
+        sortedGroups.map(g => [g.id, g.name]),
+        showUngrouped,
+        tagRows.map(([id, name, , color]) => [id, name, color]),
+        countryRows.map(([code, label]) => [code, label]),
       ]);
 
       if (!filterView || filterView.structKey !== structKey) {
+        if (filterView && filterGuard.defer(() => paintFilterSheet(false))) return;
         const prevBody = filterSheet.querySelector('.m-sheet-body');
         const savedScroll = prevBody ? prevBody.scrollTop : 0;
 
@@ -448,6 +547,7 @@
         const nextBody = el('div', 'm-sheet-body');
         const viewBtns = new Map();
         const sortBtns = new Map();
+        const statusBtns = new Map();
         const groupBtns = new Map();
         const tagBtns = new Map();
         const countryBtns = new Map();
@@ -479,7 +579,20 @@
         }
         nextBody.append(sortWrap);
 
-        // 3. 分组 + 管理分组
+        // 3. 状态 (Status: online, offline, paused)
+        nextBody.append(el('div', 'm-sec', '状态'));
+        const statusWrap = el('div', 'm-wrap');
+        for (const [id, label] of Object.entries(M.STATUS)) {
+          const b = el('button', 'm-chip', `${label} ${totals.statuses.get(id) || 0}`);
+          b.type = 'button';
+          b.dataset.mStatus = id;
+          b.addEventListener('click', () => dashboardUI.toggleStatusFilter(id));
+          statusWrap.append(b);
+          statusBtns.set(id, {btn: b, label});
+        }
+        nextBody.append(statusWrap);
+
+        // 4. 分组 + 管理分组
         const gHead = el('div', 'm-sec-head');
         gHead.append(el('div', 'm-sec', '分组'));
         const gManage = el('button', 'm-sec-action', '管理分组');
@@ -492,8 +605,8 @@
         nextBody.append(gHead);
 
         const gWrap = el('div', 'm-wrap');
-        const addGroupChip = (id, label) => {
-          const b = el('button', 'm-chip', label);
+        const addGroupChip = (id, name) => {
+          const b = el('button', 'm-chip', name);
           b.type = 'button';
           b.dataset.mGroup = id;
           b.addEventListener('click', () => {
@@ -501,19 +614,19 @@
             else dashboardUI.selectGroup(id);
           });
           gWrap.append(b);
-          groupBtns.set(id, b);
+          groupBtns.set(id, {btn: b, name});
         };
         addGroupChip('__all_devices', '全部设备');
         addGroupChip(M.ALL_GROUPS, '全部分组');
         for (const g of sortedGroups) {
-          addGroupChip(g.id, `${g.name} ${totals.groups.get(g.id) || 0}`);
+          addGroupChip(g.id, g.name);
         }
-        if (ungroupedCount > 0 && sortedGroups.length > 0) {
-          addGroupChip(M.UNGROUPED, `未分组 ${ungroupedCount}`);
+        if (showUngrouped) {
+          addGroupChip(M.UNGROUPED, '未分组');
         }
         nextBody.append(gWrap);
 
-        // 4. 标签 + 管理标签
+        // 5. 标签 + 管理标签
         const tHead = el('div', 'm-sec-head');
         tHead.append(el('div', 'm-sec', '标签'));
         const tManage = el('button', 'm-sec-action', '管理标签');
@@ -535,14 +648,14 @@
             if (validColor) b.dataset.tagColor = validColor;
             b.addEventListener('click', () => dashboardUI.toggleTag(id));
             tWrap.append(b);
-            tagBtns.set(id, b);
+            tagBtns.set(id, {btn: b, name});
           }
         } else {
           tWrap.append(el('span', 'm-sub', '还没有标签'));
         }
         nextBody.append(tWrap);
 
-        // 5. 国家/地区 (incl. YouTube 无广告地区)
+        // 6. 国家/地区 (incl. YouTube 无广告地区)
         nextBody.append(el('div', 'm-sec', '国家/地区'));
         const cWrap = el('div', 'm-wrap');
         for (const [code, label, count] of countryRows) {
@@ -551,7 +664,7 @@
           b.dataset.mCountry = code;
           b.addEventListener('click', () => dashboardUI.toggleCountry(code));
           cWrap.append(b);
-          countryBtns.set(code, b);
+          countryBtns.set(code, {btn: b, label});
         }
         const ytBtn = el('button', 'm-chip');
         ytBtn.type = 'button';
@@ -579,31 +692,43 @@
 
         filterSheet.replaceChildren(h3, nextBody, foot);
         if (savedScroll) nextBody.scrollTop = savedScroll;
-        filterView = {structKey, viewBtns, sortBtns, groupBtns, tagBtns, countryBtns, ytBtn, ytText, doneBtn};
+        filterView = {structKey, viewBtns, sortBtns, statusBtns, groupBtns, tagBtns, countryBtns, ytBtn, ytText, doneBtn};
       }
 
-      // Incremental state update in place so live SSE ticks never drop taps or jump scroll.
+      // Incremental state & count update in place so live SSE ticks never drop taps or jump scroll.
       const setPressed = (btn, on) => {
         const val = String(Boolean(on));
         if (btn.getAttribute('aria-pressed') !== val) btn.setAttribute('aria-pressed', val);
       };
+      const setText = (btn, txt) => { if (btn.textContent !== txt) btn.textContent = txt; };
       for (const [mode, btn] of filterView.viewBtns) setPressed(btn, activeView === mode);
       for (const [sKey, {btn, shortLabel}] of filterView.sortBtns) {
         const active = prefs.sort === sKey;
         setPressed(btn, active);
-        const nextLabel = shortLabel + (active ? (prefs.sortDir === 'desc' ? ' ↓' : ' ↑') : '');
-        if (btn.textContent !== nextLabel) btn.textContent = nextLabel;
+        setText(btn, shortLabel + (active ? (prefs.sortDir === 'desc' ? ' ↓' : ' ↑') : ''));
       }
-      for (const [id, btn] of filterView.groupBtns) {
+      for (const [id, {btn, label}] of filterView.statusBtns) {
+        setPressed(btn, prefs.statuses.includes(id));
+        setText(btn, `${label} ${totals.statuses.get(id) || 0}`);
+      }
+      for (const [id, {btn, name}] of filterView.groupBtns) {
         setPressed(btn, id === '__all_devices' ? !prefs.groups.length : prefs.groups.includes(id));
+        if (id !== '__all_devices' && id !== M.ALL_GROUPS) {
+          setText(btn, `${name} ${totals.groups.get(id) || 0}`);
+        }
       }
-      for (const [id, btn] of filterView.tagBtns) setPressed(btn, prefs.tags.includes(id));
-      for (const [code, btn] of filterView.countryBtns) setPressed(btn, prefs.countries.includes(code));
+      for (const [id, {btn, name}] of filterView.tagBtns) {
+        setPressed(btn, prefs.tags.includes(id));
+        setText(btn, `${name} ${totals.tags.get(id) || 0}`);
+      }
+      for (const [code, {btn, label}] of filterView.countryBtns) {
+        setPressed(btn, prefs.countries.includes(code));
+        setText(btn, `${label} ${totals.countries.get(code) || 0}`);
+      }
       setPressed(filterView.ytBtn, prefs.youtubeRegions.includes(M.AD_FREE));
       const ytLabel = `YouTube 无广告地区 ${model.youtubeFreeCount}`;
       if (filterView.ytText.nodeValue !== ytLabel) filterView.ytText.nodeValue = ytLabel;
-      const doneLabel = `显示 ${model.list.length} 台`;
-      if (filterView.doneBtn.textContent !== doneLabel) filterView.doneBtn.textContent = doneLabel;
+      setText(filterView.doneBtn, `显示 ${model.list.length} 台`);
     }
 
     function formatShortClockTime(date, timezone) {
@@ -691,6 +816,7 @@
         updateSettingsClockTimes();
         return;
       }
+      if (settingsGuard.defer(() => paintSettingsHome())) return;
       lastSettingsKey = key;
 
       const frag = doc.createDocumentFragment();
@@ -826,20 +952,17 @@
       paintFilterSheet(false);
     }
 
-    const onThemeChange = () => { lastSettingsKey = ''; paintSettingsHome(); };
-    const onClockUpdated = () => { lastSettingsKey = ''; paintSettingsHome(); };
+    const onThemeChange = () => { paintSettingsHome(); };
+    const onClockUpdated = () => { paintSettingsHome(); };
     const onBreakpoint = () => {
       syncVisibility();
       if (phone.matches && lastState) {
-        lastTopKey = lastChipsKey = lastSettingsKey = '';
-        filterView = null;
         update(lastState);
       }
     };
     const onPageChange = () => {
       closeSheets();
       hideTapTip();
-      lastTopKey = lastChipsKey = lastSettingsKey = '';
       if (phone.matches) paintTabs(dashboardUI.page());
     };
 
@@ -851,8 +974,6 @@
     if (typeof root.MutationObserver === 'function') {
       chromeObserver = new root.MutationObserver(() => {
         if (!phone.matches || !lastState) return;
-        lastTopKey = '';
-        lastSettingsKey = '';
         paintTopBar();
         paintSettingsHome();
       });
@@ -873,6 +994,10 @@
       close() {
         closed = true;
         chromeObserver?.disconnect();
+        topGuard.close();
+        chipsGuard.close();
+        filterGuard.close();
+        settingsGuard.close();
         syncClockTimer(false);
         hideTapTip();
         closeSheets({notify: false});
@@ -891,5 +1016,5 @@
     };
   }
 
-  root.MobileUI = {create, ICONS, SETTINGS_TITLES};
+  root.MobileUI = {create, createPressGuard, ICONS, SETTINGS_TITLES};
 })(globalThis);

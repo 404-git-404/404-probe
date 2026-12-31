@@ -299,15 +299,31 @@
     function navigate(next,{history=true,replace=false,closeMobile=false}={}){
       if(closeMobile) mobileShell.close();
       if(next===page) return;
+      const prevPage = page;
       page = next;
       if(next!=='targets') settingsAction=null;
       if(history){
         const url=next==='devices'?root.location.pathname+root.location.search:'#'+next;
-        if(replace) root.history.replaceState(null,'',url);
-        else root.history.pushState(null,'',url);
+        const curState=root.history.state&&typeof root.history.state==='object'?root.history.state:null;
+        const panelPrev=replace&&!curState?.mobileDetails?(curState?.panelPrev??null):prevPage;
+        const nextState={panelPage:next,panelPrev};
+        if(replace) root.history.replaceState(nextState,'',url);
+        else root.history.pushState(nextState,'',url);
       }
       paintPage();
       root.scrollTo(0,0);
+    }
+
+    function navigateBack(parentPage){
+      if(root.history?.state?.panelPrev===parentPage){
+        root.history.back();
+        return;
+      }
+      if(parentPage==='network') setMainDrawer('network',true);
+      else if(parentPage==='outbounds') setMainDrawer('outbounds',true);
+      else if(parentPage==='settings') setMainDrawer('settings',true);
+      navigate(parentPage,{replace:true,closeMobile:true});
+      onchange();
     }
 
     function fromHash(){
@@ -530,6 +546,7 @@
       if(effectiveView()!=='list')pendingList=false;
       loadList();
       if(!phone.matches&&page==='settings') navigate('devices',{history:false});
+      else if(phone.matches&&page==='devices'&&root.location.hash==='#settings') navigate('settings',{history:false});
       else if(outboundsPage()||page==='settings') paintPage();
       onchange();
     }
@@ -744,13 +761,13 @@
         :M.drawerScope(agents,catalog,scopes.network.value);
       network?.updateAgents(agents,networkScope);
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
-      mobileOutbounds?.update(agents,model.list);
       scrollPendingMachine();
       paintCurrentMachine();
       lastSummary=model.summary;
       root.Card?.hideInactiveDiskTooltip?.(visiblePopup);
       root.StatusRow?.hideInactivePopup?.(visiblePopup);
       order.apply(model,catalog,p,{now:Date.now(),lastInteractionAt,busy:isUIInteracting});
+      mobileOutbounds?.update(agents,model.sections.flatMap(s=>s.items));
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
         p.quick=[];
         preferences.save();
@@ -829,6 +846,7 @@
       countryName:country,
       openDevices(){navigate('devices',{closeMobile:true});onchange();},
       openSettingsHome(){navigate('settings',{closeMobile:true});onchange();},
+      navigateBack,
       setSearch(value){p.search=search.value=value;change();},
       selectGroup(id){
         clearQuick();
@@ -854,6 +872,12 @@
         if(!Object.hasOwn(M.STATUS,status)) return;
         clearQuick();
         p.statuses=p.statuses.includes(status)?[]:[status];
+        change();
+      },
+      toggleStatusFilter(status){
+        if(!Object.hasOwn(M.STATUS,status)) return;
+        clearQuick();
+        p.statuses=p.statuses.includes(status)?p.statuses.filter(x=>x!==status):[...p.statuses,status];
         change();
       },
       toggleOffline(){

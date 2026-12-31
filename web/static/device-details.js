@@ -404,10 +404,10 @@
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
     acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,cachedOutages=()=>null,canEditDisk=null,
     requestBenchmark=null,openSystemUpdate=null,openReboot=null,onTabChange=()=>{},canWrite=()=>false,
-    attentionReasons=()=>[],backLabel=()=>'设备',onNavigateNetwork=null,onNavigateOutbounds=null}={}) {
+    attentionReasons=()=>[],backLabel=()=>'设备',isTargetCurrent=null,onNavigateNetwork=null,onNavigateOutbounds=null}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
-    let pushedHistory=false,poppingHistory=false;
+    let pushedHistory=false,historySerial=0,activeHistoryToken=0;
     let query={hours:1},data=null,error='',metric='traffic',plot=null,resize=null,tap=null,plots=[],selected=0,savedCustom=['',''];
     const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
     const button=(text,action,cls='')=>{const n=el('button',cls,text);n.type='button';n.addEventListener('click',action);return n;};
@@ -418,9 +418,9 @@
     mobileBack.addEventListener('click',()=>close());
     const mobileWhy=el('div','m-why');mobileWhy.hidden=true;
     const mobileGo=el('div','m-go');
-    const goNetBtn=button('网络状态',()=>{const id=current;if(!id)return;close({restoreFocus:false,replaceHistory:true});onNavigateNetwork?.(id);},'m-btn');
+    const goNetBtn=button('网络状态',()=>{const id=current;if(!id)return;if(isTargetCurrent?.('network',id)){close({restoreFocus:false});return;}close({restoreFocus:false,replaceHistory:true});onNavigateNetwork?.(id);},'m-btn');
     goNetBtn.dataset.mGo='network';
-    const goObBtn=button('切换出站',()=>{const id=current;if(!id)return;close({restoreFocus:false,replaceHistory:true});onNavigateOutbounds?.(id);},'m-btn');
+    const goObBtn=button('切换出站',()=>{const id=current;if(!id)return;if(isTargetCurrent?.('outbounds',id)){close({restoreFocus:false});return;}close({restoreFocus:false,replaceHistory:true});onNavigateOutbounds?.(id);},'m-btn');
     goObBtn.dataset.mGo='outbounds';
     mobileGo.append(goNetBtn,goObBtn);
     const header=el('header','details-header'),title=el('h2','','设备详情'),machine=el('div','details-machine');title.id='device-details-title';
@@ -542,15 +542,15 @@
       if(current!==id){conceal();leave();release();inventoryOpenState.clear();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
       const scrollTo=options?.scrollTo||'';
       if(trigger||current!==origin?.id)origin={node:trigger,id,key:trigger?.dataset?.focusKey||'manage'};
-      const opening=!dialog.open;if(opening){opened=true;if(mobileBackText)mobileBackText.textContent=backLabel()||'设备';if(root.matchMedia?.('(max-width:44rem)')?.matches&&root.history?.pushState&&!pushedHistory){const baseState=root.history.state&&typeof root.history.state==='object'?root.history.state:{};root.history.pushState({...baseState,mobileDetails:id},'',root.location.href);pushedHistory=true;}if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
+      const opening=!dialog.open;if(opening){opened=true;if(mobileBackText)mobileBackText.textContent=backLabel()||'设备';if(root.matchMedia?.('(max-width:44rem)')?.matches&&root.history?.pushState&&!pushedHistory){activeHistoryToken=++historySerial;const baseState=root.history.state&&typeof root.history.state==='object'?root.history.state:{};root.history.pushState({...baseState,mobileDetails:activeHistoryToken},'',root.location.href);pushedHistory=true;}if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
       updateTitle();activate(key,scrollTo);
       if(scrollTo){root.requestAnimationFrame?.(()=>{if(dialog.open&&tab===key)panes[key]?.querySelector(scrollTo)?.scrollIntoView({block:'start'});});}
       if(opening)tabs[tab].focus({preventScroll:true});
     }
-    function close({restoreFocus=true,fromPopstate=false,replaceHistory=false}={}){if(!opened)return;opened=false;const hadHistory=pushedHistory;pushedHistory=false;conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
+    function close({restoreFocus=true,fromPopstate=false,replaceHistory=false}={}){if(!opened)return;opened=false;const hadHistory=pushedHistory;pushedHistory=false;activeHistoryToken=0;conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
       if(!shell&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}
       if(!shell&&scroll)root.scrollTo?.(...scroll);
-      if(hadHistory&&!fromPopstate&&!replaceHistory){poppingHistory=true;root.history?.back?.();}}
+      if(hadHistory&&!fromPopstate&&!replaceHistory){root.history?.back?.();}}
     function apply(next){release();query=next;data=null;error='';pending=false;renderPlot();request();}
     function statusText(){for(const [hours,b]of hoursButtons)b.setAttribute('aria-pressed',String(query.hours===hours));
       if(!data){status.textContent=error|| (loading?'正在读取…':'暂无历史数据');return;}
@@ -609,7 +609,7 @@
     const pointerDown=e=>{backdropPress=e.button===0&&e.isPrimary!==false&&outside(e);};
     const pointerCancel=()=>{backdropPress=false;};
     const backdropClick=e=>{if(shell)return;const dismiss=backdropPress&&outside(e);backdropPress=false;if(dismiss)close();};
-    const onPopState=()=>{if(poppingHistory){poppingHistory=false;return;}if(pushedHistory&&dialog.open){close({fromPopstate:true,restoreFocus:true});}};
+    const onPopState=()=>{if(pushedHistory&&dialog.open&&root.history?.state?.mobileDetails!==activeHistoryToken){close({fromPopstate:true,restoreFocus:true});}};
     root.addEventListener?.('popstate',onPopState);
     dialog.addEventListener('pointerdown',pointerDown);dialog.addEventListener('pointercancel',pointerCancel);dialog.addEventListener('click',backdropClick);
     if(!shell)dialog.addEventListener('cancel',cancel);dialog.addEventListener('close',closed);doc.addEventListener('visibilitychange',visibility);

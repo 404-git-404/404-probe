@@ -165,6 +165,7 @@ const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monit
   upgradeTargets: id => loadDetailUpgradeTargets(id),
   attentionReasons: detailAttentionReasons,
   backLabel: detailBackLabel,
+  isTargetCurrent: (kind, id) => dashboardUI.page() === `${kind}/${encodeURIComponent(id)}`,
   onNavigateNetwork: id => dashboardUI.openNetwork(id, {replace: true}),
   onNavigateOutbounds: id => dashboardUI.openOutbounds(id, {replace: true}),
   // Revealed IP addresses never outlive the dialog or a switch to another Agent.

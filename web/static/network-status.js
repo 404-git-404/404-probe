@@ -65,9 +65,10 @@
       alertTarget:'all',alertLimit:20,trafficScale:savedTrafficScale()};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
+    const fleetGuard=root.MobileUI?.createPressGuard?.(host,{document:host?.ownerDocument||root.document})||{defer:()=>false,close(){}};
     const viewed=new Map();
     let pageRead,heatRead,chartView,lastResult,heatResult,heatError='',loadError='',customError='';
-    let trafficRead=null,paintedAgent=null,heldHeight=0;
+    let trafficRead=null,paintedAgent=null,heldHeight=0,lastFleetHTML='';
     let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
     const now=()=>Date.now()+clockOffset;
     const heatDays=()=>state.window==='30d'&&!state.custom?30:7;
@@ -660,23 +661,37 @@
     }
 
     function repaint(){
+      if(state.agent==null){chartView?.dispose();chartView=null;lastFleetHTML='';return;}
+      if(state.agent===''){
+        const nextHTML=!lastResult
+          ?(title('网络状态','')+controls()+
+            (loadError?'<p class="net-empty" role="alert">读取网络状态失败 <button type="button" data-net-retry>重试</button></p>':'<p class="net-empty" role="status">正在读取网络状态…</p>'))
+          :renderFleet(lastResult);
+        if(nextHTML===lastFleetHTML)return;
+        if(fleetGuard.defer(()=>repaint()))return;
+        chartView?.dispose();chartView=null;
+        paintedAgent=state.agent;
+        lastFleetHTML=nextHTML;
+        host.innerHTML=nextHTML;
+        return;
+      }
       chartView?.dispose();chartView=null;
-      if(state.agent==null)return;
+      lastFleetHTML='';
       paintedAgent=state.agent;
       if(!lastResult){
         const name=agents.find(m=>m.agent_id===state.agent)?.name||summaries.find(m=>m.agent_id===state.agent)?.name;
         host.innerHTML=title(escape(name||'网络状态'),name?'网络状态':'')+controls()+
           (loadError?'<p class="net-empty" role="alert">读取网络状态失败 <button type="button" data-net-retry>重试</button></p>':'<p class="net-empty" role="status">正在读取网络状态…</p>')+
-          (state.agent?trafficSection(true):'')+
+          trafficSection(true)+
           // Keeps the page as tall as it was, so reading the same device again does not throw
           // someone who is scrolled down back to the top. An attribute, not an inline style (CSP).
           (loading&&heldHeight?'<svg class="net-hold" width="1" height="'+heldHeight+'" aria-hidden="true"></svg>':'');
         paintTraffic();
         return;
       }
-      host.innerHTML=state.agent?renderMachine(lastResult):renderFleet(lastResult);
-      if(state.agent)updateScore();
-      if(state.agent)paintTraffic();
+      host.innerHTML=renderMachine(lastResult);
+      updateScore();
+      paintTraffic();
     }
 
     async function load(refreshTraffic=false){
@@ -818,7 +833,7 @@
       }
       customError='';state.custom=[Math.max(start,at-30*DAY+3000),end];state.zoom=null;void load(true);
     },{signal:events.signal});
-    return {show,updateAgents,close(){show(null);events.abort();}};
+    return {show,updateAgents,close(){show(null);fleetGuard.close();events.abort();}};
   }
   const api={create,alertReasonLabel};
   if(typeof module==='object'&&module.exports)module.exports=api;

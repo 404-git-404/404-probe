@@ -26,19 +26,24 @@
     }
 
     const delayTester = Selector.createDelayTester({fetcher, csrf, unauthorized});
+    const listGuard = root.MobileUI?.createPressGuard?.(host, {document: doc}) || {defer: () => false, close() {}};
+    const sheetGuard = root.MobileUI?.createPressGuard?.(sheet, {document: doc}) || {defer: () => false, close() {}};
     let visible = false;
     let focusAgentID = '';
     let lastAgents = new Map();
     let lastModelList = null;
     let activeCardCount = 0;
     let lastListKey = '';
-    let activePick = null; // {agentID, groupName}
+    let activePick = null; // {agentID, groupName, session, recoveredLive}
+    let sheetSession = 0;
+    let activeSession = 0;
+    let switchingSession = 0;
     let sheetView = null; // persistent DOM refs for open sheet to avoid swallowing clicks on live updates
     let delayResults = new Map(); // choiceName -> {state, ms?, text}
     let delayError = null; // {tone, text}
     let graphNodes = new Map(); // choiceName -> {type, current, delay_ms}
     let graphController = null;
-    let switching = false;
+    const isCurrentSession = session => activePick !== null && activeSession === session;
 
     const el = (tag, cls, text) => {
       const node = doc.createElement(tag);
@@ -87,10 +92,11 @@
     }
 
     function orderedAgents() {
-      const source = Array.isArray(lastModelList) ? lastModelList : [...lastAgents.values()];
-      return source
+      if (Array.isArray(lastModelList)) {
+        return lastModelList.filter(a => a && !a.revoked);
+      }
+      return [...lastAgents.values()]
         .filter(a => a && !a.revoked)
-        .slice()
         .sort((a, b) => collator.compare(a.name || '', b.name || '') || a.agent_id.localeCompare(b.agent_id));
     }
 
@@ -98,6 +104,8 @@
       delayTester.stop();
       graphController?.abort();
       graphController = null;
+      activeSession = 0;
+      switchingSession = 0;
       if (activePick) {
         selectorController.close(activePick.agentID);
         activePick = null;
@@ -106,17 +114,16 @@
       delayResults = new Map();
       delayError = null;
       graphNodes = new Map();
-      switching = false;
     }
 
-    async function loadGraphHints(agentID) {
-      if (!read || isStaleSnapshot()) return;
+    async function loadGraphHints(agentID, session) {
+      if (!read || isStaleSnapshot() || !isCurrentSession(session)) return;
       graphController?.abort();
       const controller = new AbortController();
       graphController = controller;
       try {
         const res = await read(`/api/v1/web/agents/${encodeURIComponent(agentID)}/outbound-graph`, controller.signal);
-        if (controller.signal.aborted || activePick?.agentID !== agentID) return;
+        if (controller.signal.aborted || !isCurrentSession(session)) return;
         const nodes = new Map();
         for (const n of Array.isArray(res?.graph?.nodes) ? res.graph.nodes : []) {
           if (n && typeof n.name === 'string') nodes.set(n.name, n);
@@ -128,23 +135,31 @@
       }
     }
 
+    function ensureLiveReconciled() {
+      if (!activePick || activePick.recoveredLive || isStaleSnapshot()) return;
+      if (agentState?.blocked(activePick.agentID)) return;
+      activePick.recoveredLive = true;
+      const {agentID, session} = activePick;
+      void selectorController.recover(agentID, read);
+      void loadGraphHints(agentID, session);
+    }
+
     function openPicker(agentID, groupName) {
       const agent = lastAgents.get(agentID);
       if (!agent) return;
       const cls = classifyAgent(agent);
       if (cls.kind !== 'active') return;
       closeSheet();
-      activePick = {agentID, groupName};
+      const session = ++sheetSession;
+      activeSession = session;
+      activePick = {agentID, groupName, session, recoveredLive: false};
       delayResults = new Map();
       delayError = null;
       graphNodes = new Map();
       const groupState = selectorController.group(agentID, groupName);
       groupState.draft = null;
       selectorController.open(agentID);
-      if (!isStaleSnapshot()) {
-        void selectorController.recover(agentID, read);
-        void loadGraphHints(agentID);
-      }
+      ensureLiveReconciled();
       paintSheet();
       mobileUI?.openSheet(sheet, () => closeSheet());
     }
@@ -225,18 +240,22 @@
           return;
         }
         if (testBtn.disabled) return;
+        const session = activeSession;
         delayError = null;
         delayTester.start(view.agentID, view.choices, {
           onResult(name, result) {
+            if (!isCurrentSession(session)) return;
             if (result) delayResults.set(name, result);
             else delayResults.delete(name);
             paintSheet();
           },
           onError(code, message) {
+            if (!isCurrentSession(session)) return;
             delayError = {tone: code === 'delay_running' || code === 'unsupported' ? 'warn' : 'error', text: message};
             paintSheet();
           },
           onDone() {
+            if (!isCurrentSession(session)) return;
             paintSheet();
           },
         });
@@ -253,21 +272,22 @@
           return;
         }
         if (!view.canSwitch) return;
+        const session = activeSession;
         const targetPick = view.pick;
         const targetAgent = view.agentID;
         const targetGroup = view.groupName;
         delayError = null;
-        switching = true;
+        switchingSession = session;
         paintSheet();
         const ok = await selectorController.submit(targetAgent, targetGroup, targetPick);
-        switching = false;
+        if (switchingSession === session) switchingSession = 0;
         if (ok) {
           onSwitched(targetAgent);
-          if (activePick?.agentID === targetAgent && activePick?.groupName === targetGroup) {
+          paintList(true);
+          if (isCurrentSession(session)) {
             mobileUI?.closeSheets();
           }
-          paintList(true);
-        } else {
+        } else if (isCurrentSession(session)) {
           paintSheet();
         }
       });
@@ -289,18 +309,20 @@
         return;
       }
 
+      const stale = isStaleSnapshot();
+      if (!stale && !activePick.recoveredLive) ensureLiveReconciled();
+
       const m = selectorController.model(agentID);
       const g = selectorController.group(agentID, groupName);
-      const stale = isStaleSnapshot();
       const blockedReason = Selector.reason(agent, csrf()) || (agentState?.blocked(agentID) ? '设备操作中' : '');
       const choices = Array.isArray(selector.choices) ? selector.choices : [];
       const pick = g.draft ?? selector.current;
-      const busySwitch = Boolean(m.active || switching);
+      const busySwitch = Boolean(m.active || (switchingSession !== 0 && switchingSession === activeSession));
       const testing = delayTester.active();
-      const status = g.feedback || g.recovered;
 
       const structKey = JSON.stringify([agentID, groupName, choices]);
       if (!sheetView || sheetView.key !== structKey) {
+        if (sheetView && sheetGuard.defer(() => paintSheet())) return;
         const prevScroll = sheetView?.listBody ? sheetView.listBody.scrollTop : 0;
         sheetView = buildSheetView(agentID, groupName, choices);
         if (prevScroll) sheetView.listBody.scrollTop = prevScroll;
@@ -314,8 +336,11 @@
       const msgs = [];
       if (stale) msgs.push(['正在获取最新状态，连上后可切换', 'warn']);
       else if (blockedReason) msgs.push([blockedReason, 'error']);
-      else if (status && !status.pending && status.message) {
-        msgs.push([status.message, status.error ? 'error' : status.uncertain ? 'warn' : 'ok']);
+      else if (g.feedback && !g.feedback.pending && g.feedback.message) {
+        const text = g.feedback.detail ? `${g.feedback.message}（${g.feedback.detail}）` : g.feedback.message;
+        msgs.push([text, g.feedback.error ? 'error' : g.feedback.uncertain ? 'warn' : 'ok']);
+      } else if (g.recovered?.message) {
+        msgs.push([g.recovered.message, 'warn']);
       } else if (m.recoveryMessage) {
         msgs.push([m.recoveryMessage, 'warn']);
       }
@@ -397,6 +422,7 @@
         focusAgentID,
       ]);
       if (!force && key === lastListKey) return activeCardCount;
+      if (listGuard.defer(() => paintList(force))) return activeCardCount;
       lastListKey = key;
 
       const list = el('div', 'm-list');
@@ -504,6 +530,8 @@
       count: () => activeCardCount,
       close() {
         visible = false;
+        listGuard.close();
+        sheetGuard.close();
         closeSheet();
       },
     };
