@@ -579,7 +579,11 @@ for (const theme of ['dark', 'light']) {
           ...(origCertAttention.items || []).filter(i => i.kind !== 'certificate'),
         ],
       };
-      await page.evaluate(() => dashboardData.reload());
+      // A reload that was already running can answer with the data from before this change.
+      await page.waitForFunction(async () => {
+        await dashboardData.reload();
+        return [...agents.values()].some(a => a.system_attention?.items?.some(i => i.item.includes('my certs')));
+      });
       await settle(page);
       await cardOf(page, 1).locator('.status-fault[data-fault-kind="certificate"]').click();
       await faultPop.waitFor();
