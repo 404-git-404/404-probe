@@ -786,10 +786,11 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
           await page.waitForFunction(() => {
             const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
               const r = el.getBoundingClientRect();
-              return r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+              return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
             });
             return visible.length > 0 && visible.every(el => !el.textContent.includes('读取中…'));
           });
+          await page.waitForTimeout(150);
         }
         await page.mouse.move(0, 0);
         await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });

@@ -797,6 +797,7 @@
       closeSheets();
       hideTapTip();
       lastTopKey = lastChipsKey = lastSettingsKey = '';
+      if (phone.matches) paintTabs(dashboardUI.page());
     };
 
     root.addEventListener('404-probe:themechange', onThemeChange);
