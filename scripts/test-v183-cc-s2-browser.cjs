@@ -206,6 +206,7 @@ test('each drawer keeps its own grouping; overviews follow it; the select never 
   await ready();
   await openDrawer(page, 'network');
   assert.equal(await page.locator(drawer.network.select).inputValue(), 'all', 'stored group is gone');
+  await page.locator(`${drawer.network.list} ${drawer.network.names}`).first().waitFor();
   assert.deepEqual(await drawerNames(page, 'network'), FLAT);
   assert.deepEqual(errors, []);
 });

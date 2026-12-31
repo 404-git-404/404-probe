@@ -229,6 +229,7 @@ browserCase('reopen draws cached cards, holds the notice for two seconds, and up
   await s.page.locator('#snapshot-stream').waitFor({state:'hidden'});
   assert(f.state.hits.some(hit=>hit.path==='/api/v1/web/dashboard'&&hit.headers['x-404-probe-dashboard-fresh']==='1'));
   await s.go('#network/'+device);
+  await s.page.reload({waitUntil:'commit'});
   await visible(s.page,'#dashboard-panel');
   await visible(s.page,'#dashboard-network-machines [aria-current="page"]');
   assert.deepEqual(s.errors,[]);

@@ -61,6 +61,7 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
 
     // Switch to list and back to cards.
     await page.locator('[data-view=list]').click();
+    await page.locator('#agent-list').waitFor({state:'visible'});
     await settle(page);
     assert.equal(await page.locator('#agent-list').isVisible(), true);
     assert.equal(await page.locator('#agent-compact').isHidden(), true);
