@@ -256,14 +256,16 @@ browserCase('a switch clicked on a snapshot opens against the fresh selector and
   f.mock.state.items[0].outbounds.selectors[0].choices=['直连','新出口'];
   await s.go();await home(s.page);
   const trigger=s.page.locator(firstCard+' [aria-controls="selector-popover"]');
-  await trigger.evaluate(button=>button.click());
+  await trigger.evaluate(button=>{button.click();button.click();});
   assert.equal(await s.page.locator('#selector-popover').isVisible(),false);
   await visible(s.page,'#selector-popover');
   const select=s.page.locator('#selector-popover select').first();
   assert((await select.locator('option').allTextContents()).includes('新出口'));
   await select.selectOption('新出口');
-  await s.page.getByRole('button',{name:'切换 YouTube'}).click();
-  await s.page.waitForResponse(response=>response.url().endsWith('/outbounds/switch'));
+  await Promise.all([
+    s.page.waitForResponse(response=>response.url().endsWith('/outbounds/switch')),
+    s.page.getByRole('button',{name:'切换 YouTube'}).click(),
+  ]);
   assert.deepEqual(f.mock.requests.filter(request=>request.path.endsWith('/outbounds/switch')).map(request=>request.body.choice),['新出口']);
 });
 
