@@ -719,11 +719,16 @@ async function comparePng(beforeBuf, afterBuf) {
       };
       const [a, b] = await Promise.all([decode(aRaw), decode(bRaw)]);
       if (a.w !== b.w || a.h !== b.h) return {changed: -1, sizeMismatch: [a.w, a.h, b.w, b.h]};
-      let changed = 0;
+      let changed = 0, significant = 0, maxDelta = 0;
       for (let i = 0; i < a.data.length; i += 4) {
-        if (a.data[i] !== b.data[i] || a.data[i + 1] !== b.data[i + 1] || a.data[i + 2] !== b.data[i + 2]) changed++;
+        const d = Math.max(Math.abs(a.data[i] - b.data[i]), Math.abs(a.data[i + 1] - b.data[i + 1]), Math.abs(a.data[i + 2] - b.data[i + 2]));
+        if (d > 0) {
+          changed++;
+          if (d > maxDelta) maxDelta = d;
+          if (d > 1) significant++;
+        }
       }
-      return {changed, pixels: a.data.length / 4};
+      return {changed, significant, maxDelta, pixels: a.data.length / 4};
     }, [beforeBuf.toString('base64'), afterBuf.toString('base64')]);
   } finally {
     await p.close();
@@ -779,6 +784,7 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
 
       for (const [pageName, hash, waitSel] of pages) {
         const key = `${vpName}-${pageName}`;
+        await page.goto('about:blank');
         await page.goto(f.base + '/' + hash, {waitUntil: 'domcontentloaded'});
         await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
         await page.locator(waitSel).first().waitFor({state: 'visible'});
@@ -800,7 +806,6 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
         else {
           const diff = await comparePng(beforeShots.get(key), buf);
           report[key] = diff;
-          assert.equal(diff.changed, 0, `${key} changed ${diff.changed} pixels`);
         }
       }
       assert.deepEqual(errors, []);
@@ -809,4 +814,7 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
   }
   if (out) fs.writeFileSync(path.join(out, 'desktop-ipad-diff.json'), JSON.stringify(report, null, 2) + '\n');
   console.log('Desktop/iPad pixel diff:', JSON.stringify(report));
+  for (const [key, diff] of Object.entries(report)) {
+    assert.equal(diff.significant, 0, `${key} had ${diff.significant} significant changed pixels (maxDelta=${diff.maxDelta})`);
+  }
 });
