@@ -393,7 +393,7 @@ func TestMigration58SeedsPriorServerRunFromAgentState(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s, err = Open(ctx, path)
+		s, err = openDatabase(ctx, path, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -432,7 +432,7 @@ func TestMigration58SeedsPriorServerRunFromAgentState(t *testing.T) {
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
-		s, err = Open(ctx, path)
+		s, err = openDatabase(ctx, path, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -499,7 +499,7 @@ func TestMigration58SlidingWindowCrossesMinuteAndDeduplicatesAgent(t *testing.T)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(ctx, path)
+	s, err = openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -799,7 +799,7 @@ func TestMigration58RollbackAndLargeEventVolume(t *testing.T) {
 	}
 
 	started := time.Now()
-	s, err = Open(ctx, path)
+	s, err = openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
