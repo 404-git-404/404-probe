@@ -786,8 +786,7 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
 
       for (const [pageName, hash, waitSel] of pages) {
         const key = `${vpName}-${pageName}`;
-        await page.goto('about:blank');
-        await page.goto(f.base + '/' + hash, {waitUntil: 'domcontentloaded'});
+        await page.goto(f.base + '/' + hash, {waitUntil: 'load'});
         await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
         await page.locator(waitSel).first().waitFor({state: 'visible'});
         if (pageName === 'home') {
@@ -801,8 +800,12 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
           await page.waitForTimeout(150);
         }
         await page.mouse.move(0, 0);
-        await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
-        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await page.evaluate(async () => {
+          document.activeElement?.blur();
+          scrollTo(0, 0);
+          if (document.fonts && document.fonts.ready) await document.fonts.ready;
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        });
         const buf = await page.screenshot({animations: 'disabled', path: out ? path.join(out, `${ver}-${key}.png`) : undefined});
         if (ver === 'before') beforeShots.set(key, buf);
         else {
