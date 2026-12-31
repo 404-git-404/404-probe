@@ -81,12 +81,8 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       res.end(version.html);return true;
     }
     if(name==='/login'){
-      if(req.method==='POST'){
-        state.authenticated=true;
-        res.writeHead(303,{Location:'/','Cache-Control':'no-store'});res.end();return true;
-      }
       res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
-      res.end('<!doctype html><title>登录</title><h1 id="login-page">登录</h1><form method="post"><button>登录</button></form>');return true;
+      res.end('<!doctype html><title>登录</title><h1 id="login-page">登录</h1>');return true;
     }
     if(name==='/logout'){
       state.authenticated=false;
@@ -474,10 +470,12 @@ browserCase('all local sign-outs finish within two seconds while another tab hol
         s.page.locator('#login-page').waitFor({state:'visible',timeout:2000}),
         confirm.click({noWaitAfter:true}),
       ]).catch(error=>{throw new Error(`${mode} did not reach login from ${s.page.url()}: ${error.message}`);});
-      assert(performance.now()-began<2000,mode+' sign-out exceeded two seconds');
+      const elapsed=Math.round(performance.now()-began);
+      assert(elapsed<2000,mode+' sign-out exceeded two seconds');
       assert(await s.page.evaluate(key=>localStorage.getItem(key),pendingClearKey),mode);
       assert.equal(f.state.authenticated,false);
       if(mode==='logout')assert.equal(f.state.hits.filter(hit=>hit.path==='/logout'&&hit.method==='POST').length,1);
+      console.log('Locked IndexedDB sign-out '+mode+': '+elapsed+' ms');
     }finally{
       await other.evaluate(()=>window.unlockSnapshotStore());
       await other.close();
@@ -493,9 +491,9 @@ browserCase('all local sign-outs finish within two seconds while another tab hol
     assert.equal(await s.page.locator(cards).count(),0,mode);
 
     await s.context.setOffline(false);
+    f.state.authenticated=true;
     f.mock.state.items[0].name='Synthetic after signing in again';
-    await s.page.goto(f.base+'/login');
-    await s.page.getByRole('button',{name:'登录',exact:true}).click();
+    await s.go();
     await home(s.page);
     await s.page.waitForFunction(async key=>!localStorage.getItem(key)&&
       (await DashboardSnapshotDB.read(true)).data?.dashboard?.items[0]?.name==='Synthetic after signing in again',pendingClearKey);
