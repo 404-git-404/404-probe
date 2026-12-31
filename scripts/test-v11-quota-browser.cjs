@@ -8,7 +8,7 @@ test('opening and changing monthly day use plan-local today across both browser/
   ['2026-03-15T00:30:00Z','Asia/Shanghai','America/Los_Angeles','2026-03-14',15,'2026-02-15'],
   ['2026-03-15T20:30:00Z','America/Los_Angeles','Asia/Shanghai','2026-03-16',16,'2026-03-16']
  ])await ui({now,browserTimezone,planTimezone},async({page:p})=>{
-  await p.locator('.c7-quota:visible,.c7-quota-empty:visible').click();assert.equal(await p.locator('#plan-cycle-anchor').inputValue(),today);
+  await p.locator('.c7-quota:visible,.c7-quota-empty:visible').click();await p.locator('#plan-dialog[open]').waitFor();assert.equal(await p.locator('#plan-cycle-anchor').inputValue(),today);
   await p.locator('#quota-cycle-day').fill(String(day));const actual=await p.locator('#plan-cycle-anchor').inputValue();assert.equal(actual,anchor);
   const [period]=bounds([{day,now,timezone:planTimezone,anchor:actual}]);assert.equal(period.starts.length,13);assert(period.start<=today&&today<period.end);
  });
@@ -17,7 +17,7 @@ test('March 15 monthly 31st stays January 31 and shows the Server current Februa
  const [period]=bounds([{day:31,now:'2026-03-15T12:00:00Z',timezone:'UTC',anchor:'2026-01-31'}]);
  assert.equal(period.start,'2026-02-28');assert.equal(period.end,'2026-03-31');
  for(const theme of ['light','dark'])await ui({anchor:'2026-01-31',period,theme},async({page:p})=>{
-  await p.locator('.c7-quota:visible,.c7-quota-empty:visible').click();assert.equal(await p.locator('#quota-cycle-day').inputValue(),'31');
+  await p.locator('.c7-quota:visible,.c7-quota-empty:visible').click();await p.locator('#plan-dialog[open]').waitFor();assert.equal(await p.locator('#quota-cycle-day').inputValue(),'31');
   await p.locator('#quota-cycle-day').fill('30');assert.equal(await p.locator('#plan-cycle-anchor').inputValue(),'2026-01-30');
   await p.locator('#quota-cycle-day').fill('31');assert.equal(await p.locator('#plan-cycle-anchor').inputValue(),'2026-01-31');
   assert.match(await p.locator('#quota-cycle-summary').textContent(),/当前周期 02-28 – 03-31/);

@@ -61,6 +61,8 @@ const removeShell = DialogShell.attach(removeAgentDialog,{size:'small',title:'�
 const rebootShell = rebootAgentDialog ? DialogShell.attach(rebootAgentDialog,{size:'small',title:'重启设备',guard:false}) : null;
 const reattachShell = reattachAgentDialog ? DialogShell.attach(reattachAgentDialog,{size:'medium',title:'重新接入',guard:false,onclose:()=>reattachController?.onClose()}) : null;
 const agentState = AgentState.create();
+const dashboardSnapshot = globalThis.DashboardSnapshot;
+const dashboardTime = () => dashboardSnapshot?.time() ?? Date.now();
 const monitorCoordinator = NetworkQualityCore.coordinator({batch: true});
 const monitorFetcher = NetworkQualityCore.batchFetcher((...args) => fetch(...args));
 const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator, fetcher: monitorFetcher,
@@ -68,8 +70,9 @@ const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coo
   onFamily: id => latencyCharts.familyChanged(id),
   onEditLibraryTarget: id => {
     if (deviceDetails?.snapshot?.().open) document.querySelector('#device-details')?.close?.();
-    dashboardUI.openSettings('targets');
-    document.dispatchEvent(new CustomEvent('404-probe:edit-network-target', {detail: {id}}));
+    dashboardUI.openSettings('targets', () => {
+      document.dispatchEvent(new CustomEvent('404-probe:edit-network-target', {detail: {id}}));
+    });
   }});
 const latencyCharts = LatencyMini.create({coordinator: monitorCoordinator, fetcher: monitorFetcher,
   family: id => networkQuality.familyOf(id), setFamily: (id,value) => networkQuality.setFamily(id,value), openSettings: (id,trigger) => networkQuality.openSettings(id,trigger)});
@@ -78,11 +81,23 @@ const cardFaces = Card.createFaceStore();
 const cardObservations = CardMetrics.createObserver();
 const agents = agentState.agents;
 let overviewReady = false;
-let organizationDialogs=null,expenseDialog=null;
-const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs?.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),onSwitched:id=>dashboardData.notify(id)});
-const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog?.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger)});
-const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
-const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
+let organizationController,expenseController;
+let dialogAssetIntent=0;
+document.addEventListener('dashboard:page',()=>{dialogAssetIntent++;});
+
+function withPanelAssets(group, ready, restore) {
+  if (!globalThis.PanelAssets) return ready();
+  const intent=++dialogAssetIntent;
+  const owner=[...document.querySelectorAll('dialog[open]')].at(-1);
+  const host=owner||document.querySelector('#dashboard-main');
+  return PanelAssets.run(group, ready, {host, restore, valid:()=>!suspended&&intent===dialogAssetIntent&&(!owner||owner.open)});
+}
+const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),displayNow:dashboardTime,onSwitched:id=>dashboardData.notify(id)});
+const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog.open(trigger)});
+const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),displayNow:dashboardTime,
+  onCities:value=>dashboardSnapshot?.setClock(value),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
+let deviceDetailsController;
+const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
   management: agent => detailsFor(agent.agent_id)?.management,
   overview: agent => detailsFor(agent.agent_id)?.overview,
@@ -91,19 +106,38 @@ const deviceDetails = DeviceDetails.create({agents,coordinator:monitorCoordinato
   conceal: () => { resetDetailPoll(); securityBaselineFeedbackMap.clear(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
   onTabChange: resetDetailPoll,
   resourceFacts: agent => resourceFactsFor(agent).filter(row=>row[0]==='DISK'),
-  hydrate: id => hydrateActiveDetail(id), serverNow: () => dashboardData.serverNow(),
+  hydrate: id => hydrateActiveDetail(id,{opening:true}), serverNow: () => dashboardData.serverNow(),
   acknowledgeSecurityBaseline: (id, digest) => acknowledgeSecurityBaseline(id, digest),
   securityBaselineFeedback: id => securityBaselineFeedback(id),
   readSecurityBaseline: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/security-baseline`),
   acknowledgeDiskFault: agent => acknowledgeDiskFault(agent),
   diskAckError: agent => diskAckError(agent),
   readDiskEvents: id => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/disk-events`),
-  readOutages: (id, signal) => readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/outages`, signal),
+  readOutages: id => readOverviewOutages(id),
+  cachedOutages: id => overviewOutages.get(id)?.data,
   canEditDisk: agent => canEditAgentControl(agent, 'disk'),
   requestBenchmark: id => requestAgentBenchmark(id),
   openSystemUpdate: (agent, trigger) => openSingleSystemUpdate(agent, trigger),
   openReboot: (agent, trigger) => openRebootAgentDialog(agent, trigger),
   canWrite: agent => Boolean(mutationCSRFToken && agent && !agent.revoked && !agentState.blocked(agent.agent_id))});
+const deviceDetails = {
+  open(id,tab='overview',trigger,options) {
+    return withPanelAssets('details',()=>{
+      if(!agents.has(id))return;
+      deviceDetailsController ||= createDeviceDetails();
+      deviceDetailsController.open(id,tab,trigger,options);
+      if(tab==='overview'||tab==='management')hydrateActiveDetail(id,{opening:true});
+      if(tab==='management'&&trigger?.closest('.banner-row')){
+        requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));
+      }
+    },{type:'details',id,tab,options});
+  },
+  close(options){deviceDetailsController?.close(options);},
+  update(agent){deviceDetailsController?.update(agent);},
+  sync(){deviceDetailsController?.sync();},
+  shutdown(){deviceDetailsController?.shutdown();},
+  snapshot(){return deviceDetailsController?.snapshot()||{open:false};},
+};
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({
   state: agentState, fetcher: (...args) => fetch(...args), csrf: () => mutationCSRFToken,
@@ -111,7 +145,7 @@ const selectorController = Selector.create({
 });
 const selectorView = Selector.view({
   controller: selectorController, state: agentState, csrf: () => mutationCSRFToken,
-  onopen: agentID => { planRenewal.close(); reconciliation.notify(agentID); selectorController.recover(agentID, readJSON); },
+  onopen: agentID => { planRenewal?.close(); reconciliation.notify(agentID); selectorController.recover(agentID, readJSON); },
   onOpenCanvas: agentID => dashboardUI.openOutbounds(agentID),
 });
 const editingAgentNames = new Set();
@@ -129,6 +163,8 @@ const planWriteControllers = new Map();
 const agentActionErrors = new Map();
 let planEditGeneration = 0;
 let mutationCSRFToken = '';
+let rememberedSession = false;
+let removePasswordCheck;
 let pendingRemoveAgentID = '';
 let pendingRebootAgentID = '';
 let pendingRebootAgentName = '';
@@ -182,6 +218,9 @@ const panelStatus = globalThis.PanelStatus?.create({
 
 function observedFetch(url, options) {
   const method = (options?.method || 'GET').toUpperCase();
+  if(url==='/api/v1/web/dashboard'&&dashboardSnapshot?.wantsFresh()){
+    options={...options,headers:{...options?.headers,'X-404-Probe-Dashboard-Fresh':'1'}};
+  }
   return fetch(url, options).then(response => {
     if (method === 'GET' || method === 'HEAD') panelStatus?.observeResponse(response);
     return response;
@@ -199,11 +238,14 @@ async function readOptionalJSON(path, signal) {
 async function loadMutationSession() {
   try {
     const session = await readJSON('/api/v1/web/session');
+    dashboardSnapshot?.onSession(session);
     mutationCSRFToken = session.csrf_token || '';
+    rememberedSession = session.remembered === true;
     // Opened from the panel address, Agents still connect to the Agent address.
     for(const node of document.querySelectorAll('[data-agent-server]'))node.textContent=session.agent_origin||location.origin;
     serverBuild = await readJSON('/api/v1/web/version');
     serverVersion.textContent = serverBuild.version || 'unknown';
+    dashboardSnapshot?.setVersion(serverBuild.version||'unknown');
     dashboardUI.updateVersion(serverBuild);
     addAgentButton.disabled = !mutationCSRFToken;
     render();
@@ -224,6 +266,7 @@ upgradeReleaseSelect.addEventListener('change', () => { upgradeBetaConfirm.check
 upgradeBetaConfirm.addEventListener('change', refreshUpgradeSelection);
 
 async function openUpgradeAgentDialog(agent) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openUpgradeAgentDialog(live);});
   if (agent?.server_local) return;
   upgradeShell.heading('升级 Agent',agent.name);
   upgradeCatalogController?.abort();
@@ -307,7 +350,8 @@ upgradeAgentForm.addEventListener('submit', async event => {
 });
 
 // One-click install: the dialog first asks how to install; the command it shows is never kept after closing.
-const enrollmentDialog = AgentEnrollment.createController({
+let enrollmentDialog;
+const createEnrollment = () => AgentEnrollment.createController({
   els: {
     dialog: addAgentDialog,
     choice: document.querySelector('#add-agent-choice'), manual: addAgentCreate, manualResult: addAgentResult,
@@ -325,10 +369,14 @@ const enrollmentDialog = AgentEnrollment.createController({
   available: () => Boolean(serverBuild.one_click_install),
   unavailableReason: () => '这个 Server 不是正式版，只能手动安装',
   unauthorized: () => location.assign('/login'),
+  onManual: name => {
+    addAgentName.value = name;
+    addAgentForm.requestSubmit();
+  },
 });
 
 let manualEnrollmentGeneration=0,manualCredential='',manualEnrollmentPending=false;
-addShell.setGuard({read:()=>[document.querySelector('#add-agent-choice-name').value,document.querySelector('#add-agent-choose-oneclick').getAttribute('aria-checked'),document.querySelector('#oneclick-root-collector').checked],busy:()=>manualEnrollmentPending||enrollmentDialog.busy});
+addShell.setGuard({read:()=>[document.querySelector('#add-agent-choice-name').value,document.querySelector('#add-agent-choose-oneclick').getAttribute('aria-checked'),document.querySelector('#oneclick-root-collector').checked],busy:()=>manualEnrollmentPending||enrollmentDialog?.busy});
 upgradeShell.setGuard({busy:()=>!!pendingUpgradeAgentID&&agentState.busy(pendingUpgradeAgentID,'upgrade')});
 removeShell.setGuard({busy:()=>removeAgentBusy,guard:false});
 rebootShell?.setGuard({busy:()=>rebootAgentBusy,guard:false});
@@ -344,18 +392,22 @@ function clearEnrollmentDialog() {
   addAgentForm.reset();
   addAgentError.classList.add('hidden');
   addAgentSubmit.disabled = false;
-  enrollmentDialog.reset();
+  if(enrollmentDialog) enrollmentDialog.reset();
 }
 
-addAgentButton.addEventListener('click', () => {
-  clearEnrollmentDialog();
-  addAgentDialog.showModal();
-  document.querySelector('#add-agent-choice-name').focus();
-});
+function openEnrollment() {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(openEnrollment);
+  return withPanelAssets('enrollment',()=>{
+    enrollmentDialog ||= createEnrollment();
+    clearEnrollmentDialog();
+    addAgentDialog.showModal();
+    document.querySelector('#add-agent-choice-name').focus();
+  },{type:'enrollment'});
+}
+addAgentButton.addEventListener('click', openEnrollment);
 
 document.querySelector('#add-agent-choice-cancel').addEventListener('click', () => addAgentDialog.close());
 document.querySelector('#oneclick-done').addEventListener('click', () => addAgentDialog.close());
-document.querySelector('#add-agent-next').addEventListener('click', () => { if(document.querySelector('#add-agent-choice').classList.contains('hidden')) { addAgentName.value=document.querySelector('#add-agent-choice-name').value; if(!addAgentCreate.classList.contains('hidden'))addAgentForm.requestSubmit(); } });
 
 document.querySelector('#add-agent-cancel').addEventListener('click', () => addAgentDialog.close());
 document.querySelector('#add-agent-done').addEventListener('click', () => addAgentDialog.close());
@@ -405,6 +457,11 @@ addAgentForm.addEventListener('submit', async event => {
 });
 
 function clearRemoveAgentDialog() {
+  removePasswordCheck?.abort();
+  removePasswordCheck = undefined;
+  removeAgentPassword.value = '';
+  removeAgentPasswordField.hidden = true;
+  removeAgentDialog.classList.remove('action-password-dialog');
   pendingRemoveAgentID = '';
   pendingRemoveAgentName = '';
   permanentAgentRemoval = false;
@@ -418,6 +475,7 @@ function clearRemoveAgentDialog() {
 }
 
 function openRemoveAgentDialog(agent, permanent = false, notice = '') {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openRemoveAgentDialog(live,permanent,notice);});
   clearRemoveAgentDialog();
   permanentAgentRemoval = permanent;
   const deviceLabel = agent.name || '未命名 Agent';
@@ -455,7 +513,10 @@ function openRemoveAgentDialog(agent, permanent = false, notice = '') {
   pendingRemoveAgentID = agent.agent_id;
   pendingRemoveAgentName = deviceLabel;
   removeAgentName.textContent = deviceLabel;
-  removeAgentDoubleConfirm.reset(actionLabel);
+  const requiresPassword = permanent && rememberedSession;
+  removeAgentPasswordField.hidden = !requiresPassword;
+  removeAgentDialog.classList.toggle('action-password-dialog', requiresPassword);
+  removeAgentDoubleConfirm.reset(requiresPassword ? '确认删除' : actionLabel);
   removeAgentConfirm.disabled = false;
   if (notice) {
     removeAgentError.textContent = notice;
@@ -471,6 +532,32 @@ async function executeRemoveAgent() {
   const permanent = permanentAgentRemoval;
   const mode = pendingDeleteMode;
   if (!mutationCSRFToken || !agentID || removeAgentBusy) return;
+  let confirmToken;
+  if (permanent && rememberedSession) {
+    if (!removeAgentPassword.value) {
+      removeAgentPassword.focus();
+      return;
+    }
+    const controller = new AbortController();
+    removePasswordCheck = controller;
+    removeAgentError.classList.add('hidden');
+    try {
+      confirmToken = await DialogShell.confirmPassword(removeAgentPassword.value, mutationCSRFToken, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        removeAgentError.textContent = error.message;
+        removeAgentError.classList.remove('hidden');
+        removeAgentPassword.select();
+      }
+      return;
+    } finally {
+      if (removePasswordCheck === controller) {
+        removeAgentPassword.value = '';
+        removePasswordCheck = undefined;
+      }
+    }
+    if (!removeAgentDialog.open || controller.signal.aborted || pendingRemoveAgentID !== agentID) return;
+  }
   const barrier = agentState.beginDelete(agentID);
   if (!barrier) return;
   reconciliation.cancel(agentID);
@@ -493,6 +580,7 @@ async function executeRemoveAgent() {
       body: '{}',
     };
     if (permanent) request.body = JSON.stringify({name: agentName, delete_mode: mode});
+    if (confirmToken) request.headers['X-Confirm-Token'] = confirmToken;
     const action = permanent ? '/delete' : '/revoke';
     const response = await fetch(`/api/v1/web/agents/${encodeURIComponent(agentID)}${action}`, request);
     if (response.status === 401) {
@@ -556,6 +644,7 @@ async function executeRemoveAgent() {
         agent_online: deleteAgentOnlineMessage,
         agent_server_local: '这是 Server 本机的 Agent，不能删除。',
         agent_name_mismatch: '设备名称已经更改，请刷新后重新确认。',
+        password_required: '密码确认已过期，请再输一次密码。',
         delete_mode_changed: '设备状态已变化，请刷新后重新确认。',
         agent_not_found: '设备已不存在。',
       };
@@ -572,13 +661,29 @@ async function executeRemoveAgent() {
   }
 }
 
+const removeAgentPassword = document.querySelector('#remove-agent-password');
+const removeAgentPasswordField = document.querySelector('#remove-agent-password-field');
 const removeAgentDoubleConfirm = DialogShell.doubleConfirm(removeAgentConfirm, {
   dialog: removeAgentDialog,
   label: '确认撤销',
   onConfirm: executeRemoveAgent,
+  needsSecondClick: () => !(permanentAgentRemoval && rememberedSession),
 });
-removeAgentForm.addEventListener('submit', event => event.preventDefault());
-document.querySelector('#remove-agent-cancel').addEventListener('click', () => removeAgentDialog.close());
+removeAgentForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (!removeAgentPasswordField.hidden) removeAgentConfirm.click();
+});
+removeAgentPassword.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    removeAgentConfirm.click();
+  }
+});
+removeAgentDialog.addEventListener('cancel', () => removePasswordCheck?.abort());
+document.querySelector('#remove-agent-cancel').addEventListener('click', () => {
+  removePasswordCheck?.abort();
+  removeAgentDialog.close();
+});
 removeAgentDialog.addEventListener('close', () => { if (!removeAgentDialog.open) clearRemoveAgentDialog(); });
 
 function clearRebootAgentDialog() {
@@ -599,6 +704,7 @@ function clearRebootAgentDialog() {
 }
 
 function openRebootAgentDialog(agent, trigger = null) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openRebootAgentDialog(live,trigger);});
   if (!agent || !rebootAgentDialog || !rebootShell) return;
   clearRebootAgentDialog();
   const deviceLabel = agent.name || '未命名 Agent';
@@ -1546,20 +1652,27 @@ function validateRenewalURL(){
 renewalURLInput.addEventListener('input',validateRenewalURL);
 const planFieldValues=()=>Object.fromEntries(Object.entries(planFields).map(([key,selector])=>[key,key==='currency'&&document.querySelector(selector).value==='__custom__'?document.querySelector('#plan-currency-custom').value:document.querySelector(selector).value]));
 const readPlanDraft=()=>({limited:document.querySelector('#quota-limit').value,traffic_enabled:planTrafficEnabled.checked,...planFieldValues()});
-const planEditor = PlanEditor.create({agents,read:readPlanDraft,
+let planEditor, planRenewal;
+function ensurePlanDialogs(){
+  planEditor ||= PlanEditor.create({agents,read:readPlanDraft,
   onclose: () => { pendingPlanAgentID = ''; planEditGeneration++; }, onclear: () => clearPlan(),
 });
-const planRenewal = PlanRenewal.create({agents,
+  planRenewal ||= PlanRenewal.create({agents,
   canWrite: id => Boolean(mutationCSRFToken && agents.has(id) && !agents.get(id).revoked && !agentState.blocked(id) && !agentState.busy(id,'plan')),
   csrf: () => mutationCSRFToken, begin: id => agentState.beginMutation(id,['plan']),
   finish: (token,patch) => finishPlanResource(token,patch),
   changed: () => { if(!suspended)render(); },
   opening: () => { selectorView.hide(); },
   edit: (id,trigger) => { const agent=agents.get(id);if(agent){openPlanDialog(agent,trigger);document.querySelector('#plan-renewal-date').focus();} },
-});
+  });
+}
 function openPlanRenewal(agent,trigger=null) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openPlanRenewal(live,trigger);});
   if(!agents.has(agent.agent_id)||agent.revoked||agentState.blocked(agent.agent_id))return;
-  planEditor.handoff(()=>{if(agents.has(agent.agent_id)&&!agentState.blocked(agent.agent_id))planRenewal.open(agent.agent_id,trigger);});
+  return withPanelAssets('plans',()=>{
+    ensurePlanDialogs();
+    planEditor.handoff(()=>{if(agents.has(agent.agent_id)&&!agentState.blocked(agent.agent_id))planRenewal.open(agent.agent_id,trigger);});
+  },{type:'renewal',id:agent.agent_id});
 }
 
 function togglePlanTrafficFields() {
@@ -1568,8 +1681,17 @@ function togglePlanTrafficFields() {
 
 let planDialogMode='plan',quotaOffConfirmed=true,planOrigin=null;
 function openPlanDialog(agent, trigger = null, mode='plan') {
-  if(planRenewal.unconfirmed(agent.agent_id))return;
-  planRenewal.close();
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openPlanDialog(live,trigger,mode);});
+  return withPanelAssets('plans',()=>{
+    if(!agents.has(agent.agent_id)||agentState.blocked(agent.agent_id))return;
+    ensurePlanDialogs();
+    showPlanDialog(agents.get(agent.agent_id),trigger,mode);
+  },{type:'plan',id:agent.agent_id,mode});
+}
+
+function showPlanDialog(agent, trigger, mode) {
+  if(planRenewal?.unconfirmed(agent.agent_id))return;
+  planRenewal?.close();
   planOrigin=trigger;
   planEditor.open(agent.agent_id,trigger,()=>{
   planDialogMode=mode;planDialog.dataset.mode=mode;document.querySelector('#plan-title').textContent=mode==='quota'?'流量配额':'编辑套餐';document.querySelector('#plan-information').hidden=mode==='quota';document.querySelector('#quota-information').hidden=mode!=='quota';document.querySelector('#plan-clear').hidden=mode==='quota';document.querySelector('#quota-decimal-note').hidden=mode!=='quota';quotaOffConfirmed=true;document.querySelector('#quota-off-confirm').hidden=true;
@@ -1641,7 +1763,7 @@ async function savePlanPayload(agentID, payload, signal) {
 
 planForm.addEventListener('submit', async event => {
   event.preventDefault();
-  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal.unconfirmed(pendingPlanAgentID)) return;
+  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal?.unconfirmed(pendingPlanAgentID)) return;
   if(planDialogMode==='quota'&&!planTrafficEnabled.checked&&!quotaOffConfirmed)return;
   if(planDialogMode==='plan'&&!validateRenewalURL()){renewalURLInput.focus();return;}
   let payload;try {payload=Management.planSectionPayload(agents.get(pendingPlanAgentID)?.plan||{},planDialogMode,planFieldValues(),{enabled:planTrafficEnabled.checked,limited:document.querySelector('#quota-limit').value==='limited',quotaSession:planQuotaSession});}
@@ -1655,7 +1777,7 @@ planForm.addEventListener('submit', async event => {
   try {
     const saved = await savePlanPayload(agentID, payload, controller.signal);
     const {renewal=null, ...plan} = saved||{};
-    planRenewal.invalidate(agentID);
+    planRenewal?.invalidate(agentID);
     if (!finishPlanResource(mutation, {plan:saved?plan:null, renewal})) return;
     if (pendingPlanAgentID === agentID && planEditor.snapshot().generation===editorToken&&JSON.stringify(readPlanDraft())===submittedDraft) planDialog.close();
     if(!suspended)render();
@@ -1672,7 +1794,7 @@ planForm.addEventListener('submit', async event => {
 });
 
 async function clearPlan() {
-  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal.unconfirmed(pendingPlanAgentID)) return;
+  if (!pendingPlanAgentID || !mutationCSRFToken || !planEditor.canSubmit() || planRenewal?.unconfirmed(pendingPlanAgentID)) return;
   const agentID=pendingPlanAgentID,submittedDraft=JSON.stringify(readPlanDraft());
   const mutation = agentState.beginMutation(agentID, ['plan', 'country']);
   if (!mutation) return;
@@ -1680,7 +1802,7 @@ async function clearPlan() {
   const controller = new AbortController(); planWriteControllers.set(agentID, controller);
   try {
     await savePlanPayload(agentID, Management.planSectionPayload(agents.get(agentID)?.plan||{},'clear'), controller.signal);
-    planRenewal.invalidate(agentID);
+    planRenewal?.invalidate(agentID);
     if (!finishPlanResource(mutation, {plan:null, renewal:null})) return;
     if (pendingPlanAgentID === agentID && planEditor.snapshot().generation===editorToken&&JSON.stringify(readPlanDraft())===submittedDraft) planDialog.close();
     if(!suspended)render();
@@ -2163,7 +2285,7 @@ function setCardText(node, value) {
 const renderedCardKeys=new Map();
 const dormantCards=new Map();
 let youtubeRegionKey='',youtubeRegionGeneration=0;
-function cardRenderKey(a){return JSON.stringify([globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.disk_alert,a.disk_count,a.unused_disk_count,a.delete_mode,a.reattached_at,a.lost_contact_days,a.system_update,a.server_local,a.system_attention,a.security_baseline,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
+function cardRenderKey(a){return JSON.stringify([dashboardSnapshot?.stale(),globalThis.DeviceScores?.version(),a.name,editingAgentNames.has(a.agent_id),a.online,a.revoked,a.disabled_at,a.country_code,a.country_source,a.country_lookup_enabled,a.youtube_check_enabled,a.state,a.version,a.plan,a.renewal,a.resources,a.network,a.dashboard_traffic,a.traffic,a.google_status,youtubeRegionGeneration,a.outbounds,a.upgrade,a.updater_health,a.masked_egress,a.detail_public_egress,a.public_egress_check?.enabled,a.disk_fault_acknowledged_at,a.startup_disk_failure,a.disk_alert,a.disk_count,a.unused_disk_count,a.delete_mode,a.reattached_at,a.lost_contact_days,a.system_update,a.server_local,a.system_attention,a.security_baseline,agentState.busy(a.agent_id,'disk'),diskAckError(a),a.tag_ids,(a.tag_ids||[]).map(id=>{const t=dashboardData.catalog().tags.find(x=>x.id===id);return t?[t.name,t.color||'']:null;}),mutationCSRFToken,serverBuild.version,serverBuild.upgrade_eligible]);}
 const securityBaselineFeedbackMap = new Map();
 function securityBaselineFeedback(agentId) {
   const entry = securityBaselineFeedbackMap.get(agentId);
@@ -2172,7 +2294,7 @@ function securityBaselineFeedback(agentId) {
   return entry.digest === currentDigest ? entry.message : '';
 }
 function openSecurityBaselineDetail(agentId, trigger = null) {
-  planRenewal.close();
+  planRenewal?.close();
   deviceDetails.open(agentId, 'system', trigger, {scrollTo: '#system-security-baseline'});
 }
 async function acknowledgeSecurityBaseline(agentId, digest) {
@@ -2246,20 +2368,30 @@ async function ignoreSystemCheck(agentId, kind, item) {
   await dashboardData.reload();
   if (!suspended) renderDashboard(new Set([agentId]));
 }
-let renderFrame=0,lastLayout='';
+let renderFrame=0,lastLayout='',snapshotViewportDrawn=false;
 let renderAll=false;
 const renderDirty=new Set();
 const groupViews=new Map();
 let bannerHost=null,bannerView=null,compactHost=null,compactView=null;
-function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal.close();deviceDetails.open(id,tab,trigger);if(tab==='management')requestAnimationFrame(()=>document.querySelector('[data-upgrade-region]')?.scrollIntoView({block:'center'}));},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onRestoreScroll:()=>dashboardUI.suppressScroll(120),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'system',trigger);}});}
-function ensureCompact(){if(compactView)return;compactHost=document.createElement('section');compactHost.id='agent-compact';container.after(compactHost);compactView=CompactView.create({host:compactHost,onOpen:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'overview',trigger);},onCollapse:id=>dashboardUI.collapse(id),onRestoreScroll:()=>dashboardUI.suppressScroll(120)});}
+function ensureBanner(){if(bannerView)return;bannerHost=document.createElement('section');bannerHost.id='agent-list';container.after(bannerHost);bannerView=BannerView.create({host:bannerHost,selector:selectorView,csrf:()=>mutationCSRFToken,blocked:id=>agentState.blocked(id),onOpen:(id,trigger,tab='overview')=>{planRenewal?.close();deviceDetails.open(id,tab,trigger);},onCollapse:id=>dashboardUI.collapse(id),onSort:key=>dashboardUI.sortBy(key),onSlot:slot=>dashboardUI.setSlot(slot),onRestoreScroll:()=>dashboardUI.suppressScroll(120),onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'system',trigger);}});}
+function ensureCompact(){if(compactView)return;compactHost=document.createElement('section');compactHost.id='agent-compact';container.after(compactHost);compactView=CompactView.create({host:compactHost,onOpen:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'overview',trigger);},onCollapse:id=>dashboardUI.collapse(id),onRestoreScroll:()=>dashboardUI.suppressScroll(120)});}
 function render(ids){if(!ids)renderAll=true;else for(const id of ids)renderDirty.add(id);if(renderFrame)return;renderFrame=requestAnimationFrame(()=>{renderFrame=0;const dirty=renderAll?null:new Set(renderDirty);renderAll=false;renderDirty.clear();renderDashboard(dirty);});}
 function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
+  const now=dashboardTime();
   const catalog=dashboardData.catalog(),model=dashboardUI.update(agents,catalog,serverBuild,overviewReady),prefs={...dashboardUI.preferences.value,viewMode:dashboardUI.effectiveView()};
   const devices=dashboardUI.page()==='devices';
-  const cards=devices&&prefs.viewMode==='cards',compact=devices&&prefs.viewMode==='compact',list=devices&&prefs.viewMode==='list';
+  const cards=devices&&prefs.viewMode==='cards',compact=devices&&prefs.viewMode==='compact',list=devices&&prefs.viewMode==='list'&&Boolean(globalThis.PanelAssets ? PanelAssets.ready('list') : globalThis.BannerView);
   container.hidden=!cards;
+  // A restored page can paint the visible rows in one frame, then use the
+  // usual render budget for cards below the viewport.
+  let firstViewport=0;
+  if(cards&&dashboardSnapshot?.stale()&&!snapshotViewportDrawn){
+    const rootFont=parseFloat(getComputedStyle(document.documentElement).fontSize)||16;
+    const columns=Math.max(1,Math.floor((container.clientWidth+14)/(22*rootFont+14)));
+    firstViewport=columns*Math.max(1,Math.ceil(innerHeight/532));
+    snapshotViewportDrawn=true;
+  }
   if(list) ensureBanner();
   if(bannerHost) bannerHost.hidden=!list;
   if(compact) ensureCompact();
@@ -2279,8 +2411,8 @@ function renderDashboard(dirty=null) {
   selectorView.refreshActive();
   empty.classList.toggle('hidden',model.list.length>0);empty.textContent=agents.size?'没有符合筛选的设备':'还没有设备';
   if(!devices)empty.classList.add('hidden');
-  if(list)for(const id of bannerView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline}))deferred.add(id);
-  if(compact)for(const id of compactView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline}))deferred.add(id);
+  if(list)for(const id of bannerView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline,now}))deferred.add(id);
+  if(compact)for(const id of compactView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline,now}))deferred.add(id);
   const liveGroups=new Set(model.sections.map(g=>g.id)),layout=JSON.stringify([dashboardUI.page(),prefs.viewMode,model.segmented,model.sections.map(g=>[g.id,prefs.collapsed.includes(g.id),g.items.map(a=>a.agent_id)])]);
   const cardsReordering=cards&&layout!==lastLayout;
   const activeCardEl=cardsReordering?document.activeElement:null;
@@ -2300,7 +2432,7 @@ function renderDashboard(dirty=null) {
       const order=stackOrder--;
       if(!view&&dormantCards.has(agent.agent_id)){view=dormantCards.get(agent.agent_id);dormantCards.delete(agent.agent_id);agentCards.set(agent.agent_id,view);}
       if(remount||dirty===null||dirty.has(agent.agent_id)){
-       if(updated&&performance.now()>=deadline){deferred.add(agent.agent_id);if(!view)continue;}
+       if(firstViewport?updated>=firstViewport:updated&&performance.now()>=deadline){deferred.add(agent.agent_id);if(!view)continue;}
        else{const key=cardRenderKey(agent);updated++;
        if(!view){view=createAgentCard(agent);agentCards.set(agent.agent_id,view);}else if(renderedCardKeys.get(agent.agent_id)!==key)view.update(agent);
        renderedCardKeys.set(agent.agent_id,key);
@@ -2320,7 +2452,7 @@ function renderDashboard(dirty=null) {
   if(!deferred.size)lastLayout=layout;else render(deferred);
   const open=deviceDetails.snapshot();if(open.open&&agents.has(open.id)){detailViews.get(open.id)?.update(agents.get(open.id));deviceDetails.update(agents.get(open.id));}
   if(reattachController){for(const a of agents.values()){if(reattachController.isOpenFor(a.agent_id))reattachController.checkReattached(a);}}
-  deviceDetails.sync();planEditor.sync();planRenewal.sync();
+  deviceDetails.sync();planEditor?.sync();planRenewal?.sync();
   globalThis.DeviceScores?.hideInactivePopup();
   for(const id of new Set([...trafficResetRequests.keys(),...trafficResetFeedback.keys(),...trafficResetControllers.keys()]))if(!agents.has(id)){trafficResetControllers.get(id)?.abort();trafficResetControllers.delete(id);trafficResetRequests.delete(id);trafficResetFeedback.delete(id);}
 }
@@ -2342,7 +2474,7 @@ function cardRuntimeShort(agent, oldMetrics) {
 
 function resourceFactsFor(agent) {
   const s=agent?.state||{},old=!agent?.online||agent?.disabled_at||s.stale,prefix=old?'旧数据 · ':'';
-  const observed=agent?cardObservations.observe(agent):{cpu:'unknown',io:'unknown',stale:true},stale=old||observed.stale;
+  const observed=agent?cardObservations.observe(agent,dashboardTime()):{cpu:'unknown',io:'unknown',stale:true},stale=old||observed.stale;
   const notes=[CardMetrics.annotation('cpu',s.cpu_percent,observed.cpu,stale),CardMetrics.annotation('memory',s.ram_percent,CardMetrics.tone(s.ram_percent),stale),CardMetrics.annotation('disk',s.disk_percent,CardMetrics.tone(s.disk_percent),stale,observed.io)];
   const suffix=i=>[notes[i].capacity,notes[i].io].filter(Boolean).map(text=>' · '+text).join('');
   return [['CPU',`${prefix}${CardMetrics.pct(s.cpu_percent)} · ${s.cpu_cores||'未知'} 核 · steal ${CardMetrics.pct(s.cpu_steal_percent)}${suffix(0)}`],
@@ -2378,7 +2510,7 @@ function createPublicEgress(agentID) {
       const raw=p?.[family],masked=agent.masked_egress?.[family];
       const observation=(raw?.checked_at||0)>=(masked?.checked_at||0)&&raw?.checked_at?raw:masked;
       const status=observation?.status||'unknown';
-      const stale=Boolean(lifecycle||observation?.stale||!observation?.checked_at||!observation?.valid_until||Date.now()>=observation.valid_until);
+      const stale=Boolean(lifecycle||observation?.stale||!observation?.checked_at||!observation?.valid_until||dashboardTime()>=observation.valid_until);
       const available=status==='available'&&typeof observation?.ip==='string'&&observation.ip.length>0;
       if(!available||stale)continue;
       const mask=observation===masked?masked.ip:PublicEgressCheck.maskIP(observation.ip);
@@ -2394,7 +2526,7 @@ function createPublicEgress(agentID) {
 }
 
 function planActionBlocked(agent) {
-  return !mutationCSRFToken || agent.revoked || agentState.busy(agent.agent_id, 'plan') || agentState.blocked(agent.agent_id) || planRenewal.unconfirmed(agent.agent_id);
+  return Boolean(!mutationCSRFToken || agent.revoked || agentState.busy(agent.agent_id, 'plan') || agentState.blocked(agent.agent_id) || planRenewal?.unconfirmed(agent.agent_id));
 }
 
 const detailUpgradeTargets=new Map(),detailUpgradeReads=new Map();
@@ -2403,9 +2535,9 @@ async function loadDetailUpgradeTargets(id){
  const task=(async()=>{try{const catalog=await readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/upgrade-targets`);if(agents.has(id)){detailUpgradeTargets.set(id,catalog.targets?.find(t=>t.supported)||catalog.targets?.[0]||null);render();}}catch{detailUpgradeTargets.set(id,null);}finally{detailUpgradeReads.delete(id);}})();detailUpgradeReads.set(id,task);return task;
 }
 async function saveDetailCountry(agent,code){
- const id=agent.agent_id;if(planActionBlocked(agent)||planDialog.open||planRenewal.unconfirmed(id))return;
+ const id=agent.agent_id;if(planActionBlocked(agent)||planDialog.open||planRenewal?.unconfirmed(id))return;
  const mutation=agentState.beginMutation(id,['plan','country']);if(!mutation)return;
- try{const plan=await savePlanPayload(id,Management.planPayload(agents.get(id)?.plan,{country_code_override:code}));planRenewal.invalidate(id);
+ try{const plan=await savePlanPayload(id,Management.planPayload(agents.get(id)?.plan,{country_code_override:code}));planRenewal?.invalidate(id);
   let country={};if(!plan?.country_code_override){try{const data=await readJSON('/api/v1/web/dashboard?ids='+encodeURIComponent(id)),row=data.items.find(a=>a.agent_id===id);if(row)country={country_code:row.country_code,country_source:row.country_source};}catch{/* Reconciliation retains responsibility if the canonical read is unavailable. */}}
   agentActionErrors.delete(`${id}/country`);
   finishPlanResource(mutation,plan===null?{plan,renewal:null,...country}:{plan,...country});}
@@ -2469,6 +2601,7 @@ async function requestAgentBenchmark(id) {
 }
 
 function openSingleSystemUpdate(agent, trigger) {
+  if(dashboardSnapshot?.stale())return dashboardSnapshot.guard(()=>{const live=agents.get(agent.agent_id);if(live)return openSingleSystemUpdate(live,trigger);});
   if (!agent || !globalThis.BatchOperations) return;
   BatchOperations.openSystemUpdateConfirm({
     document,
@@ -2593,7 +2726,7 @@ function createAgentCard(initialAgent) {
     const state = agent.state || {};
     const hasState = Boolean(agent.state);
     const metricsStale = Boolean(!agent.online || agent.disabled_at || state.stale);
-    const observed = cardObservations.observe(agent);
+    const observed = cardObservations.observe(agent,dashboardTime());
     const oldMetrics = metricsStale || observed.stale;
     const lifecycleLabels = {online:'在线',offline:'离线',paused:'暂停',revoked:'已撤销',unknown:'状态未知'};
     const card = document.createElement('article');
@@ -2643,9 +2776,9 @@ function createAgentCard(initialAgent) {
     head.append(mark, identity);
     card.classList.add(`state-${stateName}`);
     card.append(head);
-    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal.close();deviceDetails.open(id,'system',trigger);}});
+    const statusRow=StatusRow.create({document,variant:'card',onIgnore:ignoreSystemCheck,onNavigateNetwork:id=>dashboardUI.openNetwork(id),onAcknowledgeSecurityBaseline:acknowledgeSecurityBaseline,onOpenSecurityBaseline:openSecurityBaselineDetail,onOpenHardware:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'hardware',trigger);},onOpenSystem:(id,trigger)=>{planRenewal?.close();deviceDetails.open(id,'system',trigger);}});
     const tags=statusRow.node;
-    let warnings=DashboardModel.flags(agent,serverBuild);
+    let warnings=DashboardModel.flags(agent,serverBuild,dashboardTime());
     const updateTags=()=>{
       statusRow.update(StatusRow.items(agent,{catalog:dashboardData.catalog(),server:serverBuild,warnings,score:DeviceScores.forAgent(agent)}));
       const tone=DashboardModel.diskTone(agent),health=agent.state?.host_health;
@@ -2664,8 +2797,8 @@ function createAgentCard(initialAgent) {
     const quotaDisplay = plan => { try { return plan?.quota_value ? PlanUnits.display(plan.quota_value, plan.quota_unit) : null; } catch (_) { return null; } };
     const trafficFaces = Card.trafficFaces(document, {chart: trafficNode, onEditPlan: trigger => openPlanDialog(agent, trigger,'quota')});
     const updateTraffic = () => {
-      const old = Boolean(!agent.online || agent.disabled_at || agent.state?.stale || cardObservations.observe(agent).stale);
-      trafficFaces.update(Card.trafficView(agent, {old, quotaDisplay: quotaDisplay(agent.plan), quotaWarning: warnings.traffic}), Card.trafficDetail(agent));
+      const old = Boolean(!agent.online || agent.disabled_at || agent.state?.stale || cardObservations.observe(agent,dashboardTime()).stale);
+      trafficFaces.update(Card.trafficView(agent, {old, now:dashboardTime(), quotaDisplay: quotaDisplay(agent.plan), quotaWarning: warnings.traffic}), Card.trafficDetail(agent));
       trafficFaces.emptyButton.disabled = trafficFaces.quotaButton.disabled = planActionBlocked(agent);
     };
     const trafficModule = Card.createModule({document, key: 'traffic', label: '流量', host: document.createElement('section'), a: trafficFaces.a, b: trafficFaces.b,
@@ -2718,7 +2851,7 @@ function createAgentCard(initialAgent) {
     selectorView.refresh(agent.agent_id);
 
     const scoreStamp = DeviceScores.stamp(document,'card',trigger=>{
-      planRenewal.close();
+      planRenewal?.close();
       deviceDetails.open(agent.agent_id,'overview',trigger);
     });
     const detailToggle = scoreStamp.button;
@@ -2769,7 +2902,7 @@ function createAgentCard(initialAgent) {
     const offlinePill = document.createElement('span'); offlinePill.className = 'c7-offline-pill'; offlinePill.textContent = '离线';
     const offlineNote = document.createElement('span'); offlineNote.className = 'c7-offline-note';
     offline.append(offlinePill, offlineNote);
-    const showOffline = () => { offline.hidden = cardLifecycle(agent) !== 'offline' || agent.startup_disk_failure; setCardText(offlineNote, '最后在线 ' + Card.agoText(agent.last_seen)); };
+    const showOffline = () => { offline.hidden = cardLifecycle(agent) !== 'offline' || agent.startup_disk_failure; setCardText(offlineNote, '最后在线 ' + Card.agoText(agent.last_seen,dashboardTime())); };
     showOffline();
     card.append(offline);
 
@@ -2778,10 +2911,10 @@ function createAgentCard(initialAgent) {
       updateScore();
       const state = agent.state || {}, hasState = Boolean(agent.state);
       const metricsStale = Boolean(!agent.online || agent.disabled_at || state.stale);
-      const observed = cardObservations.observe(agent), oldMetrics = metricsStale || observed.stale;
+      const observed = cardObservations.observe(agent,dashboardTime()), oldMetrics = metricsStale || observed.stale;
       const stateName = cardLifecycle(agent);
       card.className = `card agent-card c7 state-${stateName}`;
-      warnings=DashboardModel.flags(agent,serverBuild);
+      warnings=DashboardModel.flags(agent,serverBuild,dashboardTime());
       const diskFault=updateTags();
       card.setAttribute('aria-label', `Agent ${agent.name || '未命名'}，${lifecycleLabels[stateName]}`);
       status.className = `status ${stateName}`; status.dataset.agentState = stateName;
@@ -3030,9 +3163,32 @@ async function readAgentUpgrade(id, context, signal) {
 
 const pendingTelemetry = new Map();
 const detailJobs=new Map();
-function hydrateActiveDetail(id){
+const prefetchedDetails=new Map();
+const overviewOutages=new Map();
+function readOverviewOutages(id,preload=false){
+ const previous=overviewOutages.get(id);
+ if(previous?.pending)return previous.pending;
+ if(!preload&&previous?.preloaded&&performance.now()-previous.at<10000){
+  previous.preloaded=false;
+  return Promise.resolve(previous.data);
+ }
+ const entry={data:previous?.data,preloaded:preload,at:performance.now(),controller:new AbortController()};
+ entry.pending=readJSON(`/api/v1/web/agents/${encodeURIComponent(id)}/outages`,entry.controller.signal).then(data=>{
+  if(!Array.isArray(data?.details))throw new Error('invalid outage response');
+  entry.data=data;
+  return data;
+ }).finally(()=>{entry.pending=null;if(!entry.data)overviewOutages.delete(id);});
+ overviewOutages.set(id,entry);
+ return entry.pending;
+}
+function hydrateActiveDetail(id,{opening=false}={}){
  if(!agents.has(id)||suspended)return;
- if(detailJobs.has(id)){detailJobs.get(id).again=true;return detailJobs.get(id).task;}
+ if(detailJobs.has(id)){const job=detailJobs.get(id);if(!opening)job.again=true;return job.task;}
+ const preloaded=prefetchedDetails.get(id);
+ if(opening&&preloaded?.unused&&agents.get(id)?.detail_loaded&&performance.now()-preloaded.at<10000){
+  preloaded.unused=false;
+  return;
+ }
  const controller=new AbortController();
  const task=Promise.allSettled([readAgentDetail(id,controller.signal),readAgentUpgrade(id,null,controller.signal)]).finally(()=>{
   const job=detailJobs.get(id);if(job?.controller!==controller)return;
@@ -3042,16 +3198,62 @@ function hydrateActiveDetail(id){
  });
  detailJobs.set(id,{controller,task,again:false});return task;
 }
-const dashboardData=DashboardData.create({state:agentState,read:readJSON,onchange:ids=>{
+let prefetching=0,hoveredDevice,hoverTimer;
+const prefetchDevice = id => {
+ if(!id||!agents.has(id)||suspended||prefetching>=2||navigator.connection?.saveData)return;
+ const previous=prefetchedDetails.get(id);
+ const at=performance.now();
+ if(previous&&at-previous.at<10000)return;
+ prefetching++;
+ prefetchedDetails.set(id,{at,unused:true});
+ void Promise.allSettled([hydrateActiveDetail(id),readOverviewOutages(id,true)]).finally(()=>{prefetching--;});
+};
+const deviceAt=target=>target?.closest?.('.agent-card[data-agent-id],.banner-row[data-agent-id],.compact-card[data-agent-id]')?.dataset.agentId;
+document.addEventListener('pointerover',event=>{
+ const id=deviceAt(event.target);
+ if(event.pointerType!=='mouse'||!id||id===hoveredDevice)return;
+ clearTimeout(hoverTimer);
+ hoveredDevice=id;
+ hoverTimer=setTimeout(()=>prefetchDevice(id),100);
+});
+document.addEventListener('pointerout',event=>{
+ if(deviceAt(event.target)!==hoveredDevice||deviceAt(event.relatedTarget)===hoveredDevice)return;
+ clearTimeout(hoverTimer);
+ hoveredDevice=undefined;
+});
+document.addEventListener('pointerdown',event=>{
+ if(event.pointerType==='touch')prefetchDevice(deviceAt(event.target));
+},{passive:true});
+addEventListener('pagehide',()=>{
+ clearTimeout(hoverTimer);
+ for(const entry of overviewOutages.values())entry.controller.abort();
+ overviewOutages.clear();
+});
+const dashboardData=DashboardData.create({state:agentState,read:readJSON,restore:dashboardSnapshot?.restore,
+onsnapshot:snapshot=>{
+  dashboardSnapshot.show(snapshot);
+  if(snapshot.version&&serverBuild.version==='unknown')serverVersion.textContent=snapshot.version;
+  if(!panelClock?.cities().length)panelClock?.setCities(snapshot.clock);
+  if(DeviceScores.restore(snapshot.scores)){
+    dashboardSnapshot.setScores(snapshot.scores);
+    document.dispatchEvent(new Event('device-scores-changed'));
+  }
+},ondata:(data,full)=>{
+  if(!dashboardSnapshot)return;
+  const thaw=full&&dashboardSnapshot.stale();
+  dashboardSnapshot.receive(data,full);
+  if(thaw){panelClock?.updateTimes();render();}
+},onchange:ids=>{
+  const firstSnapshot=dashboardSnapshot?.stale()&&!overviewReady;
   overviewReady=true;
   const nextRegions=youtubeRegions().join(',');
-  if(nextRegions===youtubeRegionKey){render(ids);return;}
+  if(nextRegions===youtubeRegionKey){if(firstSnapshot)renderDashboard(ids);else render(ids);return;}
   youtubeRegionKey=nextRegions;
   youtubeRegionGeneration++;
   const detail=deviceDetails.snapshot();
   if(detail.open)deviceDetails.update(agents.get(detail.id));
-  render();
-},onsuccess:()=>{if(events?.readyState===EventSource.OPEN){if(panelStatus)panelStatus.setStreamState('live');else{stream.textContent='实时连接';stream.classList.add('live');}}},onerror:()=>{if(panelStatus)panelStatus.setStreamState('error');else{stream.textContent='部分资料读取失败';stream.classList.remove('live');}}});
+  if(firstSnapshot)renderDashboard();else render();
+},onsuccess:()=>{if(events?.readyState===EventSource.OPEN){if(panelStatus)panelStatus.setStreamState('live');else{stream.textContent='实时连接';stream.classList.add('live');}}},onerror:()=>{if(!dashboardSnapshot?.stale())dashboardSnapshot?.revealShell();if(panelStatus)panelStatus.setStreamState('error');else{stream.textContent='部分资料读取失败';stream.classList.remove('live');}}});
 const reconciliation={
  notify(id){dashboardData.notify(id);if(deviceDetails.snapshot().open&&deviceDetails.snapshot().id===id)hydrateActiveDetail(id);},
  retry(){dashboardData.retry();},cancel(id){detailJobs.get(id)?.controller.abort();detailJobs.delete(id);},
@@ -3104,8 +3306,44 @@ async function pollActiveDetail(){
 }
 
 const organizationAPI=OrganizationAPI.create({csrf:()=>mutationCSRFToken,read:readJSON});
-organizationDialogs=OrganizationDialogs.create({api:organizationAPI,read:readJSON,agents,state:agentState,refresh:async id=>{await dashboardData.reload();if(id&&!suspended)renderDashboard(new Set([id]));}});
-expenseDialog=ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
+function getOrganizationController(){
+  organizationController ||= OrganizationDialogs.create({api:organizationAPI,read:readJSON,agents,state:agentState,refresh:async id=>{await dashboardData.reload();if(id&&!suspended)renderDashboard(new Set([id]));}});
+  return organizationController;
+}
+const organizationDialogs = {
+  openManage(kind,trigger) {
+    return withPanelAssets('organization',()=>getOrganizationController().openManage(kind,trigger),{type:'manage',kind});
+  },
+  openAssignment(id,trigger) {
+    return withPanelAssets('organization',()=>getOrganizationController().openAssignment(id,trigger),{type:'assignment',id});
+  },
+  close(){organizationController?.close();},
+};
+const expenseDialog = {
+  open(trigger) {
+    return withPanelAssets('expense',()=>{
+      expenseController ||= ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
+      return expenseController.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger);
+    },{type:'expense'});
+  },
+  close(){expenseController?.close();},
+};
+
+function resumePanelAssetAction() {
+  const action=globalThis.PanelAssets?.takeResume();
+  if(!action)return;
+  const agent=agents.get(action.id);
+  switch(action.type){
+    case 'details': return deviceDetails.open(action.id,action.tab,null,action.options);
+    case 'plan': if(agent)return openPlanDialog(agent,null,action.mode);break;
+    case 'renewal': if(agent)return openPlanRenewal(agent);break;
+    case 'assignment': if(agent)return organizationDialogs.openAssignment(action.id);break;
+    case 'manage': return organizationDialogs.openManage(action.kind);
+    case 'enrollment': return openEnrollment();
+    case 'expense': return expenseDialog.open();
+    case 'network-plot': return networkQuality.restoreHistory(action);
+  }
+}
 const upgradeAll=globalThis.BatchOperations?.createUpgradeAll({
   document,
   button:document.querySelector('#overview-upgrade-all'),
@@ -3124,21 +3362,34 @@ function updateSystemUpdateNavVisibility(){
   navBtn.hidden=!(hasField||upgradeAll?.isSupported());
 }
 
-loadMutationSession();
-refresh();
+if(globalThis.PanelAssets) DashboardView.startSettingsAlerts({read:readJSON,backupAvailable:dashboardUI.backupAvailable});
+const initialAssetRoute=location.href, initialDialogIntent=dialogAssetIntent;
+const initialSession=loadMutationSession();
+void refresh().then(()=>{
+  requestAnimationFrame(()=>dashboardSnapshot?.preparePictures());
+  if(globalThis.PanelAssets && !suspended){
+    requestAnimationFrame(()=>{
+      PanelAssets.warmOnIdle();
+      void initialSession.then(()=>{
+        if(!suspended&&location.href===initialAssetRoute&&dialogAssetIntent===initialDialogIntent)resumePanelAssetAction();
+      });
+    });
+  }
+});
 void lifecycleToasts?.refreshDeletions();
 upgradeAll?.probe().then(()=>updateSystemUpdateNavVisibility());
 let suspended = false;
+globalThis.PanelAssets?.protect(()=>agentNameDrafts.size>0||networkQuality.snapshot().panel?.dirty);
 function refreshScores(){
   globalThis.DeviceScores?.refresh(readJSON,()=>{
     document.dispatchEvent(new Event('device-scores-changed'));
     render();
-  });
+  },dashboardSnapshot?.setScores);
 }
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal.shutdown(); planEditor.shutdown(); deviceDetails.shutdown(); organizationDialogs.close(); expenseDialog.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 

@@ -180,6 +180,7 @@ test('R44 production homepage at desktop/390 keeps the full-width traffic face r
 
 test('updater diagnostics occur once with one version-bound link, including already-latest and legacy fallback',browserOptions,async()=>{
  const {page,errors}=await open();try{
+  await page.evaluate(()=>globalThis.PanelAssets?.run('details',()=>{}));
   const rows=await page.evaluate(()=>{
    return [
     {health:{status:'identity_mismatch'},code:'updater_identity_mismatch',version:'v1.0.7'},

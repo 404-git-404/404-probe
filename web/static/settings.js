@@ -13,9 +13,10 @@
     return details.message || fallback;
   };
   let csrf = '';
+  let remembered = false;
   let locked = false;
 
-  async function request(path, method = 'GET', data, timeout = 10000) {
+  async function request(path, method = 'GET', data, timeout = 10000, confirmToken) {
     const options = {method, cache: 'no-store', signal: AbortSignal.timeout(timeout)};
     const headers = {};
     if (method !== 'GET' && method !== 'HEAD') {
@@ -25,6 +26,7 @@
       headers['Content-Type'] = 'application/json';
       options.body = typeof data === 'string' ? data : JSON.stringify(data);
     }
+    if (confirmToken) headers['X-Confirm-Token'] = confirmToken;
     if (Object.keys(headers).length) options.headers = headers;
     const response = await fetch(path, options);
     if (response.status === 204) return null;
@@ -39,6 +41,123 @@
   async function readSession() {
     const view = await request('/api/v1/web/session');
     csrf = view.csrf_token || '';
+    remembered = view.remembered === true;
+  }
+
+  const sessionsPath = '/api/v1/web/sessions';
+  const sessionsList = get('sessions-list');
+  const sessionsStatus = get('sessions-status');
+  const sessionsRevokeAll = get('sessions-revoke-all');
+  const sessionDate = new Intl.DateTimeFormat('zh-CN', {month: 'long', day: 'numeric'});
+  const sessionTime = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+  const sessionIcons = {
+    phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+    tablet: '<rect x="4.5" y="2.5" width="15" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+    computer: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16v4"/>',
+  };
+  let sessionListRequest = 0;
+  let sessionsBusy = false;
+  let shownSessions = [];
+  let sessionRowButtons = [];
+  const revokeAll = DialogShell.doubleConfirm(sessionsRevokeAll, {
+    label: '全部退出', confirmText: '再点一次，全部退出',
+    canConfirm: () => Boolean(csrf && shownSessions.length && !sessionsBusy),
+    onConfirm: () => revokeSessions({all: true}),
+  });
+
+  function sessionDay(date) {
+    return sessionDate.format(date).replace(/(\d+)月(\d+)日/, '$1 月 $2 日');
+  }
+  function sessionDetails(session) {
+    if (session.nearby_count) return '';
+    const seen = new Date(session.last_seen);
+    let activity = sessionDay(seen);
+    if (Date.now() - seen.getTime() < 60000) activity = '刚刚使用';
+    else if (seen.toDateString() === new Date().toDateString()) activity = '今天 ' + sessionTime.format(seen);
+    const expiry = session.remembered ? '保持到 ' + sessionDay(new Date(session.expires_at)) : '30 分钟不用就退出';
+    return activity + ' · ' + expiry;
+  }
+  function sessionRow(session) {
+    const row = document.createElement('li');
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = Object.hasOwn(sessionIcons, session.device_type) ? sessionIcons[session.device_type] : sessionIcons.computer;
+    const text = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = session.nearby_count
+      ? `就近访问 · ${session.nearby_count} 个登录`
+      : session.device_name;
+    text.append(name);
+    if (session.current) {
+      const current = document.createElement('span');
+      current.className = 'session-current';
+      current.textContent = '本机';
+      text.append(current);
+    }
+    const details = sessionDetails(session);
+    if (details) {
+      const small = document.createElement('small');
+      small.textContent = details;
+      text.append(small);
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-label', '退出 ' + name.textContent);
+    const control = DialogShell.doubleConfirm(button, {
+      label: '退出', confirmText: '确认退出',
+      canConfirm: () => Boolean(csrf && !sessionsBusy),
+      onConfirm: () => revokeSessions({id: session.id}),
+    });
+    sessionRowButtons.push(control);
+    row.append(icon, text, button);
+    return row;
+  }
+  function renderSessions() {
+    for (const control of sessionRowButtons) control.destroy();
+    sessionRowButtons = [];
+    sessionsList.replaceChildren(...shownSessions.map(sessionRow));
+    syncSessionsControls();
+  }
+  function syncSessionsControls() {
+    for (const control of sessionRowButtons) {
+      if (!control.isRunning()) control.reset();
+    }
+    revokeAll.reset();
+  }
+  async function loadSessions() {
+    const expected = ++sessionListRequest;
+    sessionsStatus.textContent = '正在读取…';
+    try {
+      const view = await request(sessionsPath);
+      if (sessionListRequest !== expected) return;
+      shownSessions = Array.isArray(view.sessions) ? view.sessions : [];
+      renderSessions();
+      sessionsStatus.textContent = shownSessions.length ? '' : '没有已登录的设备。';
+    } catch (error) {
+      if (sessionListRequest !== expected) return;
+      sessionsStatus.textContent = saveErrorMessage(error, '读取已登录的设备失败，请重试。');
+    }
+  }
+  async function revokeSessions(data) {
+    if (sessionsBusy) return;
+    sessionsBusy = true;
+    syncSessionsControls();
+    sessionsStatus.textContent = '';
+    try {
+      const result = await request(sessionsPath + '/revoke', 'POST', data);
+      if (result.current_ended) {
+        await globalThis.DashboardSnapshotDB?.clearSession();
+        location.assign('/login');
+        return;
+      }
+      await loadSessions();
+    } catch (error) {
+      sessionsStatus.textContent = saveErrorMessage(error, '退出失败，请重试。');
+    } finally {
+      sessionsBusy = false;
+      syncSessionsControls();
+    }
   }
 
   const check = get('update-check-enabled');
@@ -1247,7 +1366,10 @@
       updateSkinControls();
       updateTargetControls();
       if (versionReady) check.disabled = !csrf;
-    }, () => passwordStatus('读取会话失败，请刷新后重试。'));
+    }, () => {
+      passwordStatus('读取会话失败，请刷新后重试。');
+      sessionsStatus.textContent = '读取会话失败，请刷新后重试。';
+    });
 
     if ((section === 'update' || section === 'about') && !versionReady) {
       versionReady = request('/api/v1/web/version').then(view => {
@@ -1255,6 +1377,11 @@
         showAbout(view);
       }, () => { updateError.textContent = '读取设置失败，仍可重新保存。'; });
       void Promise.all([sessionReady, versionReady]).then(() => { check.disabled = !csrf; });
+    }
+    if (section === 'sessions') {
+      void sessionReady.then(() => {
+        if (dashboardUI.page() === 'sessions') void loadSessions();
+      });
     }
     if (section === 'system-updates') {
       void Promise.resolve(sessionReady).catch(() => {}).then(() => {
@@ -1289,7 +1416,11 @@
     if (event.detail !== 'clock') clockSettings?.close();
   });
   window.addEventListener('pagehide', () => { systemUpdatesSettings?.close(); clockSettings?.close(); });
-  ProbeBackupSettings.attach({request, session: () => sessionReady || readSession(), page: dashboardUI.page, backupAvailable: dashboardUI.backupAvailable});
+  document.dispatchEvent(new Event('dashboard:settings-ready'));
+  ProbeBackupSettings.attach({
+    request, session: () => sessionReady || readSession(), page: dashboardUI.page,
+    backupAvailable: dashboardUI.backupAvailable, remembered: () => remembered, csrfToken: () => csrf,
+  });
   globalThis.ProbeHASettings?.attach({
     request,
     session: async () => {
@@ -1299,6 +1430,6 @@
     page: dashboardUI.page,
     version: dashboardUI.version,
   });
-  const section = dashboardUI.page();
-  if (section !== 'devices' && section !== 'network' && section !== 'outbounds' && !section.startsWith('outbounds/')) initialize(section);
+  globalThis.PanelAssets?.protect(() => !get('rg-dirty').hidden);
+  if(!globalThis.PanelAssets && document.querySelector('[data-settings][aria-current="page"]')) initialize(dashboardUI.page());
 })();

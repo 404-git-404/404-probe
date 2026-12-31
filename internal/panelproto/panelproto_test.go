@@ -208,3 +208,14 @@ func TestConfigFile(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupRevocationIncludesPreviouslyUnseenSessions(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	group := RevokeAllSessions(now)
+	revoked := map[string]int64{group.Session: group.Expires}
+	if !SessionRevoked(revoked, "unseen", now.Add(-time.Minute), now) ||
+		SessionRevoked(revoked, "new-login", now.Add(time.Millisecond), now.Add(time.Millisecond)) ||
+		SessionRevoked(revoked, "expired-marker", now, time.UnixMilli(group.Expires)) {
+		t.Fatal("group revocation did not observe the session and expiry boundaries")
+	}
+}

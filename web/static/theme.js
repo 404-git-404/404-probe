@@ -76,6 +76,11 @@
     root.addEventListener('pagehide',stop);
     void poll();
   }
-  if(root.document.readyState==='loading')root.document.addEventListener('DOMContentLoaded',showRestoredLoginNotice,{once:true});
-  else showRestoredLoginNotice();
+  function prepareLogin(){
+    const touchHint=root.document.querySelector('.login-card input[name="multi_touch"]');
+    if(touchHint)touchHint.value=root.navigator.maxTouchPoints>1?'1':'0';
+    showRestoredLoginNotice();
+  }
+  if(root.document.readyState==='loading')root.document.addEventListener('DOMContentLoaded',prepareLogin,{once:true});
+  else prepareLogin();
 })(window);

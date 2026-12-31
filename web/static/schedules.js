@@ -5,6 +5,7 @@ let agentNames = new Map();
 async function readJSON(path) {
   const response = await fetch(path, {cache: 'no-store'});
   if (response.status === 401) {
+    await globalThis.DashboardSnapshotDB?.clearSession();
     location.assign('/login');
     throw new Error('authentication required');
   }

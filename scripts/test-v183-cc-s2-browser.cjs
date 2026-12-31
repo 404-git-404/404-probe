@@ -206,6 +206,7 @@ test('each drawer keeps its own grouping; overviews follow it; the select never 
   await ready();
   await openDrawer(page, 'network');
   assert.equal(await page.locator(drawer.network.select).inputValue(), 'all', 'stored group is gone');
+  await page.locator(`${drawer.network.list} ${drawer.network.names}`).first().waitFor();
   assert.deepEqual(await drawerNames(page, 'network'), FLAT);
   assert.deepEqual(errors, []);
 });
@@ -227,6 +228,7 @@ test('device filters switch back to the devices page and leave the other drawers
     await page.evaluate(() => { location.hash = '#devices'; });
     await settle(page);
     await page.evaluate(v => document.querySelector(`.dashboard-views [data-view="${v}"]`).click(), view);
+    if(view==='list')await page.locator('#agent-list').waitFor({state:'visible'});
     await settle(page);
     const shownView = async () => page.evaluate(() => ({cards: !document.querySelector('#agents')?.hidden, list: !(document.querySelector('#agent-list')?.hidden ?? true)}));
     const before = await shownView();
@@ -262,6 +264,7 @@ test('device filters switch back to the devices page and leave the other drawers
 
 test('previous / next visit a machine listed in several groups once, at its first position', {timeout: 60000}, async t => {
   const {page, errors} = await openPanel(t);
+  await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
   const picked = await page.evaluate(() => {
     const agent = id => ({agent_id: id, name: id, online: true, version: 'v1.8.3'});
     const map = new Map(['a1', 'a2', 'a3'].map(id => [id, agent(id)]));

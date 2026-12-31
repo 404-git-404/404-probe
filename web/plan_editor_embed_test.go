@@ -28,8 +28,9 @@ func TestPlanEditorEmbeddedAssetsAndRetainedFormFields(t *testing.T) {
 			t.Fatalf("missing local dependency %s", asset)
 		}
 	}
-	if strings.Index(html, `<script src="/plan-editor.js" defer>`) > strings.Index(html, `<script src="/app.js" defer>`) {
-		t.Fatal("editor must load before app")
+	if !strings.Contains(html, panelAssetScript("plans", "plan-editor.js")) ||
+		!strings.Contains(html, `<template data-panel-assets="plans"><link rel="stylesheet" href="/plan-editor.css"></template>`) {
+		t.Fatal("editor script and stylesheet must be embedded in the deferred plans group")
 	}
 	for _, id := range []string{
 		"plan-dialog", "plan-form", "plan-save", "plan-dismiss", "plan-clear", "plan-error",

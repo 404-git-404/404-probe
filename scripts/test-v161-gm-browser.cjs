@@ -267,6 +267,7 @@ async function openScenario({width = 1440, height = 900, theme = 'dark', skinCSS
   });
 
   const env = await open(browser, {width, height, theme, n: 7});
+  await env.page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
   if (tourDone) {
     await env.page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
   } else {
@@ -361,7 +362,6 @@ async function openScenario({width = 1440, height = 900, theme = 'dark', skinCSS
   }
 
   await env.page.evaluate(() => dashboardData.reload());
-  await env.page.waitForFunction(() => document.querySelector('#dashboard-outbounds-machines')?.children.length === 7);
 
   return {
     ...env,
@@ -404,7 +404,8 @@ for (const theme of ['dark', 'light']) {
       assert.equal(await outBtn.getAttribute('aria-expanded'), 'true');
       assert.equal(await outList.isVisible(), true);
       // v1.8.2 Item 14: clicking "出站" header opens Outbounds Overview (#outbounds), canvas view stays hidden
-      assert.equal(await page.locator('#outbound-canvas-page .ob-overview').isVisible(), true);
+      await page.locator('#outbound-canvas-page .ob-overview').waitFor();
+      await page.waitForFunction(() => document.querySelector('#dashboard-outbounds-machines')?.children.length === 7);
       assert.equal(await page.locator('#outbound-canvas-page .ob-canvas-view').isHidden(), true);
       for (const [i, label, tone] of [[0, '', ''], [1, '需升级', 'warn'], [2, '过期', 'warn'], [4, '无 sing-box', 'muted']]) {
         const badge = outList.locator(`[data-ob-agent="${ID(i)}"] .ob-nav-tag`);
@@ -1011,6 +1012,7 @@ test('browser: switch result vs refresh separation via wire-drag (success+refres
   const f = await open(browser, {n: 1, width: 1440, height: 900, theme: 'dark'});
   const {page} = f;
   try {
+    await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
     await page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
     const res = await page.evaluate(async () => {
       const makePayload = current => ({
@@ -1163,6 +1165,7 @@ test('browser: v1 group layout reads y with auto x, v3 persists __proto__/constr
   const f = await open(browser, {n: 1, width: 1440, height: 900, theme: 'dark'});
   const {page} = f;
   try {
+    await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
     await page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
     const result = await page.evaluate(async () => {
       const make = choices => ({
@@ -1349,6 +1352,7 @@ test('browser: 300-node fixture has no >50ms longtask on refresh and records wir
   });
   const {page} = f;
   try {
+    await page.evaluate(()=>globalThis.PanelAssets?.run('outbounds',()=>{}));
     await page.evaluate(k => localStorage.setItem(k, '1'), OutboundCanvas.TOUR_DONE_KEY);
     const perf = await page.evaluate(async () => {
       const host = document.createElement('div');

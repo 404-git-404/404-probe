@@ -31,6 +31,10 @@ func TestHASettingsUIAndPanelAlertAreEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dashboardCSS, err := fs.ReadFile(static, "dashboard.css")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	html := string(indexBytes)
 	haJS := string(haJSBytes)
@@ -75,9 +79,9 @@ func TestHASettingsUIAndPanelAlertAreEmbedded(t *testing.T) {
 		}
 	}
 
-	// Script /ha-settings.js is embedded and loaded before /settings.js.
-	haScript := strings.Index(html, `<script src="/ha-settings.js" defer></script>`)
-	settingsScript := strings.Index(html, `<script src="/settings.js" defer></script>`)
+	// Both scripts belong to the settings group, in dependency order.
+	haScript := strings.Index(html, panelAssetScript("settings", "ha-settings.js"))
+	settingsScript := strings.Index(html, panelAssetScript("settings", "settings.js"))
 	if haScript < 0 || settingsScript < 0 || haScript > settingsScript {
 		t.Fatalf("index.html must load /ha-settings.js before /settings.js (ha=%d settings=%d)", haScript, settingsScript)
 	}
@@ -114,12 +118,21 @@ func TestHASettingsUIAndPanelAlertAreEmbedded(t *testing.T) {
 		`.ha-grid{`,
 		`.ha-block{`,
 		`.ha-events{`,
-		`#panel-ha-alert{color:var(--color-danger-text)}`,
-		`#panel-ha-alert[data-tone=warning]{color:var(--color-warning-text)}`,
 		`#ha .alert-banner{margin:.2rem 0 1rem}`,
 	} {
 		if !strings.Contains(css, required) {
 			t.Fatalf("settings.css missing HA style %q", required)
+		}
+	}
+	if !strings.Contains(html, `<link rel="stylesheet" href="/dashboard.css">`) {
+		t.Fatal("index.html must load dashboard.css before opening settings")
+	}
+	for _, required := range []string{
+		`#panel-ha-alert{color:var(--color-danger-text)}`,
+		`#panel-ha-alert[data-tone=warning]{color:var(--color-warning-text)}`,
+	} {
+		if !strings.Contains(string(dashboardCSS), required) {
+			t.Fatalf("dashboard.css missing HA alert style %q", required)
 		}
 	}
 }

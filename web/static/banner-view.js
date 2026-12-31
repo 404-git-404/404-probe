@@ -1,7 +1,8 @@
 /* Dashboard-only row projection. No per-device reads or mutation transport. */
 (function(root){
  'use strict';
- const finite=v=>typeof v==='number'&&Number.isFinite(v),M=root.DashboardModel,C=root.Card;
+ const C=root.Card;
+ const {rowPrice:price,rowRenewal:renewal,rowLatency:latency,rowProjection:projection}=root.DashboardModel;
  const COLS_KEY='404-probe.banner-columns.v1';
  const DEFAULT_MIN_WIDTH=56,MIN_WIDTHS={name:160},MAX_COL_WIDTH=2000;
  const DEFAULT_TRACKS={name:'var(--device-width,14em)',system:'3.5rem',cpu:'6.25rem',memory:'6.25rem',disk:'9.5rem',rate:'7rem',traffic:'11.5rem',latency:'9rem',outbound:'10rem',youtube:'6rem',price:'8rem',upgrade:'4.5rem'};
@@ -24,59 +25,6 @@
    if(Object.keys(widths).length)storage().setItem(COLS_KEY,JSON.stringify(widths));
    else storage().removeItem(COLS_KEY);
   }catch{}
- }
- function price(plan){
-  if(!plan)return '未设套餐';
-  const renewal=plan.renewal_price!==''&&plan.renewal_price!=null,value=renewal?plan.renewal_price:plan.purchase_price,period=renewal?plan.renewal_price_period:plan.purchase_price_period;
-  if(value==null||value==='')return '未设价格';if(Number(value)===0)return '免费';
-  const symbol={CNY:'¥',USD:'$',EUR:'€',GBP:'£',JPY:'¥',HKD:'HK$'}[plan.currency]||((plan.currency||'')+' ');
-  return symbol+value+({monthly:' / 月',quarterly:' / 季',semiannual:' / 半年',yearly:' / 年',once:' / 一次'}[period]||'');
- }
- function renewal(a,r){if(!a.plan)return '—';if(r?.type==='overdue')return `逾期 ${Math.abs(r.days||0)} 天`;if(finite(r?.days))return `余 ${r.days} 天`;if(r?.type==='invalid')return '日期无效';return !a.plan.renewal_date&&!a.plan.expiry_date?'长期':'未设日期';}
- function latency(a,slot){
-  const s=a.network_slots?.find(s=>s.slot===slot),state=s?.state||'no_data';
-  return {state,title:s?.target_name||'',text:state==='ok'||state==='stale'?`${finite(s.latest_ms)?Number(s.latest_ms.toFixed(1))+' ms':'—'}${state==='stale'?' · 过期':''}`:({no_target:'未设目标',unsupported:'不支持',no_data:'暂无数据'}[state]||'暂无数据')};
- }
- function projection(a,{slot=1,server,catalog,now=Date.now(),csrf='',blocked=false,youtubeRegions=[]}={}){
-  const lifecycle=M.lifecycle(a),old=M.resourcesOld(a,now);
-  const name=a.name||a.state?.hostname||'未命名 VPS',uptime=lifecycle==='paused'?'暂停':lifecycle==='offline'?`离线 ${Math.floor(Math.max(0,now-(a.last_seen||now))/60000)} 分钟`:finite(a.state?.uptime)?`${Math.floor(a.state.uptime/86400)} 天 ${Math.floor(a.state.uptime%86400/3600)} 时`:'等待上报';
-  const os=a.state?.os||'',system=/debian/i.test(os)?'Deb':/alpine/i.test(os)?'Alp':/ubuntu/i.test(os)?'Ubu':os.split(' ')[0]||'—';
-  const metrics=['cpu_percent','ram_percent','disk_percent'].map(k=>{const v=M.resourcePercent(a,k),tone=C.ringTone(v,old);return {tone,fill:tone==='unknown'?0:Math.max(0,Math.min(100,v)),text:tone==='unknown'?'—':Number(v.toFixed(1))+'%'};});
-  const flags=M.flags(a,server,now),diskAlert=M.diskAlertState?M.diskAlertState(a,now):{active:[],last:null,count30d:0,iconTone:M.diskTone(a,now)};
-  const diskTone=diskAlert.iconTone;
-  const capacityAlert=M.diskUsageAlert(a,now);
-  for(const [index,metric] of metrics.entries()){
-   if(index===2){
-    if(diskTone==='crit'||diskTone==='warn') metric.tone=diskTone;
-    else if(capacityAlert) metric.tone=(finite(a.resources?.disk_usage_alert?.percent)&&a.resources.disk_usage_alert.percent>=90)?'crit':'warn';
-    else if(metric.fill>=90) metric.tone='warn';
-   }else if(metric.fill>=90){
-    metric.tone='warn';
-   }
-  }
-  const diskCountText=M.diskCountLabel?M.diskCountLabel(a):(Number.isInteger(a.disk_count)&&a.disk_count>=2?`${a.disk_count} 块`:'');
-  const effectiveDiskCount=M.effectiveDiskCounts?M.effectiveDiskCounts(a).count:(Number.isInteger(a.disk_count)?a.disk_count:0);
-  const CM=root.CardMetrics;
-  const diskTooltip=M.diskTooltipModel?M.diskTooltipModel(a,{old,now,pctText:metrics[2].text,usedText:finite(a.state?.disk_used)&&CM?CM.size(a.state.disk_used,false,true):'',totalText:finite(a.state?.disk_total)&&CM?CM.size(a.state.disk_total,false,true):''}):null;
-  metrics[2].diskTone=diskTone;
-  metrics[2].capacityAlert=capacityAlert;
-  metrics[2].startupDiskFailure=!!a.startup_disk_failure;
-  metrics[2].diskCount=effectiveDiskCount>=2?effectiveDiskCount:0;
-  metrics[2].diskCountText=diskCountText;
-  metrics[2].diskTooltip=diskTooltip;
-  const p=a.plan,t=a.dashboard_traffic||{},trafficOld=t.stale||t.quota_state==='expired'||(p?.traffic_mode&&!t.known),used=p?.usage_bytes,quota=p?.quota_bytes;
-  let traffic={text:'无流量套餐',fill:0,tone:'unknown'};
-  if(p?.traffic_mode&&quota==null){
-   const scale=C.unlimitedQuota(used),pending=t.quota_state==='pending';
-   traffic={...scale,text:`${pending?'周期尚未开始':trafficOld?'数据陈旧':scale.usedText} · 无限`,fill:pending||trafficOld?0:scale.fill,title:pending||trafficOld?'':scale.title};
-  }else if(p?.traffic_mode){const percent=finite(used)&&finite(quota)&&quota>0?used/quota*100:null;
-   traffic={text:trafficOld?'数据陈旧':t.quota_state==='pending'?'周期尚未开始':!finite(used)?'暂无用量':`${C.sig3(used)} / ${C.sig3(quota)} · ${percent==null?'—':Number(percent.toFixed(1))+'%'}`,fill:trafficOld?0:Math.max(0,Math.min(100,percent||0)),tone:flags.traffic?'warn':trafficOld?'unknown':C.ringTone(percent)};
-  }
-  const youtube=root.YouTubeStatus.display(a,youtubeRegions,now);
-  const due=M.renewal(a),soon=due.type==='due_soon'||due.type==='overdue';
-  const renewalLink=soon&&p?.renewal_date&&due.field!=='expiry_date'&&p.renewal_url?root.Management.parseRenewalURL(p.renewal_url).url?.href:'';
-  const statusItems=root.StatusRow?root.StatusRow.items(a,{catalog:catalog||root.dashboardData?.catalog?.(),server,warnings:flags,now,score:root.DeviceScores?.forAgent?.(a)}):{medal:null,tags:[],faults:[]};
-  return {name,uptime,lifecycle,old,flags,due,diskTone,systemBadges:M.systemBadges(a),statusItems,country:a.country_code||'',countrySource:a.country_source||'',countryHidden:a.country_lookup_enabled===false,system,os,metrics,tx:'↑ '+(old?'—':C.sig3(a.state?.tx_rate,true)),rx:'↓ '+(old?'—':C.sig3(a.state?.rx_rate,true)),traffic,latency:latency(a,slot),networkWarning:flags.network,youtube:{text:youtube.code||'—',tone:youtube.regionTone,hidden:a.youtube_check_enabled===false},price:price(p),renewal:renewal(a,due),renewalLink,dueType:due.type,upgrade:flags.upgrade,outbounds:(a.outbounds?.selectors||[]).map(s=>[s.name,s.current]),disabled:root.Selector.reason(a,csrf)||blocked};
  }
  function create({host,document:doc=root.document,selector,onOpen=()=>{},onCollapse=()=>{},onSort=()=>{},onSlot=()=>{},onRestoreScroll=()=>{},onIgnore=null,onNavigateNetwork=null,onAcknowledgeSecurityBaseline=null,onOpenSecurityBaseline=null,onOpenHardware=null,onOpenSystem=null,csrf=()=>'',blocked=()=>false,storage=()=>root.localStorage}={}){
   const groups=new Map(),rows=new Map();let lastLayout='',headerKey='',namesKey='';
@@ -215,7 +163,7 @@
    }
    return {node,update,destroy(){statusRow?.destroy();},key:''};
   }
-  function render(model,prefs,{dirty=null,server,catalog,youtubeRegions,deadline=Infinity}={}){
+  function render(model,prefs,{dirty=null,server,catalog,youtubeRegions,deadline=Infinity,now=Date.now()}={}){
    const names=model.list.map(a=>a.name||a.state?.hostname||'未命名 VPS'),nk=JSON.stringify(names);
    if(nk!==namesKey){namesKey=nk;const context=doc.createElement('canvas').getContext('2d'),fontSize=parseFloat(root.getComputedStyle(host).fontSize);context.font=`600 ${fontSize*13/12}px system-ui`;const longest=Math.max(0,...names.map(n=>context.measureText(n).width));grid.style.setProperty('--device-width',Math.min(14*13/12,Math.max(8,(longest+62)/fontSize))+'em');}
    sticky.style.setProperty('--device-width',grid.style.getPropertyValue('--device-width'));sync();const deferred=new Set(),visible=new Set(),live=new Set(model.list.map(a=>a.agent_id));let updates=0;
@@ -227,7 +175,7 @@
     if(changed){if(gv.node!==position){if(gv.node.parentNode===grid&&grid.moveBefore)grid.moveBefore(gv.node,position);else grid.insertBefore(gv.node,position);}position=gv.node.nextElementSibling;}if(collapsed)continue;
     let rowPosition=gv.body.firstElementChild;
     for(const a of group.items){const id=a.agent_id;visible.add(id);let rv=rows.get(id);if(!rv||dirty===null||dirty.has(id)){
-      if(updates&&performance.now()>=deadline){deferred.add(id);if(!rv)continue;}else{const v=projection(a,{slot:prefs.latencySlot||1,server,catalog,youtubeRegions,csrf:csrf(),blocked:blocked(id)}),key=JSON.stringify([v,root.DeviceScores?.version()]);updates++;if(!rv){rv=row(a);rows.set(id,rv);}if(key!==rv.key){rv.update(v,a);rv.key=key;}}
+      if(updates&&performance.now()>=deadline){deferred.add(id);if(!rv)continue;}else{const v=projection(a,{slot:prefs.latencySlot||1,server,catalog,now,youtubeRegions,csrf:csrf(),blocked:blocked(id)}),key=JSON.stringify([v,root.DeviceScores?.version()]);updates++;if(!rv){rv=row(a);rows.set(id,rv);}if(key!==rv.key){rv.update(v,a);rv.key=key;}}
      }if(changed||rv.node.parentNode!==gv.body){if(rv.node!==rowPosition){if(rv.node.parentNode===gv.body&&gv.body.moveBefore)gv.body.moveBefore(rv.node,rowPosition);else gv.body.insertBefore(rv.node,rowPosition);}}rowPosition=rv.node.nextElementSibling;
     }
    }

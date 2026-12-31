@@ -15,7 +15,7 @@ import (
 var fingerprintAssetNames = []string{
 	"status-row.js", "banner-view.js", "banner.css", "compact-view.js", "compact-view.css",
 	"device-scores.js", "device-scores.css",
-	"theme.js", "theme-toggle.js",
+	"theme.js", "theme-toggle.js", "panel-assets.js", "style.css", "dashboard-snapshot-db.js", "dashboard-snapshot.js",
 	"dashboard-data.js", "dashboard-model.js", "dashboard-view.js", "organization-name.js", "organization-api.js", "organization-dialogs.js", "expense-dialog.js", "dashboard.css", "dashboard-dialogs.css",
 	"agent-state.js", "app.js", "card-metrics.js", "system-checks.js", "hardware-panel.js", "batch-operations.js", "device-details.js", "history.js",
 	"jobs.js", "management.js", "network-quality-core.js", "network-quality.js", "network-status-charts.js", "network-status.js", "outbound-canvas.js",
@@ -31,12 +31,16 @@ var fingerprintAssetNames = []string{
 
 var staticPageNames = []string{"index.html", "history.html", "jobs.html", "schedules.html", "settings.html"}
 var staticPageReferences = map[string][]string{
-	"index.html":     {"theme.js", "style.css", "skin.css", "vendor/uplot/uPlot.min.css", "network-quality.css", "network-status.css", "outbound-canvas.css", "card-layout.css", "card-v7.css", "device-details.css", "plan-editor.css", "plan-renewal.css", "overview.css", "dashboard.css", "settings.css", "dashboard-dialogs.css", "banner.css", "compact-view.css", "device-scores.css", "hardware-panel.css", "batch-operations.css", "agent-state.js", "dashboard-data.js", "dashboard-model.js", "management.js", "selector.js", "vendor/uplot/uPlot.iife.min.js", "range-slider.js", "network-quality-core.js", "network-quality.js", "network-status-charts.js", "network-status.js", "outbound-canvas.js", "traffic-chart.js", "latency-mini.js", "card-metrics.js", "card.js", "resource-history.js", "system-checks.js", "hardware-panel.js", "batch-operations.js", "device-details.js", "device-scores.js", "plan-editor.js", "plan-renewal.js", "overview.js", "clock-widget.js", "dashboard-view.js", "organization-name.js", "organization-api.js", "organization-dialogs.js", "expense-dialog.js", "plan-units.js", "youtube-status.js", "public-egress-check.js", "agent-enrollment.js", "status-row.js", "banner-view.js", "compact-view.js", "app.js", "theme-toggle.js", "session.js", "backup-settings.js", "ha-settings.js", "settings.js"},
-	"history.html":   {"theme.js", "style.css", "skin.css", "agent-state.js", "management.js", "selector.js", "youtube-status.js", "public-egress-check.js", "history.js", "theme-toggle.js", "session.js"},
-	"jobs.html":      {"theme.js", "style.css", "skin.css", "jobs.js", "theme-toggle.js", "session.js"},
-	"schedules.html": {"theme.js", "style.css", "skin.css", "schedules.js", "theme-toggle.js", "session.js"},
+	"index.html":     {"theme.js", "dashboard-snapshot-db.js", "dashboard-snapshot.js", "panel-assets.js", "style.css", "skin.css", "vendor/uplot/uPlot.min.css", "network-quality.css", "network-status.css", "outbound-canvas.css", "card-layout.css", "card-v7.css", "device-details.css", "plan-editor.css", "plan-renewal.css", "overview.css", "dashboard.css", "settings.css", "dashboard-dialogs.css", "banner.css", "compact-view.css", "device-scores.css", "hardware-panel.css", "batch-operations.css", "agent-state.js", "dashboard-data.js", "dashboard-model.js", "management.js", "selector.js", "vendor/uplot/uPlot.iife.min.js", "range-slider.js", "network-quality-core.js", "network-quality.js", "network-status-charts.js", "network-status.js", "outbound-canvas.js", "traffic-chart.js", "latency-mini.js", "card-metrics.js", "card.js", "resource-history.js", "system-checks.js", "hardware-panel.js", "batch-operations.js", "device-details.js", "device-scores.js", "plan-editor.js", "plan-renewal.js", "overview.js", "clock-widget.js", "dashboard-view.js", "organization-name.js", "organization-api.js", "organization-dialogs.js", "expense-dialog.js", "plan-units.js", "youtube-status.js", "public-egress-check.js", "agent-enrollment.js", "status-row.js", "banner-view.js", "compact-view.js", "app.js", "theme-toggle.js", "session.js", "backup-settings.js", "ha-settings.js", "settings.js"},
+	"history.html":   {"theme.js", "style.css", "skin.css", "agent-state.js", "management.js", "selector.js", "youtube-status.js", "public-egress-check.js", "dashboard-snapshot-db.js", "history.js", "theme-toggle.js", "session.js"},
+	"jobs.html":      {"theme.js", "style.css", "skin.css", "dashboard-snapshot-db.js", "jobs.js", "theme-toggle.js", "session.js"},
+	"schedules.html": {"theme.js", "style.css", "skin.css", "dashboard-snapshot-db.js", "schedules.js", "theme-toggle.js", "session.js"},
 	"settings.html":  {"theme.js", "settings-redirect.js"},
 }
+
+const shellVersionMarker = `<meta name="dashboard-shell" content="">`
+const snapshotWorkerImport = `/dashboard-snapshot-db.js`
+
 var staticReference = regexp.MustCompile(`(?:src|href)="(/[^"\s]+\.(?:js|css))"`)
 
 type staticAsset struct {
@@ -95,6 +99,12 @@ func newStaticAssets(source fs.FS) (*staticAssets, error) {
 			add(name, asset.data)
 		}
 	}
+	worker, ok := a.legacy["/sw.js"]
+	if !ok || strings.Count(string(worker.data), snapshotWorkerImport) != 1 {
+		return nil, fmt.Errorf("missing dashboard worker or snapshot database import")
+	}
+	workerCode := strings.Replace(string(worker.data), snapshotWorkerImport, a.fingerprints[snapshotWorkerImport[1:]], 1)
+	a.legacy["/sw.js"] = makeStaticAsset("sw.js", []byte(workerCode))
 	css := string(a.legacy["/card-layout.css"].data)
 	for _, icon := range []string{"cpu", "memory", "disk", "io"} {
 		name := "vendor/card-icons/" + icon + ".svg"
@@ -129,7 +139,7 @@ func newStaticAssets(source fs.FS) (*staticAssets, error) {
 		var refErr error
 		rewritten := staticReference.ReplaceAllStringFunc(string(page.data), func(match string) string {
 			path := staticReference.FindStringSubmatch(match)[1]
-			if path == "/style.css" || path == "/skin.css" {
+			if path == "/skin.css" || (path == "/style.css" && name != "index.html") {
 				return match
 			}
 			target, ok := a.fingerprints[path[1:]]
@@ -142,6 +152,13 @@ func newStaticAssets(source fs.FS) (*staticAssets, error) {
 		})
 		if refErr != nil {
 			return nil, refErr
+		}
+		if name == "index.html" {
+			if strings.Count(rewritten, shellVersionMarker) != 1 {
+				return nil, fmt.Errorf("missing or duplicate dashboard shell marker")
+			}
+			version := fmt.Sprintf("%x", sha256.Sum256([]byte(rewritten)))
+			rewritten = strings.Replace(rewritten, shellVersionMarker, `<meta name="dashboard-shell" content="`+version+`">`, 1)
 		}
 		a.pages["/"+name] = makeStaticAsset(name, []byte(rewritten))
 	}

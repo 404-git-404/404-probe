@@ -219,7 +219,7 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       assert.equal(await page.locator('.panel-overview').isVisible(),false);
       assert.equal(await page.locator('.panel-status').isVisible(),false);
       await collapsedAdd.click();
-      assert.equal(await page.locator('#add-agent-dialog').isVisible(),true);
+      await page.locator('#add-agent-dialog[open]').waitFor();
       await page.keyboard.press('Escape');
       assert.equal(await page.locator('#add-agent-dialog').isVisible(),false);
 

@@ -21,7 +21,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 58
+const currentSchemaVersion = 59
 
 func SupportedSchemaVersion() int { return currentSchemaVersion }
 
@@ -1168,6 +1168,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	if version < 58 && !migration34Skip {
 		if err := migrateOutages58Tx(ctx, tx); err != nil {
 			return fmt.Errorf("migration 58: %w", err)
+		}
+	}
+	if version < 59 && !migration34Skip {
+		if err := migrateWebSessions59(ctx, tx); err != nil {
+			return fmt.Errorf("migration 59: %w", err)
 		}
 	}
 	return tx.Commit()

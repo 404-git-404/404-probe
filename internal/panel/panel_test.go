@@ -147,17 +147,27 @@ func TestEntranceAndLogin(t *testing.T) {
 	b.origin = panelOrigin
 }
 
-func TestCompactAssetsLoadThroughPanel(t *testing.T) {
+func TestDashboardAssetsLoadThroughPanel(t *testing.T) {
 	c := newCluster(t)
 	n := c.panel("la")
 	b := c.browser()
+	if worker := b.get(n, "/sw.js"); worker.status != http.StatusOK || worker.header.Get("Cache-Control") != "private, no-cache" ||
+		!strings.Contains(worker.header.Get("Content-Type"), "javascript") {
+		t.Fatalf("dashboard worker without a session: %d %v", worker.status, worker.header)
+	}
 	b.mustLogin(n)
 
 	page := b.get(n, "/")
 	if page.status != http.StatusOK {
 		t.Fatalf("panel page: %d", page.status)
 	}
-	for name, contentType := range map[string]string{"compact-view.js": "javascript", "compact-view.css": "text/css"} {
+	for name, contentType := range map[string]string{
+		"compact-view.js": "javascript", "compact-view.css": "text/css",
+		"panel-assets.js": "javascript", "network-status.css": "text/css", "network-status.js": "javascript",
+		"outbound-canvas.js": "javascript", "device-details.js": "javascript", "settings.js": "javascript",
+		"dashboard-snapshot.js": "javascript", "dashboard-snapshot-db.js": "javascript", "style.css": "text/css",
+		"vendor/uplot/uPlot.iife.min.js": "javascript",
+	} {
 		path := regexp.MustCompile(`/assets/[0-9a-f]{64}/` + regexp.QuoteMeta(name) + `"`).Find(page.body)
 		if path == nil {
 			t.Fatalf("missing fingerprinted %s reference in the panel page", name)
@@ -166,6 +176,11 @@ func TestCompactAssetsLoadThroughPanel(t *testing.T) {
 		if got.status != http.StatusOK || !strings.Contains(got.header.Get("Content-Type"), contentType) || len(got.body) == 0 {
 			t.Fatalf("%s: status %d, content type %q, %d bytes", name, got.status, got.header.Get("Content-Type"), len(got.body))
 		}
+	}
+	old := "/assets/" + strings.Repeat("0", 64) + "/network-status.js"
+	got := b.send(b.request(n.server.URL, http.MethodHead, old, "", nil))
+	if got.status != http.StatusNotFound || got.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("old asset: status %d, cache %q", got.status, got.header.Get("Cache-Control"))
 	}
 }
 
@@ -199,7 +214,7 @@ func TestOnlyWebPathsAreServed(t *testing.T) {
 	a := c.panel("la", noRefresh)
 	b := c.browser()
 	b.mustLogin(a)
-	open := regexp.MustCompile(`^(/|/(index|history|jobs|schedules|settings)\.html|/login|/logout|/style\.css|/skin\.css|/theme\.js|/favicon\.ico|/assets/.*|/api/v1/web/.*)$`)
+	open := regexp.MustCompile(`^(/|/(index|history|jobs|schedules|settings)\.html|/login|/logout|/style\.css|/skin\.css|/(theme|sw)\.js|/favicon\.ico|/assets/.*|/api/v1/web/.*)$`)
 	closed := []string{}
 	for route := range routes {
 		if !open.MatchString(route) {
@@ -512,6 +527,11 @@ func TestWhileTheServerIsGone(t *testing.T) {
 	if names, got := b.names(a); got.status != http.StatusOK || names[agentA] != "alpha" {
 		t.Fatalf("overview while lost: %d %v", got.status, names)
 	}
+	fresh := b.request(a.server.URL, http.MethodGet, "/api/v1/web/dashboard", "", nil)
+	fresh.Header.Set("X-404-Probe-Dashboard-Fresh", "1")
+	if got := b.send(fresh); got.status != http.StatusServiceUnavailable {
+		t.Fatalf("fresh dashboard while lost: %d", got.status)
+	}
 	if got := b.detailName(a, agentB); got != "beta" {
 		t.Fatalf("detail while lost: %q", got)
 	}
@@ -731,5 +751,44 @@ func TestServerAtThePanelAddress(t *testing.T) {
 	}
 	if got := direct(http.MethodGet, "/api/v1/web/panel", "", nil); strings.TrimSpace(string(got.body)) != `{"enabled":false}` {
 		t.Fatalf("panel state on the Server: %s", got.body)
+	}
+}
+
+func TestWebSessionsNearbyGroupRevoke(t *testing.T) {
+	c := newCluster(t)
+	left, right := c.panel("la"), c.panel("hk")
+	first, second := c.browser(), c.browser()
+	first.mustLogin(left)
+	second.mustLogin(right)
+	unseen := c.browser()
+	unseen.mustLogin(right)
+	stolen := first.clone()
+	if got := first.get(left, "/api/v1/web/session"); got.status != http.StatusOK ||
+		!strings.Contains(string(got.body), `"remembered":false`) {
+		t.Fatalf("nearby session status %d", got.status)
+	}
+	eventually(t, "three nearby browser logins are counted", func() bool {
+		got := first.get(left, "/api/v1/web/sessions")
+		return got.status == http.StatusOK && strings.Contains(string(got.body), `"id":"nearby"`) &&
+			strings.Contains(string(got.body), `"current":true`) &&
+			strings.Contains(string(got.body), `"nearby_count":3`)
+	})
+	stream, _ := second.events(right)
+	waitEvent(t, stream, "panel", `"upstream":"ok"`)
+	got := first.change(left, http.MethodPost, "/api/v1/web/sessions/revoke", map[string]string{"id": "nearby"})
+	if got.status != http.StatusOK || !strings.Contains(string(got.body), `"current_ended":true`) {
+		t.Fatalf("revoke nearby sessions status %d: %s", got.status, got.body)
+	}
+	waitClosed(t, stream)
+	for _, browser := range []*browser{stolen, second, unseen} {
+		eventually(t, "nearby browser signed out on both machines", func() bool {
+			return browser.get(left, "/api/v1/web/session").status == http.StatusUnauthorized &&
+				browser.get(right, "/api/v1/web/session").status == http.StatusUnauthorized
+		})
+	}
+	fresh := c.browser()
+	fresh.mustLogin(right)
+	if got := fresh.get(left, "/api/v1/web/session"); got.status != http.StatusOK {
+		t.Fatalf("new login after group revocation status %d", got.status)
 	}
 }

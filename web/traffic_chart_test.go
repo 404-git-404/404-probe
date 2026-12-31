@@ -13,7 +13,7 @@ func TestTrafficChartEmbeddedSharedMonitorContract(t *testing.T) {
 	}
 	html, _ := fs.ReadFile(assets, "index.html")
 	previous := -1
-	for _, name := range []string{"vendor/uplot/uPlot.iife.min.js", "range-slider.js", "network-quality-core.js", "network-quality.js", "traffic-chart.js", "latency-mini.js", "card.js", "app.js"} {
+	for _, name := range []string{"range-slider.js", "network-quality-core.js", "network-quality.js", "traffic-chart.js", "latency-mini.js", "card.js", "app.js"} {
 		index := strings.Index(string(html), `<script src="/`+name+`" defer>`)
 		if index <= previous {
 			t.Fatalf("script order: %s", name)

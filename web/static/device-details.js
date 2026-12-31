@@ -292,7 +292,7 @@
     return parts.filter(([value]) => value).map(([value, unit]) => value + ' ' + unit).join(' ');
   }
 
-  function createOutageHistory({el, button, read, shortTime}) {
+  function createOutageHistory({el, button, read, cached, shortTime}) {
     const node = el('section', 'details-box details-outages');
     const heading = el('div', 'details-box-head');
     const title = el('h2', '', '离线记录');
@@ -366,6 +366,7 @@
         if (data.offline) nextUpdate = setTimeout(load, 60000);
       } catch {
         if (request !== controller) return;
+        if(value)return;
         value = null;
         status('读取失败', true);
       } finally {
@@ -379,11 +380,12 @@
         const next = agent.revoked ? 'revoked' : agent.disabled_at ? 'paused' : agent.online ? 'online' : 'offline';
         if (id === agent.agent_id && lifecycle === next) return;
         if (id !== agent.agent_id) {
-          value = null;
+          value = cached(agent.agent_id)||null;
           expanded = false;
         }
         id = agent.agent_id;
         lifecycle = next;
+        if(value)render();
         void load();
       },
       clear() {
@@ -397,10 +399,10 @@
   }
 
   function create({document:doc=root.document,state=root.AgentState,agents,coordinator,fetcher=(...args)=>root.fetch(...args),
-    unauthorized=()=>root.location.assign('/login'),Plot=root.uPlot,Resize=root.ResizeObserver,
+    unauthorized=()=>root.location.assign('/login'),Plot,Resize=root.ResizeObserver,
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
-    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,canEditDisk=null,
+    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,cachedOutages=()=>null,canEditDisk=null,
     requestBenchmark=null,openSystemUpdate=null,openReboot=null,onTabChange=()=>{},canWrite=()=>false}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
@@ -474,7 +476,7 @@
     function renderManagement(){const pane=panes.management,focused=pane.contains(doc.activeElement)?doc.activeElement?.dataset?.focusKey:null;
       const node=management(agents.get(current));if(node){node.hidden=false;if(node.parentNode!==pane)pane.replaceChildren(node);if(focused)pane.querySelector(`[data-focus-key="${focused}"]`)?.focus({preventScroll:true});}}
     const shortTime=(v,seconds=false)=>{if(!v)return '未知';const d=new Date(v),p=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+(seconds?':'+p(d.getSeconds()):'');};
-    const outageHistory = readOutages && createOutageHistory({el, button, read: readOutages, shortTime});
+    const outageHistory = readOutages && createOutageHistory({el, button, read: readOutages, cached:cachedOutages, shortTime});
     function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.disabled_at,agent?.system_checks,agent?.system_attention,agent?.security_baseline,agent?.system_update,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
       if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;
       panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{
@@ -538,7 +540,17 @@
     }
     function select(index){selected=Math.max(0,Math.min((data?.points.length||1)-1,index));const point=data?.points[selected];output.textContent=point?`${shortTime(point.timestamp,true)} · CPU ${point.cpu.toFixed(2)}% · 内存 ${point.ram_percent.toFixed(2)}% · ↓ ${root.TrafficChart?.bytes?.(point.rx_rate)||(point.rx_rate==null?'—':point.rx_rate+' B/s')} · ↑ ${root.TrafficChart?.bytes?.(point.tx_rate)||(point.tx_rate==null?'—':point.tx_rate+' B/s')}`:'';}
     function renderPlot(){destroyPlot();statusText();if(!active('resources')||!data)return;
-      if(!data.points.length||!Plot){chart.append(el('p','',!data.points.length?'暂无历史数据':'本地图表库未加载'));return;}
+      if(!data.points.length){chart.append(el('p','','暂无历史数据'));return;}
+      const Chart = Plot === undefined ? root.uPlot : Plot;
+      if(!Chart || (root.PanelAssets && Plot === undefined && !root.PanelAssets.ready('plot'))){
+        const id=current, result=data;
+        if(root.PanelAssets && Plot === undefined) root.PanelAssets.run('plot',renderPlot,{
+          host:chart,valid:()=>active('resources',id)&&data===result,
+          restore:{type:'details',id,tab:'resources'},
+        });
+        else chart.append(el('p','','本地图表库未加载'));
+        return;
+      }
       const stats=H.statistics(data),peak=v=>{const parts=(root.TrafficChart?.bytes?.(v)||v+' B/s').replace(/\/s$/,'').split(' ');return v==null?'—':Number(parts[0])+' '+parts.slice(1).join(' ');},fmt=v=>v==null?'—':root.TrafficChart?.bytes?.(v)?.replace(/\/s$/,'')||v+' B',percent=v=>v?`平均 ${v.mean.toFixed(v.mean>=10?0:1)}% · 最高 ${v.max.toFixed(v.max>=10?0:1)}%`:'暂无数据';
       for(const key of ['cpu','memory','traffic']){
         const box=el('section','details-box resource-chart'),heading=el('div','details-box-head'),summary=el('span','details-note'),canvas=el('div','resource-canvas');
@@ -546,7 +558,7 @@
         summary.textContent=key==='cpu'?percent(stats.cpu):key==='memory'?percent(stats.memory)+(agents.get(current)?.state?.ram_total?'（'+Number((agents.get(current).state.ram_total/2**30).toFixed(2))+' GiB）':''):`↓ ${fmt(stats.rx_total)}　↑ ${fmt(stats.tx_total)}　峰值 ↓ ${peak(stats.rx?.max)}/s · ↑ ${peak(stats.tx?.max)}/s`;
         if(key==='traffic'){box.classList.add('resource-wide');summary.replaceChildren(el('span','details-down','↓ '+fmt(stats.rx_total)),el('span','details-up','↑ '+fmt(stats.tx_total)),el('span','',`峰值 ↓ ${peak(stats.rx?.max)}/s · ↑ ${peak(stats.tx?.max)}/s`));}
         const adapted=H.columns(data,key);if(key==='memory'){adapted.data=adapted.data.slice(0,2);adapted.spec={...adapted.spec,names:['内存']};}const spec=adapted.spec,width=()=>Math.max(210,Math.floor(canvas.getBoundingClientRect().width));
-        const p=new Plot({width:width(),height:key==='traffic'?150:110,legend:{show:false},cursor:{drag:{x:false,y:false}},padding:[0,0,0,0],scales:{x:{time:true},y:{range:(_u,min,max)=>[0,key==='cpu'?Math.max(20,max*1.1):key==='memory'?Math.max(50,max*1.1):Math.max(1,max*1.05)]}},
+        const p=new Chart({width:width(),height:key==='traffic'?150:110,legend:{show:false},cursor:{drag:{x:false,y:false}},padding:[0,0,0,0],scales:{x:{time:true},y:{range:(_u,min,max)=>[0,key==='cpu'?Math.max(20,max*1.1):key==='memory'?Math.max(50,max*1.1):Math.max(1,max*1.05)]}},
           axes:[{show:false},{show:true,size:0,grid:{stroke:colorToken('chart-grid'),width:.8},ticks:{show:false},splits:(_u,_i,min,max)=>key==='traffic'?[0,max/2,max*.75]:[0,max/2],values:()=>[]}],
           series:[{},...spec.names.map((label,i)=>({label,stroke:key==='memory'?colorToken('chart-memory'):[colorToken('chart-down'),colorToken('chart-up')][i],fill:key==='memory'?colorToken('text-68'):i?colorToken('text-69'):colorToken('text-70'),width:1.5,spanGaps:false,points:{show:false}}))],
           hooks:{setCursor:[u=>{const point=adapted.points[u.cursor.idx];if(point&&active('resources'))select(data.points.indexOf(point));}]}},adapted.data,canvas);

@@ -6,7 +6,7 @@
   const C=root.NetworkQualityCore||(typeof require==='function'?require('./network-quality-core.js'):null);
   const OUTDATED='页面已过期，请刷新',CONFLICT='配置已被其他页面修改',CONFIG_REFRESH_MS=30000,SUMMARY_FRESH_MS=25000;
   function create({document:doc=root.document,fetcher=(...args)=>root.fetch(...args),csrf=()=>'',unauthorized=()=>root.location.assign('/login'),
-    state=root.AgentState,management=root.Management,Plot=root.uPlot,Observer=root.IntersectionObserver,Resize=root.ResizeObserver,
+    state=root.AgentState,management=root.Management,Plot,Observer=root.IntersectionObserver,Resize=root.ResizeObserver,
     interval=root.setInterval,clear=root.clearInterval,now=()=>Date.now(),coordinator=null,historyHost=null,onConfig=null,onFamily=null,onEditLibraryTarget=null}={}) {
     const cards=new Map(),queue=coordinator||C.coordinator({now}),dialogOwner={};
     let closed=false,panel=null,history=null,plot=null,resize=null,timer=null,wasHidden=doc.hidden;
@@ -746,10 +746,18 @@
       const adapted=C.columns(h.data?.blocks,h.target.protocol,h.kind),data=adapted.data;
       const measured=data[0].filter((_x,i)=>data.slice(1).some(col=>C.finite(col[i]))).length;
       if(measured<2){chart.append(el('p','nq-empty',measured===1?'只有一个数据点':'暂无数据'));return;}
-      if(!Plot){chart.append(el('p','nq-empty','本地图表库未加载'));return;}
+      const Chart = Plot === undefined ? root.uPlot : Plot;
+      if(!Chart || (root.PanelAssets && Plot === undefined && !root.PanelAssets.ready('plot'))){
+        if(root.PanelAssets && Plot === undefined) root.PanelAssets.run('plot',renderHistory,{
+          host:chart,valid:()=>history===h&&historyActive(h),
+          restore:{type:'network-plot',id:h.card.id,target:h.target.id,family:h.target.family,kind:h.kind,hours:h.hours},
+        });
+        else chart.append(el('p','nq-empty','本地图表库未加载'));
+        return;
+      }
       const color=root.getComputedStyle?.(dialog)?.color||colorToken('text-77');
       const width=()=>Math.max(240,Math.floor(chart.getBoundingClientRect().width));
-      plot=new Plot({width:width(),height:320,legend:{show:true},cursor:{drag:{x:false,y:false}},
+      plot=new Chart({width:width(),height:320,legend:{show:true},cursor:{drag:{x:false,y:false}},
         scales:{x:{time:true},y:h.kind==='ratio'?{range:()=>[0,100]}:{auto:true}},
         axes:[{stroke:color,grid:{stroke:colorToken('text-78')}},{stroke:color,font:AXIS_FONT,grid:{stroke:colorToken('text-78')},values:(_u,ticks)=>axisLabels(ticks,h.kind),size:(_u,values)=>axisWidth(values)}],
         series:[{},...data.slice(1).map((_col,i)=>({label:h.kind==='latency'?(i===0?'P50':'P95'):r.label,stroke:i===0?colorToken('text-79'):colorToken('text-80'),spanGaps:false,width:2}))],
@@ -794,6 +802,15 @@
       dialog.removeEventListener('cancel',cancelDialog);dialog.removeEventListener('close',dialogClosed);dialog.removeEventListener('click',backdrop);},
       // Production lifecycle hooks exposed for deterministic synthetic verification.
       snapshot:()=>({requests:queue.snapshot(),cards:cards.size,panel:panel?{dirty:dirty(panel),base:panel.base,draft:structuredClone(panel.draft),enabled:panel.draftEnabled,guard:panel.guard,message:panel.message,outdated:panel.outdated}:null,history:history?{target:history.target.id,family:history.target.family,hours:history.hours,kind:history.kind}:null}),
+      async restoreHistory({id,target,family,kind,hours}){
+        const card=cards.get(id);
+        if(!card)return;
+        await loadConfig(card,true);
+        const selected=card.config?.targets?.find(item=>item.id===target&&item.family===family);
+        if(!selected||closed)return;
+        openHistory(card,selected,kind);
+        if(hours!==history?.hours)changeHistory('hours',hours);
+      },
       releaseHistory:closeHistory,
       openHistoryFor(id,targetId,family,kind,trigger){const card=cards.get(id),target=card?.config?.targets?.find(t=>t.id===targetId&&t.family===family);if(!target||!['latency','ratio'].includes(kind))return false;
         // Asked for what is already open (the page restores its history after every configuration change): nothing to do.

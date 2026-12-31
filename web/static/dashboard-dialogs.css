@@ -62,3 +62,11 @@ body dialog.dashboard-dialog{width:560px;max-width:calc(100vw - 24px);max-height
 .lifecycle-toast-ack:hover:not(:disabled){background:var(--color-surface-hover)}
 .lifecycle-toast-more{pointer-events:auto;align-self:flex-end;padding:6px 12px;border:1px solid var(--color-line);border-radius:999px;background:var(--color-card);color:var(--color-text-muted);font-size:12px;box-shadow:0 4px 12px var(--color-shadow-03)}
 .lifecycle-toast .copy-block{margin:2px 0 0}
+.action-password-field{margin:12px 0}
+.action-password-field label{display:block;margin-bottom:6px;color:var(--color-text)}
+body :is(#remove-agent-password,#backup-restore-password){box-sizing:border-box;width:100%;min-width:0;min-height:44px;font-size:16px}
+body .action-password-dialog .dialog-actions button.danger-action:enabled{background:var(--color-danger);border-color:var(--color-danger);color:var(--color-text-02)}
+body .action-password-dialog .dialog-actions button.danger-action:enabled:hover{filter:brightness(.92)}
+@media(max-width:44rem){
+  body dialog.action-password-dialog[open]{position:fixed;inset:min(10dvh,64px) 0 auto;margin:0 auto;max-height:calc(90dvh - 12px);overflow:auto}
+}

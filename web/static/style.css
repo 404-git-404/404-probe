@@ -1143,3 +1143,7 @@ body dialog .shell-head .dialog-device-name{min-width:0;margin:0;text-align:righ
 body .cmd-box button,body .copy-block button,body .dialog-shell .copy-block button,body .dialog-shell .enrollment-command-head button{height:auto;min-height:26px;padding:3px 10px;border:1px solid #2A2F34;border-radius:6px;background:#16191C;color:#55B89D;font-size:12px;font-weight:600;line-height:1.4;white-space:nowrap;cursor:pointer}
 body .cmd-box button:not(:disabled):is(:hover,:focus-visible),body .copy-block button:not(:disabled):is(:hover,:focus-visible),body .dialog-shell .copy-block button:not(:disabled):is(:hover,:focus-visible),body .dialog-shell .enrollment-command-head button:not(:disabled):is(:hover,:focus-visible){background:#1C2024;border-color:#55B89D;color:#7FD0B8}
 body .cmd-box button:disabled,body .copy-block button:disabled,body .dialog-shell .copy-block button:disabled,body .dialog-shell .enrollment-command-head button:disabled{background:#14181F;border-color:#232A33;color:#5E6B78;opacity:1;cursor:not-allowed}
+
+body .login-card .login-remember{display:flex;align-items:center;gap:11px;min-height:44px;margin:-2px 0;color:var(--color-text);font-size:15px;cursor:pointer}
+body .login-card .login-remember input{width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--color-accent)}
+body .login-card:has(.login-remember) :is(#password,button){height:48px}

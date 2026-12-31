@@ -44,7 +44,6 @@
 #backup-key>p:first-child::before{content:"";flex:none;width:16px;height:16px;margin-top:2px;background-color:var(--color-warning);-webkit-mask:var(--icon-alert-mask) center/contain no-repeat;mask:var(--icon-alert-mask) center/contain no-repeat}
 #backup-private{font-family:monospace;overflow-wrap:anywhere;user-select:all}
 #backup-key .settings-check{margin-top:.75rem}
-#panel-backup-failure{color:var(--color-danger-text)}
 #backup .settings-about{margin-top:1rem}
 .backup-restore{margin-top:1.35rem;padding-top:1.15rem;border-top:1px solid var(--color-line-soft)}
 .backup-restore h3{font-size:1rem;margin:0 0 .35rem;color:var(--color-text)}
@@ -188,9 +187,27 @@ body dialog.nt-dialog>form{margin:0;padding:0}
 .ha-events li span{min-width:0;overflow-wrap:anywhere}
 .ha-events time{color:var(--color-text-muted)}
 .ha-events .ha-gap{color:var(--color-text-muted);white-space:nowrap}
-#panel-ha-alert{color:var(--color-danger-text)}
-#panel-ha-alert[data-tone=warning]{color:var(--color-warning-text)}
 #ha .alert-banner{margin:.2rem 0 1rem}
 @media(max-width:39rem){.backup-grid{grid-template-columns:minmax(0,1fr);gap:.3rem}.backup-grid input{margin-bottom:.35rem}.skin-card{flex-direction:column;align-items:stretch}.skin-actions{justify-content:flex-start}}
 
 @media(max-width:34rem){.settings-content section{padding:1rem}.settings-password-fields{grid-template-columns:minmax(0,1fr);gap:.3rem}.settings-password-fields label:not(:first-child){margin-top:.35rem}.settings-show{grid-column:1}.settings-region-list{grid-template-columns:1fr}.ha-grid{grid-template-columns:minmax(0,1fr);gap:.2rem}.ha-grid dd{margin-bottom:.45rem}.ha-events li{grid-template-columns:minmax(0,1fr) auto;gap:.2rem .6rem}.ha-events li>:nth-child(2){grid-column:1/-1;order:3}}
+
+.sessions-list{display:grid;list-style:none;margin:6px 0 16px;padding:0}
+.sessions-list li{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:12px;min-height:65px;padding:8px 0;border-bottom:1px solid var(--color-line)}
+.sessions-list svg{width:24px;height:24px;fill:none;stroke:var(--color-text-muted);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.sessions-list small{display:block;color:var(--color-text-muted);margin-top:3px}
+.session-current{display:inline-block;margin-inline-start:7px;padding:1px 6px;border-radius:6px;background:var(--color-accent-soft);color:var(--color-accent-text);font-size:12px;font-weight:600}
+#sessions :is(.sessions-list button,#sessions-revoke-all){min-height:40px;padding:6px 12px;border:1px solid var(--color-line);border-radius:9px;background:var(--color-card);color:var(--color-text);font:inherit;font-weight:600}
+#sessions .sessions-list button{min-width:64px}
+#sessions #sessions-revoke-all{width:100%;max-width:22rem;border-color:var(--color-danger);color:var(--color-danger-text)}
+#sessions :is(.sessions-list button,#sessions-revoke-all):enabled:hover{background:var(--color-panel-hover)}
+#sessions :is(.sessions-list button,#sessions-revoke-all).is-confirm-armed{border-color:var(--color-danger);color:var(--color-danger-text)}
+body #backup-restore-password-dialog{position:fixed;inset:14dvh 0 auto;width:min(400px,calc(100% - 32px));margin:0 auto;padding:20px;border-radius:18px;background:var(--color-card)}
+#backup-restore-password-description{color:var(--color-text-muted);overflow-wrap:anywhere}
+#backup-restore-password-dialog .action-password-field{margin:4px 0 0}
+#backup-restore-password-dialog .dialog-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:0;margin:12px 0 0}
+#backup-restore-password-dialog .dialog-actions button{min-height:44px}
+@media(max-width:44rem){
+  body #backup-restore-password-dialog[open]{position:fixed;inset:min(10dvh,64px) 0 auto;margin:0 auto;max-height:calc(90dvh - 12px);overflow:auto}
+  #sessions :is(.sessions-list button,#sessions-revoke-all){min-height:44px}
+}

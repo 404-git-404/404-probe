@@ -1,9 +1,9 @@
 (function(root){
   'use strict';
   const M = root.DashboardModel;
-  const settings = ['update', 'system-updates', 'password', 'targets', 'regions', 'backup', 'ha', 'clock', 'appearance', 'about'];
+  const settings = ['update', 'system-updates', 'sessions', 'password', 'targets', 'regions', 'backup', 'ha', 'clock', 'appearance', 'about'];
 
-  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),onSwitched=()=>{}}={}){
+  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),displayNow=()=>Date.now(),onSwitched=()=>{}}={}){
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
     const search = get('dashboard-search'), sort = get('dashboard-sort'), direction = get('dashboard-direction');
     const devicesDrawer = get('dashboard-devices'), devicesSummary = devicesDrawer.querySelector('summary');
@@ -72,6 +72,7 @@
     const options = Object.fromEntries(['groups','countries','statuses','tags'].map(key=>[
       key,{list:drawer(key).querySelector('.dashboard-options'),nodes:new Map()}
     ]));
+    let closed=false;
     let page = 'devices', controlsKey = '', tagLayoutKey = '', tagFrame = 0, lastSummary, lastAgents = new Map(), hasFilterChips = false;
     let filterChipsKey = '';
     let touchStart = null, manualExpanded = false;
@@ -109,7 +110,8 @@
     }
     const networkButton=get('dashboard-network'), networkMachines=get('dashboard-network-machines');
     const networkCurrent=networkButton?.querySelector('.row-current')||null;
-    const network=root.NetworkStatus?.create({
+    let network, outbounds, pageSequence=0, pendingList=false;
+    const createNetwork=()=>root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
       select:id=>{setMainDrawer('network',true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
     });
@@ -121,7 +123,7 @@
     }
     const outboundsButton=get('dashboard-outbounds'), outboundsMachines=get('dashboard-outbounds-machines'), outboundsHost=get('outbound-canvas-page');
     const outboundsCurrent=outboundsButton?.querySelector('.row-current')||null;
-    const outbounds=outboundsHost&&root.OutboundCanvas?.create({
+    const createOutbounds=()=>outboundsHost&&root.OutboundCanvas?.create({
       host:outboundsHost, nav:outboundsMachines, read, csrf, unauthorized, serverNow, onSwitched,
       select:id=>{setMainDrawer('outbounds',true);navigate('outbounds/'+encodeURIComponent(id),{closeMobile:true});onchange();},
     });
@@ -137,9 +139,16 @@
 
     function scrollActiveMachine(list){
       if(!list||list.hidden) return;
-      const run=()=>{ list.querySelector('[aria-current="page"]')?.scrollIntoView?.({block:'nearest'}); };
+      const run=()=>{ if(!list.hidden) list.querySelector('[aria-current="page"]')?.scrollIntoView?.({block:'nearest'}); };
       if(typeof root.requestAnimationFrame==='function') root.requestAnimationFrame(run);
       else run();
+    }
+    let pendingMachineScroll=null;
+    function scrollPendingMachine(){
+      const list=pendingMachineScroll;
+      if(!list||list.hidden||!list.querySelector('[aria-current="page"]')) return;
+      pendingMachineScroll=null;
+      scrollActiveMachine(list);
     }
     function isMainOpen(key){
       if(key==='devices') return devicesDrawer.open;
@@ -210,15 +219,28 @@
       pressed(devicesSummary, page==='devices' && !M.active(p));
     }
 
+    function loadList(){
+      if(page!=='devices'||effectiveView()!=='list'||root.PanelAssets?.ready('list')||pendingList||!root.PanelAssets) return;
+      pendingList=true;
+      const sequence=pageSequence;
+      root.PanelAssets.run('list',onchange,{valid:()=>!closed&&sequence===pageSequence&&effectiveView()==='list'});
+    }
+
     function paintPage(){
+      const sequence=++pageSequence;
+      doc.querySelectorAll('[data-asset-status]').forEach(node=>node.remove());
+      const current=()=>!closed&&sequence===pageSequence;
+      pendingList=false;
+      const load=(group,ready)=>root.PanelAssets ? root.PanelAssets.run(group,ready,{valid:current}) : ready();
       const devices = page==='devices';
       get('dashboard-toolbar').hidden = !devices;
       if(filterBar) filterBar.hidden = !devices || !hasFilterChips;
-      get('network-placeholder').hidden = !networkPage();
-      network?.show(networkPage()?page.slice(8):null);
-      if(outboundsHost) outboundsHost.hidden = !outboundsPage();
-      outbounds?.show(outboundsDetailPage()?decodeURIComponent(page.slice(10)):outboundsOverviewPage()?'':null);
-      get('dashboard-settings-content').hidden = !settings.includes(page);
+      const networkHost=get('network-placeholder'), settingsHost=get('dashboard-settings-content');
+      networkHost.hidden=true;
+      if(outboundsHost) outboundsHost.hidden=true;
+      settingsHost.hidden=true;
+      if(!networkPage()) network?.show(null);
+      if(!outboundsPage()) outbounds?.show(null);
       paintDevicesActive();
       pressed(networkButton,page==='network');
       if(outboundsButton) pressed(outboundsButton,page==='outbounds');
@@ -229,21 +251,40 @@
         if(active) item.setAttribute('aria-current','page');
         else item.removeAttribute('aria-current');
       }
+      if(networkPage()) load('network',()=>{
+        network ||= createNetwork();
+        networkHost.hidden=false;
+        network?.show(page.slice(8));
+        onchange();
+      });
+      if(outboundsPage()) load('outbounds',()=>{
+        outbounds ||= createOutbounds();
+        if(outboundsHost) outboundsHost.hidden=false;
+        outbounds?.show(outboundsDetailPage()?decodeURIComponent(page.slice(10)):'');
+        onchange();
+      });
       if(settings.includes(page)){
         if(!isMainOpen('settings')) setMainDrawer('settings',true,{save:false,scroll:false});
-        doc.dispatchEvent(new CustomEvent('dashboard:settings',{detail:page}));
+        load('settings',()=>{
+          settingsHost.hidden=false;
+          doc.dispatchEvent(new CustomEvent('dashboard:settings',{detail:page}));
+          if(settingsAction){const action=settingsAction;settingsAction=null;action();}
+        });
       }
-      if(networkPage()&&isMainOpen('network')) scrollActiveMachine(networkMachines);
-      if(outboundsPage()&&isMainOpen('outbounds')) scrollActiveMachine(outboundsMachines);
+      pendingMachineScroll=networkPage()&&isMainOpen('network')?networkMachines:
+        outboundsPage()&&isMainOpen('outbounds')?outboundsMachines:null;
+      scrollPendingMachine();
       doc.dispatchEvent(new CustomEvent('dashboard:page',{detail:page}));
       updateBackTop();
-      if(devices) scheduleTags();
+      if(devices){scheduleTags();loadList();}
     }
 
+    let settingsAction=null;
     function navigate(next,{history=true,closeMobile=false}={}){
       if(closeMobile) mobileShell.close();
       if(next===page) return;
       page = next;
+      if(next!=='targets') settingsAction=null;
       if(history) root.history.pushState(null,'',next==='devices'?root.location.pathname+root.location.search:'#'+next);
       paintPage();
       root.scrollTo(0,0);
@@ -310,8 +351,13 @@
     }
     function setView(next){
       if(!VIEW_ORDER.includes(next)) return;
+      if(p.viewMode!==next){
+        pendingList=false;
+        doc.querySelector('[data-asset-status="list"]')?.remove();
+      }
       p.viewMode=next;
       paintView();
+      loadList();
       change();
     }
     for(const button of views) button.addEventListener('click',()=>setView(button.dataset.view));
@@ -452,7 +498,7 @@
       layout();
     }
     collapseButton.addEventListener('click',()=>setCollapsed(!app.classList.contains('panel-collapsed')));
-    function breakpoint(){manualExpanded=false;layout();paintView();onchange();}
+    function breakpoint(){manualExpanded=false;layout();paintView();if(effectiveView()!=='list')pendingList=false;loadList();onchange();}
     phone.addEventListener('change',breakpoint);
     narrow.addEventListener('change',breakpoint);
     function openMobile(focusSearch=false){
@@ -657,10 +703,11 @@
     function update(agents,catalog,server,ready){
       if(ready) preferences.validate(catalog);
       lastAgents=agents;
-      const model=M.select(agents,catalog,p,server);
+      const model=M.select(agents,catalog,p,server,displayNow());
       for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
       network?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.network.value));
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
+      scrollPendingMachine();
       paintCurrentMachine();
       lastSummary=model.summary;
       root.Card?.hideInactiveDiskTooltip?.(visiblePopup);
@@ -710,7 +757,7 @@
       return model;
     }
 
-    let versionReadAt=0,versionBusy=false,closed=false,backupAvailable=false,serverVersion='';
+    let versionReadAt=0,versionBusy=false,backupAvailable=false,serverVersion='';
     function updateVersion(view){
       if(typeof view?.version==='string'&&view.version&&view.version!==serverVersion){
         serverVersion=view.version;
@@ -743,7 +790,13 @@
       update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
       openNetwork(id){setMainDrawer('network',true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
       openOutbounds(id){setMainDrawer('outbounds',true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
-      openSettings(section){if(!settings.includes(section))return;setMainDrawer('settings',true);navigate(section,{closeMobile:true});onchange();},
+      openSettings(section,after){
+        if(!settings.includes(section))return;
+        settingsAction=after||null;
+        setMainDrawer('settings',true);
+        if(page===section&&after&&!get('dashboard-settings-content').hidden){settingsAction=null;after();}
+        navigate(section,{closeMobile:true});onchange();
+      },
       setSlot(slot){p.latencySlot=slot;change();},
       collapse(id){p.collapsed=p.collapsed.includes(id)?p.collapsed.filter(value=>value!==id):[...p.collapsed,id];change();},
       close(){
@@ -873,7 +926,65 @@
     return {load, onPanelEvent, setStreamState, observeResponse, close() { closed = true; }, snapshot: () => ({...state, streamNode, mismatchCount, streamState})};
   }
   const PanelStatus = {create: createPanelStatus, formatDataTime, RECONNECT_COOLDOWN_MS};
-  root.DashboardView={create};
+    function renderHAAlert(panelAlert,view) {
+      if (!panelAlert) return;
+      if (!view || view.enabled !== true) {
+        panelAlert.hidden = true;
+        panelAlert.textContent = '';
+        panelAlert.removeAttribute('data-tone');
+        return;
+      }
+      if (view.alert === 'standby_lost') {
+        panelAlert.textContent = '备机失联';
+        panelAlert.removeAttribute('data-tone');
+        panelAlert.hidden = false;
+      } else if (view.alert === 'on_standby') {
+        panelAlert.textContent = '正在备机上运行';
+        panelAlert.dataset.tone = 'warning';
+        panelAlert.hidden = false;
+      } else {
+        panelAlert.hidden = true;
+        panelAlert.textContent = '';
+        panelAlert.removeAttribute('data-tone');
+      }
+    }
+
+  function startSettingsAlerts({doc=root.document,read,backupAvailable}){
+    const backup=doc.getElementById('panel-backup-failure'), ha=doc.getElementById('panel-ha-alert');
+    if(!backup||!ha)return;
+    const controller=new AbortController();
+    let backupReading=false,haEnabled=true;
+    async function refreshBackup(){
+      if(backupReading||!backupAvailable()||doc.hidden)return;
+      backupReading=true;
+      try{
+        const result=await read('/api/v1/web/settings/backup',controller.signal);
+        if(!controller.signal.aborted)backup.hidden=!result.alert;
+      }catch{/* The settings page reports read errors. */}
+      finally{backupReading=false;}
+    }
+    async function refreshHA(){
+      if(!haEnabled||doc.hidden)return;
+      try{
+        const result=await read('/api/v1/web/ha',controller.signal);
+        if(!controller.signal.aborted){haEnabled=result.enabled===true;renderHAAlert(ha,result);}
+      }catch(error){if(error.status===404)haEnabled=false;}
+    }
+    const timer=root.setInterval(()=>{void refreshBackup();void refreshHA();},60000);
+    function close(){
+      controller.abort();
+      root.clearInterval(timer);
+      doc.removeEventListener('dashboard:backup-available',refreshBackup);
+      doc.removeEventListener('dashboard:settings-ready',close);
+      root.removeEventListener('pagehide',close);
+    }
+    doc.addEventListener('dashboard:backup-available',refreshBackup);
+    doc.addEventListener('dashboard:settings-ready',close);
+    root.addEventListener('pagehide',close);
+    void refreshBackup();
+    void refreshHA();
+  }
+  root.DashboardView={create,renderHAAlert,startSettingsAlerts};
   root.PanelStatus=PanelStatus;
   if(typeof module==='object'&&module.exports) module.exports={create,PanelStatus};
 })(globalThis);

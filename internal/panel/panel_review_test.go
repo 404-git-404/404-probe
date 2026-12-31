@@ -16,6 +16,7 @@ import (
 	"404-probe/internal/panel"
 	"404-probe/internal/panelproto"
 	"404-probe/internal/protocol"
+	"404-probe/internal/storage"
 )
 
 func (c *cluster) postReport(t *testing.T, id string, seq uint64, cpu float64, collectedAt int64, egress *protocol.PublicEgress) {
@@ -460,31 +461,26 @@ func TestLiveTelemetryOverlayNoRegression(t *testing.T) {
 
 func TestSkinCSSBackgroundRefresh(t *testing.T) {
 	c := newCluster(t)
+	createSkin := func(name, accent string) string {
+		colors := map[string]string{"--color-accent": accent}
+		skin, err := c.store.CreateSkin(t.Context(), storage.Skin{Name: name, Light: colors, Dark: colors}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return skin.ID
+	}
+	s1 := createSkin("bg-one", "#aaaaaa")
+	s2 := createSkin("bg-two", "#bbbbbb")
+	// Set the initial value before the panel subscribes so no activation from
+	// fixture setup can invalidate the cache during the stale-read assertion.
+	if err := c.store.SetActiveSkin(t.Context(), s1); err != nil {
+		t.Fatal(err)
+	}
 	var offset atomic.Int64
 	a := c.panel("la", noRefresh, func(o *panel.Options) {
 		o.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
 	})
-	b := c.browser()
-	b.mustLogin(a)
-
-	createSkin := func(name, accent string) string {
-		got := b.change(a, http.MethodPost, "/api/v1/web/skins", makeSkinPayload(name, accent))
-		if got.status != http.StatusCreated {
-			t.Fatalf("create skin: %d %s", got.status, got.body)
-		}
-		var out struct {
-			Skin struct {
-				ID string `json:"id"`
-			} `json:"skin"`
-		}
-		_ = json.Unmarshal(got.body, &out)
-		return out.Skin.ID
-	}
-	s1 := createSkin("bg-one", "#aaaaaa")
-	s2 := createSkin("bg-two", "#bbbbbb")
-	if got := b.change(a, http.MethodPut, "/api/v1/web/skins/active", map[string]string{"id": s1}); got.status != http.StatusNoContent {
-		t.Fatalf("activate s1: %d", got.status)
-	}
+	eventually(t, "panel connected", func() bool { connected, _ := a.program.Connection(); return connected })
 	anon := c.browser()
 	if got := anon.get(a, "/skin.css"); got.status != http.StatusOK || !strings.Contains(string(got.body), "#aaaaaa") {
 		t.Fatalf("warm s1: %d %s", got.status, got.body)

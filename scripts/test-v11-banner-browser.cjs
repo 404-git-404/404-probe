@@ -102,7 +102,7 @@ test('traffic modes and independent price/renewal formatter',()=>ui(async({page:
  const values=await p.evaluate(id=>{const a=agents.get(id),base={...a,plan:null};return [BannerView.projection(base).traffic.text,BannerView.price({currency:'CNY',renewal_price:'88.48',renewal_price_period:'yearly'}),BannerView.price({renewal_price:'0'}),BannerView.renewal({...a,plan:{},renewal:null}),BannerView.projection({...a,plan:{traffic_mode:'sum',usage_bytes:100,quota_bytes:null},dashboard_traffic:{known:true}}).traffic.text,BannerView.projection({...a,dashboard_traffic:{known:true,stale:true}}).traffic.text];},ID(0));assert.deepEqual(values,['无流量套餐','¥88.48 / 年','免费','长期','100 B · 无限','数据陈旧']);assert(await row(p,1).locator('[data-due=due_soon]').count());
 }));
 test('row opens unified details; width fits names then caps; all columns survive narrow sticky scroll',()=>ui(async({page:p,f})=>{
- await row(p,0).locator('.banner-name').click();assert(await p.locator('#device-details').isVisible());await p.keyboard.press('Escape');
+ await row(p,0).locator('.banner-name').click();await p.locator('#device-details[open]').waitFor();await p.keyboard.press('Escape');
  const cell=row(p,0).locator('[data-column=name]');
  const name=row(p,0).locator('.banner-name');
  async function rename(items,value){
@@ -133,11 +133,10 @@ test('navigation shows grouped and flat rows, keeps the rail aligned and uses on
  assert.equal(await p.locator('.banner-group-header:visible').count(),1);
  await p.locator('#dashboard-devices > summary').click();await settle(p);
  assert.equal(await p.locator('.banner-group-header:visible').count(),0);
- await p.locator('#dashboard-network').click();await settle(p);
- assert(await p.locator('#network-placeholder').isVisible());
+ await p.locator('#dashboard-network').click();await p.locator('#network-placeholder').waitFor();
  assert.equal(await p.locator('#dashboard-toolbar').isVisible(),false);
  await p.reload();await p.waitForFunction(()=>dashboardData.ready()&&!renderFrame);
- assert(await p.locator('#network-placeholder').isVisible());
+ await p.locator('#network-placeholder').waitFor();
  await p.locator('#panel-collapse').click();
  assert(await p.locator('#dashboard-network svg').isVisible());
  assert.equal(await p.locator('#dashboard-network span').isVisible(),false);

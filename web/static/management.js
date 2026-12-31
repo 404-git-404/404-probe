@@ -161,6 +161,7 @@
   let origin=null,opened=false,pressed=false,baseline='',asking=false,epoch=0;
   const values=()=>read?JSON.stringify(read()):JSON.stringify([...dialog.querySelectorAll('input,select,textarea')].filter(n=>n.type!=='hidden').map(n=>[n.id||n.name,n.type==='checkbox'||n.type==='radio'?n.checked:n.value]));
   function markSaved(){baseline=values();}
+  function hasDraft(){return dialog.open&&(busy()||(dirty?dirty():values()!==baseline));}
   function setGuard(options){if(options.read)read=options.read;if(options.dirty)dirty=options.dirty;if(options.busy)busy=options.busy;if(options.title)title=options.title;if(options.guard!==undefined)guard=options.guard;markSaved();}
   function end(){if(!opened||dialog.open)return;opened=false;const i=stack.indexOf(dialog);if(i>=0)stack.splice(i,1);
    if(!stack.length&&saved){doc.body.style.overflow=saved.overflow;root.scrollTo?.(saved.x,saved.y);saved=null;}
@@ -194,9 +195,9 @@
   dialog.showModal=()=>open();dialog.close=close;
   function heading(text=title,device=subtitle){title=text;let head=dialog.querySelector(':scope > .shell-head');if(!head){head=doc.createElement('div');head.className='shell-head';const group=doc.createElement('div'),h=doc.createElement('h2'),p=doc.createElement('p');h.id=dialog.id+'-shell-title';dialog.setAttribute('aria-labelledby',h.id);group.append(h,p);head.append(group);dialog.prepend(head);}head.querySelector('h2').textContent=text;const caption=head.querySelector('p');caption.textContent=device;caption.title=device;caption.hidden=!device;caption.classList.toggle('dialog-device-name',!!device&&dialog.id!=='add-agent-dialog');}
   if(title&&decorate)heading();
-  return dialog._shell={open,close,heading,requestClose:dismiss,markSaved,setGuard,setOrigin:n=>{origin=n;}};
+  return dialog._shell={open,close,heading,requestClose:dismiss,markSaved,hasDraft,setGuard,setOrigin:n=>{origin=n;}};
  }
- function doubleConfirm(button,{onConfirm,label,confirmText='再点一次确认',timeoutMs=5000,dialog,canConfirm=null}={}){
+ function doubleConfirm(button,{onConfirm,label,confirmText='再点一次确认',timeoutMs=5000,dialog,canConfirm=null,needsSecondClick=()=>true}={}){
   if(!button)return {reset(){},setLabel(){},isArmed:()=>false,isRunning:()=>false,destroy(){}};
   const targetDialog=dialog!==undefined?dialog:button.closest?.('dialog')||null;
   let baseLabel=label!==undefined?String(label):(button.textContent||'').trim();
@@ -235,7 +236,7 @@
    if(event){event.preventDefault();event.stopPropagation();}
    if(running||button.disabled)return;
    if(canConfirm&&!canConfirm())return;
-   if(!armed){arm();return;}
+   if(!armed&&needsSecondClick()){arm();return;}
    clearTimer();
    armed=false;
    running=true;
@@ -263,12 +264,29 @@
   }
   return {reset,setLabel,isArmed:()=>armed,isRunning:()=>running,destroy};
  }
- function confirm({title,device='',message,messageTitle='',cancelText='取消',confirmText='确认',danger=false,doubleConfirm:useDoubleConfirm=danger,trigger=null}={}){
+ function confirm({title,device='',message,messageTitle='',cancelText='取消',confirmText='确认',danger=false,doubleConfirm:useDoubleConfirm=danger,dashboardLogout=false,trigger=null}={}){
   const doc=root.document,d=doc.createElement('dialog');d.id='action-confirm';doc.body.append(d);
+  if(dashboardLogout)d.dataset.dashboardLogout='';
   let settle=()=>{};const shell=attach(d,{size:'small',title,subtitle:device,onclose:()=>settle()});
   const actions=doc.createElement('div');actions.className='shell-actions';const cancel=doc.createElement('button'),yes=doc.createElement('button');cancel.type=yes.type='button';cancel.textContent=cancelText;yes.textContent=confirmText;yes.className=danger?'danger-action':'primary-action';actions.append(cancel,yes);
   if(message){const body=doc.createElement('div');body.className='shell-content';const p=doc.createElement('p');p.textContent=message;if(messageTitle)p.title=messageTitle;body.append(p);d.append(body,actions);}else{d.append(actions);}
   return new Promise(resolve=>{let accepted=false,dc=null;const accept=()=>{accepted=true;shell.close();};if(useDoubleConfirm){dc=doubleConfirm(yes,{dialog:d,label:confirmText,onConfirm:accept});}else{yes.addEventListener('click',accept);}cancel.addEventListener('click',shell.close);settle=()=>{dc?.destroy();resolve(accepted);d.remove();};shell.open(trigger);cancel.focus({preventScroll:true});});
  }
- const api={attach,confirm,doubleConfirm};if(typeof module==='object'&&module.exports)module.exports.DialogShell=api;else root.DialogShell=api;
+ async function confirmPassword(password,csrf,signal){
+  const response=await fetch('/api/v1/web/confirm-password',{
+   method:'POST',cache:'no-store',signal,
+   headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({password}),
+  });
+  const result=await response.json().catch(()=>null);
+  if(response.status===401)location.assign('/login');
+  if(!response.ok||!result?.token){
+   const error=result?.error;
+   const message=error?.code==='wrong_current'&&Number.isInteger(error.remaining)
+    ? `密码不正确，还能试 ${error.remaining} 次`
+    : response.status===429?'服务器正忙，请稍后重试。':'密码确认失败，请重试。';
+   throw new Error(message);
+  }
+  return result.token;
+ }
+ const api={attach,confirm,doubleConfirm,confirmPassword};if(typeof module==='object'&&module.exports)module.exports.DialogShell=api;else root.DialogShell=api;
 })(globalThis);
