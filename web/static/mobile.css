@@ -292,11 +292,11 @@
  .agent-card .c7-head .country-mark,.agent-card .c7-head .country-flag{width:40px;min-width:40px;height:27px}
  .agent-card .c7-head .agent-name-edit{min-width:44px;min-height:44px;margin:-11px -8px -11px -4px;display:inline-grid;place-items:center}
  .agent-card .c7-sub{gap:2px 4px;flex-wrap:wrap}
- .agent-card .c7-sub>:empty{display:none}
+ .agent-card .c7-sub>:not(img):empty{display:none}
  .agent-card .c7-system{flex:0 0 auto;max-width:100%}
  .agent-card .c7-mod[data-module="traffic"]{height:142px}
  .agent-card .c7-quota{height:auto;min-height:44px}
- .agent-card .c7-quota-text{position:relative;inset:auto;z-index:1;flex-wrap:wrap;align-items:center;gap:1px 6px;padding:5px 8px;white-space:normal;line-height:1.35}
+ .agent-card .c7-quota-text{position:relative;inset:auto;z-index:1;flex-wrap:wrap;justify-content:flex-start;align-items:center;gap:1px 6px;padding:5px 8px;white-space:normal;line-height:1.35}
  .agent-card .c7-quota-left{overflow:visible;text-overflow:clip;white-space:nowrap}
  .agent-card .c7-quota-pct{margin-right:0}
  .agent-card .c7-quota-right{flex-basis:100%}

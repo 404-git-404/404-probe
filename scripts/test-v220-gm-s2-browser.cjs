@@ -1030,6 +1030,18 @@ test('desktop 1440 screenshots are pixel-identical before and after', {
           });
           return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
         });
+        await page.waitForTimeout(200);
+        // Re-navigate once after initial assets & SSE warm so Skia composites #stream identically.
+        await page.goto(f.base + '/', {waitUntil: 'load'});
+        await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
+        await page.locator('#stream.live').waitFor({timeout: 5000}).catch(() => {});
+        await page.waitForFunction(() => {
+          const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
+            const r = el.getBoundingClientRect();
+            return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
+          });
+          return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
+        });
         await page.waitForTimeout(150);
       } else if (pageName === 'network-detail') {
         await page.locator('#network-placeholder .net-heat-cell').first().waitFor({state: 'visible'});

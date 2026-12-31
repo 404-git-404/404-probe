@@ -1038,6 +1038,7 @@ test('S3: settings breakpoint round trip, outbounds sort order, and filter sheet
   // Filter sheet has 状态 section (在线/离线/暂停) positioned before 分组.
   await page.locator('#m-tabs [data-m-tab="devices"]').tap();
   await page.locator('.m-top [aria-label="筛选和排序"]').tap();
+  await sheet.waitFor({state: 'visible'});
   const sections = await sheet.locator('.m-sec').allTextContents();
   const statusIdx = sections.indexOf('状态');
   const groupIdx = sections.indexOf('分组');
