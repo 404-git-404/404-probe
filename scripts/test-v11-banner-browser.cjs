@@ -26,14 +26,21 @@ test('startup disk failure stays red offline in the list and card until recovery
  };
  assert.ok(await badge.evaluate(danger));
  assert.equal(count(await overview.textContent()),count(before)+1);
+ // A phone shows compact cards, so the label is the card's alert there.
  await p.setViewportSize({width:390,height:844});
+ const compactBadge=p.locator(`.compact-card[data-agent-id="${id}"] .compact-alert`);
+ await compactBadge.waitFor();
+ assert.equal(await compactBadge.textContent(),label);
+ assert.ok(await compactBadge.evaluate(danger));
+ await p.setViewportSize({width:1920,height:1200});
+ await p.locator('[data-view=cards]').click();
  const card=p.locator(`.agent-card[data-agent-id="${id}"]`),cardBadge=card.getByText(label,{exact:true});
  await cardBadge.waitFor();
  assert.ok(await cardBadge.evaluate(danger));
  Object.assign(agent,healthy,{startup_disk_failure:false});
  publish();
  await cardBadge.waitFor({state:'hidden'});
- await p.setViewportSize({width:1920,height:1200});
+ await p.locator('[data-view=list]').click();
  await row(p,0).waitFor();
  assert.equal(await badge.count(),0);
  assert.equal(await overview.textContent(),before);

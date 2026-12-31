@@ -38,15 +38,15 @@ test('short windows scroll navigation independently and enforce two-level accord
  await p.locator('#manage-groups').click();
  await p.locator('#organization-manage-dialog[open]').waitFor();
 }));
-test('390px overlay closes on backdrop, left swipe and Escape, preserving stacked scroll locking',()=>ui(async({page:p})=>{
+test('760px overlay closes on backdrop, left swipe and Escape, preserving stacked scroll locking',()=>ui(async({page:p})=>{
  const opener=p.locator('#panel-mobile-open'), dialog=p.locator('#panel-mobile-dialog');
  assert.equal(await p.locator('#dashboard-panel').isVisible(),false);
  await opener.click();
  assert(await dialog.isVisible());
  assert.equal(await p.evaluate(()=>document.body.style.overflow),'hidden');
- assert((await dialog.boundingBox()).width<=390*.75);
+ assert((await dialog.boundingBox()).width<=760*.75);
  assert.equal(await dialog.locator('#panel-mobile-close').count(),0);
- await p.mouse.click(380,250);
+ await p.mouse.click(750,250);
  assert.equal(await dialog.isVisible(),false);
  await opener.click();
  await dialog.evaluate(n=>{
@@ -65,7 +65,7 @@ test('390px overlay closes on backdrop, left swipe and Escape, preserving stacke
  assert.equal(await p.evaluate(()=>document.body.style.overflow),'hidden');
  await p.keyboard.press('Escape');
  assert.equal(await p.evaluate(()=>document.body.style.overflow),'');
-},{width:390,height:844}));
+},{width:760,height:844}));
 test('group, tag, country and status filters intersect and Devices row clears all filters',()=>ui(async({page:p})=>{
  const online=await p.locator('#overview-online').textContent();
  for(const [key,label] of [['groups','常用'],['tags','GIA'],['countries','美国'],['statuses','在线']]){
