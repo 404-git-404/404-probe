@@ -95,7 +95,7 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
     }
     if(name==='/skin.css'){
       res.writeHead(200,{'Content-Type':'text/css','Cache-Control':'private, no-cache',ETag:`"skin-${state.skin}"`});
-      res.end(`/* synthetic skin ${state.skin} */`);return true;
+      res.end(`:root{--cx4-skin:${state.skin}}`);return true;
     }
     if(name.startsWith('/assets/')||name==='/style.css'){
       const file=version.files.get(name);
@@ -349,6 +349,24 @@ browserCase('worker, IndexedDB and unsupported browser failures leave ordinary n
     assert.equal(await s.page.locator('#snapshot-stream').isVisible(),false);
     assert(f.state.hits.some(hit=>hit.path==='/api/v1/web/dashboard'));
   }
+});
+
+browserCase('explicit skin changes get the new stylesheet and background changes repaint charts',async t=>{
+  const f=await fixture(t);
+  const s=await session(t,f);
+  await prime(s);
+  f.state.skin=1;
+  const explicit=await s.page.evaluate(async()=>(await fetch('/skin.css?v=1')).text());
+  assert.match(explicit,/--cx4-skin:1/);
+  await s.page.evaluate(()=>{
+    window.skinChanges=0;
+    addEventListener('404-probe:skinchange',()=>{window.skinChanges++;});
+  });
+  f.state.skin=2;
+  const fromCache=await s.page.evaluate(async()=>(await fetch('/skin.css')).text());
+  assert.match(fromCache,/--cx4-skin:1/);
+  await s.page.waitForFunction(()=>window.skinChanges===1&&
+    getComputedStyle(document.documentElement).getPropertyValue('--cx4-skin').trim()==='2');
 });
 
 browserCase('hover prefetch is delayed and shared, and network history reopens from memory',async t=>{

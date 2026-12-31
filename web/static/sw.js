@@ -12,9 +12,9 @@ let checking;
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
 
-async function tellPages(message){
+async function tellPages(message,except){
   const clients=await self.clients.matchAll({type:'window'});
-  for(const client of clients) client.postMessage(message);
+  for(const client of clients)if(client.id!==except)client.postMessage(message);
 }
 
 function isHome(path){return path==='/'||path==='/index.html';}
@@ -93,6 +93,7 @@ function navigate(event,url){
 }
 
 function picture(event,url){
+  const explicitSkin=url.pathname==='/skin.css'&&url.searchParams.has('v');
   url.search='';
   const lookup=caches.open(changingCache).then(async cache=>({cache,previous:await cache.match(url.href)}));
   const updating=lookup.then(async ({cache,previous})=>{
@@ -103,12 +104,18 @@ function picture(event,url){
     const changed=etag?etag!==before:!previous||await previous.clone().text()!==await response.clone().text();
     if(changed){
       await cache.put(url.href,response.clone());
-      if(previous)await tellPages({type:'dashboard-picture',path:url.pathname});
+      if(previous)await tellPages({type:'dashboard-picture',path:url.pathname},explicitSkin?event.clientId:undefined);
     }
     return response;
   });
   event.waitUntil(updating.catch(()=>{}));
-  return lookup.then(({previous})=>previous||updating).catch(()=>fetch(event.request));
+  return lookup.then(({previous})=>{
+    if(!explicitSkin&&previous)return previous;
+    return updating.catch(error=>{
+      if(previous)return previous;
+      throw error;
+    });
+  }).catch(()=>fetch(event.request));
 }
 
 async function immutable(request){

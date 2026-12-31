@@ -206,11 +206,14 @@
       if(url.origin!==location.origin)return;
       url.searchParams.set('panel',Date.now());
       if(url.pathname==='/skin.css'){
-        const style=doc.querySelector('link[data-snapshot-skin],link[href="/skin.css"]');
+        const style=doc.querySelector('link[data-snapshot-skin],link[href="/skin.css"],link[href^="/skin.css?"]');
         if(style){
           const next=style.cloneNode();
           next.dataset.snapshotSkin='';
-          next.addEventListener('load',()=>style.remove(),{once:true});
+          next.addEventListener('load',()=>{
+            style.remove();
+            root.dispatchEvent(new CustomEvent('404-probe:skinchange',{detail:{href:next.href}}));
+          },{once:true});
           next.addEventListener('error',()=>next.remove(),{once:true});
           next.href=url.href;
           style.after(next);
