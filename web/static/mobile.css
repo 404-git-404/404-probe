@@ -9,7 +9,7 @@
  .m-ic{width:44px;height:44px;flex:none;display:inline-grid;place-items:center;border:1px solid var(--color-line);border-radius:12px;background:var(--color-card);color:var(--color-text);padding:0;cursor:pointer}
  .m-ic svg,.m-tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
  .m-ic[data-on="true"]{border-color:var(--color-accent);color:var(--color-accent-text)}
- .m-btn{min-height:44px;padding:0 16px;border:1px solid var(--color-line-strong);border-radius:11px;background:var(--color-card);color:var(--color-text);font:600 15px/1.2 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;cursor:pointer;white-space:nowrap}
+ .m-btn{min-height:44px;padding:0 16px;border:1px solid var(--color-line-strong);border-radius:11px;background:var(--color-card);color:var(--color-text);font:600 15px/1.2 "Probe Flags", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;cursor:pointer;white-space:nowrap}
  .m-btn.primary{background:var(--color-accent);border-color:var(--color-accent);color:var(--color-text-02)}
  .m-btn.danger{color:var(--color-danger-text);border-color:var(--color-danger)}
  .m-btn.danger-fill{background:var(--color-danger);border-color:var(--color-danger);color:var(--color-text-02)}
@@ -18,16 +18,16 @@
  .m-top{width:auto;max-width:none;position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:9px;margin:0 -14px;padding:calc(14px + env(safe-area-inset-top)) 14px 10px;background:var(--color-page)}
  .m-top h1{flex:1;min-width:0;margin:0;font-size:23px;line-height:1.25;color:var(--color-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .m-top h1 small{font-size:14px;font-weight:500;color:var(--color-text-muted);margin-left:7px}
- .m-back{display:inline-flex;align-items:center;gap:2px;min-width:44px;min-height:44px;margin-left:-8px;padding:0 8px 0 2px;border:0;background:none;color:var(--color-accent-text);font:600 16px/1 system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;flex:none}
+ .m-back{display:inline-flex;align-items:center;gap:2px;min-width:44px;min-height:44px;margin-left:-8px;padding:0 8px 0 2px;border:0;background:none;color:var(--color-accent-text);font:600 16px/1 "Probe Flags", system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;flex:none}
  .m-back svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
  .m-search-bar{display:flex;align-items:center;gap:8px;margin:0 0 10px}
  .m-search-input{flex:1 1 auto;min-width:0;min-height:44px;padding:0 12px;border:1px solid var(--color-line-strong);border-radius:12px;background:var(--color-card);color:var(--color-text);font-size:16px}
  .m-search-input:focus{outline:2px solid var(--color-accent);outline-offset:-1px}
- .m-search-clear{min-width:44px;min-height:44px;padding:0 12px;border:1px solid var(--color-line);border-radius:12px;background:var(--color-card);color:var(--color-text-muted);font:500 14px/1 system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;flex:none}
+ .m-search-clear{min-width:44px;min-height:44px;padding:0 12px;border:1px solid var(--color-line);border-radius:12px;background:var(--color-card);color:var(--color-text-muted);font:500 14px/1 "Probe Flags", system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;flex:none}
  .m-snapshot-bar{margin:0 0 10px;padding:8px 12px;border:1px solid var(--color-line);border-radius:10px;background:var(--color-surface-module);color:var(--color-text-muted);font-size:14px}
  .m-chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -14px 12px;padding:0 14px}
  .m-chips::-webkit-scrollbar{display:none}
- .m-chip{flex:none;min-height:44px;padding:0 14px;border:1px solid var(--color-line);border-radius:999px;background:var(--color-card);color:var(--color-text);font:500 14.5px/1 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+ .m-chip{flex:none;min-height:44px;padding:0 14px;border:1px solid var(--color-line);border-radius:999px;background:var(--color-card);color:var(--color-text);font:500 14.5px/1 "Probe Flags", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
  .m-chip[aria-pressed="true"]{background:color-mix(in srgb, var(--color-text) 17%, var(--color-page));border-color:transparent;font-weight:650}
  .m-chip.warn{color:var(--color-warning-text)}
  .m-chip.bad{color:var(--color-danger-text)}
@@ -41,14 +41,14 @@
  .m-sec{margin:18px 0 9px;font-size:14px;color:var(--color-text-muted)}
  .m-sec:first-child{margin-top:4px}
  .m-sec-head .m-sec{margin:0}
- .m-sec-action{min-height:44px;padding:0 10px;margin:-10px -10px -10px 0;border:0;background:none;color:var(--color-accent-text);font:600 14px/1 system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;white-space:nowrap}
+ .m-sec-action{min-height:44px;padding:0 10px;margin:-10px -10px -10px 0;border:0;background:none;color:var(--color-accent-text);font:600 14px/1 "Probe Flags", system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;white-space:nowrap}
  .m-tabs{position:fixed;z-index:40;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(4, 1fr);padding:6px 8px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--color-line);background:var(--color-card)}
- .m-tabs button{display:grid;justify-items:center;align-content:center;gap:3px;min-height:50px;min-width:44px;border:0;background:none;color:var(--color-text-muted);font:500 12px/1.2 system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;padding:4px 0}
+ .m-tabs button{display:grid;justify-items:center;align-content:center;gap:3px;min-height:50px;min-width:44px;border:0;background:none;color:var(--color-text-muted);font:500 12px/1.2 "Probe Flags", system-ui, -apple-system, "PingFang SC", sans-serif;cursor:pointer;padding:4px 0}
  .m-tabs button[aria-current="page"]{color:var(--color-accent-text);font-weight:650}
  html.m-kb-open .m-tabs{display:none !important}
  .m-mask{position:fixed;inset:0;z-index:80;background:var(--color-overlay-09);display:none}
  .m-mask.open{display:block}
- .m-sheet{position:fixed;z-index:81;left:0;right:0;bottom:0;max-height:86dvh;box-sizing:border-box;display:flex;flex-direction:column;background:var(--color-card);color:var(--color-text);border-top:1px solid var(--color-line);border-radius:20px 20px 0 0;padding:8px 16px calc(22px + env(safe-area-inset-bottom));transform:translateY(105%);visibility:hidden;transition:transform .2s ease, visibility .2s;font:15px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif}
+ .m-sheet{position:fixed;z-index:81;left:0;right:0;bottom:0;max-height:86dvh;box-sizing:border-box;display:flex;flex-direction:column;background:var(--color-card);color:var(--color-text);border-top:1px solid var(--color-line);border-radius:20px 20px 0 0;padding:8px 16px calc(22px + env(safe-area-inset-bottom));transform:translateY(105%);visibility:hidden;transition:transform .2s ease, visibility .2s;font:15px/1.5 "Probe Flags", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif}
  @media (prefers-reduced-motion: reduce){ .m-sheet{transition:none}
 }
  .m-sheet::before{content:'';width:38px;height:4px;border-radius:4px;background:var(--color-line-strong);margin:0 auto 12px;flex:none}
@@ -59,7 +59,7 @@
  .m-sheet-body::-webkit-scrollbar{display:none}
  .m-sheet-foot{display:grid;grid-template-columns:auto 1fr;gap:10px;margin-top:12px;flex:none}
  .m-sheet-foot .m-btn{min-height:50px;font-size:16px}
- .m-tip{position:fixed;z-index:10020;box-sizing:border-box;max-width:calc(100vw - 24px);padding:10px 13px;border:1px solid var(--color-line-strong);border-radius:11px;background:var(--color-card);color:var(--color-text);font:14px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;box-shadow:0 8px 26px var(--color-shadow-11);overflow-wrap:anywhere;white-space:pre-line}
+ .m-tip{position:fixed;z-index:10020;box-sizing:border-box;max-width:calc(100vw - 24px);padding:10px 13px;border:1px solid var(--color-line-strong);border-radius:11px;background:var(--color-card);color:var(--color-text);font:14px/1.5 "Probe Flags", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;box-shadow:0 8px 26px var(--color-shadow-11);overflow-wrap:anywhere;white-space:pre-line}
  .compact-alert-tip{font-size:14px;padding:9px 12px;border-radius:11px}
  .compact-group{margin-top:0}
  .compact-group + .compact-group{margin-top:14px}
@@ -88,7 +88,7 @@
  .agent-card .c7-mod.network-quality{height:auto;padding-bottom:10px}
  #m-outbounds-page{display:block}
  .m-list{display:grid;gap:10px}
- .m-box{border:1px solid var(--color-line);border-radius:12px;background:var(--color-card);overflow:hidden;color:var(--color-text);font:15px/1.45 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif}
+ .m-box{border:1px solid var(--color-line);border-radius:12px;background:var(--color-card);overflow:hidden;color:var(--color-text);font:15px/1.45 "Probe Flags", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif}
  .m-box[data-agent-id]{scroll-margin-top:72px}
  .m-box-h{display:flex;align-items:center;gap:9px;padding:12px 14px 9px;font-size:16.5px;font-weight:650;min-width:0}
  .m-box-h .m-box-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -281,7 +281,7 @@
  html{-webkit-text-size-adjust:100%}
  :is(input,select,textarea){font-size:16px !important}
  input[type="checkbox"]{width:22px;height:22px;accent-color:var(--color-accent);flex:none;margin:0}
- .m-tip{position:fixed;z-index:10020;box-sizing:border-box;max-width:min(360px, calc(100vw - 24px));padding:10px 13px;border:1px solid var(--color-line-strong);border-radius:11px;background:var(--color-card);color:var(--color-text);font:14px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;box-shadow:0 8px 26px var(--color-shadow-11);overflow-wrap:anywhere;white-space:pre-line}
+ .m-tip{position:fixed;z-index:10020;box-sizing:border-box;max-width:min(360px, calc(100vw - 24px));padding:10px 13px;border:1px solid var(--color-line-strong);border-radius:11px;background:var(--color-card);color:var(--color-text);font:14px/1.5 "Probe Flags", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;box-shadow:0 8px 26px var(--color-shadow-11);overflow-wrap:anywhere;white-space:pre-line}
  .dashboard-card-grid{grid-template-columns:repeat(auto-fill, minmax(min(100%, 20.5rem), 1fr))}
  .dashboard-toolbar :is(button,select),#dashboard-tags-more summary{min-height:44px;font-size:14px;padding-inline:14px}
  .dashboard-toolbar #dashboard-direction{min-width:44px;min-height:44px;padding:0}

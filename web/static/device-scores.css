@@ -40,7 +40,7 @@
   border: 1.5px dashed var(--color-line-strong);
   border-radius: 50%;
   color: var(--color-text-muted);
-  font: 600 1rem/1 system-ui,sans-serif;
+  font: 600 1rem/1 "Probe Flags", system-ui,sans-serif;
 }
 .score-stamp-card[data-tier=none] { --stamp-size: 34px; }
 .score-stamp-card[data-tier=S] { --stamp-size: 80px; --stamp-lift: -6px; --stamp-right: 6px; }

@@ -5,7 +5,7 @@
 .compact-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,232px),1fr));gap:12px;align-items:stretch}
 .compact-grid[hidden]{display:none}
 
-.compact-card{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;gap:9px;width:100%;min-width:0;padding:11px 13px 12px;border:1px solid var(--color-line);border-radius:12px;background:var(--color-card);color:var(--color-text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:left;cursor:pointer;appearance:none;content-visibility:auto;contain-intrinsic-size:auto 108px}
+.compact-card{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;gap:9px;width:100%;min-width:0;padding:11px 13px 12px;border:1px solid var(--color-line);border-radius:12px;background:var(--color-card);color:var(--color-text);font:14px/1.45 "Probe Flags", system-ui,-apple-system,"Segoe UI",sans-serif;text-align:left;cursor:pointer;appearance:none;content-visibility:auto;contain-intrinsic-size:auto 108px}
 .compact-card:hover{border-color:var(--color-text-muted)}
 .compact-card:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
 .compact-card[data-inactive=true]{background:color-mix(in srgb,var(--color-card) 72%,var(--color-page));border-color:var(--color-line-soft)}
