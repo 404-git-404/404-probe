@@ -1,7 +1,7 @@
 /* Shared by the dashboard and its worker. Metadata can be read without cloning the data. */
 (function(root){
   'use strict';
-  let connection;
+  let connection,sessionClear;
   function open(){
     if(connection) return connection;
     connection=new Promise((resolve,reject)=>{
@@ -54,5 +54,14 @@
       done(epoch);
     }));
   }
-  root.DashboardSnapshotDB={read,write,clear};
+  function clearSession(){
+    // Block writes from this dashboard before waiting for the stored epoch to advance.
+    return sessionClear ||= (async()=>{
+      try{
+        if(root.DashboardSnapshot)await root.DashboardSnapshot.clear();
+        else await clear();
+      }catch{ /* Storage failure must not prevent signing out. */ }
+    })().finally(()=>{sessionClear=null;});
+  }
+  root.DashboardSnapshotDB={read,write,clear,clearSession};
 })(globalThis);

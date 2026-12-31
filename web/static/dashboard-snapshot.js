@@ -132,7 +132,7 @@
     try{await database.clear();}catch{}
   }
   function leaveForLogin(url='/login'){
-    void clear().finally(()=>location.assign(url));
+    void database.clearSession().then(()=>location.assign(url));
   }
   function waitFresh(){
     if(!snapshotTime)return Promise.resolve(!blocked||freshDashboard);
@@ -165,7 +165,7 @@
     }
     const response=await nativeFetch(input,options);
     if(response.status===401||(response.ok&&method==='POST'&&
-      (path===dashboardPath+'settings/password'||path===dashboardPath+'backup/restore')))await clear();
+      (path===dashboardPath+'settings/password'||path===dashboardPath+'backup/restore')))await database.clearSession();
     return response;
   };
 

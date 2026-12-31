@@ -66,7 +66,7 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
   const builds=[shell(root,0),shell(root,1),shell(rollbackRoot,0)];
   const state={revision:0,authenticated:true,expires:Date.now()+600000,hits:[],pages:0,dashboardDelay:0,pause:false,
     workerError:false,assetError:false,authDelay:0,latency,requests:[],skin:0};
-  const mock=await start({n:28,async handle({req,res,url,json}){
+  const mock=await start({n:28,async handle({req,res,url,body,json}){
     const name=url.pathname;
     const version=builds[state.revision];
     state.hits.push({path:name,method:req.method,query:url.search,headers:req.headers});
@@ -98,6 +98,9 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       res.end(`:root{--cx4-skin:${state.skin}}`);return true;
     }
     if(name.startsWith('/assets/')||name==='/style.css'){
+      if(state.loginAsset&&name.endsWith('/'+state.loginAsset)){
+        res.writeHead(303,{Location:'/login','Cache-Control':'no-store'});res.end();return true;
+      }
       const file=version.files.get(name);
       if(file&&!(state.assetError&&name.endsWith('/app.js'))){
         res.writeHead(200,{'Content-Type':mime[path.extname(name)],'Cache-Control':name==='/style.css'?'private, no-cache':'public, max-age=31536000, immutable'});
@@ -105,7 +108,7 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       }else{res.writeHead(404,{'Cache-Control':'no-store'});res.end();}
       return true;
     }
-    if(name.startsWith('/api/')&&!state.authenticated){
+    if(name.startsWith('/api/')&&(!state.authenticated||state.unauthorizedPath===name)){
       if(state.authDelay)await delay(state.authDelay);
       json({error:{code:'unauthorized'}},401);return true;
     }
@@ -113,6 +116,12 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       json({csrf_token:'snapshot-must-not-contain-this',expires_at:state.expires,principal:'admin'});return true;
     }
     if(name==='/api/v1/web/dashboard'){
+      if(state.holdDashboard){
+        const hold=state.holdDashboard;
+        state.holdDashboard=null;
+        hold.started();
+        await hold.response;
+      }
       if(state.dashboardDelay)await delay(state.dashboardDelay);
       if(state.pause)return true;
       if(nearby&&req.headers['x-404-probe-dashboard-fresh']==='1')res.setHeader('X-404-Probe-Node','synthetic-nearby');
@@ -133,7 +142,13 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       state.authenticated=false;json({});return true;
     }
     if(name==='/api/v1/web/backup/restore'&&req.method==='POST'){json({},202);return true;}
-    if(name==='/api/v1/web/sessions'){json({sessions:[]});return true;}
+    if(name==='/api/v1/web/sessions'){json({sessions:state.sessions||[]});return true;}
+    if(name==='/api/v1/web/sessions/revoke'&&req.method==='POST'){
+      const current=Boolean(body.all||state.sessions.some(row=>row.id===body.id&&row.current));
+      state.sessions=body.all?[]:state.sessions.filter(row=>row.id!==body.id);
+      if(current)state.authenticated=false;
+      json({current_ended:current});return true;
+    }
     if(name.endsWith('/outages')){json({details:[],offline:false}); return true;}
     if(name.endsWith('/network-quality/fleet')){
       if(state.networkDelay)await delay(state.networkDelay);
@@ -306,6 +321,112 @@ browserCase('session expiry, remote logout, logout, new password and restore inv
     await visible(s.page,'#login-page').catch(error=>{throw new Error(`Login did not appear for ${mode}: ${error.message}`);});
     assert.equal(await loginDB(s.page),null,mode);
     assert.equal(await s.page.locator(cards).count(),0);
+  }
+});
+
+function seedSessions(f){
+  const seen=Date.now();
+  f.state.sessions=[
+    {id:ID(80),current:true,device_type:'computer',device_name:'本机浏览器',last_seen:seen,expires_at:f.state.expires},
+    {id:ID(81),current:false,device_type:'phone',device_name:'另一台手机',last_seen:seen,expires_at:f.state.expires},
+  ];
+}
+
+async function revokeFromSettings(s,mode){
+  await s.page.evaluate(()=>{location.hash='sessions';});
+  await visible(s.page,'#sessions-list li');
+  const button=mode==='all'?s.page.locator('#sessions-revoke-all'):
+    s.page.getByRole('button',{name:mode==='self'?'退出 本机浏览器':'退出 另一台手机',exact:true});
+  await button.click();
+  await s.page.getByText(mode==='all'?'再点一次，全部退出':'确认退出',{exact:true}).click();
+}
+
+browserCase('revoking this device or all devices clears the snapshot before login and prevents offline replay',async t=>{
+  for(const mode of ['self','all','other']){
+    const f=await fixture(t);
+    seedSessions(f);
+    const s=await session(t,f);
+    await prime(s);
+    const original=await dashboardDB(s.page);
+    await revokeFromSettings(s,mode);
+    if(mode==='other'){
+      await s.page.getByRole('button',{name:'退出 另一台手机'}).waitFor({state:'detached'});
+      const kept=await dashboardDB(s.page);
+      assert.equal(kept.epoch,original.epoch);
+      assert.deepEqual(kept.data.dashboard.items,original.data.dashboard.items);
+      assert.equal(f.state.authenticated,true);
+      continue;
+    }
+    await visible(s.page,'#login-page');
+    assert.equal(await loginDB(s.page),null,mode);
+    await s.context.setOffline(true);
+    await assert.rejects(s.go(),/net::ERR_(?:INTERNET_DISCONNECTED|FAILED)/);
+    assert.equal(await s.page.locator(cards).count(),0,mode);
+  }
+});
+
+browserCase('a dashboard response already in flight in another tab cannot restore the cleared snapshot',async t=>{
+  const f=await fixture(t);
+  seedSessions(f);
+  const s=await session(t,f);
+  await prime(s);
+  const old=await s.context.newPage();
+  old.setDefaultTimeout(10000);
+  await old.goto(f.base+'/');
+  await home(old);
+  await old.waitForFunction(()=>dashboardData.ready()&&!dashboardData.snapshot().full&&!DashboardSnapshot.stale());
+  await old.evaluate(()=>{
+    const write=DashboardSnapshotDB.write;
+    DashboardSnapshotDB.write=async (...args)=>(window.lateSnapshotWrite=await write(...args));
+  });
+  let started,release;
+  const pending=new Promise(resolve=>{started=resolve;});
+  const response=new Promise(resolve=>{release=resolve;});
+  f.state.holdDashboard={started,response};
+  try{
+    await old.evaluate(()=>{window.lateDashboard=dashboardData.reload();});
+    await pending;
+    await revokeFromSettings(s,'self');
+    await visible(s.page,'#login-page');
+    assert.equal(await loginDB(s.page),null);
+    release();
+    await old.evaluate(()=>window.lateDashboard);
+    await old.evaluate(()=>dispatchEvent(new PageTransitionEvent('pagehide')));
+    await old.waitForFunction(()=>window.lateSnapshotWrite===false);
+    assert.equal(await loginDB(s.page),null);
+  }finally{release();}
+});
+
+browserCase('storage failure does not prevent reaching login after revoking this device',async t=>{
+  const f=await fixture(t);
+  seedSessions(f);
+  const s=await session(t,f);
+  await prime(s);
+  await s.page.evaluate(()=>{
+    const transact=IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction=function(store,mode,...rest){
+      if(store==='panel'&&mode==='readwrite')throw new Error('fixture write failure');
+      return transact.call(this,store,mode,...rest);
+    };
+  });
+  await revokeFromSettings(s,'self');
+  await visible(s.page,'#login-page');
+});
+
+browserCase('session checks, legacy API 401s and deferred assets clear the snapshot before login',async t=>{
+  for(const path of ['/api/v1/web/session','/api/v1/web/jobs','network-status.js']){
+    const f=await fixture(t);
+    const s=await session(t,f);
+    await prime(s);
+    if(path.startsWith('/api/')){
+      f.state.unauthorizedPath=path;
+      await s.page.goto(f.base+'/jobs.html');
+    }else{
+      f.state.loginAsset=path;
+      await s.page.evaluate(()=>{location.hash='network';});
+    }
+    await visible(s.page,'#login-page');
+    assert.equal(await loginDB(s.page),null,path);
   }
 });
 

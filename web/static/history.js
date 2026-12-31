@@ -22,13 +22,17 @@ let trafficRequest = null;
 let trafficWriteController = null;
 const selectorErrors = Selector.errors;
 function requestID() { return crypto.randomUUID().replaceAll('-', ''); }
+async function goToLogin() {
+  await globalThis.DashboardSnapshotDB?.clearSession();
+  location.assign('/login');
+}
 async function readError(response) {
   try { const body = await response.json(); return selectorErrors[body.error?.code] || body.error?.message || response.statusText; }
   catch (error) { return response.statusText; }
 }
 const selectorController = Selector.create({
   state: agentState, fetcher: (...args) => fetch(...args), csrf: () => mutationCSRFToken,
-  unauthorized: () => location.assign('/login'),
+  unauthorized: goToLogin,
   onchange: () => { currentAgent = agentState.agents.get(id); selectorView.refresh(id); },
 });
 const selectorView = Selector.view({
@@ -119,7 +123,7 @@ trafficReset.addEventListener('click', async () => {
   try {
     const traffic = await Management.write(`/api/v1/web/agents/${encodeURIComponent(id)}/traffic/reset`, {
       csrf: mutationCSRFToken, payload: {request_id: operationID}, signal: controller.signal,
-      unauthorized: () => location.assign('/login'),
+      unauthorized: goToLogin,
     });
     // A reused id returns the receipt of that old reset, not current totals.
     if (!agentState.finishMutation(mutation, verifying ? {} : {traffic})) return;
@@ -176,7 +180,7 @@ googleRerun.addEventListener('click', async () => {
       method: 'POST', cache: 'no-store',
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': mutationCSRFToken}, body: '{}',
     });
-    if (response.status === 401) { location.assign('/login'); return; }
+    if (response.status === 401) { await goToLogin(); return; }
     if (!response.ok) {
       let message = 'YouTube 地区检测请求失败';
       try { message = YouTubeStatus.errorText((await response.json()).error); } catch (error) { /* keep fallback */ }
@@ -288,7 +292,7 @@ const rate = value => {
 };
 
 async function readJSON(path, signal) {
-  return AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: () => location.assign('/login')});
+  return AgentState.fetchJSON(path, {fetcher: fetch, signal, unauthorized: goToLogin});
 }
 
 async function load() {

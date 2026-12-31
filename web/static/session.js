@@ -3,8 +3,9 @@ const logout = document.querySelector('#logout');
 if (logout) {
   let csrfToken = '';
   fetch('/api/v1/web/session', {cache: 'no-store'})
-    .then(response => {
+    .then(async response => {
       if (response.status === 401) {
+        await globalThis.DashboardSnapshotDB?.clearSession();
         location.assign('/login');
         throw new Error('authentication required');
       }
@@ -30,7 +31,7 @@ if (logout) {
       return;
     }
     try {
-      await (globalThis.DashboardSnapshot?.clear()||globalThis.DashboardSnapshotDB?.clear())?.catch(()=>{});
+      await globalThis.DashboardSnapshotDB?.clearSession();
       const body = new URLSearchParams({csrf_token: csrfToken});
       const response = await fetch('/logout', {method: 'POST', body, redirect: 'follow'});
       if (!response.ok) throw new Error(response.statusText);

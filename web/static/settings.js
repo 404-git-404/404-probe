@@ -147,6 +147,7 @@
     try {
       const result = await request(sessionsPath + '/revoke', 'POST', data);
       if (result.current_ended) {
+        await globalThis.DashboardSnapshotDB?.clearSession();
         location.assign('/login');
         return;
       }

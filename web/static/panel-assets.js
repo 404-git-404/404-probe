@@ -93,6 +93,7 @@
         const failure = await inspectFailure(url);
         if (!stillHere()) { status.remove(); return; }
         if (failure === 'login') {
+          await globalThis.DashboardSnapshotDB?.clearSession();
           location.assign(globalThis.ProbeBackupSettings?.loginURL?.() || '/login');
           return;
         }
