@@ -330,6 +330,12 @@
       const hash = root.location.hash.slice(1);
       const validSettingsHome = hash==='settings'&&phone.matches;
       const next = validSettingsHome||settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
+      const curState = root.history?.state && typeof root.history.state === 'object' ? root.history.state : null;
+      if(root.history?.replaceState && !curState?.panelPage){
+        const detailsOpen = Boolean(doc.getElementById('device-details')?.open);
+        const panelPrev = detailsOpen ? null : (next!==page ? page : null);
+        root.history.replaceState({...(curState||{}),panelPage:next,panelPrev},'',root.location.href);
+      }
       if(next==='network'||next.startsWith('network/')) setMainDrawer('network',true,{save:true,scroll:true});
       else if(next==='outbounds'||next.startsWith('outbounds/')) setMainDrawer('outbounds',true,{save:true,scroll:true});
       else if(settings.includes(next)) setMainDrawer('settings',true,{save:true,scroll:true});
@@ -620,6 +626,10 @@
       else if(settings.includes(initialPage)) setMainDrawer('settings',true,{save:false,scroll:false});
     }else{
       setMainDrawer(p.panelOpenMain,Boolean(p.panelOpenMain),{save:false,scroll:false});
+    }
+    const initState = root.history?.state && typeof root.history.state === 'object' ? root.history.state : null;
+    if(root.history?.replaceState && !initState?.panelPage){
+      root.history.replaceState({...(initState||{}),panelPage:page,panelPrev:null},'',root.location.href);
     }
     paintPage();
 

@@ -190,6 +190,7 @@ const deviceDetails = {
   open(id,tab='overview',trigger,options) {
     return withPanelAssets('details',()=>{
       if(!agents.has(id))return;
+      if(options?.historyToken&&history.state?.mobileDetails?.token!==options.historyToken)return;
       deviceDetailsController ||= createDeviceDetails();
       deviceDetailsController.open(id,tab,trigger,options);
       if(tab==='overview'||tab==='management')hydrateActiveDetail(id,{opening:true});
@@ -204,6 +205,18 @@ const deviceDetails = {
   shutdown(){deviceDetailsController?.shutdown();},
   snapshot(){return deviceDetailsController?.snapshot()||{open:false};},
 };
+function restoreMobileDetailsFromHistory() {
+  if (suspended || !matchMedia('(max-width:44rem)').matches) return;
+  const md = history.state?.mobileDetails;
+  if (!md || typeof md !== 'object' || !md.id || !md.token) return;
+  if (!agents.has(md.id)) return;
+  const snap = deviceDetails.snapshot();
+  if (snap.open && snap.id === md.id && snap.tab === (md.tab || 'overview')) return;
+  void deviceDetails.open(md.id, md.tab || 'overview', null, {historyToken: md.token});
+}
+addEventListener('popstate', () => {
+  if (!deviceDetailsController) restoreMobileDetailsFromHistory();
+});
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({
   state: agentState, fetcher: (...args) => fetch(...args), csrf: () => mutationCSRFToken,
@@ -3433,6 +3446,7 @@ if(globalThis.PanelAssets) DashboardView.startSettingsAlerts({read:readJSON,back
 const initialAssetRoute=location.href, initialDialogIntent=dialogAssetIntent;
 const initialSession=loadMutationSession();
 void refresh().then(()=>{
+  restoreMobileDetailsFromHistory();
   requestAnimationFrame(()=>dashboardSnapshot?.preparePictures());
   if(globalThis.PanelAssets && !suspended){
     requestAnimationFrame(()=>{

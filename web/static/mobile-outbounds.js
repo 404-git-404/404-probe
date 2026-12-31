@@ -5,6 +5,8 @@ const Selector = root.Selector;
 const M = root.DashboardModel;
 const CHEVRON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>';
 const collator = new Intl.Collator('zh-CN');
+const RECOVERY_RETRY_MS = 5000;
+const RECOVERY_RETRY_MSG = '暂时查不到切换状态，稍后自动重试';
 function create({
 document: doc = root.document,
 host = doc.getElementById('m-outbounds-page'),
@@ -41,6 +43,7 @@ let delayResults = new Map(); // choiceName -> {state, ms?, text}
 let delayError = null; // {tone, text}
 let graphNodes = new Map(); // choiceName -> {type, current, delay_ms}
 let graphController = null;
+let recoveryRetryTimer = 0;
 const isCurrentSession = session => activePick !== null && activeSession === session;
 const el = (tag, cls, text) => {
 const node = doc.createElement(tag);
@@ -92,7 +95,52 @@ return [...lastAgents.values()]
 .filter(a => a && !a.revoked)
 .sort((a, b) => collator.compare(a.name || '', b.name || '') || a.agent_id.localeCompare(b.agent_id));
 }
+function stopRecoveryRetry() {
+if (recoveryRetryTimer) {
+clearTimeout(recoveryRetryTimer);
+recoveryRetryTimer = 0;
+}
+}
+function canRetryRecovery() {
+if (!activePick || isStaleSnapshot() || doc.hidden) return false;
+const {agentID} = activePick;
+if (!lastAgents.has(agentID) || agentState?.blocked(agentID)) return false;
+const m = selectorController.model(agentID);
+return Boolean(m.recoveryIncomplete && !m.inspection);
+}
+async function runRecovery(agentID, session) {
+if (!isCurrentSession(session) || isStaleSnapshot() || doc.hidden || agentState?.blocked(agentID)) return;
+const m = selectorController.model(agentID);
+if (m.inspection) return;
+stopRecoveryRetry();
+await selectorController.recover(agentID, read);
+if (!isCurrentSession(session)) return;
+if (!selectorController.model(agentID).recoveryIncomplete && !graphNodes.size) {
+void loadGraphHints(agentID, session);
+}
+paintSheet();
+}
+function syncRecoveryRetry() {
+if (!canRetryRecovery()) {
+stopRecoveryRetry();
+return;
+}
+if (recoveryRetryTimer) return;
+const session = activeSession;
+const agentID = activePick.agentID;
+recoveryRetryTimer = setTimeout(() => {
+recoveryRetryTimer = 0;
+if (!isCurrentSession(session) || !canRetryRecovery()) return;
+void runRecovery(agentID, session);
+}, RECOVERY_RETRY_MS);
+}
+function onVisibilityChange() {
+if (doc.hidden) stopRecoveryRetry();
+else if (activePick) paintSheet();
+}
+doc.addEventListener('visibilitychange', onVisibilityChange);
 function closeSheet() {
+stopRecoveryRetry();
 delayTester.stop();
 graphController?.abort();
 graphController = null;
@@ -125,11 +173,11 @@ paintSheet();
 }
 }
 function ensureLiveReconciled() {
-if (!activePick || activePick.recoveredLive || isStaleSnapshot()) return;
+if (!activePick || activePick.recoveredLive || isStaleSnapshot() || doc.hidden) return;
 if (agentState?.blocked(activePick.agentID)) return;
 activePick.recoveredLive = true;
 const {agentID, session} = activePick;
-void selectorController.recover(agentID, read);
+void runRecovery(agentID, session);
 void loadGraphHints(agentID, session);
 }
 function openPicker(agentID, groupName) {
@@ -313,6 +361,8 @@ const text = g.feedback.detail ? `${g.feedback.message}（${g.feedback.detail}�
 msgs.push([text, g.feedback.error ? 'error' : g.feedback.uncertain ? 'warn' : 'ok']);
 } else if (g.recovered?.message) {
 msgs.push([g.recovered.message, 'warn']);
+} else if (m.recoveryIncomplete) {
+msgs.push([RECOVERY_RETRY_MSG, 'warn']);
 } else if (m.recoveryMessage) {
 msgs.push([m.recoveryMessage, 'warn']);
 }
@@ -360,6 +410,7 @@ const swLabel = busySwitch ? '正在切换…'
 : `切换到 ${pick}`;
 setText(sheetView.swBtn, swLabel);
 sheetView.swBtn.disabled = !canSwitch;
+syncRecoveryRetry();
 }
 function paintList(force = false) {
 const items = orderedAgents();
@@ -485,6 +536,7 @@ refresh,
 count: () => activeCardCount,
 close() {
 visible = false;
+doc.removeEventListener('visibilitychange', onVisibilityChange);
 listGuard.close();
 sheetGuard.close();
 closeSheet();
