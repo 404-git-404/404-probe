@@ -135,6 +135,7 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
     if(name==='/api/v1/web/scores'){
       json({computed_at:1000,server_now:1000,items:{[device]:{overall:{grade:'A',score:85}}}});return true;
     }
+    if(name==='/api/v1/web/agents') {json({items:mock.state.items});return true;}
     if(name==='/api/v1/web/jobs') {json({items:[]});return true;}
     if(name==='/api/v1/web/jobs/switch-result') {json({operation_status:'success',result:{current:'新出口'}});return true;}
     if(name.endsWith('/outbounds/switch')) {json({job_id:'switch-result'},202);return true;}
@@ -425,7 +426,9 @@ browserCase('session checks, legacy API 401s and deferred assets clear the snaps
       f.state.loginAsset=path;
       await s.page.evaluate(()=>{location.hash='network';});
     }
-    await visible(s.page,'#login-page');
+    await visible(s.page,'#login-page').catch(error=>{
+      throw new Error(`Expected login after ${path}: ${error.message}`);
+    });
     assert.equal(await loginDB(s.page),null,path);
   }
 });
