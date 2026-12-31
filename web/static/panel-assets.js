@@ -136,6 +136,12 @@
     } catch { /* Idle warming never reports errors or triggers navigation. */ }
   }
 
+  function shouldWarm(name) {
+    const isPhone = Boolean(window.matchMedia?.('(max-width:44rem)')?.matches);
+    if (isPhone) return name !== 'outbounds' && name !== 'list';
+    return name !== 'mobile-outbounds';
+  }
+
   function warm(name) {
     const group = groups.get(name);
     if (!group || navigator.connection?.saveData || group.warming) return;
@@ -148,7 +154,8 @@
     setTimeout(() => {
       const names = groups.keys();
       const next = async () => {
-        const {value, done} = names.next();
+        let value, done;
+        do { ({value, done} = names.next()); } while (!done && !shouldWarm(value));
         if (done || navigator.connection?.saveData) return;
         warm(value);
         await groups.get(value).warming;

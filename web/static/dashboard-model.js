@@ -34,7 +34,7 @@
   const cur=dir==='desc'?'desc':'asc',next=cur==='desc'?'asc':'desc';
   return `现在${meta[cur]}，点一下改成${meta[next]}`;
  }
- const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],panelOpenMain:'devices',panelOpenSub:'groups',expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',sortDir:'asc',sortDirVersion:SORT_DIR_VERSION,latencySlot:1});
+ const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],panelOpenMain:'devices',panelOpenSub:'groups',expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',viewModeSet:false,sortDir:'asc',sortDirVersion:SORT_DIR_VERSION,latencySlot:1});
  const MAIN_DRAWERS=['devices','network','outbounds','settings'],SUB_DRAWERS=['groups','countries','statuses'];
  function preferences(storage=()=>root.localStorage){
   let value=defaults(),migrated=false;
@@ -68,7 +68,10 @@
     const validSort=Object.hasOwn(SORTS,saved.sort);
     if(validSort) value.sort=saved.sort;
     else if(typeof saved.sort==='string'&&saved.sort!==value.sort) migrated=true;
-    if(['cards','compact','list'].includes(saved.viewMode)) value.viewMode=saved.viewMode;
+    if(['cards','compact','list'].includes(saved.viewMode)) {
+     value.viewMode=saved.viewMode;
+     value.viewModeSet=saved.viewModeSet!==false;
+    }
     if(saved.sortDirVersion===SORT_DIR_VERSION&&validSort){
      value.sortDir=saved.sortDir==='desc'?'desc':saved.sortDir==='asc'?'asc':defaultSortDir(value.sort);
     }else{

@@ -92,16 +92,82 @@ function withPanelAssets(group, ready, restore) {
   const host=owner||document.querySelector('#dashboard-main');
   return PanelAssets.run(group, ready, {host, restore, valid:()=>!suspended&&intent===dialogAssetIntent&&(!owner||owner.open)});
 }
-const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),displayNow:dashboardTime,onSwitched:id=>dashboardData.notify(id)});
+let mobileUI=null;
+const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),displayNow:dashboardTime,onSwitched:id=>dashboardData.notify(id),
+  createMobileOutbounds:()=>globalThis.MobileOutbounds?.create({
+    document,selectorController,agentState,mobileUI,read:readJSON,fetcher:(...args)=>fetch(...args),
+    csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),snapshot:dashboardSnapshot,
+    onSwitched:id=>dashboardData.notify(id),countryMark,
+  }),
+});
 const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog.open(trigger)});
 const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),displayNow:dashboardTime,
   onCities:value=>dashboardSnapshot?.setClock(value),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
+mobileUI = globalThis.MobileUI?.create({
+  document, dashboardUI,
+  onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),
+  onAddAgent:()=>openEnrollment(),
+  onExpense:trigger=>expenseDialog.open(trigger),
+  onUpgradeAll:()=>document.querySelector('#overview-upgrade-all')?.click(),
+  onOpenDetails:(id,trigger)=>deviceDetails.open(id,'overview',trigger),
+  clock:panelClock,
+  displayNow:dashboardTime,
+}) || null;
+function detailAttentionReasons(agent) {
+  if (!agent) return [];
+  const now = dashboardTime();
+  const list = [], seen = new Set();
+  const push = text => { if (text && !seen.has(text)) { seen.add(text); list.push(text); } };
+  const f = DashboardModel.flags(agent, serverBuild, now);
+  const diskAlert = DashboardModel.diskAlertState(agent, now);
+  for (const ev of diskAlert.active) push(DashboardModel.diskEventHeadline(ev, agent, {active: true, now}));
+  const capAlert = agent.resources?.disk_usage_alert;
+  const capText = DashboardModel.diskUsageAlert(agent, now);
+  if (capAlert && !DashboardModel.resourcesOld(agent, now)) {
+    const pct = Number.isFinite(capAlert.percent) ? Math.round(capAlert.percent) : null;
+    if (pct != null && capAlert.mount) push(`磁盘已用 ${pct}%（${capAlert.mount}）`);
+    else if (capText) push(capText);
+  } else if (f.resources && DashboardModel.resourcePercent(agent, 'disk_percent') >= 90) {
+    push(`磁盘已用 ${Math.round(DashboardModel.resourcePercent(agent, 'disk_percent'))}%`);
+  }
+  if (f.resources && DashboardModel.resourcePercent(agent, 'cpu_percent') >= 90) {
+    push(`CPU 使用率 ${Math.round(DashboardModel.resourcePercent(agent, 'cpu_percent'))}%`);
+  }
+  if (f.resources && DashboardModel.resourcePercent(agent, 'ram_percent') >= 90) {
+    push(`内存使用率 ${Math.round(DashboardModel.resourcePercent(agent, 'ram_percent'))}%`);
+  }
+  if (f.network) push('网络质量告警');
+  if (f.traffic && agent.plan?.quota_bytes > 0 && Number.isFinite(agent.plan?.usage_bytes)) {
+    push(`套餐流量已用 ${Math.round(100 * agent.plan.usage_bytes / agent.plan.quota_bytes)}%`);
+  }
+  for (const [label] of DashboardModel.systemBadges(agent, false)) push(label);
+  const lostDays = DashboardModel.lostContactDays(agent);
+  if (lostDays != null) push(`已失联 ${lostDays} 天`);
+  const lc = DashboardModel.lifecycle(agent);
+  if (lc === 'offline' && !lostDays && !diskAlert.active.length) push('设备离线');
+  const due = DashboardModel.renewal(agent, now);
+  if (due.type === 'overdue') push(`续费已逾期 ${Math.abs(due.days || 0)} 天`);
+  else if (due.type === 'due_soon' && Number.isInteger(due.days)) push(due.days === 0 ? '今天需要续费' : `${due.days} 天后续费`);
+  return list;
+}
+function detailBackLabel() {
+  const cur = dashboardUI.page();
+  if (cur === 'network' || cur.startsWith('network/')) return '网络';
+  if (cur === 'outbounds' || cur.startsWith('outbounds/')) return '出站';
+  if (cur === 'settings' || Object.hasOwn(globalThis.MobileUI?.SETTINGS_TITLES || {}, cur)) return '设置';
+  return '设备';
+}
 let deviceDetailsController;
 const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
   management: agent => detailsFor(agent.agent_id)?.management,
   overview: agent => detailsFor(agent.agent_id)?.overview,
   upgradeTargets: id => loadDetailUpgradeTargets(id),
+  attentionReasons: detailAttentionReasons,
+  backLabel: detailBackLabel,
+  isTargetCurrent: (kind, id) => dashboardUI.page() === `${kind}/${encodeURIComponent(id)}`,
+  onNavigateNetwork: id => dashboardUI.openNetwork(id, {replace: true}),
+  onNavigateOutbounds: id => dashboardUI.openOutbounds(id, {replace: true}),
   // Revealed IP addresses never outlive the dialog or a switch to another Agent.
   conceal: () => { resetDetailPoll(); securityBaselineFeedbackMap.clear(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
   onTabChange: resetDetailPoll,
@@ -124,6 +190,7 @@ const deviceDetails = {
   open(id,tab='overview',trigger,options) {
     return withPanelAssets('details',()=>{
       if(!agents.has(id))return;
+      if(options?.historyToken&&history.state?.mobileDetails?.token!==options.historyToken)return;
       deviceDetailsController ||= createDeviceDetails();
       deviceDetailsController.open(id,tab,trigger,options);
       if(tab==='overview'||tab==='management')hydrateActiveDetail(id,{opening:true});
@@ -138,10 +205,22 @@ const deviceDetails = {
   shutdown(){deviceDetailsController?.shutdown();},
   snapshot(){return deviceDetailsController?.snapshot()||{open:false};},
 };
+function restoreMobileDetailsFromHistory() {
+  if (suspended || !matchMedia('(max-width:44rem)').matches) return;
+  const md = history.state?.mobileDetails;
+  if (!md || typeof md !== 'object' || !md.id || !md.token) return;
+  if (!agents.has(md.id)) return;
+  const snap = deviceDetails.snapshot();
+  if (snap.open && snap.id === md.id && snap.tab === (md.tab || 'overview')) return;
+  void deviceDetails.open(md.id, md.tab || 'overview', null, {historyToken: md.token});
+}
+addEventListener('popstate', () => {
+  if (!deviceDetailsController) restoreMobileDetailsFromHistory();
+});
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({
   state: agentState, fetcher: (...args) => fetch(...args), csrf: () => mutationCSRFToken,
-  unauthorized: () => location.assign('/login'), onchange: agentID => selectorView.refresh(agentID),
+  unauthorized: () => location.assign('/login'), onchange: agentID => { selectorView.refresh(agentID); dashboardUI.refreshMobileOutbounds?.(agentID); },
 });
 const selectorView = Selector.view({
   controller: selectorController, state: agentState, csrf: () => mutationCSRFToken,
@@ -2400,6 +2479,7 @@ function renderDashboard(dirty=null) {
   overview.update(agents,overviewReady,{summary:model.summary,catalog,server:serverBuild});
   upgradeAll?.syncOverview(model.summary.upgrade);
   updateSystemUpdateNavVisibility();
+  mobileUI?.update({page:dashboardUI.page(),agents,catalog,model,prefs,server:serverBuild,outboundCount:dashboardUI.mobileOutboundsCount()});
   const allIds=[...agents.keys()],mounted=new Set();
   if(cards)for(const group of model.sections)if(!prefs.collapsed.includes(group.id))for(const a of group.items)mounted.add(a.agent_id);
   for(const [id,view]of agentCards)if(!mounted.has(id)){view.card.remove();agentCards.delete(id);dormantCards.set(id,view);}
@@ -3323,7 +3403,7 @@ const expenseDialog = {
   open(trigger) {
     return withPanelAssets('expense',()=>{
       expenseController ||= ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
-      return expenseController.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger);
+      return expenseController.open(trigger&&trigger.offsetParent!==null?trigger:matchMedia('(max-width:44rem)').matches?null:trigger);
     },{type:'expense'});
   },
   close(){expenseController?.close();},
@@ -3366,6 +3446,7 @@ if(globalThis.PanelAssets) DashboardView.startSettingsAlerts({read:readJSON,back
 const initialAssetRoute=location.href, initialDialogIntent=dialogAssetIntent;
 const initialSession=loadMutationSession();
 void refresh().then(()=>{
+  restoreMobileDetailsFromHistory();
   requestAnimationFrame(()=>dashboardSnapshot?.preparePictures());
   if(globalThis.PanelAssets && !suspended){
     requestAnimationFrame(()=>{
@@ -3389,7 +3470,7 @@ function refreshScores(){
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); mobileUI?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 

@@ -274,8 +274,15 @@
       alertSvg=diskAlertSVG(doc,17,'c7-ring-alert');
       alertSvg.toggleAttribute('hidden',true);
       box.append(alertSvg);
-      root_.addEventListener('pointerenter',()=>{if(currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
-      root_.addEventListener('pointerleave',()=>{if(activeDiskTip?.target===root_)hideDiskTooltip();});
+      const isTapMode=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(pointer:coarse)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
+      root_.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
+      root_.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&activeDiskTip?.target===root_)hideDiskTooltip();});
+      root_.addEventListener('click',e=>{
+        if(!currentTip?.rich||!isTapMode())return;
+        e.stopPropagation();
+        if(activeDiskTip?.target===root_)hideDiskTooltip();
+        else showDiskTooltip(doc,root_,currentTip);
+      });
       root_.addEventListener('focus',()=>{if(currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
       root_.addEventListener('blur',()=>{if(activeDiskTip?.target===root_)hideDiskTooltip();});
     }
