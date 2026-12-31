@@ -79,10 +79,11 @@
     const discard=root.DashboardSnapshot?()=>root.DashboardSnapshot.clear():clear;
     let timer;
     const timeout=new Promise(resolve=>{timer=setTimeout(resolve,1000);});
-    sessionClear=Promise.race([timeout,finishSessionClear(marker,discard).catch(()=>{})]).finally(()=>{
-      clearTimeout(timer);
+    const cleanup=finishSessionClear(marker,discard).catch(()=>{}).finally(()=>{
       sessionClear=null;
     });
+    // A second redirect handler should share the elapsed deadline while IndexedDB is still busy.
+    sessionClear=Promise.race([timeout,cleanup]).finally(()=>clearTimeout(timer));
     return sessionClear;
   }
   root.DashboardSnapshotDB={read,write,clear,clearSession,readForDashboard,pendingSessionClear};

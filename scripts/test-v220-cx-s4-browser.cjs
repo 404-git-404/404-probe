@@ -466,12 +466,14 @@ browserCase('all local sign-outs finish within two seconds while another tab hol
     await other.goto(f.base+'/login');
     await lockSnapshotStore(other);
     try{
+      await s.page.bringToFront();
       const confirm=mode==='logout'?await logoutConfirmation(s.page):await revokeConfirmation(s,mode);
+      await confirm.waitFor({state:'visible'});
       const began=performance.now();
-      await confirm.click();
-      const remaining=2000-(performance.now()-began);
-      assert(remaining>0,mode+' confirmation exceeded two seconds');
-      await s.page.locator('#login-page').waitFor({state:'visible',timeout:remaining});
+      await Promise.all([
+        s.page.locator('#login-page').waitFor({state:'visible',timeout:2000}),
+        confirm.click({noWaitAfter:true}),
+      ]).catch(error=>{throw new Error(`${mode} did not reach login from ${s.page.url()}: ${error.message}`);});
       assert(performance.now()-began<2000,mode+' sign-out exceeded two seconds');
       assert(await s.page.evaluate(key=>localStorage.getItem(key),pendingClearKey),mode);
       assert.equal(f.state.authenticated,false);
