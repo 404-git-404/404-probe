@@ -8,7 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 const {setTimeout: delay} = require('node:timers/promises');
-const {start, ID, HEX} = require('./lib/v110-dashboard-fixture.cjs');
+const {start, ID} = require('./lib/v110-dashboard-fixture.cjs');
+const HEX = n => ID(n);
 const {launch} = require('./lib/v11-panel-fixture.cjs');
 const {NOW} = require('./lib/v11-theme-fixture.cjs');
 
@@ -253,6 +254,13 @@ async function mobileFixture(t, {source = root, upgradeable = true, switchFail =
   f.state.items.forEach((a, i) => {
     a.name = names[i];
     a.country_code = countries[i];
+    a.online = i !== 3;
+    a.disabled_at = null;
+    a.revoked = false;
+    a.resources.stale = i === 3;
+    a.resources.collected_at = NOW;
+    a.state.collected_at = NOW;
+    a.network = {known: true, active: i === 2, monitored: true, checked_at: NOW, expires_at: NOW + DAY};
     a.group_id = i < 4 ? HEX(101) : i < 7 ? HEX(102) : null;
     a.tag_ids = i % 2 === 0 ? [HEX(201)] : [HEX(202), HEX(203)];
     a.version = upgradeable && i === 0 ? 'v2.1.0' : 'v2.2.0';
