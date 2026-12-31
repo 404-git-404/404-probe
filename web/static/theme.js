@@ -22,6 +22,14 @@
   root.ProbeTheme=Object.freeze({get:()=>resolve(preference),preference:()=>preference,set,cycle});
   root.addEventListener('storage',event=>{if(event.key===key||event.key===null){preference=normalize(event.newValue);apply();}});
   apply();
+  const ua=root.navigator.userAgent;
+  if(/\bWindows\b/i.test(ua)&&!/\bFirefox\//i.test(ua)&&typeof root.FontFace==='function'&&root.document.fonts){
+    const flags=new root.FontFace('Probe Flags','url("/vendor/flag-font/TwemojiCountryFlags.woff2") format("woff2")',{
+      display:'swap',
+      unicodeRange:'U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F',
+    });
+    root.document.fonts.add(flags);
+  }
   const restoredNotices={
     succeeded:{text:'恢复完成，请用备份时的密码登录',failed:false},
     failed:{text:'恢复失败，原数据在 Server 的 /var/lib/404-probe-backup-recovery/',failed:true},

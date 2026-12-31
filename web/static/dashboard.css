@@ -211,7 +211,7 @@ body:has(#lifecycle-toasts:not(:empty),#device-score-tooltip:not([hidden])) .bac
 
 .dashboard-groups{display:block;overflow-anchor:none}
 .dashboard-group{margin:14px 0 0;min-width:0}
-.dashboard-group-header{display:flex;align-items:center;width:100%;padding:5px 0 11px;border:0;background:none;color:var(--color-text-14);font:600 15px system-ui;cursor:pointer;text-align:left;gap:12px}
+.dashboard-group-header{display:flex;align-items:center;width:100%;padding:5px 0 11px;border:0;background:none;color:var(--color-text-14);font:600 15px "Probe Flags", system-ui;cursor:pointer;text-align:left;gap:12px}
 .dashboard-group-header::after{content:'';height:1px;background:var(--color-surface-22);flex:1;min-width:20px}
 .dashboard-group-header small{font-size:.75rem;font-weight:400;color:var(--color-text-muted)}
 .dashboard-group-header .all-online{color:var(--color-accent-text)}
@@ -238,7 +238,7 @@ body:has(#lifecycle-toasts:not(:empty),#device-score-tooltip:not([hidden])) .bac
 .value-medal .value-medal-ring{fill:none;stroke:var(--color-medal-ribbon);stroke-width:.8}
 .value-medal .value-medal-star{fill:var(--color-card)}
 .status-row-faults{flex:0 0 auto;justify-content:flex-end}
-.status-item{flex:none;box-sizing:border-box;display:inline-flex;align-items:center;max-width:none;font:11px/1.3 system-ui;white-space:nowrap}
+.status-item{flex:none;box-sizing:border-box;display:inline-flex;align-items:center;max-width:none;font:11px/1.3 "Probe Flags", system-ui;white-space:nowrap}
 .status-item[hidden],.status-more[hidden]{display:none!important}
 .status-item.is-truncated{flex:0 1 auto;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .status-tag{padding:1px 6px;border:1px solid var(--color-line-23);border-radius:4px;background:var(--color-surface-module);color:var(--color-text-muted)}
@@ -247,7 +247,7 @@ body:has(#lifecycle-toasts:not(:empty),#device-score-tooltip:not([hidden])) .bac
 .status-fault.system-pill{padding:1px 8px;border-radius:999px;font-size:11px;line-height:1.3;font-weight:600;cursor:pointer;font-family:inherit;appearance:none;margin:0}
 .status-fault.system-pill:hover,.status-fault.system-pill:focus-visible{background:var(--color-surface-hover)}
 .status-fault.system-pill:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
-.status-more{flex:none;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;font:600 11px/1.3 system-ui;cursor:pointer;white-space:nowrap}
+.status-more{flex:none;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;font:600 11px/1.3 "Probe Flags", system-ui;cursor:pointer;white-space:nowrap}
 .status-more-tags{border:1px solid var(--color-line-23);border-radius:4px;background:var(--color-surface-hover);color:var(--color-text-secondary)}
 .status-more-tags:hover,.status-more-tags:focus-visible{background:var(--color-line-soft);color:var(--color-text)}
 .status-more-faults{gap:5px;padding:1px 8px;border:1px solid var(--color-line);border-radius:999px;background:transparent;color:var(--color-warning-text)}

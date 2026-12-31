@@ -49,6 +49,11 @@ Komari 仅引用既有说明，不重新审计。发布前若依赖、工具链�
 | flag-icons 7.5.0；[固定 tag](https://github.com/lipis/flag-icons/tree/v7.5.0) | `web/static/vendor/flag-icons/4x3/*.svg`、`LICENSE`；`internal/protocol/country.go` 是配套代码名单 | MIT；现存 `LICENSE` 及附录 V5 | 上游归档的 `package.json` 确认为 7.5.0；271 个本地 SVG 逐个与上游 `flags/4x3/` 同名文件比对，全部一致，许可证一致；只选取目录，未引入完整 CSS/1x1 集合 | Server 内嵌、Web；国家代码名单随二进制 |
 | uPlot 1.6.32，提交 `e995b061e9fc5476a6d862cd2fb2ebc7452ca012`；[上游](https://github.com/leeoniya/uPlot/tree/e995b061e9fc5476a6d862cd2fb2ebc7452ca012) | `web/static/vendor/uplot/uPlot.iife.min.js`、`uPlot.min.css`、`LICENSE`、`SOURCES.md` | MIT；现存 `LICENSE` 及附录 V6 | 从 `dist/` 选取，JS/CSS/许可证均字节一致；无修改 | Server 内嵌、Web |
 
+v2.2.0 新增 `country-flag-emoji-polyfill` 0.1.10 中的 `TwemojiCountryFlags.woff2`。
+项目代码 © 2022 TalkJS，采用 MIT 许可。国旗图案来自 Twemoji，采用 CC BY 4.0。
+所附字体和许可证保留提供的原始字节，未修改图案或字体。字体由 Server 内嵌并按需提供，未引入 npm 运行时依赖。
+[TalkJS 项目](https://github.com/talkjs/country-flag-emoji-polyfill) · [Twemoji](https://github.com/twitter/twemoji) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [许可证原文](web/static/vendor/flag-font/LICENSE.md) · [来源及校验值](web/static/vendor/flag-font/SOURCES.md)
+
 uPlot 本次实测 SHA256：JS 为
 `19c8d4c6ad88929a79f4ae49d6f7161566dfd0ba3d15cc495e974f787eb78f1f`，
 CSS 为 `df630c6a8d6f8eeaff264b50f73ce5b114f646ffd9a0bb74f049b0a00135fa04`，

@@ -20,6 +20,7 @@ async function tellPages(message,except){
 function isHome(path){return path==='/'||path==='/index.html';}
 function isPicture(path){
   return path==='/skin.css'||path==='/score-stamps.svg'||
+    path==='/vendor/flag-font/TwemojiCountryFlags.woff2'||
     /^\/vendor\/(?:flag-icons|card-icons)\/[\w/-]+\.svg$/.test(path);
 }
 function good(response){return response.status===200&&!response.redirected;}

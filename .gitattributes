@@ -18,3 +18,6 @@ RELEASE-METADATA.json text eol=lf
 web/static/vendor/uplot/uPlot.iife.min.js text eol=lf
 internal/storage/network_quality_schema22_objects_test.json text eol=lf
 web/static/vendor/uplot/LICENSE text eol=lf
+
+# Preserve the upstream license checksum, including its CRLF line endings.
+web/static/vendor/flag-font/LICENSE.md -text !eol whitespace=cr-at-eol,-blank-at-eol

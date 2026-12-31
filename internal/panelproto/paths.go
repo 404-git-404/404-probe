@@ -41,10 +41,10 @@ func Open(p string) bool {
 	return p == "/style.css" || p == "/skin.css" || p == "/theme.js" || p == "/sw.js" || p == "/favicon.ico"
 }
 
-// StaticPath reports whether p has the form of one of the three picture paths
-// served outside /assets/: flags, system icons and score stamps.
+// StaticPath identifies fixed asset paths outside /assets/: flags, system
+// icons, score stamps and the country flag font.
 func StaticPath(p string) bool {
-	if p == "/score-stamps.svg" {
+	if p == "/score-stamps.svg" || p == "/vendor/flag-font/TwemojiCountryFlags.woff2" {
 		return true
 	}
 	if !strings.HasSuffix(p, ".svg") {
@@ -59,8 +59,7 @@ func StaticPath(p string) bool {
 	return false
 }
 
-// Static is a picture the pages ask for by its own address, not under /assets/:
-// flags, system icons and score stamps. Only files this build holds.
+// Static reports whether this build holds the asset at the given fixed path.
 func Static(p string) bool {
 	if !StaticPath(p) {
 		return false
