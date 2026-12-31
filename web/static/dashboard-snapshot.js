@@ -41,7 +41,7 @@
     currentURL.searchParams.delete('_panel_shell');
     history.replaceState(history.state,'',currentURL.href);
   }
-  const storageTime=database.read(true).catch(()=>null);
+  const storageTime=database.readForDashboard().catch(()=>null);
   const get=(id)=>doc.getElementById(id);
   const browserVersionKey='dashboard-shell-swap';
   let swapped=false;
@@ -69,7 +69,7 @@
     resolveFresh(true);
   }
   async function restore(){
-    if(!worker.controller)return null;
+    if(!worker.controller||database.pendingSessionClear())return null;
     const pending=new Promise(resolve=>setTimeout(resolve,200));
     const basis=await Promise.race([storageTime,pending]);
     if(basis?.expiresAt&&basis.expiresAt<=Date.now()){
@@ -77,7 +77,7 @@
       return null;
     }
     const data=basis?.data;
-    if(blocked||freshDashboard||!basis?.expiresAt||!data?.dashboard||!Number.isFinite(data.savedAt))return null;
+    if(blocked||freshDashboard||database.pendingSessionClear()||!basis?.expiresAt||!data?.dashboard||!Number.isFinite(data.savedAt))return null;
     return data;
   }
   function show(data){
@@ -125,11 +125,11 @@
       await database.write(basis.epoch,expiresAt,privateCopy({dashboard,scores,clock,version,savedAt:Date.now()}));
     }catch{disabled=true;}
   }
-  async function clear(){
+  function clear(){
     blocked=true;
     dashboard=null;scores=null;clock=[];
     clearTimeout(saveTimer);
-    try{await database.clear();}catch{}
+    return database.clear();
   }
   function leaveForLogin(url='/login'){
     void database.clearSession().then(()=>location.assign(url));

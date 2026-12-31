@@ -1,6 +1,7 @@
 /* Shared by the dashboard and its worker. Metadata can be read without cloning the data. */
 (function(root){
   'use strict';
+  const pendingClearKey='404-probe.dashboard.pending-clear';
   let connection,sessionClear;
   function open(){
     if(connection) return connection;
@@ -38,6 +39,7 @@
     }));
   }
   function write(epoch,expiresAt,data){
+    if(pendingSessionClear())return Promise.resolve(false);
     return transact('readwrite',(store,done)=>metadata(store,meta=>{
       if(epoch!==meta.epoch||expiresAt<=Date.now()){done(false);return;}
       store.put({epoch,expiresAt},'meta');
@@ -54,14 +56,34 @@
       done(epoch);
     }));
   }
-  function clearSession(){
-    // Block writes from this dashboard before waiting for the stored epoch to advance.
-    return sessionClear ||= (async()=>{
-      try{
-        if(root.DashboardSnapshot)await root.DashboardSnapshot.clear();
-        else await clear();
-      }catch{ /* Storage failure must not prevent signing out. */ }
-    })().finally(()=>{sessionClear=null;});
+  function pendingSessionClear(){
+    try{return root.localStorage.getItem(pendingClearKey);}catch{return null;}
   }
-  root.DashboardSnapshotDB={read,write,clear,clearSession};
+  async function finishSessionClear(marker,discard=clear){
+    await discard();
+    try{
+      if(pendingSessionClear()===marker)root.localStorage.removeItem(pendingClearKey);
+    }catch{}
+  }
+  async function readForDashboard(){
+    const marker=pendingSessionClear();
+    if(!marker)return read(true);
+    await finishSessionClear(marker);
+    return read();
+  }
+  function clearSession(){
+    if(sessionClear)return sessionClear;
+    const marker=Date.now()+'-'+Math.random();
+    try{root.localStorage.setItem(pendingClearKey,marker);}catch{}
+    // The transaction may still finish after the caller has moved on.
+    const discard=root.DashboardSnapshot?()=>root.DashboardSnapshot.clear():clear;
+    let timer;
+    const timeout=new Promise(resolve=>{timer=setTimeout(resolve,1000);});
+    sessionClear=Promise.race([timeout,finishSessionClear(marker,discard).catch(()=>{})]).finally(()=>{
+      clearTimeout(timer);
+      sessionClear=null;
+    });
+    return sessionClear;
+  }
+  root.DashboardSnapshotDB={read,write,clear,clearSession,readForDashboard,pendingSessionClear};
 })(globalThis);

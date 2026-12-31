@@ -21,6 +21,7 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const mime={'.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.html':'text/html'};
 const cards='.agent-card';
 const firstCard=`.agent-card[data-agent-id="${device}"]`;
+const pendingClearKey='404-probe.dashboard.pending-clear';
 let browser,tls,directory;
 const browserCase=(name,run)=>test(name,{timeout:60000},run);
 
@@ -80,8 +81,12 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       res.end(version.html);return true;
     }
     if(name==='/login'){
+      if(req.method==='POST'){
+        state.authenticated=true;
+        res.writeHead(303,{Location:'/','Cache-Control':'no-store'});res.end();return true;
+      }
       res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
-      res.end('<!doctype html><title>登录</title><h1 id="login-page">登录</h1>');return true;
+      res.end('<!doctype html><title>登录</title><h1 id="login-page">登录</h1><form method="post"><button>登录</button></form>');return true;
     }
     if(name==='/logout'){
       state.authenticated=false;
@@ -303,10 +308,7 @@ browserCase('session expiry, remote logout, logout, new password and restore inv
     }else if(mode==='logout'){
       f.state.dashboardDelay=6500;
       await s.go();await home(s.page);
-      await s.page.waitForFunction(()=>!document.querySelector('#logout').disabled);
-      await s.page.locator('#logout').evaluate(button=>button.click());
-      await s.page.getByRole('dialog').getByRole('button',{name:'退出登录',exact:true}).click();
-      await s.page.getByRole('dialog').getByRole('button',{name:'再点一次确认',exact:true}).click();
+      await (await logoutConfirmation(s.page)).click();
     }else if(mode==='password'){
       await s.page.evaluate(()=>location.hash='password');
       await visible(s.page,'#pw-current');
@@ -333,13 +335,25 @@ function seedSessions(f){
   ];
 }
 
-async function revokeFromSettings(s,mode){
+async function revokeConfirmation(s,mode){
   await s.page.evaluate(()=>{location.hash='sessions';});
   await visible(s.page,'#sessions-list li');
   const button=mode==='all'?s.page.locator('#sessions-revoke-all'):
     s.page.getByRole('button',{name:mode==='self'?'退出 本机浏览器':'退出 另一台手机',exact:true});
   await button.click();
-  await s.page.getByText(mode==='all'?'再点一次，全部退出':'确认退出',{exact:true}).click();
+  return s.page.getByText(mode==='all'?'再点一次，全部退出':'确认退出',{exact:true});
+}
+
+async function revokeFromSettings(s,mode){
+  await (await revokeConfirmation(s,mode)).click();
+}
+
+async function logoutConfirmation(page){
+  await page.waitForFunction(()=>!document.querySelector('#logout').disabled);
+  await page.locator('#logout').evaluate(button=>button.click());
+  const dialog=page.getByRole('dialog');
+  await dialog.getByRole('button',{name:'退出登录',exact:true}).click();
+  return dialog.getByRole('button',{name:'再点一次确认',exact:true});
 }
 
 browserCase('revoking this device or all devices clears the snapshot before login and prevents offline replay',async t=>{
@@ -412,6 +426,94 @@ browserCase('storage failure does not prevent reaching login after revoking this
   });
   await revokeFromSettings(s,'self');
   await visible(s.page,'#login-page');
+  assert(await s.page.evaluate(key=>localStorage.getItem(key),pendingClearKey));
+  assert((await loginDB(s.page))?.dashboard?.items?.length===28);
+  await s.context.setOffline(true);
+  await s.go();
+  await s.page.waitForFunction(key=>typeof dashboardData!=='undefined'&&!dashboardData.snapshot().full&&
+    !localStorage.getItem(key),pendingClearKey);
+  assert.equal(await s.page.locator(cards).count(),0);
+  assert.equal(await loginDB(s.page),null);
+});
+
+async function lockSnapshotStore(page){
+  await page.evaluate(()=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open('404-probe-dashboard',1);
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>{
+      const db=request.result,tx=db.transaction('panel','readwrite'),store=tx.objectStore('panel');
+      let holding=true;
+      window.unlockSnapshotStore=()=>new Promise((done,failed)=>{
+        tx.oncomplete=()=>{db.close();done();};
+        tx.onabort=()=>{db.close();failed(tx.error);};
+        holding=false;
+      });
+      function repeat(){
+        if(holding)store.get('meta').onsuccess=repeat;
+      }
+      store.get('meta').onsuccess=()=>{repeat();resolve();};
+    };
+  }));
+}
+
+browserCase('all local sign-outs finish within two seconds while another tab holds IndexedDB',async t=>{
+  for(const mode of ['self','all','logout']){
+    const f=await fixture(t);
+    seedSessions(f);
+    const s=await session(t,f);
+    await prime(s);
+    const other=await s.context.newPage();
+    await other.goto(f.base+'/login');
+    await lockSnapshotStore(other);
+    try{
+      const confirm=mode==='logout'?await logoutConfirmation(s.page):await revokeConfirmation(s,mode);
+      const began=performance.now();
+      await confirm.click();
+      const remaining=2000-(performance.now()-began);
+      assert(remaining>0,mode+' confirmation exceeded two seconds');
+      await s.page.locator('#login-page').waitFor({state:'visible',timeout:remaining});
+      assert(performance.now()-began<2000,mode+' sign-out exceeded two seconds');
+      assert(await s.page.evaluate(key=>localStorage.getItem(key),pendingClearKey),mode);
+      assert.equal(f.state.authenticated,false);
+      if(mode==='logout')assert.equal(f.state.hits.filter(hit=>hit.path==='/logout'&&hit.method==='POST').length,1);
+    }finally{
+      await other.evaluate(()=>window.unlockSnapshotStore());
+      await other.close();
+    }
+
+    await s.context.setOffline(true);
+    try{
+      await s.go();
+      await s.page.waitForFunction(()=>typeof dashboardData!=='undefined'&&!dashboardData.snapshot().full);
+    }catch(error){
+      assert.match(error.message,/net::ERR_(?:INTERNET_DISCONNECTED|FAILED)/,mode);
+    }
+    assert.equal(await s.page.locator(cards).count(),0,mode);
+
+    await s.context.setOffline(false);
+    f.mock.state.items[0].name='Synthetic after signing in again';
+    await s.page.goto(f.base+'/login');
+    await s.page.getByRole('button',{name:'登录',exact:true}).click();
+    await home(s.page);
+    await s.page.waitForFunction(async key=>!localStorage.getItem(key)&&
+      (await DashboardSnapshotDB.read(true)).data?.dashboard?.items[0]?.name==='Synthetic after signing in again',pendingClearKey);
+    await s.context.setOffline(true);
+    await s.go();await home(s.page);
+    assert.match(await s.page.locator(firstCard).getAttribute('aria-label'),/after signing in again/);
+  }
+});
+
+browserCase('ordinary logout still sends the request when localStorage is unavailable',async t=>{
+  const f=await fixture(t);
+  const s=await session(t,f);
+  await prime(s);
+  await s.page.evaluate(()=>{
+    Object.defineProperty(window,'localStorage',{get(){throw new Error('fixture storage unavailable');}});
+  });
+  await (await logoutConfirmation(s.page)).click();
+  await visible(s.page,'#login-page');
+  assert.equal(f.state.hits.filter(hit=>hit.path==='/logout'&&hit.method==='POST').length,1);
+  assert.equal(await loginDB(s.page),null);
 });
 
 browserCase('session checks, legacy API 401s and deferred assets clear the snapshot before login',async t=>{

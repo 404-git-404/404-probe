@@ -31,10 +31,11 @@ if (logout) {
       return;
     }
     try {
-      await globalThis.DashboardSnapshotDB?.clearSession();
+      const clearing = globalThis.DashboardSnapshotDB?.clearSession();
       const body = new URLSearchParams({csrf_token: csrfToken});
       const response = await fetch('/logout', {method: 'POST', body, redirect: 'follow'});
       if (!response.ok) throw new Error(response.statusText);
+      await clearing;
       location.assign('/login');
     } catch (error) {
       logout.disabled = false;
