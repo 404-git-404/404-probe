@@ -2941,10 +2941,7 @@ function createAgentCard(initialAgent) {
     price.textContent = compactPrice(agent.plan);
     const editHint = document.createElement('span');
     editHint.className = 'c7-money-side';
-    const editHintLabel = document.createElement('span');
-    editHintLabel.className = 'm-hide';
-    editHintLabel.textContent = agent.plan ? '编辑套餐 ' : '添加套餐 ';
-    editHint.append(editHintLabel, '✎');
+    editHint.textContent = agent.plan ? '编辑套餐 ✎' : '添加套餐 ✎';
     editPlan.title = agent.plan ? '编辑套餐' : '添加套餐';
     editPlan.append(price, editHint);
     editPlan.disabled = planActionBlocked(agent);
@@ -3018,7 +3015,7 @@ function createAgentCard(initialAgent) {
       selectorView.refresh(agent.agent_id);
       const deadline = planDeadline(agent); renewPlan.className = `renew-plan c7-money ${deadline.tone}`; setCardText(due, deadline.label);
       setCardText(price, compactPrice(agent.plan));
-      setCardText(editHintLabel, agent.plan ? '编辑套餐 ' : '添加套餐 '); editPlan.title = agent.plan ? '编辑套餐' : '添加套餐';
+      setCardText(editHint, agent.plan ? '编辑套餐 ✎' : '添加套餐 ✎'); editPlan.title = agent.plan ? '编辑套餐' : '添加套餐';
       editPlan.disabled = planActionBlocked(agent);
       renewPlan.disabled=!mutationCSRFToken||agent.revoked||agentState.busy(agent.agent_id,'plan')||agentState.blocked(agent.agent_id);
       showOffline();

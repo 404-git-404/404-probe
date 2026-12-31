@@ -186,7 +186,7 @@
         const object=alert&&machine.objects.find(o=>o.slot===alert.slot);
         const status=machineTone(machine);
         const pillHTML=status==='alert'&&alert
-          ?'<span class="net-pill" data-tone="alert">告警 · '+escape(targetLabel(object,machine.objects.indexOf(object)))+'<span class="m-pill-detail"> · 已持续 '+escape(duration(alert.alert.duration_ms))+'</span></span>'
+          ?'<span class="net-pill" data-tone="alert"><span>告警 · '+escape(targetLabel(object,machine.objects.indexOf(object)))+'<span class="m-pill-detail"> · 已持续 '+escape(duration(alert.alert.duration_ms))+'</span></span></span>'
           :pill(status,status==='alert'?'告警 · '+machine.current_alerts+' 条':status==='offline'&&machine.offline_since?'离线 '+duration(result.now-machine.offline_since):labels[status]);
         const id=escape(machine.agent_id);
         return '<tr data-net-agent="'+id+'"><th scope="row"><button type="button" class="net-machine-link" data-net-agent="'+id+'">'+

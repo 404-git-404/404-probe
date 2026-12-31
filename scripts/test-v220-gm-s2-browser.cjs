@@ -224,7 +224,8 @@ async function s2Fixture(t, {source = root, customFour = false, includePaused = 
       const jobMatch = p.match(/^\/api\/v1\/web\/jobs\/([^/]+)$/);
       if (jobMatch) {
         const job = state.jobs.get(jobMatch[1]);
-        json(job ? {job} : {job: {id: jobMatch[1], status: 'succeeded'}});
+        if (!job) { json({error: {code: 'not_found'}}, 404); return true; }
+        json(job);
         return true;
       }
 
@@ -319,14 +320,14 @@ async function s2Fixture(t, {source = root, customFour = false, includePaused = 
           json({configured: sels.length > 0, available: true, status: 'connected', stale: false, graph_state: 'ok', order_source: 'config', updated_at: NOW - 20000, checked_at: NOW - 20000, graph: {nodes}});
           return true;
         }
-        if (sub === 'outbounds/select' && req.method === 'POST') {
-          const payload = JSON.parse(body || '{}');
-          state.switches.push({id, group: payload.group, target: payload.target});
-          const sel = agent?.outbounds?.selectors?.find(s => s.name === payload.group);
-          if (sel) sel.current = payload.target;
-          const job = {id: 'job-' + state.switches.length, agent_id: id, type: 'select_outbound', status: 'succeeded', result: {group: payload.group, target: payload.target}};
-          state.jobs.set(job.id, job);
-          json({job});
+        if (sub === 'outbounds/switch' && req.method === 'POST') {
+          const payload = typeof body === 'string' ? JSON.parse(body || '{}') : (body || {});
+          state.switches.push({id, group: payload.selector, target: payload.choice});
+          const sel = agent?.outbounds?.selectors?.find(s => s.name === payload.selector);
+          if (sel) sel.current = payload.choice;
+          const jobID = 'job-' + state.switches.length;
+          state.jobs.set(jobID, {job_id: jobID, operation_status: 'success', result: {success: true, measurement: {selector_switch: {selector: payload.selector, current: payload.choice}}}});
+          json({job_id: jobID}, 202);
           return true;
         }
         if (sub === 'upgrade-target') {
@@ -804,8 +805,8 @@ test('iPad touch layout: 820 portrait 2-col cards, untruncated price, >=44px tar
     const twoCol = Math.abs(r0.top - r1.top) < 2 && r1.left > r0.right - 2 && r2.top > r0.bottom - 2;
     const priceEl = cards[0].querySelector('.edit-plan .c7-money-main');
     const priceTruncated = priceEl.scrollWidth > priceEl.clientWidth + 1;
-    const hideEl = cards[0].querySelector('.edit-plan .m-hide');
-    const hideHidden = hideEl ? getComputedStyle(hideEl).display === 'none' : false;
+    const sideEl = cards[0].querySelector('.edit-plan .c7-money-side');
+    const hideHidden = sideEl ? getComputedStyle(sideEl).fontSize === '0px' : false;
 
     const btnSelectors = [
       '#dashboard-toolbar #dashboard-sort',
@@ -844,7 +845,7 @@ test('iPad touch layout: 820 portrait 2-col cards, untruncated price, >=44px tar
 
   // Tap-to-show tooltips on iPad touch (.nq7-b block and DISK alert ring)
   await page.locator('.agent-card .nq7-b[data-i]').first().click();
-  await page.locator('.nq7-tip').first().waitFor({state: 'visible'});
+  await page.locator('.nq7-tip:not([hidden])').first().waitFor({state: 'visible'});
   await page.locator('#dashboard-main').click({position: {x: 4, y: 4}});
   await page.waitForFunction(() => [...document.querySelectorAll('.nq7-tip')].every(n => n.hidden));
 
