@@ -1021,6 +1021,7 @@ test('desktop 1440 screenshots are pixel-identical before and after', {
       const key = `desktop-1440-${pageName}`;
       await page.goto(f.base + '/' + hash, {waitUntil: 'load'});
       await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
+      await page.locator('#stream.live').waitFor({timeout: 5000}).catch(() => {});
       await page.locator(waitSel).first().waitFor({state: 'visible'});
       if (pageName === 'home') {
         await page.waitForFunction(() => {
