@@ -92,10 +92,26 @@ function withPanelAssets(group, ready, restore) {
   const host=owner||document.querySelector('#dashboard-main');
   return PanelAssets.run(group, ready, {host, restore, valid:()=>!suspended&&intent===dialogAssetIntent&&(!owner||owner.open)});
 }
-const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),displayNow:dashboardTime,onSwitched:id=>dashboardData.notify(id)});
+let mobileUI=null;
+const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),serverNow:()=>dashboardData.serverNow(),displayNow:dashboardTime,onSwitched:id=>dashboardData.notify(id),
+  createMobileOutbounds:()=>globalThis.MobileOutbounds?.create({
+    document,selectorController,agentState,mobileUI,read:readJSON,fetcher:(...args)=>fetch(...args),
+    csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),snapshot:dashboardSnapshot,
+    onSwitched:id=>dashboardData.notify(id),countryMark,
+  }),
+});
 const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog.open(trigger)});
 const panelClock = globalThis.ClockWidget?.createPanelClock({doc:document,fetcher:(...args)=>fetch(...args),displayNow:dashboardTime,
   onCities:value=>dashboardSnapshot?.setClock(value),unauthorized:()=>location.assign(globalThis.ProbeBackupSettings?.loginURL?.()||'/login')});
+mobileUI = globalThis.MobileUI?.create({
+  document, dashboardUI,
+  onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),
+  onAddAgent:()=>openEnrollment(),
+  onExpense:trigger=>expenseDialog.open(trigger),
+  onUpgradeAll:()=>document.querySelector('#overview-upgrade-all')?.click(),
+  clock:panelClock,
+  displayNow:dashboardTime,
+}) || null;
 let deviceDetailsController;
 const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
@@ -141,7 +157,7 @@ const deviceDetails = {
 const revokedAgentIDs = agentState.revokedAgentIDs;
 const selectorController = Selector.create({
   state: agentState, fetcher: (...args) => fetch(...args), csrf: () => mutationCSRFToken,
-  unauthorized: () => location.assign('/login'), onchange: agentID => selectorView.refresh(agentID),
+  unauthorized: () => location.assign('/login'), onchange: agentID => { selectorView.refresh(agentID); dashboardUI.refreshMobileOutbounds?.(agentID); },
 });
 const selectorView = Selector.view({
   controller: selectorController, state: agentState, csrf: () => mutationCSRFToken,
@@ -2400,6 +2416,7 @@ function renderDashboard(dirty=null) {
   overview.update(agents,overviewReady,{summary:model.summary,catalog,server:serverBuild});
   upgradeAll?.syncOverview(model.summary.upgrade);
   updateSystemUpdateNavVisibility();
+  mobileUI?.update({page:dashboardUI.page(),agents,catalog,model,prefs,server:serverBuild,outboundCount:dashboardUI.mobileOutboundsCount()});
   const allIds=[...agents.keys()],mounted=new Set();
   if(cards)for(const group of model.sections)if(!prefs.collapsed.includes(group.id))for(const a of group.items)mounted.add(a.agent_id);
   for(const [id,view]of agentCards)if(!mounted.has(id)){view.card.remove();agentCards.delete(id);dormantCards.set(id,view);}
@@ -3323,7 +3340,7 @@ const expenseDialog = {
   open(trigger) {
     return withPanelAssets('expense',()=>{
       expenseController ||= ExpenseDialog.create({api:organizationAPI,visibleIDs:()=>DashboardModel.select(agents,dashboardData.catalog(),dashboardUI.preferences.value,serverBuild).list.map(a=>a.agent_id),refresh:()=>dashboardData.reload()});
-      return expenseController.open(matchMedia('(max-width:44rem)').matches?document.querySelector('#panel-mobile-open'):trigger);
+      return expenseController.open(trigger&&trigger.offsetParent!==null?trigger:matchMedia('(max-width:44rem)').matches?null:trigger);
     },{type:'expense'});
   },
   close(){expenseController?.close();},
@@ -3389,7 +3406,7 @@ function refreshScores(){
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); mobileUI?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 

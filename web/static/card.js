@@ -274,8 +274,16 @@
       alertSvg=diskAlertSVG(doc,17,'c7-ring-alert');
       alertSvg.toggleAttribute('hidden',true);
       box.append(alertSvg);
-      root_.addEventListener('pointerenter',()=>{if(currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
-      root_.addEventListener('pointerleave',()=>{if(activeDiskTip?.target===root_)hideDiskTooltip();});
+      root_.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
+      root_.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&activeDiskTip?.target===root_)hideDiskTooltip();});
+      root_.addEventListener('click',e=>{
+        if(!currentTip?.rich)return;
+        const touchOrPhone=root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(hover:none)')?.matches;
+        if(!touchOrPhone)return;
+        e.stopPropagation();
+        if(activeDiskTip?.target===root_)hideDiskTooltip();
+        else showDiskTooltip(doc,root_,currentTip);
+      });
       root_.addEventListener('focus',()=>{if(currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
       root_.addEventListener('blur',()=>{if(activeDiskTip?.target===root_)hideDiskTooltip();});
     }

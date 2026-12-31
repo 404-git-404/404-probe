@@ -3,7 +3,7 @@
   const M = root.DashboardModel;
   const settings = ['update', 'system-updates', 'sessions', 'password', 'targets', 'regions', 'backup', 'ha', 'clock', 'appearance', 'about'];
 
-  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),displayNow=()=>Date.now(),onSwitched=()=>{}}={}){
+  function create({document:doc=root.document,onchange=()=>{},onManage=()=>{},read=url=>root.fetch(url).then(r=>r.json()),csrf=()=>'',unauthorized=()=>{},serverNow=()=>Date.now(),displayNow=()=>Date.now(),onSwitched=()=>{},createMobileOutbounds=null}={}){
     const preferences = M.preferences(), p = preferences.value, get = id => doc.getElementById(id);
     const search = get('dashboard-search'), sort = get('dashboard-sort'), direction = get('dashboard-direction');
     const devicesDrawer = get('dashboard-devices'), devicesSummary = devicesDrawer.querySelector('summary');
@@ -110,7 +110,9 @@
     }
     const networkButton=get('dashboard-network'), networkMachines=get('dashboard-network-machines');
     const networkCurrent=networkButton?.querySelector('.row-current')||null;
-    let network, outbounds, pageSequence=0, pendingList=false;
+    let network, outbounds, mobileOutbounds, pageSequence=0, pendingList=false;
+    const mobileOutboundsHost=get('m-outbounds-page');
+    const settingsHomeHost=get('m-settings-home');
     const createNetwork=()=>root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
       select:id=>{setMainDrawer('network',true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
@@ -238,9 +240,12 @@
       const networkHost=get('network-placeholder'), settingsHost=get('dashboard-settings-content');
       networkHost.hidden=true;
       if(outboundsHost) outboundsHost.hidden=true;
+      if(mobileOutboundsHost) mobileOutboundsHost.hidden=true;
+      if(settingsHomeHost) settingsHomeHost.hidden=!(page==='settings'&&phone.matches);
       settingsHost.hidden=true;
       if(!networkPage()) network?.show(null);
-      if(!outboundsPage()) outbounds?.show(null);
+      if(!outboundsPage()||phone.matches) outbounds?.show(null);
+      if(!outboundsPage()||!phone.matches) mobileOutbounds?.show(null);
       paintDevicesActive();
       pressed(networkButton,page==='network');
       if(outboundsButton) pressed(outboundsButton,page==='outbounds');
@@ -257,12 +262,23 @@
         network?.show(page.slice(8));
         onchange();
       });
-      if(outboundsPage()) load('outbounds',()=>{
-        outbounds ||= createOutbounds();
-        if(outboundsHost) outboundsHost.hidden=false;
-        outbounds?.show(outboundsDetailPage()?decodeURIComponent(page.slice(10)):'');
-        onchange();
-      });
+      if(outboundsPage()) {
+        if(phone.matches && typeof createMobileOutbounds==='function'){
+          load('mobile-outbounds',()=>{
+            mobileOutbounds ||= createMobileOutbounds();
+            if(mobileOutboundsHost) mobileOutboundsHost.hidden=false;
+            mobileOutbounds?.show(outboundsDetailPage()?decodeURIComponent(page.slice(10)):'');
+            onchange();
+          });
+        }else{
+          load('outbounds',()=>{
+            outbounds ||= createOutbounds();
+            if(outboundsHost) outboundsHost.hidden=false;
+            outbounds?.show(outboundsDetailPage()?decodeURIComponent(page.slice(10)):'');
+            onchange();
+          });
+        }
+      }
       if(settings.includes(page)){
         if(!isMainOpen('settings')) setMainDrawer('settings',true,{save:false,scroll:false});
         load('settings',()=>{
@@ -292,7 +308,8 @@
 
     function fromHash(){
       const hash = root.location.hash.slice(1);
-      const next = settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
+      const validSettingsHome = hash==='settings'&&phone.matches;
+      const next = validSettingsHome||settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
       if(next==='network'||next.startsWith('network/')) setMainDrawer('network',true,{save:true,scroll:true});
       else if(next==='outbounds'||next.startsWith('outbounds/')) setMainDrawer('outbounds',true,{save:true,scroll:true});
       else if(settings.includes(next)) setMainDrawer('settings',true,{save:true,scroll:true});
@@ -334,7 +351,12 @@
     search.addEventListener('input',()=>{p.search=search.value;if(page!=='devices')openDevicesPage();change();});
     const VIEW_ORDER=['cards','compact','list'],VIEW_NAMES={cards:'卡片',compact:'简洁',list:'列表'};
     const views = [...doc.querySelectorAll('[data-view]')];
-    const effectiveView = () => p.viewMode==='list'&&phone.matches?'cards':p.viewMode;
+    const effectiveView = () => {
+      if(phone.matches){
+        if(p.viewMode==='list'||!p.viewModeSet) return 'compact';
+      }
+      return p.viewMode;
+    };
     let lastView;
     function paintView(){
       const activeView = effectiveView();
@@ -356,6 +378,7 @@
         doc.querySelector('[data-asset-status="list"]')?.remove();
       }
       p.viewMode=next;
+      p.viewModeSet=true;
       paintView();
       loadList();
       change();
@@ -498,7 +521,14 @@
       layout();
     }
     collapseButton.addEventListener('click',()=>setCollapsed(!app.classList.contains('panel-collapsed')));
-    function breakpoint(){manualExpanded=false;layout();paintView();if(effectiveView()!=='list')pendingList=false;loadList();onchange();}
+    function breakpoint(){
+      manualExpanded=false;layout();paintView();
+      if(effectiveView()!=='list')pendingList=false;
+      loadList();
+      if(!phone.matches&&page==='settings') navigate('devices',{history:false});
+      else if(outboundsPage()||page==='settings') paintPage();
+      onchange();
+    }
     phone.addEventListener('change',breakpoint);
     narrow.addEventListener('change',breakpoint);
     function openMobile(focusSearch=false){
@@ -562,7 +592,7 @@
     if(toolbarActions) tagResize.observe(toolbarActions);
     const initialPage=root.location.hash.slice(1);
     setSubDrawer(p.panelOpenSub,Boolean(p.panelOpenSub),{save:false,scroll:false});
-    if(settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
+    if((initialPage==='settings'&&phone.matches)||settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
       page=initialPage;
       if(initialPage==='network'||initialPage.startsWith('network/')) setMainDrawer('network',true,{save:false,scroll:false});
       else if(initialPage==='outbounds'||initialPage.startsWith('outbounds/')) setMainDrawer('outbounds',true,{save:false,scroll:false});
@@ -707,6 +737,7 @@
       for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
       network?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.network.value));
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
+      mobileOutbounds?.update(agents,model.list);
       scrollPendingMachine();
       paintCurrentMachine();
       lastSummary=model.summary;
@@ -784,10 +815,54 @@
       try{const view=await read('/api/v1/web/version');if(!closed) updateVersion(view);}catch{}finally{versionBusy=false;}
     }
     return {
-      preferences, page:()=>page, effectiveView,
+      preferences, page:()=>page, effectiveView, isPhone:()=>phone.matches,
       suppressScroll(ms=100){suppressScrollUntil=Math.max(suppressScrollUntil,Date.now()+ms);},
       resetOrder(){order.reset();},
-      update,apply,clear,sortBy,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
+      update,apply,clear,sortBy,setView,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
+      countryName:country,
+      openDevices(){navigate('devices',{closeMobile:true});onchange();},
+      openSettingsHome(){navigate('settings',{closeMobile:true});onchange();},
+      setSearch(value){p.search=search.value=value;change();},
+      selectGroup(id){
+        clearQuick();
+        p.groups=[id];
+        change();
+      },
+      clearGroup(){p.groups=[];change();},
+      toggleTag(id){
+        p.tags=p.tags.includes(id)?p.tags.filter(x=>x!==id):[...p.tags,id];
+        change();
+      },
+      toggleCountry(code){
+        clearQuick();
+        p.countries=p.countries.includes(code)?p.countries.filter(x=>x!==code):[...p.countries,code];
+        change();
+      },
+      toggleYoutubeAdFree(){
+        clearQuick();
+        p.youtubeRegions=p.youtubeRegions.includes(M.AD_FREE)?[]:[M.AD_FREE];
+        change();
+      },
+      toggleOffline(){
+        clearQuick();
+        p.statuses=p.statuses.includes('offline')?[]:['offline'];
+        change();
+      },
+      clearQuickAndStatus(){
+        p.quick=[];p.statuses=[];
+        change();
+      },
+      clearFilters(){
+        clearUpper();clearQuick();p.tags=[];
+        p.search=search.value='';
+        p.sort=sort.value='name';
+        p.sortDir=M.defaultSortDir('name');
+        order.reset();
+        showDirection();
+        change();
+      },
+      refreshMobileOutbounds(id){mobileOutbounds?.refresh(id);},
+      mobileOutboundsCount(){return mobileOutbounds?.count() ?? null;},
       openNetwork(id){setMainDrawer('network',true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
       openOutbounds(id){setMainDrawer('outbounds',true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
       openSettings(section,after){
@@ -806,6 +881,7 @@
         root.removeEventListener?.('scroll', onScrollInteraction, {capture: true});
         network?.close();
         outbounds?.close();
+        mobileOutbounds?.close();
         tagResize.disconnect();
         doc.removeEventListener('beforetoggle',onDialogToggle,true);
         if(dialogFrame) root.cancelAnimationFrame(dialogFrame);

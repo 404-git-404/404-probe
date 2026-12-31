@@ -152,8 +152,9 @@
       head.append(title,sub,tabs,settings);
       const content=el('div','nq7-rows');card.rows=new Map();
       const tip=el('div','nq7-tip');tip.hidden=true;tip.setAttribute('role','tooltip');
-      content.addEventListener('pointerover',event=>{const cell=event.target?.closest?.('.nq7-b[data-i]');if(cell)showTip(card,cell);});
-      content.addEventListener('pointerout',event=>{if(!event.relatedTarget?.closest?.('.nq7-b[data-i]'))hideTip(card);});content.addEventListener('pointerleave',()=>hideTip(card));
+      content.addEventListener('pointerover',event=>{if(event.pointerType==='touch')return;const cell=event.target?.closest?.('.nq7-b[data-i]');if(cell)showTip(card,cell);});
+      content.addEventListener('pointerout',event=>{if(event.pointerType==='touch')return;if(!event.relatedTarget?.closest?.('.nq7-b[data-i]'))hideTip(card);});content.addEventListener('pointerleave',event=>{if(event.pointerType==='touch')return;hideTip(card);});
+      content.addEventListener('click',event=>{const cell=event.target?.closest?.('.nq7-b[data-i]');if(!cell)return;if(!card.tip.hidden&&card.tipCell===cell){hideTip(card);card.tipCell=null;}else{card.tipCell=cell;showTip(card,cell);}});
       faceA.append(head,content,tip);
       Object.assign(card,{faceA,head,sub,tabs,content,tip});
       card.node.append(faceA);

@@ -11,6 +11,7 @@
  function hideAlertTooltip(){
   if(!activeTip)return;
   activeTip.win.removeEventListener('scroll',hideAlertTooltip,true);
+  activeTip.node.ownerDocument?.removeEventListener('pointerdown',onOutsideTip,true);
   activeTip.node.remove();
   activeTip=null;
  }
@@ -40,6 +41,12 @@
   tip.style.top=Math.max(margin,top)+'px';
   activeTip={node:tip,target,win};
   win.addEventListener('scroll',hideAlertTooltip,{capture:true,passive:true});
+  doc.addEventListener('pointerdown',onOutsideTip,true);
+ }
+ function onOutsideTip(event){
+  if(!activeTip)return;
+  if(activeTip.target.contains(event.target)||activeTip.node.contains(event.target))return;
+  hideAlertTooltip();
  }
 
  function alerts(a,{server,catalog,now=Date.now(),flags=null,statusItems=null,diskTone=null,due=null}={}){
@@ -165,8 +172,18 @@
    btn.append(head,meters,sp);
 
    let currentAlerts=[];
-   alertEl.addEventListener('pointerenter',()=>{if(currentAlerts.length)showAlertTooltip(doc,alertEl,currentAlerts);});
-   alertEl.addEventListener('pointerleave',()=>{if(activeTip?.target===alertEl)hideAlertTooltip();});
+   alertEl.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&currentAlerts.length)showAlertTooltip(doc,alertEl,currentAlerts);});
+   alertEl.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&activeTip?.target===alertEl)hideAlertTooltip();});
+   alertEl.addEventListener('click',e=>{
+    if(!currentAlerts.length)return;
+    const touchOrPhone=root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(hover:none)')?.matches;
+    if(!touchOrPhone)return;
+    if(currentAlerts.length>1||alertEl.scrollWidth>alertEl.clientWidth){
+     e.stopPropagation();
+     if(activeTip?.target===alertEl)hideAlertTooltip();
+     else showAlertTooltip(doc,alertEl,currentAlerts);
+    }
+   });
 
    function update(v,agent,now){
     const lc=v.lifecycle;
