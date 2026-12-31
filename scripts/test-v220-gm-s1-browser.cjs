@@ -485,7 +485,7 @@ test('devices quick chips, search, and filter sheet (sort, group, tag, country, 
   await sheet.locator('[data-m-youtube="ad-free"]').click();
   await page.waitForFunction(() => document.querySelector('#m-sheet-filter .m-btn.primary').textContent === '显示 1 台');
   await sheet.locator('[data-m-sort="cpu"]').click();
-  assert.match(await sheet.locator('[data-m-sort="cpu"]').textContent(), /CPU ↓/);
+  await page.waitForFunction(() => /CPU ↓/.test(document.querySelector('#m-sheet-filter [data-m-sort="cpu"]')?.textContent || ''));
 
   await sheet.getByRole('button', {name: '清除', exact: true}).click();
   await page.waitForFunction(() => document.querySelector('#m-sheet-filter .m-btn.primary').textContent === '显示 9 台');
@@ -783,7 +783,13 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
         await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
         await page.locator(waitSel).first().waitFor({state: 'visible'});
         if (pageName === 'home') {
-          await page.waitForFunction(() => !document.querySelector('#agents')?.textContent?.includes('读取中…'));
+          await page.waitForFunction(() => {
+            const visible = [...document.querySelectorAll('#agents .agent-card')].filter(c => {
+              const r = c.getBoundingClientRect();
+              return r.bottom > 0 && r.top < window.innerHeight;
+            });
+            return visible.length > 0 && visible.every(c => !c.textContent.includes('读取中…'));
+          });
         }
         await page.mouse.move(0, 0);
         await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
