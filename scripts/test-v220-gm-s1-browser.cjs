@@ -788,7 +788,7 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
               const r = el.getBoundingClientRect();
               return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
             });
-            return visible.length > 0 && visible.every(el => !el.textContent.includes('读取中…'));
+            return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
           });
           await page.waitForTimeout(150);
         }
