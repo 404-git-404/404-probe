@@ -173,6 +173,8 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       // Expanded view switch works.
       await page.locator('[data-view=list]').click();
       await settle(page);
+      // The list's scripts load on demand, so it can appear after the first frame.
+      await page.locator('#agent-list').waitFor();
       assert.equal(await page.locator('#agent-list').isVisible(),true);
       await page.locator('[data-view=cards]').click();
       await settle(page);

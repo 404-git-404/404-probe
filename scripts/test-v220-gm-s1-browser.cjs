@@ -1017,6 +1017,8 @@ test('S3: settings breakpoint round trip, outbounds sort order, and filter sheet
   await page.locator('#m-tabs').waitFor({state: 'hidden'});
   await page.setViewportSize({width: 390, height: 844});
   await page.locator('#m-tabs').waitFor({state: 'visible'});
+  // The tabs show as soon as the media query matches; the page follows a moment later.
+  await page.waitForFunction(() => document.querySelector('#m-tabs [aria-current="page"]')?.dataset.mTab === 'settings');
   const roundTrip = await page.evaluate(() => ({
     hash: location.hash,
     tab: document.querySelector('#m-tabs [aria-current="page"]')?.dataset.mTab,
