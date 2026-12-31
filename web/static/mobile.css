@@ -78,6 +78,8 @@
  .dashboard-group-header small{font-size:14px}
  .dashboard-card-grid{grid-template-columns:minmax(0, 1fr);gap:12px}
  .agent-card .c7-foot1{height:auto;min-height:44px}
+ .agent-card .c7-dirs{gap:8px}
+ .agent-card .c7-rate{font-size:18.5px}
  .agent-card .c7-foot2{height:auto}
  .agent-card .c7-foot2 > button{min-height:44px;font-size:14px}
  .agent-card .selector-trigger{min-height:44px;padding-inline:14px;font-size:14px}
@@ -292,6 +294,8 @@
  .agent-card :is(.nq7-head,.lm7-head) button{min-height:44px;min-width:44px;font-size:13px;padding:0 8px}
  .agent-card .c7-foot1{height:auto;min-height:44px}
  .agent-card .selector-trigger{min-height:44px;padding-inline:14px;font-size:14px}
+ .agent-card .c7-dirs{gap:8px}
+ .agent-card .c7-rate{font-size:18.5px}
  .agent-card .c7-foot2{height:auto}
  .agent-card .c7-foot2 > button{height:46px;min-height:44px;font-size:14px}
  .agent-card .edit-plan .c7-money-side{font-size:0}
