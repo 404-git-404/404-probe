@@ -626,8 +626,9 @@
       const boxes=[...host.querySelectorAll('.net-chart-main, .net-chart-loss')];
       const trafficBox=host.querySelector('.net-chart-traffic');
       if(!boxes.length&&!traffic)return;
-      const result=loading||loadError?null:lastResult;
+      const result=lastResult;
       const range=result||traffic;
+      if(!range)return;
       chartView=charts.attach(boxes,{
         start:range.start,end:range.end,lines:boxes.length?objectLines(result):[],
         metric:state.chart==='jitter'?'jitter_ms':state.metric,lossKey:lossKey(state.protocol),smooth:state.smooth,

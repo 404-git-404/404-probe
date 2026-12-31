@@ -227,6 +227,7 @@ test('device filters switch back to the devices page and leave the other drawers
     await page.evaluate(() => { location.hash = '#devices'; });
     await settle(page);
     await page.evaluate(v => document.querySelector(`.dashboard-views [data-view="${v}"]`).click(), view);
+    if(view==='list')await page.locator('#agent-list').waitFor({state:'visible'});
     await settle(page);
     const shownView = async () => page.evaluate(() => ({cards: !document.querySelector('#agents')?.hidden, list: !(document.querySelector('#agent-list')?.hidden ?? true)}));
     const before = await shownView();

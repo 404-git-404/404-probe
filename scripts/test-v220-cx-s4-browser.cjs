@@ -315,8 +315,9 @@ browserCase('an upgrade waits for all new assets, switches once, and respects lo
   assert.equal(await s.page.locator('meta[name="dashboard-shell"]').getAttribute('content'),f.builds[0].version);
   f.state.assetError=false;
   const before=f.state.pages;
-  await s.go();await home(s.page);
+  await s.go();
   await s.page.waitForFunction(version=>document.querySelector('meta[name="dashboard-shell"]').content===version,f.builds[1].version);
+  await home(s.page);
   await delay(350);
   assert.equal(f.state.pages-before,2);
   f.state.revision=2;
@@ -328,8 +329,9 @@ browserCase('an upgrade waits for all new assets, switches once, and respects lo
   });
   await delay(1000);
   assert.equal(await s.page.locator('#pw-current').inputValue(),'draft-to-keep');
-  await s.go();await home(s.page);
-  assert.equal(await s.page.locator('meta[name="dashboard-shell"]').getAttribute('content'),f.builds[2].version);
+  await s.go();
+  await s.page.waitForFunction(version=>document.querySelector('meta[name="dashboard-shell"]').content===version,f.builds[2].version);
+  await home(s.page);
   assert.equal(await s.page.evaluate(async()=>(await fetch('/sw.js')).status),404);
 });
 
