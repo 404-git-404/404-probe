@@ -1035,6 +1035,8 @@ test('desktop 1440 screenshots are pixel-identical before and after', {
         await page.locator('#network-placeholder .net-heat-cell').first().waitFor({state: 'visible'});
         await page.locator('#network-placeholder .net-chart-traffic svg').waitFor({state: 'visible'});
         await page.waitForTimeout(150);
+      } else {
+        await page.waitForTimeout(150);
       }
       await page.mouse.move(0, 0);
       await page.evaluate(async () => {
