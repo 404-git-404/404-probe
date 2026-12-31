@@ -32,11 +32,8 @@
     min-height: 100dvh;
   }
   body #dashboard-main {
-    padding: 0 14px calc(86px + env(safe-area-inset-bottom));
+    padding: 0 14px calc(96px + env(safe-area-inset-bottom));
     overflow-x: clip;
-  }
-  html.m-kb-open body #dashboard-main {
-    padding-bottom: 24px;
   }
 
   /* Shared mobile controls */
@@ -335,8 +332,7 @@
     font-weight: 650;
   }
   /* Hide fixed bottom bar when soft keyboard / input focus is active. */
-  html.m-kb-open .m-tabs,
-  body:has(:is(input:not([type="checkbox"]):not([type="radio"]), textarea, select):focus) .m-tabs {
+  html.m-kb-open .m-tabs {
     display: none !important;
   }
 

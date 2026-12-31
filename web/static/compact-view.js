@@ -172,12 +172,11 @@
    btn.append(head,meters,sp);
 
    let currentAlerts=[];
-   alertEl.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&currentAlerts.length)showAlertTooltip(doc,alertEl,currentAlerts);});
-   alertEl.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&activeTip?.target===alertEl)hideAlertTooltip();});
+   const isTapMode=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
+   alertEl.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&currentAlerts.length)showAlertTooltip(doc,alertEl,currentAlerts);});
+   alertEl.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&activeTip?.target===alertEl)hideAlertTooltip();});
    alertEl.addEventListener('click',e=>{
-    if(!currentAlerts.length)return;
-    const touchOrPhone=root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(hover:none)')?.matches;
-    if(!touchOrPhone)return;
+    if(!currentAlerts.length||!isTapMode())return;
     if(currentAlerts.length>1||alertEl.scrollWidth>alertEl.clientWidth){
      e.stopPropagation();
      if(activeTip?.target===alertEl)hideAlertTooltip();

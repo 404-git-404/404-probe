@@ -242,6 +242,7 @@ async function mobileFixture(t, {source = root, upgradeable = true, switchFail =
   // Customize realistic 9 devices matching mockup scenes.
   const names = ['洛杉矶 1', '东京 1', '新加坡 1', '香港 1', '法兰克福 1', '伦敦 1', '巴黎 1', '阿姆斯特丹', '纽约 1'];
   const countries = ['US', 'JP', 'SG', 'HK', 'DE', 'GB', 'FR', 'NL', 'US'];
+  f.state.youtube_ad_free_regions = ['AL', 'RU'];
   f.state.groups = [
     {id: HEX(101), name: '常用', sort_order: 0},
     {id: HEX(102), name: '备用', sort_order: 1},
@@ -781,6 +782,9 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
         await page.goto(f.base + '/' + hash, {waitUntil: 'domcontentloaded'});
         await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
         await page.locator(waitSel).first().waitFor({state: 'visible'});
+        if (pageName === 'home') {
+          await page.waitForFunction(() => !document.querySelector('#agents')?.textContent?.includes('读取中…'));
+        }
         await page.mouse.move(0, 0);
         await page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
         await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));

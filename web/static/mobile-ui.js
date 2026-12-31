@@ -171,7 +171,7 @@
       doc.documentElement.classList.toggle('m-kb-open', viewportShrunk || focusedInput);
     }
     const onFocusIn = () => { clearTimeout(kbBlurTimer); syncKeyboard(); };
-    const onFocusOut = () => { clearTimeout(kbBlurTimer); kbBlurTimer = setTimeout(syncKeyboard, 80); };
+    const onFocusOut = () => { clearTimeout(kbBlurTimer); kbBlurTimer = setTimeout(syncKeyboard, 260); };
     doc.addEventListener('focusin', onFocusIn, true);
     doc.addEventListener('focusout', onFocusOut, true);
     root.visualViewport?.addEventListener('resize', syncKeyboard);
