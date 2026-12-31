@@ -222,7 +222,9 @@ test('1. panel clicking Devices clears filters and stays open', async () => {
   const f = await open(browser, {width: 1520, height: 1020, n: 6, theme: 'light'});
   try {
     const {page} = f;
-    await page.locator('#dashboard-groups > summary').click();
+    for (const id of ['#dashboard-devices', '#dashboard-groups']) {
+      if (!await page.locator(id).evaluate(n => n.open)) await page.locator(id + ' > summary').click();
+    }
     await page.locator('#dashboard-groups .dashboard-option').first().click();
     await settle(page);
     assert.match(await page.locator('#dashboard-devices-count').textContent(), /^\d+ \/ 6$/);
