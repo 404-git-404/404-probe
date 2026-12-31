@@ -296,12 +296,16 @@
     }
 
     let settingsAction=null;
-    function navigate(next,{history=true,closeMobile=false}={}){
+    function navigate(next,{history=true,replace=false,closeMobile=false}={}){
       if(closeMobile) mobileShell.close();
       if(next===page) return;
       page = next;
       if(next!=='targets') settingsAction=null;
-      if(history) root.history.pushState(null,'',next==='devices'?root.location.pathname+root.location.search:'#'+next);
+      if(history){
+        const url=next==='devices'?root.location.pathname+root.location.search:'#'+next;
+        if(replace) root.history.replaceState(null,'',url);
+        else root.history.pushState(null,'',url);
+      }
       paintPage();
       root.scrollTo(0,0);
     }
@@ -735,7 +739,10 @@
       lastAgents=agents;
       const model=M.select(agents,catalog,p,server,displayNow());
       for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
-      network?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.network.value));
+      const networkScope=phone.matches
+        ?{sections:model.sections,segmented:model.segmented,single:M.active(p),totalCount:model.summary.registered}
+        :M.drawerScope(agents,catalog,scopes.network.value);
+      network?.updateAgents(agents,networkScope);
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
       mobileOutbounds?.update(agents,model.list);
       scrollPendingMachine();
@@ -843,9 +850,20 @@
         p.youtubeRegions=p.youtubeRegions.includes(M.AD_FREE)?[]:[M.AD_FREE];
         change();
       },
+      toggleStatus(status){
+        if(!Object.hasOwn(M.STATUS,status)) return;
+        clearQuick();
+        p.statuses=p.statuses.includes(status)?[]:[status];
+        change();
+      },
       toggleOffline(){
         clearQuick();
         p.statuses=p.statuses.includes('offline')?[]:['offline'];
+        change();
+      },
+      togglePaused(){
+        clearQuick();
+        p.statuses=p.statuses.includes('paused')?[]:['paused'];
         change();
       },
       clearQuickAndStatus(){
@@ -863,8 +881,8 @@
       },
       refreshMobileOutbounds(id){mobileOutbounds?.refresh(id);},
       mobileOutboundsCount(){return mobileOutbounds?.count() ?? null;},
-      openNetwork(id){setMainDrawer('network',true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true});onchange();},
-      openOutbounds(id){setMainDrawer('outbounds',true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true});onchange();},
+      openNetwork(id,opts){setMainDrawer('network',true);navigate(id?'network/'+encodeURIComponent(id):'network',{closeMobile:true,replace:Boolean(opts?.replace)});onchange();},
+      openOutbounds(id,opts){setMainDrawer('outbounds',true);navigate(id?'outbounds/'+encodeURIComponent(id):'outbounds',{closeMobile:true,replace:Boolean(opts?.replace)});onchange();},
       openSettings(section,after){
         if(!settings.includes(section))return;
         settingsAction=after||null;

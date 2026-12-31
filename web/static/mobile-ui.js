@@ -49,6 +49,7 @@
     onAddAgent = () => {},
     onExpense = () => {},
     onUpgradeAll = () => {},
+    onOpenDetails = () => {},
     clock = null,
     displayNow = () => Date.now(),
   } = {}) {
@@ -64,6 +65,9 @@
     }
 
     const phone = root.matchMedia('(max-width:44rem)');
+    const coarse = root.matchMedia('(pointer:coarse)');
+    const noHover = root.matchMedia('(hover:none)');
+    const isTouchTip = () => phone.matches || coarse.matches || noHover.matches;
     let closed = false;
     let searchOpen = false;
     let activeSheet = null;
@@ -71,7 +75,7 @@
     let lastTopKey = '';
     let lastChipsKey = '';
     let lastSettingsKey = '';
-    let lastFilterKey = '';
+    let filterView = null;
     let clockTimer = null;
     let activeTip = null;
 
@@ -176,8 +180,8 @@
     doc.addEventListener('focusout', onFocusOut, true);
     root.visualViewport?.addEventListener('resize', syncKeyboard);
 
-    // Tap-to-show floating tooltip on mobile for hover-only [title] explanations.
-    const TAP_TIP_SELECTOR = '.targets-used[title], .su-held-back-text[title], .su-held-back-sub[title], .value-medal[title], #ab-commit[title], .sb-fp[title], .sb-sha[title]';
+    // Tap-to-show floating tooltip on phone & touch (iPad) for hover-only [title] explanations.
+    const TAP_TIP_SELECTOR = '.net-heat-cell[title], .targets-used[title], .su-held-back-text[title], .su-held-back-sub[title], .value-medal[title], .c7-cyc-mark[title], .c7-quota[title], .public-egress [title], #ab-commit[title], .sb-fp[title], .sb-sha[title]';
     function hideTapTip() {
       if (!activeTip) return;
       activeTip.node.remove();
@@ -202,7 +206,7 @@
       activeTip = {node: tip, target};
     }
     const onDocClickTip = event => {
-      if (!phone.matches) return;
+      if (!isTouchTip()) return;
       const hit = event.target?.closest?.(TAP_TIP_SELECTOR);
       if (hit && hit.title) {
         event.stopPropagation();
@@ -272,7 +276,7 @@
       if (!phone.matches || !lastState) return;
       const {page, agents, model, prefs, outboundCount} = lastState;
       const summary = model.summary;
-      const showSearch = page === 'devices' || page === 'outbounds' || page.startsWith('outbounds/');
+      const showSearch = page === 'devices' || page === 'network' || page === 'outbounds' || page.startsWith('outbounds/');
       const searchActive = Boolean(prefs.search.trim());
       const filterActive = hasActiveFilters(prefs);
       if (searchActive) searchOpen = true;
@@ -289,16 +293,18 @@
       snapshotBar.hidden = !snapText;
       if (snapText && snapshotBar.textContent !== snapText) snapshotBar.textContent = snapText;
 
-      let title = '设备', sub = '', backTo = null;
+      let title = '设备', sub = '', backTo = null, detailAgentID = '';
       if (page === 'devices') {
         title = '设备';
         sub = summary.registered ? `在线 ${summary.online} / ${summary.registered}` : '';
       } else if (page === 'network') {
         title = '网络';
-        sub = summary.registered ? `${summary.registered} 台` : '';
+        sub = summary.registered
+          ? (model.list.length !== summary.registered ? `${model.list.length} / ${summary.registered} 台` : `${summary.registered} 台`)
+          : '';
       } else if (page.startsWith('network/')) {
-        const id = decodeURIComponent(page.slice(8));
-        const agent = agents.get(id);
+        detailAgentID = decodeURIComponent(page.slice(8));
+        const agent = agents.get(detailAgentID);
         title = agent?.name || agent?.state?.hostname || '网络详情';
         backTo = () => dashboardUI.openNetwork();
       } else if (page === 'outbounds' || page.startsWith('outbounds/')) {
@@ -311,7 +317,7 @@
         backTo = () => dashboardUI.openSettingsHome();
       }
 
-      const key = JSON.stringify([title, sub, Boolean(backTo), showSearch, searchOpen, searchActive, filterActive]);
+      const key = JSON.stringify([title, sub, Boolean(backTo), detailAgentID, showSearch, searchOpen, searchActive, filterActive]);
       if (key === lastTopKey) return;
       lastTopKey = key;
 
@@ -328,6 +334,14 @@
       h1.append(doc.createTextNode(title));
       if (sub) h1.append(el('small', '', sub));
       children.push(h1);
+
+      if (detailAgentID) {
+        const detailBtn = el('button', 'm-btn', '设备详情');
+        detailBtn.type = 'button';
+        detailBtn.dataset.mGoDetail = detailAgentID;
+        detailBtn.addEventListener('click', () => onOpenDetails(detailAgentID, detailBtn));
+        children.push(detailBtn);
+      }
 
       if (showSearch) {
         const findBtn = el('button', 'm-ic');
@@ -367,13 +381,16 @@
       chipsRow.hidden = !show;
       if (!show) return;
       const s = model.summary;
-      const isAll = !prefs.quick.length && !prefs.statuses.includes('offline');
+      const isAll = !prefs.quick.length && !prefs.statuses.length;
       const items = [
         {id: 'all', label: `全部 ${s.registered}`, tone: '', on: isAll, disabled: false},
         {id: 'health', label: `需要关注 ${s.health}`, tone: s.health > 0 ? 'warn' : '', on: prefs.quick.includes('health'), disabled: !s.health && !prefs.quick.includes('health')},
         {id: 'renewal', label: `7 天内续费 ${s.renewal}`, tone: '', on: prefs.quick.includes('renewal'), disabled: !s.renewal && !prefs.quick.includes('renewal')},
         {id: 'offline', label: `离线 ${s.offline}`, tone: s.offline > 0 ? 'bad' : '', on: prefs.statuses.includes('offline'), disabled: !s.offline && !prefs.statuses.includes('offline')},
       ];
+      if (s.paused > 0 || prefs.statuses.includes('paused')) {
+        items.push({id: 'paused', label: `暂停 ${s.paused}`, tone: '', on: prefs.statuses.includes('paused'), disabled: !s.paused && !prefs.statuses.includes('paused')});
+      }
       if (s.upgrade > 0 || prefs.quick.includes('upgrade')) {
         items.push({id: 'upgrade', label: `待升级 ${s.upgrade}`, tone: '', on: prefs.quick.includes('upgrade'), disabled: !s.upgrade && !prefs.quick.includes('upgrade')});
       }
@@ -389,7 +406,7 @@
         btn.disabled = item.disabled;
         btn.addEventListener('click', () => {
           if (item.id === 'all') dashboardUI.clearQuickAndStatus();
-          else if (item.id === 'offline') dashboardUI.toggleOffline();
+          else if (item.id === 'offline' || item.id === 'paused') dashboardUI.toggleStatus(item.id);
           else dashboardUI.apply(item.id);
         });
         return btn;
@@ -418,150 +435,175 @@
         .map(([code, n]) => [code, dashboardUI.countryName(code), n]);
       const tagRows = catalog.tags.map(t => [t.id, t.name, totals.tags.get(t.id) || 0, t.color || '']);
 
-      const key = JSON.stringify([
-        activeView, prefs.sort, prefs.sortDir, prefs.groups, prefs.tags, prefs.countries,
-        prefs.youtubeRegions, model.list.length, model.youtubeFreeCount,
+      const structKey = JSON.stringify([
         sortedGroups.map(g => [g.id, g.name, totals.groups.get(g.id) || 0]),
         ungroupedCount, tagRows, countryRows,
       ]);
-      if (!force && key === lastFilterKey) return;
-      lastFilterKey = key;
 
-      const body = filterSheet.querySelector('.m-sheet-body');
-      const savedScroll = body ? body.scrollTop : 0;
+      if (!filterView || filterView.structKey !== structKey) {
+        const prevBody = filterSheet.querySelector('.m-sheet-body');
+        const savedScroll = prevBody ? prevBody.scrollTop : 0;
 
-      const h3 = el('h3', '', '筛选和排序');
-      const nextBody = el('div', 'm-sheet-body');
+        const h3 = el('h3', '', '筛选和排序');
+        const nextBody = el('div', 'm-sheet-body');
+        const viewBtns = new Map();
+        const sortBtns = new Map();
+        const groupBtns = new Map();
+        const tagBtns = new Map();
+        const countryBtns = new Map();
 
-      // 1. 显示 (View Mode)
-      nextBody.append(el('div', 'm-sec', '显示'));
-      const viewWrap = el('div', 'm-wrap');
-      for (const [mode, label] of [['compact', '简洁卡片'], ['cards', '完整卡片']]) {
-        const b = el('button', 'm-chip', label);
-        b.type = 'button';
-        b.dataset.mView = mode;
-        b.setAttribute('aria-pressed', String(activeView === mode));
-        b.addEventListener('click', () => dashboardUI.setView(mode));
-        viewWrap.append(b);
-      }
-      nextBody.append(viewWrap);
-
-      // 2. 排序 (Sort)
-      nextBody.append(el('div', 'm-sec', '排序'));
-      const sortWrap = el('div', 'm-wrap');
-      for (const [sKey, fullLabel] of Object.entries(M.SORTS)) {
-        const active = prefs.sort === sKey;
-        const shortLabel = SHORT_SORTS[sKey] || fullLabel;
-        const arrow = active ? (prefs.sortDir === 'desc' ? ' ↓' : ' ↑') : '';
-        const b = el('button', 'm-chip', shortLabel + arrow);
-        b.type = 'button';
-        b.dataset.mSort = sKey;
-        b.setAttribute('aria-pressed', String(active));
-        b.addEventListener('click', () => dashboardUI.sortBy(sKey));
-        sortWrap.append(b);
-      }
-      nextBody.append(sortWrap);
-
-      // 3. 分组 + 管理分组
-      const gHead = el('div', 'm-sec-head');
-      gHead.append(el('div', 'm-sec', '分组'));
-      const gManage = el('button', 'm-sec-action', '管理分组');
-      gManage.type = 'button';
-      gManage.addEventListener('click', () => {
-        closeSheets();
-        onManage('groups', topHeader.querySelector('[aria-label="筛选和排序"]'));
-      });
-      gHead.append(gManage);
-      nextBody.append(gHead);
-
-      const gWrap = el('div', 'm-wrap');
-      const addGroupChip = (id, label, active) => {
-        const b = el('button', 'm-chip', label);
-        b.type = 'button';
-        b.dataset.mGroup = id;
-        b.setAttribute('aria-pressed', String(active));
-        b.addEventListener('click', () => {
-          if (id === '__all_devices') dashboardUI.clearGroup();
-          else dashboardUI.selectGroup(id);
-        });
-        gWrap.append(b);
-      };
-      addGroupChip('__all_devices', '全部设备', !prefs.groups.length);
-      addGroupChip(M.ALL_GROUPS, '全部分组', prefs.groups.includes(M.ALL_GROUPS));
-      for (const g of sortedGroups) {
-        addGroupChip(g.id, `${g.name} ${totals.groups.get(g.id) || 0}`, prefs.groups.includes(g.id));
-      }
-      if (ungroupedCount > 0 && sortedGroups.length > 0) {
-        addGroupChip(M.UNGROUPED, `未分组 ${ungroupedCount}`, prefs.groups.includes(M.UNGROUPED));
-      }
-      nextBody.append(gWrap);
-
-      // 4. 标签 + 管理标签
-      const tHead = el('div', 'm-sec-head');
-      tHead.append(el('div', 'm-sec', '标签'));
-      const tManage = el('button', 'm-sec-action', '管理标签');
-      tManage.type = 'button';
-      tManage.addEventListener('click', () => {
-        closeSheets();
-        onManage('tags', topHeader.querySelector('[aria-label="筛选和排序"]'));
-      });
-      tHead.append(tManage);
-      nextBody.append(tHead);
-
-      const tWrap = el('div', 'm-wrap');
-      if (tagRows.length) {
-        for (const [id, name, count, color] of tagRows) {
-          const b = el('button', 'm-chip', `${name} ${count}`);
+        // 1. 显示 (View Mode)
+        nextBody.append(el('div', 'm-sec', '显示'));
+        const viewWrap = el('div', 'm-wrap');
+        for (const [mode, label] of [['compact', '简洁卡片'], ['cards', '完整卡片']]) {
+          const b = el('button', 'm-chip', label);
           b.type = 'button';
-          b.dataset.mTag = id;
-          const validColor = VALID_TAG_COLOR(color);
-          if (validColor) b.dataset.tagColor = validColor;
-          b.setAttribute('aria-pressed', String(prefs.tags.includes(id)));
-          b.addEventListener('click', () => dashboardUI.toggleTag(id));
-          tWrap.append(b);
+          b.dataset.mView = mode;
+          b.addEventListener('click', () => dashboardUI.setView(mode));
+          viewWrap.append(b);
+          viewBtns.set(mode, b);
         }
-      } else {
-        tWrap.append(el('span', 'm-sub', '还没有标签'));
+        nextBody.append(viewWrap);
+
+        // 2. 排序 (Sort)
+        nextBody.append(el('div', 'm-sec', '排序'));
+        const sortWrap = el('div', 'm-wrap');
+        for (const [sKey, fullLabel] of Object.entries(M.SORTS)) {
+          const shortLabel = SHORT_SORTS[sKey] || fullLabel;
+          const b = el('button', 'm-chip', shortLabel);
+          b.type = 'button';
+          b.dataset.mSort = sKey;
+          b.addEventListener('click', () => dashboardUI.sortBy(sKey));
+          sortWrap.append(b);
+          sortBtns.set(sKey, {btn: b, shortLabel});
+        }
+        nextBody.append(sortWrap);
+
+        // 3. 分组 + 管理分组
+        const gHead = el('div', 'm-sec-head');
+        gHead.append(el('div', 'm-sec', '分组'));
+        const gManage = el('button', 'm-sec-action', '管理分组');
+        gManage.type = 'button';
+        gManage.addEventListener('click', () => {
+          closeSheets();
+          onManage('groups', topHeader.querySelector('[aria-label="筛选和排序"]'));
+        });
+        gHead.append(gManage);
+        nextBody.append(gHead);
+
+        const gWrap = el('div', 'm-wrap');
+        const addGroupChip = (id, label) => {
+          const b = el('button', 'm-chip', label);
+          b.type = 'button';
+          b.dataset.mGroup = id;
+          b.addEventListener('click', () => {
+            if (id === '__all_devices') dashboardUI.clearGroup();
+            else dashboardUI.selectGroup(id);
+          });
+          gWrap.append(b);
+          groupBtns.set(id, b);
+        };
+        addGroupChip('__all_devices', '全部设备');
+        addGroupChip(M.ALL_GROUPS, '全部分组');
+        for (const g of sortedGroups) {
+          addGroupChip(g.id, `${g.name} ${totals.groups.get(g.id) || 0}`);
+        }
+        if (ungroupedCount > 0 && sortedGroups.length > 0) {
+          addGroupChip(M.UNGROUPED, `未分组 ${ungroupedCount}`);
+        }
+        nextBody.append(gWrap);
+
+        // 4. 标签 + 管理标签
+        const tHead = el('div', 'm-sec-head');
+        tHead.append(el('div', 'm-sec', '标签'));
+        const tManage = el('button', 'm-sec-action', '管理标签');
+        tManage.type = 'button';
+        tManage.addEventListener('click', () => {
+          closeSheets();
+          onManage('tags', topHeader.querySelector('[aria-label="筛选和排序"]'));
+        });
+        tHead.append(tManage);
+        nextBody.append(tHead);
+
+        const tWrap = el('div', 'm-wrap');
+        if (tagRows.length) {
+          for (const [id, name, count, color] of tagRows) {
+            const b = el('button', 'm-chip', `${name} ${count}`);
+            b.type = 'button';
+            b.dataset.mTag = id;
+            const validColor = VALID_TAG_COLOR(color);
+            if (validColor) b.dataset.tagColor = validColor;
+            b.addEventListener('click', () => dashboardUI.toggleTag(id));
+            tWrap.append(b);
+            tagBtns.set(id, b);
+          }
+        } else {
+          tWrap.append(el('span', 'm-sub', '还没有标签'));
+        }
+        nextBody.append(tWrap);
+
+        // 5. 国家/地区 (incl. YouTube 无广告地区)
+        nextBody.append(el('div', 'm-sec', '国家/地区'));
+        const cWrap = el('div', 'm-wrap');
+        for (const [code, label, count] of countryRows) {
+          const b = el('button', 'm-chip', `${label} ${count}`);
+          b.type = 'button';
+          b.dataset.mCountry = code;
+          b.addEventListener('click', () => dashboardUI.toggleCountry(code));
+          cWrap.append(b);
+          countryBtns.set(code, b);
+        }
+        const ytBtn = el('button', 'm-chip');
+        ytBtn.type = 'button';
+        ytBtn.dataset.mYoutube = 'ad-free';
+        const ytDot = el('i', 'm-yt-dot');
+        ytDot.setAttribute('aria-hidden', 'true');
+        const ytText = doc.createTextNode('');
+        ytBtn.append(ytDot, ytText);
+        ytBtn.addEventListener('click', () => dashboardUI.toggleYoutubeAdFree());
+        cWrap.append(ytBtn);
+        nextBody.append(cWrap);
+
+        // Footer: 清除 + 显示 N 台
+        const foot = el('div', 'm-sheet-foot');
+        const resetBtn = el('button', 'm-btn', '清除');
+        resetBtn.type = 'button';
+        resetBtn.addEventListener('click', () => {
+          searchInput.value = '';
+          dashboardUI.clearFilters();
+        });
+        const doneBtn = el('button', 'm-btn primary', '');
+        doneBtn.type = 'button';
+        doneBtn.addEventListener('click', () => closeSheets());
+        foot.append(resetBtn, doneBtn);
+
+        filterSheet.replaceChildren(h3, nextBody, foot);
+        if (savedScroll) nextBody.scrollTop = savedScroll;
+        filterView = {structKey, viewBtns, sortBtns, groupBtns, tagBtns, countryBtns, ytBtn, ytText, doneBtn};
       }
-      nextBody.append(tWrap);
 
-      // 5. 国家/地区 (incl. YouTube 无广告地区)
-      nextBody.append(el('div', 'm-sec', '国家/地区'));
-      const cWrap = el('div', 'm-wrap');
-      for (const [code, label, count] of countryRows) {
-        const b = el('button', 'm-chip', `${label} ${count}`);
-        b.type = 'button';
-        b.dataset.mCountry = code;
-        b.setAttribute('aria-pressed', String(prefs.countries.includes(code)));
-        b.addEventListener('click', () => dashboardUI.toggleCountry(code));
-        cWrap.append(b);
+      // Incremental state update in place so live SSE ticks never drop taps or jump scroll.
+      const setPressed = (btn, on) => {
+        const val = String(Boolean(on));
+        if (btn.getAttribute('aria-pressed') !== val) btn.setAttribute('aria-pressed', val);
+      };
+      for (const [mode, btn] of filterView.viewBtns) setPressed(btn, activeView === mode);
+      for (const [sKey, {btn, shortLabel}] of filterView.sortBtns) {
+        const active = prefs.sort === sKey;
+        setPressed(btn, active);
+        const nextLabel = shortLabel + (active ? (prefs.sortDir === 'desc' ? ' ↓' : ' ↑') : '');
+        if (btn.textContent !== nextLabel) btn.textContent = nextLabel;
       }
-      const ytBtn = el('button', 'm-chip');
-      ytBtn.type = 'button';
-      ytBtn.dataset.mYoutube = 'ad-free';
-      ytBtn.setAttribute('aria-pressed', String(prefs.youtubeRegions.includes(M.AD_FREE)));
-      const ytDot = el('i', 'm-yt-dot');
-      ytDot.setAttribute('aria-hidden', 'true');
-      ytBtn.append(ytDot, doc.createTextNode(`YouTube 无广告地区 ${model.youtubeFreeCount}`));
-      ytBtn.addEventListener('click', () => dashboardUI.toggleYoutubeAdFree());
-      cWrap.append(ytBtn);
-      nextBody.append(cWrap);
-
-      // Footer: 清除 + 显示 N 台
-      const foot = el('div', 'm-sheet-foot');
-      const resetBtn = el('button', 'm-btn', '清除');
-      resetBtn.type = 'button';
-      resetBtn.addEventListener('click', () => {
-        searchInput.value = '';
-        dashboardUI.clearFilters();
-      });
-      const doneBtn = el('button', 'm-btn primary', `显示 ${model.list.length} 台`);
-      doneBtn.type = 'button';
-      doneBtn.addEventListener('click', () => closeSheets());
-      foot.append(resetBtn, doneBtn);
-
-      filterSheet.replaceChildren(h3, nextBody, foot);
-      if (savedScroll) nextBody.scrollTop = savedScroll;
+      for (const [id, btn] of filterView.groupBtns) {
+        setPressed(btn, id === '__all_devices' ? !prefs.groups.length : prefs.groups.includes(id));
+      }
+      for (const [id, btn] of filterView.tagBtns) setPressed(btn, prefs.tags.includes(id));
+      for (const [code, btn] of filterView.countryBtns) setPressed(btn, prefs.countries.includes(code));
+      setPressed(filterView.ytBtn, prefs.youtubeRegions.includes(M.AD_FREE));
+      const ytLabel = `YouTube 无广告地区 ${model.youtubeFreeCount}`;
+      if (filterView.ytText.nodeValue !== ytLabel) filterView.ytText.nodeValue = ytLabel;
+      const doneLabel = `显示 ${model.list.length} 台`;
+      if (filterView.doneBtn.textContent !== doneLabel) filterView.doneBtn.textContent = doneLabel;
     }
 
     function formatShortClockTime(date, timezone) {
@@ -789,7 +831,8 @@
     const onBreakpoint = () => {
       syncVisibility();
       if (phone.matches && lastState) {
-        lastTopKey = lastChipsKey = lastSettingsKey = lastFilterKey = '';
+        lastTopKey = lastChipsKey = lastSettingsKey = '';
+        filterView = null;
         update(lastState);
       }
     };

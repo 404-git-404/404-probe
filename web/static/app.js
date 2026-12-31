@@ -109,15 +109,64 @@ mobileUI = globalThis.MobileUI?.create({
   onAddAgent:()=>openEnrollment(),
   onExpense:trigger=>expenseDialog.open(trigger),
   onUpgradeAll:()=>document.querySelector('#overview-upgrade-all')?.click(),
+  onOpenDetails:(id,trigger)=>deviceDetails.open(id,'overview',trigger),
   clock:panelClock,
   displayNow:dashboardTime,
 }) || null;
+function detailAttentionReasons(agent) {
+  if (!agent) return [];
+  const now = dashboardTime();
+  const list = [], seen = new Set();
+  const push = text => { if (text && !seen.has(text)) { seen.add(text); list.push(text); } };
+  const f = DashboardModel.flags(agent, serverBuild, now);
+  const diskAlert = DashboardModel.diskAlertState(agent, now);
+  for (const ev of diskAlert.active) push(DashboardModel.diskEventHeadline(ev, agent, {active: true, now}));
+  const capAlert = agent.resources?.disk_usage_alert;
+  const capText = DashboardModel.diskUsageAlert(agent, now);
+  if (capAlert && !DashboardModel.resourcesOld(agent, now)) {
+    const pct = Number.isFinite(capAlert.percent) ? Math.round(capAlert.percent) : null;
+    if (pct != null && capAlert.mount) push(`磁盘已用 ${pct}%（${capAlert.mount}）`);
+    else if (capText) push(capText);
+  } else if (f.resources && DashboardModel.resourcePercent(agent, 'disk_percent') >= 90) {
+    push(`磁盘已用 ${Math.round(DashboardModel.resourcePercent(agent, 'disk_percent'))}%`);
+  }
+  if (f.resources && DashboardModel.resourcePercent(agent, 'cpu_percent') >= 90) {
+    push(`CPU 使用率 ${Math.round(DashboardModel.resourcePercent(agent, 'cpu_percent'))}%`);
+  }
+  if (f.resources && DashboardModel.resourcePercent(agent, 'ram_percent') >= 90) {
+    push(`内存使用率 ${Math.round(DashboardModel.resourcePercent(agent, 'ram_percent'))}%`);
+  }
+  if (f.network) push('网络质量告警');
+  if (f.traffic && agent.plan?.quota_bytes > 0 && Number.isFinite(agent.plan?.usage_bytes)) {
+    push(`套餐流量已用 ${Math.round(100 * agent.plan.usage_bytes / agent.plan.quota_bytes)}%`);
+  }
+  for (const [label] of DashboardModel.systemBadges(agent, false)) push(label);
+  const lostDays = DashboardModel.lostContactDays(agent);
+  if (lostDays != null) push(`已失联 ${lostDays} 天`);
+  const lc = DashboardModel.lifecycle(agent);
+  if (lc === 'offline' && !lostDays && !diskAlert.active.length) push('设备离线');
+  const due = DashboardModel.renewal(agent, now);
+  if (due.type === 'overdue') push(`续费已逾期 ${Math.abs(due.days || 0)} 天`);
+  else if (due.type === 'due_soon' && Number.isInteger(due.days)) push(due.days === 0 ? '今天需要续费' : `${due.days} 天后续费`);
+  return list;
+}
+function detailBackLabel() {
+  const cur = dashboardUI.page();
+  if (cur === 'network' || cur.startsWith('network/')) return '网络';
+  if (cur === 'outbounds' || cur.startsWith('outbounds/')) return '出站';
+  if (cur === 'settings' || Object.hasOwn(globalThis.MobileUI?.SETTINGS_TITLES || {}, cur)) return '设置';
+  return '设备';
+}
 let deviceDetailsController;
 const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
   management: agent => detailsFor(agent.agent_id)?.management,
   overview: agent => detailsFor(agent.agent_id)?.overview,
   upgradeTargets: id => loadDetailUpgradeTargets(id),
+  attentionReasons: detailAttentionReasons,
+  backLabel: detailBackLabel,
+  onNavigateNetwork: id => dashboardUI.openNetwork(id, {replace: true}),
+  onNavigateOutbounds: id => dashboardUI.openOutbounds(id, {replace: true}),
   // Revealed IP addresses never outlive the dialog or a switch to another Agent.
   conceal: () => { resetDetailPoll(); securityBaselineFeedbackMap.clear(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
   onTabChange: resetDetailPoll,
@@ -2892,7 +2941,10 @@ function createAgentCard(initialAgent) {
     price.textContent = compactPrice(agent.plan);
     const editHint = document.createElement('span');
     editHint.className = 'c7-money-side';
-    editHint.textContent = agent.plan ? '编辑套餐 ✎' : '添加套餐 ✎';
+    const editHintLabel = document.createElement('span');
+    editHintLabel.className = 'm-hide';
+    editHintLabel.textContent = agent.plan ? '编辑套餐 ' : '添加套餐 ';
+    editHint.append(editHintLabel, '✎');
     editPlan.title = agent.plan ? '编辑套餐' : '添加套餐';
     editPlan.append(price, editHint);
     editPlan.disabled = planActionBlocked(agent);
@@ -2966,7 +3018,7 @@ function createAgentCard(initialAgent) {
       selectorView.refresh(agent.agent_id);
       const deadline = planDeadline(agent); renewPlan.className = `renew-plan c7-money ${deadline.tone}`; setCardText(due, deadline.label);
       setCardText(price, compactPrice(agent.plan));
-      setCardText(editHint, agent.plan ? '编辑套餐 ✎' : '添加套餐 ✎'); editPlan.title = agent.plan ? '编辑套餐' : '添加套餐';
+      setCardText(editHintLabel, agent.plan ? '编辑套餐 ' : '添加套餐 '); editPlan.title = agent.plan ? '编辑套餐' : '添加套餐';
       editPlan.disabled = planActionBlocked(agent);
       renewPlan.disabled=!mutationCSRFToken||agent.revoked||agentState.busy(agent.agent_id,'plan')||agentState.blocked(agent.agent_id);
       showOffline();

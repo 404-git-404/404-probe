@@ -167,14 +167,19 @@
         const lines=new Map(machine.lines.map(line=>[line.slot,line]));
         const quality=objects.map((name,i)=>{
           const object=machine.objects[i];
-          if(!object)return cell('—');
+          if(!object)return '<td class="net-number m-net-empty-slot">—</td>';
           const line=lines.get(object.slot),status=objectTone(object,line);
           const emptyLabel=status==='disabled'||status==='no_data'?labels[status]:'';
           const showStats=line&&(!emptyLabel||line.stats.samples>0);
-          return '<td><div class="net-cell" data-tone="'+(status==='disabled'?status:qualityTone[line?.stats?.state]||status)+'"><div>'+
-            (name?'':'<small class="net-object-name">'+escape(targetLabel(object,i))+'</small>')+
+          const objLabel=targetLabel(object,i);
+          const lossVal=showStats?line.stats.packet_loss_percent:null;
+          const mobileLoss=lossVal!=null&&lossVal>0?'丢包 '+number(lossVal)+'%':'';
+          return '<td class="m-net-target"><div class="net-cell" data-tone="'+(status==='disabled'?status:qualityTone[line?.stats?.state]||status)+'"><div>'+
+            '<span class="m-isp">'+escape(objLabel)+'</span>'+
+            (name?'':'<small class="net-object-name">'+escape(objLabel)+'</small>')+
             (showStats?(emptyLabel?'<small>'+emptyLabel+'</small>':'')+
-              '<strong>'+ms(line.stats.p50_ms)+'</strong><small>抖动 '+number(line.stats.jitter_ms)+' · '+loss+' '+lossText(line.stats)+'</small>':
+              '<strong>'+ms(line.stats.p50_ms)+'</strong><small class="net-cell-meta">抖动 '+number(line.stats.jitter_ms)+' · '+loss+' '+lossText(line.stats)+'</small>'+
+              (mobileLoss?'<small class="m-loss">'+escape(mobileLoss)+'</small>':''):
               '<strong>'+emptyLabel+'</strong>')+'</div>'+(showStats?charts.spark(line.spark):'')+'</div></td>';
         }).join('');
         const alert=machine.lines.find(line=>line.alert);
@@ -184,7 +189,7 @@
           status==='offline'&&machine.offline_since?'离线 '+duration(result.now-machine.offline_since):labels[status];
         const id=escape(machine.agent_id);
         return '<tr data-net-agent="'+id+'"><th scope="row"><button type="button" class="net-machine-link" data-net-agent="'+id+'">'+
-          symbol(status)+escape(machine.name)+badge(machine)+'</button></th>'+quality+cell(pill(status,description),'')+cell(machine.alerts_30d||'—')+'</tr>';
+          symbol(status)+escape(machine.name)+badge(machine)+'</button></th>'+quality+cell(pill(status,description),'m-state')+cell(machine.alerts_30d||'—')+'</tr>';
       }).join('');
       return table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet');
     }
@@ -255,7 +260,8 @@
         items.push('<span class="net-warn">Agent 时钟偏差超过 1 分钟</span>');
       }
       return '<header class="net-heading"><h2>'+escape(machine.name)+badge(machine)+'</h2>'+
-        '<div class="net-head-summary" aria-label="机器网络总览">'+items.join('<span class="net-head-sep" aria-hidden="true">·</span>')+'</div></header>';
+        '<div class="net-head-summary" aria-label="机器网络总览">'+items.join('<span class="net-head-sep" aria-hidden="true">·</span>')+'</div></header>'+
+        '<div class="m-sumline" aria-label="机器网络摘要"><span>网络评分 <b data-m-net-score>数据不足</b></span><span>门槛 <b>'+machine.slow_threshold_ms+' / '+(2*machine.slow_threshold_ms)+' ms</b></span><span>30 天告警 <b>'+machine.alerts_30d+'</b></span></div>';
     }
 
     function renderRailItem(item,machine){
@@ -323,9 +329,12 @@
       const machine=result.machines[0];
       const resolution=lines.find(line=>line.history)?.history.resolution_ms;
       const resLabel=charts.resolutionLabel(resolution);
-      const rangeMeta=state.zoom
-        ?dateTime(result.start)+' – '+dateTime(result.end)+' · 分辨率 '+resLabel
-        :'分辨率 '+resLabel+' · 拖动放大';
+      const isPhone=Boolean(root.matchMedia?.('(max-width:44rem)')?.matches);
+      const rangeMeta=isPhone
+        ?'手指在图上滑动，看每一刻的数值'
+        :(state.zoom
+          ?dateTime(result.start)+' – '+dateTime(result.end)+' · 分辨率 '+resLabel
+          :'分辨率 '+resLabel+' · 拖动放大');
       const railHTML=lines.map(item=>renderRailItem(item,machine)).join('');
       return '<section class="net-panel net-charts" aria-label="延迟抖动与丢包率趋势图">'+
         '<header class="net-panel-head net-charts-head">'+
@@ -616,9 +625,14 @@
     }
 
     function updateScore(){
+      const model=lastResult?.machines[0]&&root.DeviceScores?root.DeviceScores.forAgent(lastResult.machines[0]):null;
       const badgeEl=host.querySelector('.score-network-badge');
-      if(badgeEl&&lastResult?.machines[0]&&root.DeviceScores){
-        root.DeviceScores.networkBadge(badgeEl,root.DeviceScores.forAgent(lastResult.machines[0]));
+      if(badgeEl&&model)root.DeviceScores.networkBadge(badgeEl,model);
+      const mobileScore=host.querySelector('[data-m-net-score]');
+      if(mobileScore){
+        const score=model?.network;
+        const shown=typeof score?.score==='number'&&['SSS','SS','S','A','B','C','D'].includes(score.grade);
+        mobileScore.textContent=shown?String(Math.round(score.score)):'数据不足';
       }
     }
 

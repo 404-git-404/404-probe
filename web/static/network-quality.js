@@ -123,8 +123,10 @@
       faceA.append(tip);
     }
     const hideTips=()=>hideTip();
+    const dismissOutsideTip=event=>{if(activeTip&&!activeTip.cell?.contains?.(event.target)&&!activeTip.card.tip.contains(event.target))hideTip();};
     root.addEventListener?.('scroll',hideTips,{capture:true,passive:true});
     root.addEventListener?.('resize',hideTips,{passive:true});
+    doc.addEventListener?.('pointerdown',dismissOutsideTip,{capture:true,passive:true});
     function showTip(card,cell) {
       const text=cell.tipText;
       if(!text||!cell.isConnected||!cell.getClientRects().length){hideTip(card);return;}
@@ -152,9 +154,10 @@
       head.append(title,sub,tabs,settings);
       const content=el('div','nq7-rows');card.rows=new Map();
       const tip=el('div','nq7-tip');tip.hidden=true;tip.setAttribute('role','tooltip');
-      content.addEventListener('pointerover',event=>{if(event.pointerType==='touch')return;const cell=event.target?.closest?.('.nq7-b[data-i]');if(cell)showTip(card,cell);});
-      content.addEventListener('pointerout',event=>{if(event.pointerType==='touch')return;if(!event.relatedTarget?.closest?.('.nq7-b[data-i]'))hideTip(card);});content.addEventListener('pointerleave',event=>{if(event.pointerType==='touch')return;hideTip(card);});
-      content.addEventListener('click',event=>{const cell=event.target?.closest?.('.nq7-b[data-i]');if(!cell)return;if(!card.tip.hidden&&card.tipCell===cell){hideTip(card);card.tipCell=null;}else{card.tipCell=cell;showTip(card,cell);}});
+      const isTouchInput=event=>event?.pointerType==='touch'||Boolean(root.matchMedia?.('(pointer:coarse)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
+      content.addEventListener('pointerover',event=>{if(isTouchInput(event))return;const cell=event.target?.closest?.('.nq7-b[data-i]');if(cell)showTip(card,cell);});
+      content.addEventListener('pointerout',event=>{if(isTouchInput(event))return;if(!event.relatedTarget?.closest?.('.nq7-b[data-i]'))hideTip(card);});content.addEventListener('pointerleave',event=>{if(isTouchInput(event))return;hideTip(card);});
+      content.addEventListener('click',event=>{if(!isTouchInput(event))return;const cell=event.target?.closest?.('.nq7-b[data-i]');if(!cell)return;event.stopPropagation();if(activeTip?.card===card&&activeTip.cell===cell){hideTip(card);}else{showTip(card,cell);}});
       faceA.append(head,content,tip);
       Object.assign(card,{faceA,head,sub,tabs,content,tip});
       card.node.append(faceA);
@@ -797,7 +800,7 @@
       openSettings(id,trigger){const c=cards.get(id);if(c)openPanel(c,trigger);},
       historyTargets(id){const c=cards.get(id);return (c?.config?.targets||[]).filter(t=>t.id).map(t=>({...t,label:`${C.slotLabel(c.config,t.slot)} · ${t.protocol.toUpperCase()} · ${t.family==='ipv4'?'V4':'V6'}${t.status==='active'?'':' · 当前未检测'}`}));},
       ensureHistoryTargets(id){const c=cards.get(id);return c&&!c.config?loadConfig(c,true):Promise.resolve();},
-      close(){root.removeEventListener?.('scroll',hideTips,true);root.removeEventListener?.('resize',hideTips);closed=true;if(timer)clear(timer);observer?.disconnect();closePanel(true);closeHistory();for(const c of [...cards.values()])retire(c);queue.release(dialogOwner);if(!coordinator)queue.close();
+      close(){root.removeEventListener?.('scroll',hideTips,true);root.removeEventListener?.('resize',hideTips);doc.removeEventListener?.('pointerdown',dismissOutsideTip,true);closed=true;if(timer)clear(timer);observer?.disconnect();closePanel(true);closeHistory();for(const c of [...cards.values()])retire(c);queue.release(dialogOwner);if(!coordinator)queue.close();
       doc.removeEventListener('keydown',keydown);root.removeEventListener?.('404-probe:themechange',themeChanged);root.removeEventListener?.('404-probe:network-targets-changed',targetsChanged);doc.removeEventListener('visibilitychange',visibility);
       if(!observer){root.removeEventListener?.('scroll',fallbackVisibility);root.removeEventListener?.('resize',fallbackVisibility);}
       dialog.removeEventListener('cancel',cancelDialog);dialog.removeEventListener('close',dialogClosed);dialog.removeEventListener('click',backdrop);},

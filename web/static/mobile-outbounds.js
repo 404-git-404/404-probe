@@ -33,6 +33,7 @@
     let activeCardCount = 0;
     let lastListKey = '';
     let activePick = null; // {agentID, groupName}
+    let sheetView = null; // persistent DOM refs for open sheet to avoid swallowing clicks on live updates
     let delayResults = new Map(); // choiceName -> {state, ms?, text}
     let delayError = null; // {tone, text}
     let graphNodes = new Map(); // choiceName -> {type, current, delay_ms}
@@ -49,6 +50,10 @@
       const wrap = doc.createElement('span');
       wrap.innerHTML = CHEVRON_SVG;
       return wrap.firstElementChild;
+    };
+    const setText = (node, value) => {
+      const next = value == null ? '' : String(value);
+      if (node.textContent !== next) node.textContent = next;
     };
 
     function activeSnapshot() {
@@ -97,6 +102,7 @@
         selectorController.close(activePick.agentID);
         activePick = null;
       }
+      sheetView = null;
       delayResults = new Map();
       delayError = null;
       graphNodes = new Map();
@@ -155,6 +161,124 @@
       return {text: '', tone: ''};
     }
 
+    function buildSheetView(agentID, groupName, choices) {
+      const h3 = el('h3', '', groupName);
+      const sub = el('div', 'm-sub', '');
+      const msgWrap = el('div', 'm-ob-msgs');
+      msgWrap.hidden = true;
+      const listBody = el('div', 'm-sheet-body');
+      listBody.setAttribute('role', 'radiogroup');
+      listBody.setAttribute('aria-label', `${groupName} 出口列表`);
+
+      const rows = new Map();
+      const view = {
+        key: JSON.stringify([agentID, groupName, choices]),
+        agentID,
+        groupName,
+        choices: choices.slice(),
+        h3,
+        sub,
+        msgWrap,
+        msgKey: '',
+        listBody,
+        rows,
+        testBtn: null,
+        swBtn: null,
+        busySwitch: false,
+        canSwitch: false,
+        pick: '',
+      };
+
+      for (const choice of choices) {
+        const row = el('button', 'm-ex');
+        row.type = 'button';
+        row.setAttribute('role', 'radio');
+        row.setAttribute('aria-checked', 'false');
+        row.dataset.mChoice = choice;
+
+        const radio = el('i');
+        radio.setAttribute('aria-hidden', 'true');
+        const labelB = el('b');
+        const nameText = doc.createTextNode(choice);
+        const subSmall = el('small', '', '');
+        subSmall.hidden = true;
+        labelB.append(nameText, subSmall);
+        const delaySpan = el('span', '', '');
+
+        row.append(radio, labelB, delaySpan);
+        row.addEventListener('click', () => {
+          if (view.busySwitch) return;
+          delayError = null;
+          selectorController.draft(view.agentID, view.groupName, choice);
+        });
+        listBody.append(row);
+        rows.set(choice, {row, subSmall, delaySpan});
+      }
+
+      const foot = el('div', 'm-sheet-foot');
+      const testBtn = el('button', 'm-btn', '测试延迟');
+      testBtn.type = 'button';
+      testBtn.dataset.mObTest = '1';
+      testBtn.addEventListener('click', () => {
+        if (isStaleSnapshot()) {
+          activeSnapshot()?.guard?.(() => testBtn.click());
+          return;
+        }
+        if (testBtn.disabled) return;
+        delayError = null;
+        delayTester.start(view.agentID, view.choices, {
+          onResult(name, result) {
+            if (result) delayResults.set(name, result);
+            else delayResults.delete(name);
+            paintSheet();
+          },
+          onError(code, message) {
+            delayError = {tone: code === 'delay_running' || code === 'unsupported' ? 'warn' : 'error', text: message};
+            paintSheet();
+          },
+          onDone() {
+            paintSheet();
+          },
+        });
+        paintSheet();
+      });
+
+      const swBtn = el('button', 'm-btn primary', '选择一个出口');
+      swBtn.type = 'button';
+      swBtn.dataset.mObSwitch = '1';
+      swBtn.dataset.switchExit = '1';
+      swBtn.addEventListener('click', async () => {
+        if (isStaleSnapshot()) {
+          activeSnapshot()?.guard?.(() => swBtn.click());
+          return;
+        }
+        if (!view.canSwitch) return;
+        const targetPick = view.pick;
+        const targetAgent = view.agentID;
+        const targetGroup = view.groupName;
+        delayError = null;
+        switching = true;
+        paintSheet();
+        const ok = await selectorController.submit(targetAgent, targetGroup, targetPick);
+        switching = false;
+        if (ok) {
+          onSwitched(targetAgent);
+          if (activePick?.agentID === targetAgent && activePick?.groupName === targetGroup) {
+            mobileUI?.closeSheets();
+          }
+          paintList(true);
+        } else {
+          paintSheet();
+        }
+      });
+
+      view.testBtn = testBtn;
+      view.swBtn = swBtn;
+      foot.append(testBtn, swBtn);
+      sheet.replaceChildren(h3, sub, msgWrap, listBody, foot);
+      return view;
+    }
+
     function paintSheet() {
       if (!activePick) return;
       const {agentID, groupName} = activePick;
@@ -175,127 +299,76 @@
       const testing = delayTester.active();
       const status = g.feedback || g.recovered;
 
-      const bodyEl = sheet.querySelector('.m-sheet-body');
-      const savedScroll = bodyEl ? bodyEl.scrollTop : 0;
+      const structKey = JSON.stringify([agentID, groupName, choices]);
+      if (!sheetView || sheetView.key !== structKey) {
+        const prevScroll = sheetView?.listBody ? sheetView.listBody.scrollTop : 0;
+        sheetView = buildSheetView(agentID, groupName, choices);
+        if (prevScroll) sheetView.listBody.scrollTop = prevScroll;
+      }
 
-      const h3 = el('h3', '', groupName);
-      const sub = el('div', 'm-sub', `${agent.name || agent.state?.hostname || '未命名设备'} · 现在走「${selector.current || '—'}」`);
+      sheetView.busySwitch = busySwitch;
+      sheetView.pick = pick;
 
-      const msgNodes = [];
-      const pushMsg = (text, tone) => {
-        if (!text) return;
-        const box = el('div', 'm-ob-msg', text);
-        box.dataset.tone = tone;
-        if (tone === 'error') box.setAttribute('role', 'alert');
-        else box.setAttribute('role', 'status');
-        msgNodes.push(box);
-      };
-      if (stale) pushMsg('正在获取最新状态，连上后可切换', 'warn');
-      else if (blockedReason) pushMsg(blockedReason, 'error');
-      else if (status && !status.pending) {
-        pushMsg(status.message, status.error ? 'error' : status.uncertain ? 'warn' : 'ok');
+      setText(sheetView.sub, `${agent.name || agent.state?.hostname || '未命名设备'} · 现在走「${selector.current || '—'}」`);
+
+      const msgs = [];
+      if (stale) msgs.push(['正在获取最新状态，连上后可切换', 'warn']);
+      else if (blockedReason) msgs.push([blockedReason, 'error']);
+      else if (status && !status.pending && status.message) {
+        msgs.push([status.message, status.error ? 'error' : status.uncertain ? 'warn' : 'ok']);
       } else if (m.recoveryMessage) {
-        pushMsg(m.recoveryMessage, 'warn');
+        msgs.push([m.recoveryMessage, 'warn']);
       }
-      if (delayError) pushMsg(delayError.text, delayError.tone);
+      if (delayError?.text) msgs.push([delayError.text, delayError.tone || 'error']);
 
-      const listBody = el('div', 'm-sheet-body');
-      listBody.setAttribute('role', 'radiogroup');
-      listBody.setAttribute('aria-label', `${groupName} 出口列表`);
+      const nextMsgKey = JSON.stringify(msgs);
+      if (nextMsgKey !== sheetView.msgKey) {
+        sheetView.msgKey = nextMsgKey;
+        sheetView.msgWrap.hidden = !msgs.length;
+        sheetView.msgWrap.replaceChildren(...msgs.map(([text, tone]) => {
+          const box = el('div', 'm-ob-msg', text);
+          box.dataset.tone = tone;
+          if (tone === 'error') box.setAttribute('role', 'alert');
+          else box.setAttribute('role', 'status');
+          return box;
+        }));
+      }
+
       for (const choice of choices) {
-        const row = el('button', 'm-ex');
-        row.type = 'button';
-        row.setAttribute('role', 'radio');
-        row.setAttribute('aria-checked', String(choice === pick));
-        row.dataset.mChoice = choice;
-        row.disabled = busySwitch;
+        const refs = sheetView.rows.get(choice);
+        if (!refs) continue;
+        const checked = String(choice === pick);
+        if (refs.row.getAttribute('aria-checked') !== checked) refs.row.setAttribute('aria-checked', checked);
+        if (refs.row.disabled !== busySwitch) refs.row.disabled = busySwitch;
 
-        const radio = el('i');
-        radio.setAttribute('aria-hidden', 'true');
-        const labelB = el('b', '', choice);
         const node = graphNodes.get(choice);
-        if (node && node.type === 'urltest' && node.current) {
-          labelB.append(el('small', '', `现在是 ${node.current}`));
-        }
-        const delayInfo = formatChoiceDelay(choice);
-        const delaySpan = el('span', '', delayInfo.text);
-        if (delayInfo.tone) delaySpan.dataset.tone = delayInfo.tone;
+        const subText = node && node.type === 'urltest' && node.current ? `现在是 ${node.current}` : '';
+        refs.subSmall.hidden = !subText;
+        if (subText) setText(refs.subSmall, subText);
 
-        row.append(radio, labelB, delaySpan);
-        row.addEventListener('click', () => {
-          if (busySwitch) return;
-          delayError = null;
-          selectorController.draft(agentID, groupName, choice);
-        });
-        listBody.append(row);
+        const delayInfo = formatChoiceDelay(choice);
+        setText(refs.delaySpan, delayInfo.text);
+        if (delayInfo.tone) {
+          if (refs.delaySpan.dataset.tone !== delayInfo.tone) refs.delaySpan.dataset.tone = delayInfo.tone;
+        } else if (refs.delaySpan.dataset.tone) {
+          delete refs.delaySpan.dataset.tone;
+        }
       }
 
-      const foot = el('div', 'm-sheet-foot');
-      const testBtn = el('button', 'm-btn', testing ? '测试中…' : '测试延迟');
-      testBtn.type = 'button';
-      testBtn.dataset.mObTest = '1';
-      testBtn.disabled = Boolean(testing || busySwitch || stale || blockedReason || !choices.length);
-      testBtn.addEventListener('click', () => {
-        if (isStaleSnapshot()) {
-          activeSnapshot()?.guard?.(() => testBtn.click());
-          return;
-        }
-        delayError = null;
-        delayTester.start(agentID, choices, {
-          onResult(name, result) {
-            if (result) delayResults.set(name, result);
-            else delayResults.delete(name);
-            paintSheet();
-          },
-          onError(code, message) {
-            delayError = {tone: code === 'delay_running' || code === 'unsupported' ? 'warn' : 'error', text: message};
-            paintSheet();
-          },
-          onDone() {
-            paintSheet();
-          },
-        });
-        paintSheet();
-      });
+      setText(sheetView.testBtn, testing ? '测试中…' : '测试延迟');
+      sheetView.testBtn.disabled = Boolean(testing || busySwitch || stale || blockedReason || !choices.length);
 
       const canSwitch = Boolean(
         !busySwitch && !stale && !blockedReason && !m.inspection && !m.recoveryIncomplete && !g.remotePending &&
         choices.includes(pick) && pick !== selector.current
       );
+      sheetView.canSwitch = canSwitch;
       const swLabel = busySwitch ? '正在切换…'
         : m.inspection ? '正在核对…'
         : pick === selector.current ? '选择一个出口'
         : `切换到 ${pick}`;
-      const swBtn = el('button', 'm-btn primary', swLabel);
-      swBtn.type = 'button';
-      swBtn.dataset.mObSwitch = '1';
-      swBtn.dataset.switchExit = '1';
-      swBtn.disabled = !canSwitch;
-      swBtn.addEventListener('click', async () => {
-        if (isStaleSnapshot()) {
-          activeSnapshot()?.guard?.(() => swBtn.click());
-          return;
-        }
-        if (!canSwitch) return;
-        delayError = null;
-        switching = true;
-        paintSheet();
-        const ok = await selectorController.submit(agentID, groupName, pick);
-        switching = false;
-        if (ok) {
-          onSwitched(agentID);
-          if (activePick?.agentID === agentID && activePick?.groupName === groupName) {
-            mobileUI?.closeSheets();
-          }
-          paintList(true);
-        } else {
-          paintSheet();
-        }
-      });
-
-      foot.append(testBtn, swBtn);
-      sheet.replaceChildren(h3, sub, ...msgNodes, listBody, foot);
-      if (savedScroll) listBody.scrollTop = savedScroll;
+      setText(sheetView.swBtn, swLabel);
+      sheetView.swBtn.disabled = !canSwitch;
     }
 
     function paintList(force = false) {
@@ -380,10 +453,19 @@
       host.replaceChildren(list);
 
       if (focusAgentID) {
-        const target = host.querySelector(`[data-agent-id="${CSS.escape(focusAgentID)}"]`);
-        if (target) {
-          focusAgentID = '';
-          target.scrollIntoView?.({block: 'nearest'});
+        const wantID = focusAgentID;
+        focusAgentID = '';
+        const scrollToTarget = () => {
+          if (!visible) return;
+          const target = host.querySelector(`[data-agent-id="${CSS.escape(wantID)}"]`) || host.querySelector('.m-fold');
+          if (target) {
+            target.scrollIntoView?.({block: 'start'});
+          }
+        };
+        if (typeof root.requestAnimationFrame === 'function') {
+          root.requestAnimationFrame(() => root.requestAnimationFrame(scrollToTarget));
+        } else {
+          scrollToTarget();
         }
       }
       return activeCardCount;

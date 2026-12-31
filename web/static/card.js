@@ -274,7 +274,7 @@
       alertSvg=diskAlertSVG(doc,17,'c7-ring-alert');
       alertSvg.toggleAttribute('hidden',true);
       box.append(alertSvg);
-      const isTapMode=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
+      const isTapMode=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(pointer:coarse)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
       root_.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&currentTip?.rich)showDiskTooltip(doc,root_,currentTip);});
       root_.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&activeDiskTip?.target===root_)hideDiskTooltip();});
       root_.addEventListener('click',e=>{

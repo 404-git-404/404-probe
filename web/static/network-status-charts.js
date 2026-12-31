@@ -126,9 +126,10 @@
     const visible=lines.filter(line=>!line.hidden);
     const sizeBox=mainBox||trafficBox;
     const scopeEl=sizeBox.closest('#network-placeholder')||globalThis.document?.documentElement;
-    let drag=null, hoverAt=null, hoverPlot=null, railFocusSlot=null, plotFocusSlot=null, geo=null;
+    let drag=null, scrub=null, touchActive=false, hoverAt=null, hoverPlot=null, railFocusSlot=null, plotFocusSlot=null, geo=null;
     let traffic=null;
     const events=new AbortController();
+    const isPhone=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches);
 
     const activeFocusSlot=()=>{
       const slot=railFocusSlot??plotFocusSlot;
@@ -535,7 +536,8 @@
     function positionTooltip(el,px,width){
       el.hidden=false;
       const tw=el.offsetWidth||240;
-      const left=px+16+tw>width-8?Math.max(8,px-tw-14):px+16;
+      let left=px+16+tw>width-8?Math.max(8,px-tw-14):px+16;
+      if(width<480)left=Math.max(4,Math.min(left,width-tw-4));
       el.style.left=left+'px';
       el.style.top='10px';
     }
@@ -620,9 +622,23 @@
       const topBound=()=>isTraffic?geo.trafficTop:isLoss?geo.top2:geo.top;
       const lowBound=()=>isTraffic?geo.trafficLow:isLoss?geo.low2:geo.low;
       const interactive=()=>geo&&(isTraffic?traffic:visible.length);
-      const listen=(name,fn)=>box.addEventListener(name,fn,{signal:events.signal});
+      const listen=(name,fn,opts)=>box.addEventListener(name,fn,{signal:events.signal,...opts});
       listen('pointermove',e=>{
-        if(!interactive()||(drag&&e.pointerId!==drag.pointer))return;
+        if(!interactive())return;
+        if(scrub&&scrub.pointer===e.pointerId){
+          const rect=box.getBoundingClientRect();
+          const px=e.clientX-rect.left;
+          const dx=Math.abs(e.clientX-scrub.startX), dy=Math.abs(e.clientY-scrub.startY);
+          if(!scrub.active){
+            if(dy>dx&&dy>6){scrub=null;clearHover();return;}
+            if(dx>=4)scrub.active=true;
+          }
+          const at=geo.timeFromX(clamp(px,geo.L,geo.W-geo.R));
+          hoverAt=at;hoverPlot=kind;
+          renderHover(at);
+          return;
+        }
+        if(e.pointerType==='touch'||(drag&&e.pointerId!==drag.pointer))return;
         const rect=box.getBoundingClientRect();
         const px=e.clientX-rect.left, py=e.clientY-rect.top;
         const topB=topBound(), lowB=lowBound();
@@ -645,10 +661,26 @@
         const px=e.clientX-rect.left, py=e.clientY-rect.top;
         const topB=topBound(), lowB=lowBound();
         if(px<geo.L||px>geo.W-geo.R||py<topB||py>lowB)return;
+        if(e.pointerType==='touch'||isPhone()){
+          touchActive=true;
+          scrub={pointer:e.pointerId,startX:e.clientX,startY:e.clientY,active:false};
+          const at=geo.timeFromX(px);
+          hoverAt=at;hoverPlot=kind;
+          renderHover(at);
+          return;
+        }
+        touchActive=false;
         drag={at:geo.timeFromX(px),startX:px,pointer:e.pointerId};
         box.setPointerCapture(e.pointerId);
       });
+      listen('touchmove',e=>{
+        if(scrub?.active&&e.cancelable)e.preventDefault();
+      },{passive:false});
       listen('pointerup',e=>{
+        if(scrub?.pointer===e.pointerId){
+          scrub=null;
+          return;
+        }
         if(drag?.pointer!==e.pointerId||!geo)return;
         const rect=box.getBoundingClientRect();
         const px=e.clientX-rect.left, a=drag.at, b=geo.timeFromX(px), moved=Math.abs(px-drag.startX);
@@ -657,13 +689,21 @@
         if(moved>=8&&Math.abs(b-a)>0)onZoom([Math.min(a,b),Math.max(a,b)]);
       });
       listen('pointercancel',e=>{
+        if(scrub?.pointer===e.pointerId){
+          scrub=null;
+          clearHover();
+          return;
+        }
         if(drag?.pointer!==e.pointerId)return;
         drag=null;
         renderBrush();
         clearHover();
       });
-      listen('pointerleave',()=>{if(!drag&&hoverPlot===kind)clearHover();});
-      listen('blur',()=>{if(hoverPlot===kind)clearHover();});
+      listen('pointerleave',e=>{
+        if(e.pointerType==='touch'||isPhone())return;
+        if(!drag&&hoverPlot===kind)clearHover();
+      });
+      listen('blur',()=>{if(hoverPlot===kind&&!touchActive)clearHover();});
       listen('keydown',e=>{
         if(!interactive())return;
         if(e.key==='Escape'){clearHover();return;}
@@ -676,6 +716,20 @@
         renderHover(hoverAt);
       });
     }
+
+    const doc=sizeBox.ownerDocument;
+    doc?.addEventListener('pointerdown',e=>{
+      if(!touchActive||hoverAt==null)return;
+      if(e.target?.closest?.('.net-chart'))return;
+      touchActive=false;
+      clearHover();
+    },{capture:true,passive:true,signal:events.signal});
+    root.addEventListener?.('scroll',()=>{
+      if(touchActive&&hoverAt!=null&&!scrub?.active){
+        touchActive=false;
+        clearHover();
+      }
+    },{capture:true,passive:true,signal:events.signal});
 
     if(rail){
       rail.addEventListener('pointerover',e=>{

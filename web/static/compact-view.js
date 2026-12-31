@@ -172,7 +172,7 @@
    btn.append(head,meters,sp);
 
    let currentAlerts=[];
-   const isTapMode=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
+   const isTapMode=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(pointer:coarse)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
    alertEl.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&currentAlerts.length)showAlertTooltip(doc,alertEl,currentAlerts);});
    alertEl.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&activeTip?.target===alertEl)hideAlertTooltip();});
    alertEl.addEventListener('click',e=>{

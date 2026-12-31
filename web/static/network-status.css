@@ -70,6 +70,7 @@
 #network-placeholder [data-series="8"] { --rc: var(--color-net-series-8); }
 
 #network-placeholder[hidden], #dashboard-network-machines[hidden], .net-tooltip[hidden], .net-alert-more-bar[hidden] { display: none; }
+#network-placeholder .m-isp, #network-placeholder .m-loss, #network-placeholder .m-sumline { display: none; }
 #dashboard-network-machines .net-machine-nav { padding-inline-start: .85rem; }
 .net-machine-nav > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
