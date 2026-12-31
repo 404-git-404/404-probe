@@ -1190,6 +1190,69 @@ test('S3: phone device details header wraps without clipping, and iPad cards sho
   }
 });
 
+test('S4: browser Back/Forward restores device details tab without empty steps, reload restores details, and address bar escape works', async t => {
+  const {f} = await s2Fixture(t);
+  const {page, errors} = await openContext(t, f, {width: 390, height: 844});
+  const details = page.locator('#device-details');
+
+  // Case 2: Network list -> Network detail -> Device details (switch to Management tab) -> Back -> Forward -> Back.
+  await page.locator('#m-tabs [data-m-tab="network"]').tap();
+  await page.locator('#network-placeholder .net-fleet tbody tr').first().waitFor({state: 'visible'});
+  await page.locator(`#network-placeholder .net-fleet tr[data-net-agent="${ID(0)}"]`).tap();
+  await page.locator('#network-placeholder .net-chart-main svg').waitFor({state: 'visible'});
+  await page.locator('#m-chrome-top [data-m-go-detail]').tap();
+  await details.waitFor({state: 'visible'});
+  const lenBeforeTab = await page.evaluate(() => history.length);
+  await page.locator('#details-tab-management').tap();
+  await page.waitForFunction(() => document.querySelector('#details-tab-management')?.getAttribute('aria-selected') === 'true');
+  assert.equal(await page.evaluate(() => history.length), lenBeforeTab, 'switching tabs must replaceState, not pushState');
+
+  await page.goBack();
+  await details.waitFor({state: 'hidden'});
+  assert.equal(await page.evaluate(() => location.hash), '#network/' + ID(0));
+
+  await page.goForward();
+  await details.waitFor({state: 'visible'});
+  assert.equal(await page.locator('#details-tab-management').getAttribute('aria-selected'), 'true', 'Forward must restore active details tab');
+
+  await page.goBack();
+  await details.waitFor({state: 'hidden'});
+  assert.equal(await page.evaluate(() => location.hash), '#network/' + ID(0));
+
+  // Case 3: Reload while inside Device Details -> restores details -> browser Back closes details.
+  await page.goForward();
+  await details.waitFor({state: 'visible'});
+  await page.reload({waitUntil: 'domcontentloaded'});
+  await details.waitFor({state: 'visible'});
+  assert.equal(await page.locator('#details-tab-management').getAttribute('aria-selected'), 'true', 'reload must restore active details tab');
+  await page.goBack();
+  await details.waitFor({state: 'hidden'});
+  assert.equal(await page.evaluate(() => location.hash), '#network/' + ID(0));
+
+  // Case 4: Open Device Details -> address bar changes to #sessions -> browser Back returns to Device Details -> Back closes it.
+  await page.locator('#m-chrome-top [data-m-go-detail]').tap();
+  await details.waitFor({state: 'visible'});
+  await page.goto(`${f.base}/#sessions`);
+  await details.waitFor({state: 'hidden'});
+  await page.locator('#sessions-list li').first().waitFor({state: 'visible'});
+  await page.goBack();
+  await details.waitFor({state: 'visible'});
+  assert.equal(await page.evaluate(() => location.hash), '#network/' + ID(0));
+  await page.goBack();
+  await details.waitFor({state: 'hidden'});
+
+  // Deleted device: reloading a history entry whose device no longer exists does not open details or throw.
+  await page.locator('#m-chrome-top [data-m-go-detail]').tap();
+  await details.waitFor({state: 'visible'});
+  const removed = f.state.items.shift();
+  t.after(() => { if (removed) f.state.items.unshift(removed); });
+  await page.reload({waitUntil: 'domcontentloaded'});
+  await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
+  await delay(200);
+  assert.equal(await details.isVisible(), false, 'deleted device must not open details on reload');
+  assert.deepEqual(errors, []);
+});
+
 test('capture S3 4 dark deliverable screenshots', {
   skip: !process.env.V220_GM_S3_SHOTS || !process.env.BT_OUT,
   timeout: 180000,

@@ -1053,3 +1053,75 @@ test('S3: settings breakpoint round trip, outbounds sort order, and filter sheet
   assert.equal(await page.locator('#agent-compact .compact-card').count(), 8);
   assert.deepEqual(errors, []);
 });
+
+test('S4: same-tab address bar change from settings to #sessions consumes parent history cleanly', async t => {
+  const {f} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f);
+  await page.locator('#m-tabs [data-m-tab="settings"]').tap();
+  await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
+  await page.goto(`${f.base}/#sessions`);
+  await page.locator('#sessions-list li').first().waitFor({state: 'visible'});
+  await page.locator('.m-top .m-back').tap();
+  await page.waitForFunction(() => location.hash === '#settings');
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '');
+  assert.equal(await page.locator('#m-tabs [aria-current="page"]').getAttribute('data-m-tab'), 'devices');
+  assert.deepEqual(errors, []);
+});
+
+test('S4: outbound recovery retries every 5s after 503, preserves draft choice, and enables switch on recovery', async t => {
+  const {f, state} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f, {hash: '#outbounds'});
+  let available = false;
+  let failedReads = 0;
+  let okReads = 0;
+  await page.route(/\/api\/v1\/web\/jobs\?.*singbox_selector_switch/, route => {
+    if (!available) {
+      failedReads++;
+      return route.fulfill({status: 503, json: {error: {code: 'unavailable'}}});
+    }
+    okReads++;
+    return route.fulfill({json: {items: []}});
+  });
+  const row = page.locator(`[data-m-ob-agent="${ID(0)}"][data-m-ob-group="代理"]`);
+  const sheet = page.locator('#m-sheet-ob');
+  const choice = sheet.locator('[data-m-choice="日本家宽"]');
+  const switchBtn = sheet.locator('[data-m-ob-switch]');
+
+  await row.tap();
+  await choice.tap();
+  await sheet.getByText('暂时查不到切换状态，稍后自动重试').waitFor({state: 'visible'});
+  assert.equal(await switchBtn.isDisabled(), true, 'switch must stay disabled while recovery failed');
+  assert.ok(failedReads >= 1);
+
+  available = true;
+  await page.waitForFunction(() => !document.querySelector('#m-sheet-ob [data-m-ob-switch]')?.disabled, null, {timeout: 9000});
+  assert.equal(await sheet.getByText('暂时查不到切换状态，稍后自动重试').count(), 0, 'retry message must disappear on recovery');
+  assert.equal(await choice.getAttribute('aria-checked'), 'true', 'draft choice must be preserved across retries');
+  assert.ok(okReads >= 2, `expected recovery reads after retry, got ${okReads}`);
+
+  await switchBtn.tap();
+  await sheet.waitFor({state: 'hidden'});
+  assert.deepEqual(state.switches.map(({agentID, body}) => [agentID, body.selector, body.choice]), [[ID(0), '代理', '日本家宽']]);
+  assert.deepEqual(errors, []);
+});
+
+test('S4: closing outbound picker after 503 stops automatic recovery retries', async t => {
+  const {f} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f, {hash: '#outbounds'});
+  let jobReads = 0;
+  await page.route(/\/api\/v1\/web\/jobs\?.*singbox_selector_switch/, route => {
+    jobReads++;
+    return route.fulfill({status: 503, json: {error: {code: 'unavailable'}}});
+  });
+  const row = page.locator(`[data-m-ob-agent="${ID(0)}"][data-m-ob-group="代理"]`);
+  const sheet = page.locator('#m-sheet-ob');
+  await row.tap();
+  await sheet.getByText('暂时查不到切换状态，稍后自动重试').waitFor({state: 'visible'});
+  await page.locator('#m-mask').tap({position: {x: 5, y: 5}});
+  await sheet.waitFor({state: 'hidden'});
+  const readsAfterClose = jobReads;
+  await delay(5600);
+  assert.equal(jobReads, readsAfterClose, 'no recovery retry requests may fire after closing picker');
+  assert.deepEqual(errors, []);
+});
