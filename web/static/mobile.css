@@ -219,7 +219,8 @@
  #network-placeholder .net-empty,#network-placeholder .net-muted{font-size:14px}
  dialog.device-details[open]{position:fixed;inset:0;margin:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;display:flex;flex-direction:column;overflow:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
  .device-details > *{flex:none}
- .device-details > .m-back{display:inline-flex;align-items:center;min-height:44px;margin:4px 0 -4px 6px;padding:0 10px 0 0;border:0;background:none;color:var(--color-accent-text);font-size:16px;width:max-content;justify-self:start;align-self:flex-start}
+ .device-details > .m-back{display:inline-flex;align-items:center;gap:6px;min-height:44px;margin:4px 0 -4px 10px;padding:0 10px 0 4px;border:0;background:none;color:var(--color-accent-text);font-size:16px;width:max-content;justify-self:start;align-self:flex-start}
+ .device-details > .m-back .m-back-arrow{width:9px;height:9px;border-left:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);flex:none;margin-left:2px}
  .device-details .details-close{display:none !important}
  .device-details > .details-body{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;padding:14px}
  .device-details > .details-body::-webkit-scrollbar{display:none}

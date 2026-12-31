@@ -412,13 +412,9 @@
     const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
     const button=(text,action,cls='')=>{const n=el('button',cls,text);n.type='button';n.addEventListener('click',action);return n;};
     const mobileBack=el('button','m-back');mobileBack.type='button';mobileBack.setAttribute('aria-label','返回');
-    const backSvg=doc.createElementNS('http://www.w3.org/2000/svg','svg');
-    backSvg.setAttribute('viewBox','0 0 24 24');backSvg.setAttribute('aria-hidden','true');
-    const backPath=doc.createElementNS('http://www.w3.org/2000/svg','path');
-    backPath.setAttribute('d','m15 5-7 7 7 7');
-    backSvg.append(backPath);
+    const backArrow=el('span','m-back-arrow');backArrow.setAttribute('aria-hidden','true');
     const mobileBackText=el('span','','设备');
-    mobileBack.append(backSvg,mobileBackText);
+    mobileBack.append(backArrow,mobileBackText);
     mobileBack.addEventListener('click',()=>close());
     const mobileWhy=el('div','m-why');mobileWhy.hidden=true;
     const mobileGo=el('div','m-go');

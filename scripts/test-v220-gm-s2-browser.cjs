@@ -112,7 +112,7 @@ function makeChoices(n) {
   return base;
 }
 
-async function s2Fixture(t, {source = root, customFour = false, includePaused = false, extraChoices = 0} = {}) {
+async function s2Fixture(t, {source = root, customFour = false, includePaused = false, extraChoices = 0, liveSSE = false} = {}) {
   const assets = buildStatic(source);
   const state = {
     switches: [],
@@ -134,7 +134,7 @@ async function s2Fixture(t, {source = root, customFour = false, includePaused = 
         res.end(assets.document);
         return true;
       }
-      if (p === '/api/events') {
+      if (liveSSE && p === '/api/events') {
         res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive'});
         res.write(': ok\n\n');
         state.sseClients.add(res);
@@ -512,7 +512,7 @@ async function comparePng(beforeBuf, afterBuf) {
 }
 
 test('batch 1 fixes: outbound sheet preserves DOM & clicks under continuous live updates, paused chip works, desktop nq click does not open touch tip', async t => {
-  const {f, state, broadcastAgentTick} = await s2Fixture(t, {includePaused: true, extraChoices: 12});
+  const {f, state, broadcastAgentTick} = await s2Fixture(t, {includePaused: true, extraChoices: 12, liveSSE: true});
 
   // 1. Paused quick chip on phone
   const {page, errors} = await openContext(t, f);
