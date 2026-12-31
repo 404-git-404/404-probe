@@ -223,21 +223,22 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       await page.keyboard.press('Escape');
       assert.equal(await page.locator('#add-agent-dialog').isVisible(),false);
 
-      // Mobile ☰ panel shows cards/compact view switch, hides list button, and keeps Add Agent at bottom.
+      // A phone offers cards/compact in the filter sheet and Add Agent under settings.
       await page.locator('#panel-collapse').click();
       await page.setViewportSize({width:390,height:844});
       await settle(page);
-      await page.locator('#panel-mobile-open').click();
-      assert.equal(await page.locator('#panel-mobile-dialog').isVisible(),true);
-      assert.equal(await page.locator('.panel-view-switch').isVisible(),true);
-      assert.equal(await page.locator('.panel-view-switch [data-view=cards]').isVisible(),true);
-      assert.equal(await page.locator('.panel-view-switch [data-view=compact]').isVisible(),true);
-      assert.equal(await page.locator('.panel-view-switch [data-view=list]').isVisible(),false);
-      assert.equal(await page.locator('#add-agent').isVisible(),true);
-      assert.equal(await page.locator('#add-agent span').isVisible(),true);
-      await page.locator('#add-agent').click();
+      assert.equal(await page.locator('#panel-mobile-open').isVisible(),false);
+      await page.locator('.m-top [aria-label="筛选和排序"]').click();
+      const sheet=page.locator('#m-sheet-filter');
+      await sheet.waitFor();
+      assert.equal(await sheet.locator('[data-m-view=cards]').isVisible(),true);
+      assert.equal(await sheet.locator('[data-m-view=compact]').isVisible(),true);
+      assert.equal(await sheet.locator('[data-m-view=list]').count(),0);
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({state:'hidden'});
+      await page.locator('#m-tabs [data-m-tab=settings]').click();
+      await page.locator('#m-settings-home button.m-row',{hasText:'添加 Agent'}).click();
       assert.equal(await page.locator('#add-agent-dialog').isVisible(),true);
-      assert.equal(await page.locator('#panel-mobile-dialog').isVisible(),false);
       await page.keyboard.press('Escape');
     },{theme});
   }

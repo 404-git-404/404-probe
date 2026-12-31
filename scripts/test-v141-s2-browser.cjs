@@ -218,24 +218,18 @@ test('unit: alertOverlapMS and blockView format median latency, packet loss, and
   assert.match(gray.text, /样本 0 · 丢包 — · 无数据/);
 });
 
-test('1. mobile ☰ panel clicking Devices clears filters, closes panel, and keeps drawer open', async () => {
-  const f = await open(browser, {width: 390, height: 844, n: 6, theme: 'light'});
+test('1. panel clicking Devices clears filters and stays open', async () => {
+  const f = await open(browser, {width: 1520, height: 1020, n: 6, theme: 'light'});
   try {
     const {page} = f;
-    await page.locator('#panel-mobile-open').click();
-    await page.locator('#panel-mobile-dialog[open]').waitFor();
+    await page.locator('#dashboard-groups > summary').click();
     await page.locator('#dashboard-groups .dashboard-option').first().click();
     await settle(page);
     assert.match(await page.locator('#dashboard-devices-count').textContent(), /^\d+ \/ 6$/);
 
     await page.locator('#dashboard-devices > summary').click();
     await settle(page);
-    assert.equal(await page.locator('#panel-mobile-dialog').isVisible(), false);
     assert.equal(await page.locator('#dashboard-devices-count').textContent(), '6');
-    assert.equal(await page.locator('#dashboard-devices').evaluate(n => n.open), true);
-
-    await page.locator('#panel-mobile-open').click();
-    await page.locator('#panel-mobile-dialog[open]').waitFor();
     assert.equal(await page.locator('#dashboard-devices').evaluate(n => n.open), true);
     assert.deepEqual(f.errors, []);
   } finally {

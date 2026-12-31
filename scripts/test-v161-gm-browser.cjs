@@ -970,14 +970,12 @@ test('browser: XSS payloads in device, group, child group, and exit names render
 // ---------------------------------------------------------------------------
 // 5. Mobile viewport & example skin compatibility
 // ---------------------------------------------------------------------------
-test('browser: phone breakpoint hides sidebar drawer & modal link; example skin tokens apply cleanly', async () => {
+test('browser: phone breakpoint hides the side panel & modal link; example skin tokens apply cleanly', async () => {
   const sMobile = await openScenario({width: 390, height: 844, theme: 'light', tourDone: true});
   try {
-    await sMobile.page.locator('#panel-mobile-open').click();
-    await sMobile.page.locator('#panel-mobile-dialog').waitFor({state: 'visible'});
+    assert.equal(await sMobile.page.locator('#panel-mobile-open').isVisible(), false);
     assert.equal(await sMobile.page.locator('#dashboard-outbounds-drawer').isVisible(), false);
-    await sMobile.page.keyboard.press('Escape');
-    await sMobile.page.locator('#panel-mobile-dialog').waitFor({state: 'hidden'});
+    await sMobile.page.evaluate(() => dashboardUI.setView('cards'));
     await sMobile.page.locator(`.agent-card[data-agent-id="${ID(0)}"] .selector-trigger`).click();
     await sMobile.page.locator('#selector-popover').waitFor({state: 'visible'});
     assert.equal(await sMobile.page.locator('#selector-popover [data-selector-kind="canvas"]').isVisible(), false);

@@ -79,9 +79,9 @@ async function run(theme,browser){
  await openPicker();await changed(p,picker.locator('select'));await p.keyboard.press('Escape');await prompt(p);await drop(p,'dialog[aria-label="从其他设备复制"]');
  await openPicker();await changed(p,picker.locator('select'));await picker.getByRole('button',{name:'取消',exact:true}).click();await picker.waitFor({state:'detached'});assert.equal(await p.locator('#action-confirm[open]').count(),0);
  await openPicker();await outside(p,picker);await picker.waitFor({state:'detached'});await p.locator('[data-nq-field=cancel]').click();console.log('PASS '+theme+' copy picker value comparison, keep, revert, discard, cancel and backdrop');
- // Nested copy picker and mobile shell are separate native dialogs.
+ // Nested copy picker and the phone filter sheet each close on their own.
  await p.evaluate(id=>networkQuality.openSettings(id),ID(0));await p.locator('[data-nq-field=copy]').click();const copy=p.getByRole('dialog',{name:'从其他设备复制',exact:true});await copy.waitFor();assert.equal(await copy.locator('button').filter({hasText:/^[×✕]$/}).count(),0);await p.keyboard.press('Escape');await copy.waitFor({state:'detached'});await p.keyboard.press('Escape');
- await p.setViewportSize({width:390,height:844});await p.locator('#panel-mobile-open').click();await p.keyboard.press('Escape');await waitClosed(p,'#panel-mobile-dialog');await p.locator('#panel-mobile-open').click();await outside(p,p.locator('#panel-mobile-dialog'));await waitClosed(p,'#panel-mobile-dialog');console.log('PASS '+theme+' copy picker and mobile panel');
+ await p.setViewportSize({width:390,height:844});const filter=p.locator('.m-top [aria-label="筛选和排序"]'),sheet=p.locator('#m-sheet-filter');await filter.click();await sheet.waitFor();await p.keyboard.press('Escape');await sheet.waitFor({state:'hidden'});await filter.click();await sheet.waitFor();await p.locator('#m-mask').click({position:{x:5,y:5}});await sheet.waitFor({state:'hidden'});console.log('PASS '+theme+' copy picker and phone sheet');
  assert.deepEqual(f.errors,[]);
  }finally{await f.close();}
 }

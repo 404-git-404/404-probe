@@ -15,6 +15,8 @@ async function openPage(browser, fixture, {theme = 'dark', width = 1520, height 
     if (url.origin !== fixture.base) return route.abort();
     return route.continue();
   });
+  // The height check is about the full card, which a phone shows when chosen.
+  if (width <= 704) await context.addInitScript(() => localStorage.setItem('404-probe.dashboard.v1',JSON.stringify({version:1,viewMode:'cards'})));
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
   const errors = [];
