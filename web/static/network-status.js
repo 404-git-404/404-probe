@@ -185,11 +185,12 @@
         const alert=machine.lines.find(line=>line.alert);
         const object=alert&&machine.objects.find(o=>o.slot===alert.slot);
         const status=machineTone(machine);
-        const description=status==='alert'?(alert?'告警 · '+targetLabel(object,machine.objects.indexOf(object))+' · 已持续 '+duration(alert.alert.duration_ms):'告警 · '+machine.current_alerts+' 条'):
-          status==='offline'&&machine.offline_since?'离线 '+duration(result.now-machine.offline_since):labels[status];
+        const pillHTML=status==='alert'&&alert
+          ?'<span class="net-pill" data-tone="alert">告警 · '+escape(targetLabel(object,machine.objects.indexOf(object)))+'<span class="m-pill-detail"> · 已持续 '+escape(duration(alert.alert.duration_ms))+'</span></span>'
+          :pill(status,status==='alert'?'告警 · '+machine.current_alerts+' 条':status==='offline'&&machine.offline_since?'离线 '+duration(result.now-machine.offline_since):labels[status]);
         const id=escape(machine.agent_id);
         return '<tr data-net-agent="'+id+'"><th scope="row"><button type="button" class="net-machine-link" data-net-agent="'+id+'">'+
-          symbol(status)+escape(machine.name)+badge(machine)+'</button></th>'+quality+cell(pill(status,description),'m-state')+cell(machine.alerts_30d||'—')+'</tr>';
+          symbol(status)+escape(machine.name)+badge(machine)+'</button></th>'+quality+cell(pillHTML,'m-state')+cell(machine.alerts_30d||'—')+'</tr>';
       }).join('');
       return table(['机器',...objects.map((name,i)=>name||'位置 '+(i+1)),'状态','30 天告警'],rows,'net-fleet');
     }

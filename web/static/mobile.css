@@ -1133,7 +1133,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  #network-placeholder .net-pill[data-tone="normal"] {
+  #network-placeholder .net-pill[data-tone="normal"],
+  #network-placeholder .net-pill .m-pill-detail {
     display: none;
   }
   /* Network detail panels */
@@ -1376,7 +1377,12 @@
   .device-details .details-fact:has([data-focus-key="detail-renewal"]) {
     grid-template-columns: 84px minmax(0, 1fr) auto;
   }
-  .device-details .details-fact:has([data-focus-key="detail-renewal"]) strong {
+  .device-details .details-fact:has([data-focus-key="detail-renewal"]) > span:nth-child(2) {
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+  .device-details .details-fact:has([data-focus-key="detail-renewal"]) strong,
+  .device-details .details-fact:has([data-focus-key="detail-renewal"]) .details-note {
     white-space: nowrap;
     display: block;
   }

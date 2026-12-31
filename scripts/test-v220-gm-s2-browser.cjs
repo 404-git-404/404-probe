@@ -316,7 +316,7 @@ async function s2Fixture(t, {source = root, customFour = false, includePaused = 
               }
             }
           }
-          json({configured: sels.length > 0, available: true, status: 'connected', stale: false, graph: {nodes}});
+          json({configured: sels.length > 0, available: true, status: 'connected', stale: false, graph_state: 'ok', order_source: 'config', updated_at: NOW - 20000, checked_at: NOW - 20000, graph: {nodes}});
           return true;
         }
         if (sub === 'outbounds/select' && req.method === 'POST') {
@@ -369,6 +369,7 @@ async function s2Fixture(t, {source = root, customFour = false, includePaused = 
       tx_rate: tx,
       load1: 0.42,
       uptime: 18 * 86400,
+      collected_at: NOW - 3000,
       stale: i === 5,
     });
     a.resources = {known: true, stale: i === 5, collected_at: NOW - 3000, max_age_ms: 60000, cpu_percent: cpu, ram_percent: ram, disk_percent: disk};
@@ -541,12 +542,14 @@ test('batch 1 fixes: outbound sheet preserves DOM & clicks under continuous live
     await delay(100);
     await page.locator('#m-sheet-ob [data-m-choice="备用节点 6"]').click();
     await delay(60);
-    await page.locator('#m-sheet-ob [data-m-choice="日本家宽"]').click();
+    await page.locator('#m-sheet-ob [data-m-choice="备用节点 7"]').click();
     await delay(60);
     const sameNode = await page.evaluate(() => document.querySelector('#m-sheet-ob [data-m-choice="备用节点 6"]') === window.__obChoiceNode);
     assert.equal(sameNode, true, 'outbound sheet must not recreate choice button DOM nodes on live updates');
     const scrollAfter = await page.evaluate(() => document.querySelector('#m-sheet-ob .m-sheet-body').scrollTop);
     assert.ok(scrollAfter > 0, `outbound sheet scrollTop should be preserved (got ${scrollAfter})`);
+    await page.locator('#m-sheet-ob [data-m-choice="日本家宽"]').click();
+    await delay(60);
     assert.equal(await page.locator('#m-sheet-ob [data-m-ob-switch]').textContent(), '切换到 日本家宽');
     await page.locator('#m-sheet-ob [data-m-ob-switch]').click();
     await page.locator('#m-sheet-ob').waitFor({state: 'hidden'});
@@ -740,13 +743,13 @@ test('mobile device details: fullscreen, attention reasons, 6 tabs, browser back
   await page.locator('#device-details [data-focus-key="detail-plan"]').click();
   await page.locator('#plan-dialog[open]').waitFor({state: 'visible'});
   assert.ok(await page.evaluate(() => document.querySelector('#plan-dialog').getBoundingClientRect().width <= window.innerWidth));
-  await page.locator('#plan-cancel').click();
+  await page.locator('#plan-dismiss').click();
   await page.locator('#plan-dialog').waitFor({state: 'hidden'});
 
   await page.locator('#device-details [data-focus-key="detail-renewal"]').click();
   await page.locator('#renewal-dialog[open]').waitFor({state: 'visible'});
   assert.ok(await page.evaluate(() => document.querySelector('#renewal-dialog').getBoundingClientRect().width <= window.innerWidth));
-  await page.locator('#renewal-cancel').click();
+  await page.locator('#renewal-dismiss').click();
   await page.locator('#renewal-dialog').waitFor({state: 'hidden'});
 
   await page.locator('#details-tab-management').click();
@@ -785,7 +788,13 @@ test('iPad touch layout: 820 portrait 2-col cards, untruncated price, >=44px tar
   const {f} = await s2Fixture(t);
   const {page, errors} = await openContext(t, f, {width: 820, height: 1180, dpr: 1.5, isMobile: true, hasTouch: true, viewMode: 'cards'});
   await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-  await page.waitForFunction(() => document.querySelectorAll('.agent-card .nq7-b[data-i]').length > 0);
+  await page.waitForFunction(() => {
+    const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
+      const r = el.getBoundingClientRect();
+      return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
+    });
+    return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
+  });
 
   const metrics = await page.evaluate(() => {
     const cards = [...document.querySelectorAll('#agents .agent-card')];
