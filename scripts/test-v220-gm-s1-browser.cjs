@@ -777,8 +777,10 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
       page.on('pageerror', err => errors.push(err.message));
       await page.clock.setFixedTime(NOW);
       await page.addInitScript(() => {
-        localStorage.setItem('404-probe.theme.v1', 'dark');
-        localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
+        try {
+          localStorage.setItem('404-probe.theme.v1', 'dark');
+          localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
+        } catch {}
         if (navigator.connection) Object.defineProperty(navigator.connection, 'saveData', {value: true});
       });
 
