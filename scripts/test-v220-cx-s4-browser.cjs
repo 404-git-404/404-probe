@@ -80,7 +80,7 @@ async function fixture(t,{root=source,rollbackRoot=root,nearby=false,latency=0}=
       res.end(version.html);return true;
     }
     if(name==='/login'){
-      res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});
+      res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
       res.end('<!doctype html><title>登录</title><h1 id="login-page">登录</h1>');return true;
     }
     if(name==='/logout'){
@@ -424,7 +424,10 @@ browserCase('session checks, legacy API 401s and deferred assets clear the snaps
       await s.page.goto(f.base+'/jobs.html');
     }else{
       f.state.loginAsset=path;
-      await s.page.evaluate(()=>{location.hash='network';});
+      await Promise.all([
+        s.page.waitForRequest(req=>req.method()==='HEAD'&&new URL(req.url()).pathname.endsWith('/'+path)),
+        s.page.evaluate(id=>{location.hash='network/'+id;},device),
+      ]);
     }
     await visible(s.page,'#login-page').catch(error=>{
       throw new Error(`Expected login after ${path}: ${error.message}`);
