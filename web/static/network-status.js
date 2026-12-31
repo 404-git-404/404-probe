@@ -670,7 +670,8 @@
       const location=fleetURL+'?'+query({...params,...(id?{agent_id:id}:{view:'card'})});
       void loadTraffic(id,range,refreshTraffic);
       heldHeight=id&&id===paintedAgent?host.offsetHeight:0;
-      lastResult=viewed.get(location)||null;
+      const cached=viewed.get(location)||null;
+      lastResult=cached;
       loading=true;loadError='';heatResult=null;heatError='';repaint();
       try{
         const result=await read(location,signal);
@@ -692,12 +693,13 @@
           summaries=result.machines;renderNav();
         }
         if(request!==pageRead||signal.aborted)return;
+        lastResult=result;loading=false;repaint();
         viewed.delete(location);
         viewed.set(location,result);
         if(viewed.size>12)viewed.delete(viewed.keys().next().value);
-        lastResult=result;loading=false;repaint();
       }catch(error){
         if(request!==pageRead||signal.aborted)return;
+        lastResult=cached;
         loading=false;loadError=error.message||'请求失败';repaint();
       }
     }
