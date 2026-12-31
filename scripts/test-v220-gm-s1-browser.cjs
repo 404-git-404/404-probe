@@ -539,6 +539,8 @@ test('mobile outbounds list: switch success, switch failure, delay test, offline
   await sheet.waitFor({state: 'hidden'});
   assert.equal(state.switches.length, 1);
   assert.equal(state.switches[0].body.choice, '日本家宽');
+  // The list renders again after the sheet has closed, so the row can lag by a frame.
+  await laxProxyRow.locator('b', {hasText: '日本家宽'}).waitFor();
   assert.equal(await laxProxyRow.locator('b').textContent(), '日本家宽');
 
   // Switch failure -> keeps sheet open and shows error message
