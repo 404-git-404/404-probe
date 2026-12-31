@@ -189,6 +189,13 @@ func TestPromotionJSONFailedClaimCleanedAndPlannedOverridesAndStopsReadingEvents
 	}
 
 	// Part 3: Subsequent primary steps MUST NOT keep reading R2 "events".
+	// The new primary's Server reads them once in the background for its
+	// dashboard; let that finish before counting.
+	for deadline := time.Now().Add(30 * time.Second); b.dashboard.Load() == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the new primary never refreshed its dashboard")
+		}
+	}
 	f.r2.mu.Lock()
 	beforeGets := f.r2.gets["test/events"]
 	f.r2.mu.Unlock()
