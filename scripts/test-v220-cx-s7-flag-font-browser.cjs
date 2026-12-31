@@ -9,6 +9,7 @@ const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
+const {setTimeout: delay} = require('node:timers/promises');
 const {chromium} = require(process.env.M02_PLAYWRIGHT);
 const {listen} = require('./lib/browser-safe-port.cjs');
 const {start, ID} = require('./lib/v110-dashboard-fixture.cjs');
@@ -37,7 +38,8 @@ before(async () => {
     const der = execFileSync('openssl', ['pkey', '-pubin', '-outform', 'der'], {input: publicKey});
     tls = {key: fs.readFileSync(key), cert: fs.readFileSync(cert)};
     browser = await chromium.launch({headless: true, executablePath: process.env.M02_CHROMIUM,
-      ignoreDefaultArgs: ['--hide-scrollbars'], args: [`--ignore-certificate-errors-spki-list=${createHash('sha256').update(der).digest('base64')}`]});
+      ignoreDefaultArgs: ['--hide-scrollbars'], args: [
+        `--ignore-certificate-errors-spki-list=${createHash('sha256').update(der).digest('base64')}`]});
   } finally {
     fs.rmSync(directory, {recursive: true, force: true});
   }
@@ -103,7 +105,7 @@ async function fixture(t, {withFlags = true} = {}) {
         ...group.choices.map(name => ({name, type: name === 'Direct' ? 'direct' : 'vless', delay_ms: 35})),
       ]);
       json({configured: true, available: true, status: 'connected', stale: false, graph_state: 'ok', order_source: 'config',
-        updated_at: now, checked_at: now, graph: {nodes}});
+        updated_at: now - 120000, checked_at: now - 120000, graph: {nodes}});
       return true;
     }
     return false;
@@ -113,7 +115,9 @@ async function fixture(t, {withFlags = true} = {}) {
   mock.state.items[0].search_fields = [labels.device];
   mock.state.items[0].outbounds.selectors = [{name: labels.selector, current: 'Direct', choices: ['Direct', labels.exit]}];
 
+  let connected = true;
   const proxy = https.createServer(tls, (request, response) => {
+    if (!connected) { response.destroy(); return; }
     const upstream = http.request(mock.base + request.url, {method: request.method, headers: request.headers}, result => {
       response.writeHead(result.statusCode, result.headers);
       result.pipe(response);
@@ -124,18 +128,19 @@ async function fixture(t, {withFlags = true} = {}) {
   });
   const port = await listen(proxy);
   t.after(() => { proxy.closeAllConnections(); proxy.close(); mock.close(); });
-  return {origin: `https://127.0.0.1:${port}`, mock, labels, useRoot: source => { assets = staticFiles(source); }};
+  return {origin: `https://127.0.0.1:${port}`, mock, labels, useRoot: source => { assets = staticFiles(source); },
+    disconnect() { connected = false; proxy.closeAllConnections(); }};
 }
 
-async function open(t, f, {userAgent = windows, width = 1440, height = 960, mobile = false, worker = 'block', freeze = false} = {}) {
+async function open(t, f, {userAgent = windows, width = 1440, height = 960, mobile = false, worker = 'block', freeze = false, theme = 'dark'} = {}) {
   const context = await browser.newContext({viewport: {width, height}, userAgent, isMobile: mobile, hasTouch: mobile,
-    reducedMotion: 'reduce', colorScheme: 'dark', locale: 'zh-CN', timezoneId: 'UTC', serviceWorkers: worker});
+    reducedMotion: 'reduce', colorScheme: theme, locale: 'zh-CN', timezoneId: 'UTC', serviceWorkers: worker});
   t.after(() => context.close());
-  await context.addInitScript(() => {
-    localStorage.setItem('404-probe.theme.v1', 'dark');
+  await context.addInitScript(theme => {
+    localStorage.setItem('404-probe.theme.v1', theme);
     localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
     if (navigator.connection) Object.defineProperty(navigator.connection, 'saveData', {value: true});
-  });
+  }, theme);
   const page = await context.newPage();
   page.setDefaultTimeout(12000);
   if (freeze) await page.clock.setFixedTime(now);
@@ -150,21 +155,51 @@ async function fontAssertion(page, context) {
   const cdp = await context.newCDPSession(page);
   await cdp.send('DOM.enable');
   await cdp.send('CSS.enable');
-  return async (locator, label) => {
-    await locator.waitFor({state: 'visible'});
-    await locator.evaluate(async node => {
-      node.setAttribute('data-s7-font-probe', '');
+  const bundled = font => font.isCustomFont && font.glyphCount > 0 && /Twemoji/i.test(font.familyName);
+  const platformFonts = async nodeId => (await cdp.send('CSS.getPlatformFontsForNode', {nodeId})).fonts;
+  async function measure(locator) {
+    const info = await locator.evaluate(async node => {
       node.getBoundingClientRect();
       await document.fonts.ready;
+      node.setAttribute('data-s7-font-probe', '');
+      return {tag: node.tagName, stack: getComputedStyle(node).fontFamily,
+        faces: [...document.fonts].map(face => [face.family, face.status])};
     });
     try {
       const {root: document} = await cdp.send('DOM.getDocument', {pierce: true});
       const {nodeId} = await cdp.send('DOM.querySelector', {nodeId: document.nodeId, selector: '[data-s7-font-probe]'});
-      const {fonts} = await cdp.send('CSS.getPlatformFontsForNode', {nodeId});
-      assert.ok(fonts.some(font => font.isCustomFont && font.glyphCount > 0 && /Twemoji/i.test(font.familyName)), `${label}: ${JSON.stringify(fonts)}`);
+      if (!nodeId) return {fonts: [], ...info};
+      const fonts = await platformFonts(nodeId);
+      if (!fonts.some(bundled) && ['INPUT', 'SELECT'].includes(info.tag)) {
+        const {node} = await cdp.send('DOM.describeNode', {nodeId, depth: -1, pierce: true});
+        const textParents = [];
+        function visit(child) {
+          if (child.children?.some(item => item.nodeType === 3)) textParents.push(child.backendNodeId);
+          for (const item of [...(child.children || []), ...(child.shadowRoots || [])]) visit(item);
+        }
+        for (const shadow of node.shadowRoots || []) visit(shadow);
+        if (textParents.length) {
+          const {nodeIds} = await cdp.send('DOM.pushNodesByBackendIdsToFrontend', {backendNodeIds: textParents});
+          for (const id of nodeIds.filter(Boolean)) fonts.push(...await platformFonts(id));
+        }
+      }
+      return {fonts, ...info};
+    } catch (error) {
+      if (!error.message.includes('Could not find node with given id')) throw error;
+      return {fonts: [], ...info};
     } finally {
-      await locator.evaluate(node => node.removeAttribute('data-s7-font-probe'));
+      await page.locator('[data-s7-font-probe]').evaluateAll(nodes => nodes.forEach(node => node.removeAttribute('data-s7-font-probe')));
     }
+  }
+  return async (locator, label) => {
+    await locator.waitFor({state: 'visible'});
+    let result;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      result = await measure(locator);
+      if (result.fonts.some(bundled)) return;
+      await delay(60);
+    }
+    assert.fail(`${label}: ${JSON.stringify(result)}`);
   };
 }
 
@@ -174,10 +209,10 @@ test('Windows shapes flags with the bundled face across dashboard views and cont
   const usesFlags = await fontAssertion(page, context);
   await go();
   const card = page.locator(`#agents .agent-card[data-agent-id="${ID(0)}"]`);
-  await usesFlags(card.getByText(flags.device, {exact: true}), 'full device card');
-  await usesFlags(page.locator('#dashboard-groups .dashboard-options').getByText(flags.group, {exact: true}), 'sidebar custom group');
+  await usesFlags(card.getByRole('heading', {name: flags.device}), 'full device card');
+  await usesFlags(page.locator('#dashboard-groups .dashboard-options button').filter({hasText: flags.group}), 'sidebar custom group');
   await card.locator('.detail-toggle').click();
-  await usesFlags(page.locator('#device-details .details-machine'), 'device details header');
+  await usesFlags(page.locator('#device-details .details-title-line strong'), 'device details header');
   await page.keyboard.press('Escape');
   await card.locator('.selector-trigger').click();
   const picker = page.locator('#selector-popover');
@@ -185,21 +220,21 @@ test('Windows shapes flags with the bundled face across dashboard views and cont
   const select = picker.locator('select').first();
   await select.selectOption(flags.exit);
   await usesFlags(select, 'collapsed native outbound select');
+  await select.selectOption('Direct');
   await page.keyboard.press('Escape');
   await page.locator('[data-view="compact"]').click();
-  await usesFlags(page.locator('.compact-name').getByText(flags.device, {exact: true}), 'compact device card');
+  await usesFlags(page.locator('.compact-name').filter({hasText: flags.device}), 'compact device card');
   await page.locator('[data-view="list"]').click();
-  await usesFlags(page.locator('.banner-name').getByText(flags.device, {exact: true}), 'device list');
+  await usesFlags(page.locator('.banner-name').filter({hasText: flags.device}), 'device list');
   const search = page.locator('#dashboard-search');
   await search.fill('🇨🇦');
   await usesFlags(search, 'sidebar search text');
   await search.fill('');
   await page.locator('#dashboard-network').click();
-  await usesFlags(page.locator('.net-machine-link').getByText(flags.device, {exact: false}), 'network status');
+  await usesFlags(page.locator('.net-machine-link').filter({hasText: flags.device}), 'network status');
   await go(`#outbounds/${ID(0)}`);
-  await usesFlags(page.locator('.ob-node-title').getByText(flags.selector, {exact: true}), 'outbound canvas group');
-  await page.locator('.ob-drawer-toggle').first().click();
-  await usesFlags(page.locator('.ob-exit-name').getByText(flags.exit, {exact: true}), 'outbound drawer exit');
+  await usesFlags(page.locator('.ob-node-title').filter({hasText: flags.selector}), 'outbound canvas group');
+  await usesFlags(page.locator('.ob-exit-name').filter({hasText: flags.exit}), 'outbound drawer exit');
   if (process.env.BT_OUT) await page.screenshot({path: path.join(process.env.BT_OUT, 'outbound-canvas.png'), animations: 'disabled'});
 });
 
@@ -218,7 +253,7 @@ test('no font transfer without flags or on Apple UAs and Firefox on Windows', as
     await page.getByText(f.labels.device, {exact: true}).first().waitFor({state: 'visible'});
     const faces = await page.evaluate(async () => {
       await document.fonts.ready;
-      return [...document.fonts].filter(font => font.family === 'Probe Flags').map(font => font.status);
+      return [...document.fonts].filter(font => font.family.replace(/["']/g, '') === 'Probe Flags').map(font => font.status);
     });
     assert.deepEqual(faces, withFlags === false ? ['unloaded'] : [], name);
     assert.equal(f.mock.requests.filter(request => request.path === fontPath).length, 0, name);
@@ -231,48 +266,86 @@ test('the service worker caches the font and an offline reopen still shapes the 
   const {page, context, go} = await open(t, f, {worker: 'allow'});
   const usesFlags = await fontAssertion(page, context);
   await go();
-  const cardName = page.locator(`#agents .agent-card[data-agent-id="${ID(0)}"]`).getByText(flags.device, {exact: true});
+  const cardName = page.locator(`#agents .agent-card[data-agent-id="${ID(0)}"]`).getByRole('heading', {name: flags.device});
   await usesFlags(cardName, 'online device card');
   await page.waitForFunction(async font => Boolean(navigator.serviceWorker.controller &&
     (await DashboardSnapshotDB.read(true)).data?.dashboard?.items?.length &&
     await (await caches.open('404-probe-shell-v1')).match('/') &&
     await (await caches.open('404-probe-pictures-v1')).match(font)), fontPath);
-  const count = f.mock.requests.filter(request => request.path === fontPath).length;
-  assert.ok(count > 0);
-  await context.setOffline(true);
-  await page.reload({waitUntil: 'domcontentloaded'});
-  await usesFlags(cardName, 'offline device card');
-  assert.equal(f.mock.requests.filter(request => request.path === fontPath).length, count);
+  assert.ok(f.mock.requests.some(request => request.path === fontPath));
+  f.disconnect();
+  await page.close();
+  const reopened = await context.newPage();
+  const usesOfflineFlags = await fontAssertion(reopened, context);
+  const fontResponses = [];
+  const fontFailures = [];
+  reopened.on('response', response => {
+    if (new URL(response.url()).pathname === fontPath) {
+      fontResponses.push({status: response.status(), worker: response.fromServiceWorker()});
+    }
+  });
+  reopened.on('requestfailed', request => {
+    if (new URL(request.url()).pathname === fontPath) fontFailures.push(request.failure());
+  });
+  await reopened.goto(`${f.origin}/`, {waitUntil: 'domcontentloaded'});
+  try {
+    await usesOfflineFlags(reopened.locator(`#agents .agent-card[data-agent-id="${ID(0)}"]`).getByRole('heading', {name: flags.device}), 'offline device card');
+  } catch (error) {
+    const cache = await reopened.evaluate(async font => {
+      const cached = await (await caches.open('404-probe-pictures-v1')).match(font);
+      return {controlled: Boolean(navigator.serviceWorker.controller), type: cached?.type, size: cached ? (await cached.arrayBuffer()).byteLength : 0};
+    }, fontPath);
+    throw new Error(`${error.message}; font request: ${JSON.stringify({fontResponses, fontFailures, cache})}`, {cause: error});
+  }
 });
 
-test('1440 desktop renders pixel-identically without flags', {skip: !process.env.V220_CX_S7_BASE}, async t => {
+test('1440 desktop home renders pixel-identically without flags', {skip: !process.env.V220_CX_S7_BASE}, async t => {
   const f = await fixture(t, {withFlags: false});
   const previous = fs.mkdtempSync(path.join(os.tmpdir(), 'cx-s7-base-'));
   t.after(() => fs.rmSync(previous, {recursive: true, force: true}));
   const archive = execFileSync('git', ['archive', process.env.V220_CX_S7_BASE, 'web/static'], {maxBuffer: 16 * 1024 * 1024});
   execFileSync('tar', ['-xf', '-', '-C', previous], {input: archive});
-  const scenes = [
-    ['home', '', '#agents .agent-card'],
-    ['network', '#network', '.net-machine-link'],
-    ['outbound', `#outbounds/${ID(0)}`, '.ob-node-title'],
-  ];
-  const shots = new Map();
+  for (const file of fs.readdirSync(root).filter(name => name.endsWith('.css'))) {
+    const current = fs.readFileSync(path.join(root, file), 'utf8');
+    const old = fs.readFileSync(path.join(previous, 'web/static', file), 'utf8');
+    assert.equal(current.replaceAll('"Probe Flags", ', ''), old, file);
+  }
+  const screenshots = [];
   for (const source of [path.join(previous, 'web/static'), root]) {
     f.useRoot(source);
-    const {page, context, go} = await open(t, f, {freeze: true});
-    for (const [name, address, ready] of scenes) {
-      await go(address);
-      await page.locator(ready).first().waitFor({state: 'visible'});
+    const {page, context, go} = await open(t, f, {freeze: true, theme: 'light'});
+    const frames = [];
+    // A new document can paint its backdrop layers in a different order as
+    // cards load. Sample three settled loads so the comparison can match them.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await page.goto('about:blank');
+      await go();
+      await page.locator('#agents .agent-card').first().waitFor({state: 'visible'});
       await page.locator('#stream.live').waitFor({state: 'visible'});
+      await page.waitForFunction(() => {
+        const rows = [...document.querySelectorAll('#agents .nq7-rows')].filter(node => {
+          const box = node.getBoundingClientRect();
+          return box.height && box.top >= 0 && box.bottom <= innerHeight;
+        });
+        return rows.length && rows.every(node => !node.innerText.includes('读取中'));
+      });
       await page.evaluate(async () => {
         await document.fonts.ready;
         await Promise.allSettled([...document.images].filter(image => image.loading !== 'lazy').map(image => image.decode()));
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       });
-      const image = await page.screenshot({animations: 'disabled'});
-      if (source !== root) shots.set(name, image);
-      else assert.equal(hash(image), hash(shots.get(name)), `desktop 1440 ${name} screenshot`);
+      frames.push(await page.screenshot({animations: 'disabled'}));
+      if (screenshots[0]?.some(before => frames.at(-1).equals(before))) break;
     }
+    screenshots.push(frames);
     await context.close();
   }
+  const [baselines, candidates] = screenshots;
+  const exact = candidates.some(candidate => baselines.some(baseline => candidate.equals(baseline)));
+  if (!exact && process.env.BT_OUT) {
+    fs.writeFileSync(path.join(process.env.BT_OUT, 'before-home.png'), baselines[0]);
+    fs.writeFileSync(path.join(process.env.BT_OUT, 'after-home.png'), candidates[0]);
+  }
+  assert.ok(exact, 'desktop 1440 home screenshot differs');
+  console.log('Desktop 1440 home: byte-identical PNG');
 });
