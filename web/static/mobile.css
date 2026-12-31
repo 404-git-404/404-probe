@@ -14,7 +14,7 @@
  .m-btn.danger{color:var(--color-danger-text);border-color:var(--color-danger)}
  .m-btn.danger-fill{background:var(--color-danger);border-color:var(--color-danger);color:var(--color-text-02)}
  .m-btn:disabled{background:var(--color-surface-hover);border-color:transparent;color:var(--color-text-muted);cursor:default}
- #m-chrome-top{display:block}
+ #m-chrome-top:not([hidden]){display:contents} /* so the top bar sticks for the whole page */
  .m-top{width:auto;max-width:none;position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:9px;margin:0 -14px;padding:calc(14px + env(safe-area-inset-top)) 14px 10px;background:var(--color-page)}
  .m-top h1{flex:1;min-width:0;margin:0;font-size:23px;line-height:1.25;color:var(--color-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .m-top h1 small{font-size:14px;font-weight:500;color:var(--color-text-muted);margin-left:7px}
