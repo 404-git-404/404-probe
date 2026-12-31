@@ -784,11 +784,11 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
         await page.locator(waitSel).first().waitFor({state: 'visible'});
         if (pageName === 'home') {
           await page.waitForFunction(() => {
-            const visible = [...document.querySelectorAll('#agents .agent-card')].filter(c => {
-              const r = c.getBoundingClientRect();
-              return r.bottom > 0 && r.top < window.innerHeight;
+            const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
+              const r = el.getBoundingClientRect();
+              return r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
             });
-            return visible.length > 0 && visible.every(c => !c.textContent.includes('读取中…'));
+            return visible.length > 0 && visible.every(el => !el.textContent.includes('读取中…'));
           });
         }
         await page.mouse.move(0, 0);
