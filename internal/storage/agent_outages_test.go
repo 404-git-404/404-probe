@@ -333,7 +333,8 @@ func TestMigration58InfersOnlyLargeSynchronizedOutages(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(ctx, path)
+	// Schema 57 is below the direct upgrade floor, so open without it.
+	s, err = openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
