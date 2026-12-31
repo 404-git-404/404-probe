@@ -1014,7 +1014,6 @@ test('desktop 1440 screenshots are pixel-identical before and after', {
         localStorage.setItem('404-probe.theme.v1', 'dark');
         localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
       } catch {}
-      if (navigator.connection) Object.defineProperty(navigator.connection, 'saveData', {value: true});
     });
 
     for (const [pageName, hash, waitSel] of pages) {
@@ -1074,5 +1073,163 @@ test('desktop 1440 screenshots are pixel-identical before and after', {
   console.log('Desktop 1440 pixel diff:', JSON.stringify(report));
   for (const [key, diff] of Object.entries(report)) {
     assert.equal(diff.significant, 0, `${key} had ${diff.significant} significant changed pixels (maxDelta=${diff.maxDelta})`);
+  }
+});
+
+test('S3: network UI Back, same-page jump from device details, and press-guarded network list', async t => {
+  const {f} = await s2Fixture(t);
+  const {page, errors} = await openContext(t, f, {width: 390, height: 844});
+
+  // Network list -> detail -> UI Back -> browser Back goes to Devices (no loop).
+  await page.locator('#m-tabs [data-m-tab="network"]').tap();
+  await page.locator('#network-placeholder .net-fleet tbody tr').first().waitFor({state: 'visible'});
+  await page.locator(`#network-placeholder .net-fleet tr[data-net-agent="${ID(0)}"]`).tap();
+  await page.locator('#network-placeholder .net-chart-main svg').waitFor({state: 'visible'});
+  await page.locator('.m-top .m-back').tap();
+  await page.waitForFunction(() => location.hash === '#network');
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '');
+
+  // Network detail -> Device details -> 网络状态 (same device) -> closes details without extra history -> browser Back returns to #network.
+  await page.locator('#m-tabs [data-m-tab="network"]').tap();
+  await page.locator(`#network-placeholder .net-fleet tr[data-net-agent="${ID(0)}"]`).tap();
+  await page.locator('#m-chrome-top [data-m-go-detail]').tap();
+  await page.locator('#device-details[open]').waitFor({state: 'visible'});
+  await page.locator('#device-details [data-m-go="network"]').tap();
+  await page.locator('#device-details').waitFor({state: 'hidden'});
+  assert.equal(await page.evaluate(() => location.hash), '#network/' + ID(0));
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '#network');
+
+  // Deep link to #network/<id> -> UI Back replaces to #network without adding history.
+  const direct = await openContext(t, f, {width: 390, height: 844, hash: '#network/' + ID(0)});
+  await direct.page.locator('#network-placeholder .net-chart-main svg').waitFor({state: 'visible'});
+  const lenBefore = await direct.page.evaluate(() => history.length);
+  await direct.page.locator('.m-top .m-back').tap();
+  await direct.page.waitForFunction(() => location.hash === '#network');
+  assert.equal(await direct.page.evaluate(() => history.length), lenBefore);
+
+  // Network list press guard: holding a row while filterView changes preserves click.
+  const row = page.locator(`#network-placeholder .net-fleet tr[data-net-agent="${ID(1)}"]`);
+  await row.scrollIntoViewIfNeeded();
+  const box = await row.boundingBox();
+  const orig = await row.elementHandle();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  f.state.items[3].name = '香港 1改';
+  await page.evaluate(async () => {
+    await dashboardData.reload();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await orig.evaluate(n => n.isConnected), true, 'network row must stay connected while held');
+  await page.mouse.up();
+  await page.waitForFunction(id => location.hash === '#network/' + id, ID(1));
+  assert.deepEqual(errors, []);
+  assert.deepEqual(direct.errors, []);
+});
+
+test('S3: phone device details header wraps without clipping, and iPad cards show full Debian 13.6 and quota text', async t => {
+  const {f} = await s2Fixture(t);
+
+  // Phone 390 device details header system info line wraps without truncation.
+  const {page: phone, errors: phoneErr} = await openContext(t, f, {width: 390, height: 844});
+  await phone.locator('#agent-compact .compact-card', {hasText: '阿姆斯特丹'}).tap();
+  await phone.locator('#device-details[open]').waitFor({state: 'visible'});
+  const noteCheck = await phone.evaluate(() => {
+    const el = document.querySelector('#device-details .details-identity > .details-note');
+    const style = getComputedStyle(el);
+    return {
+      text: el.textContent,
+      whiteSpace: style.whiteSpace,
+      overflowX: el.scrollWidth > el.clientWidth + 1,
+      rightClip: el.getBoundingClientRect().right > window.innerWidth + 1,
+    };
+  });
+  assert.ok(noteCheck.text.includes('运行 18 天'), noteCheck.text);
+  assert.equal(noteCheck.overflowX, false, `details header note clipped: ${JSON.stringify(noteCheck)}`);
+  assert.equal(noteCheck.rightClip, false, `details header note overflows viewport: ${JSON.stringify(noteCheck)}`);
+  assert.deepEqual(phoneErr, []);
+
+  // iPad 820 portrait & 1180 landscape full cards: Debian 13.6 and 已用 120 GB / 1 TB are not truncated.
+  for (const [label, width, height] of [['ipad-820', 820, 1180], ['ipad-1180', 1180, 820]]) {
+    const {page, errors} = await openContext(t, f, {width, height, dpr: 1.5, isMobile: true, hasTouch: true, viewMode: 'cards'});
+    await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
+    const check = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('#agents .agent-card')];
+      const sysClipped = [];
+      const quotaClipped = [];
+      for (const c of cards.slice(0, 6)) {
+        const name = c.querySelector('h2')?.textContent?.trim() || '';
+        const sys = c.querySelector('.c7-system');
+        if (sys && sys.scrollWidth > sys.clientWidth + 1) {
+          sysClipped.push({name, text: sys.textContent, sw: Math.round(sys.scrollWidth), cw: Math.round(sys.clientWidth)});
+        }
+        const q = c.querySelector('.c7-quota-left');
+        if (q && q.scrollWidth > q.clientWidth + 1) {
+          quotaClipped.push({name, text: q.textContent, sw: Math.round(q.scrollWidth), cw: Math.round(q.clientWidth)});
+        }
+      }
+      return {sysClipped, quotaClipped, overflow: document.documentElement.scrollWidth > window.innerWidth};
+    });
+    assert.equal(check.overflow, false, `${label} horizontal overflow`);
+    assert.deepEqual(check.sysClipped, [], `${label} Debian 13.6 truncated: ${JSON.stringify(check.sysClipped)}`);
+    assert.deepEqual(check.quotaClipped, [], `${label} quota text truncated: ${JSON.stringify(check.quotaClipped)}`);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('capture S3 4 dark deliverable screenshots', {
+  skip: !process.env.V220_GM_S3_SHOTS || !process.env.BT_OUT,
+  timeout: 180000,
+}, async t => {
+  const out = process.env.BT_OUT;
+  const {f} = await s2Fixture(t, {includePaused: true});
+  // 1. Filter sheet (dark)
+  {
+    const {page, errors} = await openContext(t, f, {width: 390, height: 844, dpr: 2, theme: 'dark'});
+    await page.locator('.m-top [aria-label="筛选和排序"]').tap();
+    await page.locator('#m-sheet-filter.open').waitFor({state: 'visible'});
+    await delay(250);
+    await page.screenshot({path: path.join(out, 'filter-sheet-dark.png'), animations: 'disabled'});
+    assert.deepEqual(errors, []);
+  }
+  // 2. Device detail overview (dark)
+  {
+    const {page, errors} = await openContext(t, f, {width: 390, height: 844, dpr: 2, theme: 'dark'});
+    await page.locator('#agent-compact .compact-card', {hasText: '阿姆斯特丹'}).tap();
+    await page.locator('#device-details[open]').waitFor({state: 'visible'});
+    await delay(250);
+    await page.screenshot({path: path.join(out, 'detail-overview-dark.png'), animations: 'disabled'});
+    assert.deepEqual(errors, []);
+  }
+  // 3. iPad portrait home (dark)
+  {
+    const {page, errors} = await openContext(t, f, {width: 820, height: 1180, dpr: 1.5, isMobile: true, hasTouch: true, theme: 'dark', viewMode: 'cards'});
+    await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
+    await page.waitForFunction(() => {
+      const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
+      });
+      return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
+    });
+    await delay(200);
+    await page.screenshot({path: path.join(out, 'ipad-portrait-dark.png'), animations: 'disabled'});
+    assert.deepEqual(errors, []);
+  }
+  // 4. iPad landscape home (dark)
+  {
+    const {page, errors} = await openContext(t, f, {width: 1180, height: 820, dpr: 1.5, isMobile: true, hasTouch: true, theme: 'dark', viewMode: 'cards'});
+    await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
+    await page.waitForFunction(() => {
+      const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
+      });
+      return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
+    });
+    await delay(200);
+    await page.screenshot({path: path.join(out, 'ipad-landscape-dark.png'), animations: 'disabled'});
+    assert.deepEqual(errors, []);
   }
 });

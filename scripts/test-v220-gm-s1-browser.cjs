@@ -320,7 +320,6 @@ async function openPhone(t, f, {width = 390, height = 844, theme = 'dark', prefs
   await page.clock.setFixedTime(NOW);
   await page.addInitScript(({theme, prefs}) => {
     localStorage.setItem('404-probe.theme.v1', theme);
-    if (navigator.connection) Object.defineProperty(navigator.connection, 'saveData', {value: true});
     if (prefs !== null && !localStorage.getItem('404-probe.dashboard.v1')) {
       localStorage.setItem('404-probe.dashboard.v1', JSON.stringify({version: 1, ...prefs}));
     }
@@ -781,7 +780,6 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
           localStorage.setItem('404-probe.theme.v1', 'dark');
           localStorage.setItem('probe.outboundCanvas.tourDone.v2', '1');
         } catch {}
-        if (navigator.connection) Object.defineProperty(navigator.connection, 'saveData', {value: true});
       });
 
       for (const [pageName, hash, waitSel] of pages) {
@@ -822,4 +820,230 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
   for (const [key, diff] of Object.entries(report)) {
     assert.equal(diff.significant, 0, `${key} had ${diff.significant} significant changed pixels (maxDelta=${diff.maxDelta})`);
   }
+});
+
+test('S3: phone idle warmup skips desktop canvas/list and warms mobile outbounds without saveData', async t => {
+  const {f, state} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f);
+  await page.waitForFunction(() =>
+    performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/mobile-outbounds.js')),
+    null, {timeout: 8000});
+  // Wait briefly after mobile-outbounds warms so any remaining idle groups finish too.
+  await delay(400);
+  const bad = state.hits.filter(h => /^(?:outbound-canvas\.(?:js|css)|banner-view\.js|banner\.css)$/.test(h.name));
+  assert.deepEqual(bad, [], `phone idle warmup must not request desktop canvas/list assets: ${JSON.stringify(bad)}`);
+  assert.equal(state.hits.some(h => h.name === 'mobile-outbounds.js'), true, 'phone idle warmup should warm mobile-outbounds.js');
+  assert.equal(await page.evaluate(() => typeof window.OutboundCanvas), 'undefined');
+  assert.deepEqual(errors, []);
+});
+
+test('S3: settings UI Back consumes history or replaces on deep link without looping', async t => {
+  const {f} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f);
+  await page.locator('#m-tabs [data-m-tab="settings"]').tap();
+  await page.locator('[data-m-settings="sessions"]').tap();
+  await page.locator('#sessions-list li').first().waitFor({state: 'visible'});
+  await page.locator('.m-top .m-back').tap();
+  await page.waitForFunction(() => location.hash === '#settings');
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '');
+  assert.equal(await page.locator('#m-tabs [aria-current="page"]').getAttribute('data-m-tab'), 'devices');
+
+  // Deep link directly into #sessions -> UI Back replaces to #settings without adding a history entry.
+  const direct = await openPhone(t, f, {hash: '#sessions'});
+  await direct.page.locator('#sessions-list li').first().waitFor({state: 'visible'});
+  const lenBefore = await direct.page.evaluate(() => history.length);
+  await direct.page.locator('.m-top .m-back').tap();
+  await direct.page.waitForFunction(() => location.hash === '#settings');
+  const lenAfter = await direct.page.evaluate(() => history.length);
+  assert.equal(lenAfter, lenBefore, 'deep link UI Back must replaceState instead of pushing');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(direct.errors, []);
+});
+
+test('S3: old delayed switch completion updates list without closing a reopened picker, and unknown outcome shows request_id', async t => {
+  const {f, state} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f, {hash: '#outbounds'});
+  let releaseJob;
+  const finishJob = new Promise(resolve => { releaseJob = resolve; });
+  let jobRequested;
+  const pendingJob = new Promise(resolve => { jobRequested = resolve; });
+  await page.route('**/api/v1/web/jobs/job-1', async route => {
+    jobRequested();
+    await finishJob;
+    await route.continue();
+  });
+  t.after(releaseJob);
+
+  const row = page.locator(`[data-m-ob-agent="${ID(0)}"][data-m-ob-group="代理"]`);
+  const sheet = page.locator('#m-sheet-ob');
+  await row.tap();
+  await sheet.locator('[data-m-choice="日本家宽"]').tap();
+  await sheet.locator('[data-m-ob-switch]').tap();
+  await pendingJob;
+  await page.locator('.m-mask').tap({position: {x: 5, y: 5}});
+  await sheet.waitFor({state: 'hidden'});
+  await row.tap();
+  await sheet.waitFor({state: 'visible'});
+  releaseJob();
+  await page.waitForFunction(id => document.querySelector(`[data-m-ob-agent="${id}"][data-m-ob-group="代理"] b`)?.textContent === '日本家宽', ID(0));
+  assert.equal(await sheet.isVisible(), true, 'reopened picker must remain visible when old switch completes');
+  await page.locator('.m-mask').tap({position: {x: 5, y: 5}});
+  await sheet.waitFor({state: 'hidden'});
+
+  // Unknown switch outcome exposes request_id in the mobile picker.
+  let requestId = '';
+  await page.route('**/outbounds/switch', async route => {
+    requestId = route.request().postDataJSON().request_id;
+    await route.fulfill({status: 503, json: {error: {code: 'outcome_unknown', message: '操作结果未知'}}});
+  });
+  await row.tap();
+  await sheet.locator('[data-m-choice="新加坡直连"]').tap();
+  await sheet.locator('[data-m-ob-switch]').tap();
+  await sheet.getByText('操作结果未知').waitFor({state: 'visible'});
+  assert.ok(requestId && (await sheet.innerText()).includes(requestId), `expected request_id ${requestId} in mobile picker feedback`);
+  assert.deepEqual(errors, []);
+});
+
+test('S3: stale-to-live transition on open outbound picker checks pending jobs and reads graph before enabling switch', async t => {
+  const {f} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f, {hash: '#outbounds'});
+  const sheet = page.locator('#m-sheet-ob');
+  const switchBtn = sheet.locator('[data-m-ob-switch]');
+  const row = page.locator(`[data-m-ob-agent="${ID(0)}"][data-m-ob-group="代理"]`);
+  let jobLookups = 0, graphLookups = 0;
+  await page.route(/\/api\/v1\/web\/jobs\?.*singbox_selector_switch/, route => {
+    jobLookups++;
+    const status = new URL(route.request().url()).searchParams.get('status');
+    return route.fulfill({json: {items: status === 'queued' ? [{job_id: 'prev-1', operation_status: 'queued'}] : []}});
+  });
+  await page.route('**/api/v1/web/jobs/prev-1', route => route.fulfill({json: {job_id: 'prev-1', operation_status: 'queued', config: {selector: '代理', choice: '新加坡直连'}}}));
+  await page.route('**/outbound-graph', route => { graphLookups++; return route.continue(); });
+
+  await page.evaluate(() => {
+    window.__s3Stale = true;
+    window.DashboardSnapshot = {stale: () => window.__s3Stale};
+  });
+  await row.tap();
+  await sheet.locator('[data-m-choice="日本家宽"]').tap();
+  assert.equal(await switchBtn.isDisabled(), true);
+  assert.equal(jobLookups, 0);
+  assert.equal(graphLookups, 0);
+
+  await page.evaluate(() => {
+    window.__s3Stale = false;
+    render();
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await sheet.getByText('正在获取最新状态，连上后可切换').waitFor({state: 'hidden'});
+  await page.waitForFunction(() => !document.querySelector('#m-sheet-ob [data-m-ob-switch]').textContent.includes('正在核对'));
+  assert.ok(jobLookups >= 2, `expected pending job lookups after stale->live, got ${jobLookups}`);
+  assert.ok(graphLookups >= 1, `expected outbound-graph lookup after stale->live, got ${graphLookups}`);
+  assert.equal(await switchBtn.isDisabled(), true, 'switch must stay disabled when remote pending job exists');
+  assert.deepEqual(errors, []);
+});
+
+test('S3: live updates never swallow taps across settings home, filter sheet, quick chips, top bar, and outbounds list', async t => {
+  const {f} = await mobileFixture(t, {upgradeable: true});
+  const {page, errors} = await openPhone(t, f, {hash: '#settings'});
+
+  // 1. Settings home: unchanged render keeps node connected and mouseup navigates.
+  const row = page.locator('[data-m-settings="sessions"]');
+  await row.scrollIntoViewIfNeeded();
+  const box = await row.boundingBox();
+  const original = await row.elementHandle();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.evaluate(() => {
+    render();
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await original.evaluate(n => n.isConnected), true, 'settings row must stay connected during unchanged live render');
+  await page.mouse.up();
+  await page.waitForFunction(() => location.hash === '#sessions');
+
+  // Return to devices and test filter sheet with a brand-new country appearing mid-press.
+  await page.locator('#m-tabs [data-m-tab="devices"]').tap();
+  await page.waitForFunction(() => location.hash === '');
+  await page.locator('.m-top [aria-label="筛选和排序"]').tap();
+  const filter = page.locator('#m-sheet-filter.open');
+  const cardsBtn = filter.locator('[data-m-view="cards"]');
+  const fbox = await cardsBtn.boundingBox();
+  const fOrig = await cardsBtn.elementHandle();
+  await page.mouse.move(fbox.x + fbox.width / 2, fbox.y + fbox.height / 2);
+  await page.mouse.down();
+  f.state.items[2].country_code = 'KR'; // brand-new country triggers structural rebuild
+  await page.evaluate(async () => {
+    await dashboardData.reload();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await page.waitForFunction(id => agents.get(id)?.country_code === 'KR', ID(2));
+  assert.equal(await fOrig.evaluate(n => n.isConnected), true, 'filter button must stay connected while pointer is held');
+  await page.mouse.up();
+  assert.equal(await cardsBtn.getAttribute('aria-pressed'), 'true', 'filter button click must complete after release');
+  await filter.locator('[data-m-country="KR"]').waitFor({state: 'visible'});
+  await filter.locator('.m-btn.primary').tap();
+  await filter.waitFor({state: 'hidden'});
+
+  // 3. Quick chips: holding offline chip while live update changes counts preserves tap.
+  const offlineChip = page.locator('.m-chips [data-m-quick="offline"]');
+  const cbox = await offlineChip.boundingBox();
+  const cOrig = await offlineChip.elementHandle();
+  await page.mouse.move(cbox.x + cbox.width / 2, cbox.y + cbox.height / 2);
+  await page.mouse.down();
+  f.state.items[3].online = false;
+  await page.evaluate(async () => {
+    await dashboardData.reload();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await cOrig.evaluate(n => n.isConnected), true, 'quick chip must stay connected while held');
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('.m-chips [data-m-quick="offline"]')?.getAttribute('aria-pressed') === 'true');
+  assert.deepEqual(errors, []);
+});
+
+test('S3: settings breakpoint round trip, outbounds sort order, and filter sheet status section', async t => {
+  const {f} = await mobileFixture(t);
+  const {page, errors} = await openPhone(t, f, {hash: '#settings'});
+  await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
+  await page.setViewportSize({width: 820, height: 650});
+  await page.locator('#m-tabs').waitFor({state: 'hidden'});
+  await page.setViewportSize({width: 390, height: 844});
+  await page.locator('#m-tabs').waitFor({state: 'visible'});
+  const roundTrip = await page.evaluate(() => ({
+    hash: location.hash,
+    tab: document.querySelector('#m-tabs [aria-current="page"]')?.dataset.mTab,
+    settingsVisible: !document.getElementById('m-settings-home')?.hidden,
+  }));
+  assert.deepEqual(roundTrip, {hash: '#settings', tab: 'settings', settingsVisible: true});
+
+  // Outbounds list follows filter sheet sort order.
+  await page.locator('#m-tabs [data-m-tab="outbounds"]').tap();
+  const cards = page.locator('#m-outbounds-page .m-box-title');
+  await cards.first().waitFor({state: 'visible'});
+  const asc = await cards.allTextContents();
+  await page.locator('.m-top [aria-label="筛选和排序"]').tap();
+  const sheet = page.locator('#m-sheet-filter.open');
+  await sheet.locator('[data-m-sort="name"]').tap();
+  await sheet.locator('.m-btn.primary').tap();
+  await sheet.waitFor({state: 'hidden'});
+  assert.equal(await page.evaluate(() => dashboardUI.preferences.value.sortDir), 'desc');
+  assert.deepEqual(await cards.allTextContents(), asc.slice().reverse());
+
+  // Filter sheet has 状态 section (在线/离线/暂停) positioned before 分组.
+  await page.locator('#m-tabs [data-m-tab="devices"]').tap();
+  await page.locator('.m-top [aria-label="筛选和排序"]').tap();
+  const sections = await sheet.locator('.m-sec').allTextContents();
+  const statusIdx = sections.indexOf('状态');
+  const groupIdx = sections.indexOf('分组');
+  assert.ok(statusIdx >= 0 && groupIdx > statusIdx, `expected 状态 before 分组 in ${JSON.stringify(sections)}`);
+  assert.deepEqual(
+    await sheet.locator('[data-m-status]').evaluateAll(els => els.map(e => e.dataset.mStatus)),
+    ['online', 'offline', 'paused']
+  );
+  await sheet.locator('[data-m-status="online"]').tap();
+  await sheet.locator('.m-btn.primary').tap();
+  await sheet.waitFor({state: 'hidden'});
+  assert.equal(await page.locator('#agent-compact .compact-card').count(), 8);
+  assert.deepEqual(errors, []);
 });
