@@ -144,6 +144,9 @@
       void load(true);
     }
 
+    function tabletFlag(code){
+      return /^[a-z]{2}$/i.test(code||'')?'<img class="tablet-net-flag" src="/vendor/flag-icons/4x3/'+code.toLowerCase()+'.svg" alt="">':'';
+    }
     function tabletToolbar(machine){
       const wins=[['1h','1 小时'],['24h','24 小时'],['7d','7 天'],['30d','30 天'],['custom','自定义…']];
       const options=(key,values)=>values.map(([value,label])=>'<option value="'+value+'"'+(state[key]===value?' selected':'')+'>'+label+'</option>').join('');
@@ -159,7 +162,7 @@
           segment('trafficScale','流量刻度',[['1','1 MB/s'],['10','10 MB/s'],['100','100 MB/s'],['auto','自动']],state.trafficScale):'')+
         '<button type="button" data-net-control="window" data-net-value="custom">自定义时间…</button></div></details>';
       const heading=state.agent?
-        '<strong class="tablet-net-machine" title="'+escape(machine?.name||'')+'">'+escape(machine?.name||agents.find(a=>a.agent_id===state.agent)?.name||'网络')+'</strong>':
+        '<strong class="tablet-net-machine" title="'+escape(machine?.name||'')+'">'+tabletFlag(machine?.country_code)+escape(machine?.name||agents.find(a=>a.agent_id===state.agent)?.name||'网络')+'</strong>':
         ['all','network'].map(id=>'<button type="button" class="tablet-chip" data-tablet-net-quick="'+id+'" aria-pressed="'+((filterView?.quick||'all')===id)+'">'+(id==='all'?'全部':'告警中')+'</button>').join('');
       return '<div class="tablet-net-toolbar'+(state.agent?' is-device':'')+'">'+heading+window+settings+
         '<button type="button" class="tablet-button" data-tablet-net-filter>筛选</button></div>'+(state.customOpen?customRange():'');
@@ -245,7 +248,7 @@
           }).join('');
           const status=m.status==='offline'?'离线':m.status==='paused'?'已暂停':m.current_alerts?'告警中':'';
           return '<button type="button" class="tablet-card" data-net-agent="'+escape(m.agent_id)+'"><span class="tablet-card-heading">'+
-            '<strong>'+escape(m.name)+'</strong><small class="tablet-net-status">'+status+'</small></span>'+
+            tabletFlag(m.country_code)+'<strong>'+escape(m.name)+'</strong><small class="tablet-net-status">'+status+'</small></span>'+
             (targets||'<span class="tablet-description">还没有卡片监测目标</span>')+'</button>';
         }).join('');
         return '<section class="tablet-group">'+(section.id==='__all'?'':'<h3 class="tablet-group-title">'+escape(section.name)+' · '+available.length+' 台</h3>')+

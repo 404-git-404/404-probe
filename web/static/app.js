@@ -153,7 +153,7 @@ function detailAttentionReasons(agent) {
   else if (due.type === 'due_soon' && Number.isInteger(due.days)) push(due.days === 0 ? '今天需要续费' : `${due.days} 天后续费`);
   return list;
 }
-tabletUI = globalThis.TabletUI?.create({
+function createTabletUI(){return globalThis.TabletUI?.create({
   dashboardUI, countryMark, reasons:detailAttentionReasons, now:dashboardTime, clock:panelClock,
   read:readJSON, family: id => networkQuality.familyOf(id),
   onChange:()=>render(),
@@ -163,7 +163,7 @@ tabletUI = globalThis.TabletUI?.create({
   onDetails:(id,tab,trigger,options)=>deviceDetails.open(id,tab,trigger,options),
   onCloseDetails:()=>deviceDetails.close({restoreFocus:false}),
   currentDetails:()=>deviceDetails.snapshot(),
-});
+});}
 function detailBackLabel() {
   const cur = dashboardUI.page();
   if (cur === 'network' || cur.startsWith('network/')) return '网络';
@@ -178,6 +178,7 @@ const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monit
   overview: agent => detailsFor(agent.agent_id)?.overview,
   upgradeTargets: id => loadDetailUpgradeTargets(id),
   attentionReasons: detailAttentionReasons,
+  tabletOverview: agent=>tabletUI.detailPane(agent),
   backLabel: detailBackLabel,
   isTargetCurrent: (kind, id) => dashboardUI.page() === `${kind}/${encodeURIComponent(id)}`,
   onNavigateNetwork: id => dashboardUI.openNetwork(id, {replace: !tabletUI?.active()}),
@@ -2476,6 +2477,7 @@ function render(ids){if(!ids)renderAll=true;else for(const id of ids)renderDirty
 function renderDashboard(dirty=null) {
   const deadline=performance.now()+8,deferred=new Set();let updated=0;
   const now=dashboardTime();
+  if(document.documentElement.dataset.layout==='tablet')tabletUI ||= createTabletUI();
   const catalog=dashboardData.catalog(), tablet=tabletUI?.active();
   const tabletView=tablet?tabletUI.update(agents,catalog,serverBuild):null;
   const legacyModel=dashboardUI.update(agents,catalog,serverBuild,overviewReady,tabletView);

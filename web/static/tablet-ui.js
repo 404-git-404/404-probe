@@ -13,6 +13,9 @@
     ['登录',[['sessions','已登录的设备'],['password','修改密码']]],
     ['维护',[['backup','备份'],['ha','主备'],['update','检查新版本'],['about','关于']]],
   ];
+  const tabIcons=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+    'M1 12h5l3-8 5 16 3-8h6','M3 5h7m-3-3 3 3-3 3m7 11h7m-3-3 3 3-3 3M3 10v5m18-5v5',
+    'M3 6h18M3 12h18M3 18h18M8 4v4m8 2v4m-6 2v4'];
   const resourceFields=[['CPU','cpu_percent'],['内存','ram_percent'],['磁盘','disk_percent']];
   const get=id=>doc.getElementById(id);
   const name=a=>a.name||a.state?.hostname||'未命名设备';
@@ -72,7 +75,10 @@
     frame.hidden=true;nav.setAttribute('aria-label','面板入口');
     const online=button('',e=>overview(e.currentTarget),'tablet-online');
     const count=el('strong'), onlineLabel=el('small','','在线');online.append(count,onlineLabel);
-    const tabButtons=new Map(tabs.map(([key,label])=>[key,button(label,()=>openTab(key))]));
+    const tabButtons=new Map(tabs.map(([key,label],i)=>{
+      const node=icon(label,tabIcons[i],()=>openTab(key));
+      node.className='tablet-button';node.append(el('span','',label));return [key,node];
+    }));
     nav.append(...tabButtons.values());
     const topTools=el('div','tablet-top-tools'), clockButton=button('',e=>showClock(e.currentTarget),'tablet-clock');
     const cityLabel=el('span'), clockTime=el('b');clockButton.append(cityLabel,clockTime);
@@ -238,7 +244,7 @@
     }
     const cityKey=c=>c.id||c.timezone+' '+cityName(c);
     const cityName=c=>c.name||c.label||c.timezone;
-    const localTime=c=>root.ClockWidget.formatCityTime(new Date(now()),c.timezone);
+    const localTime=c=>root.ClockWidget.formatCityTime(new Date(now()),c.timezone).slice(0,5);
     function paintClock(){
       if(!mounted)return;
       const cities=clock?.cities()||[], selected=cities.find(c=>cityKey(c)===city)||cities[0];
@@ -287,6 +293,23 @@
         const line=machine.lines.find(line=>line.slot===obj.slot);
         return [root.NetworkQualityCore.cardLabel({slots:[obj]},obj.slot),line?.latest_p50_ms,line?.stats?.state];
       });
+    }
+    function detailPane(agent){
+      refreshLatency([agent]);
+      const network=el('div','tablet-detail-network');
+      for(const [label,value,status]of latency(agent)){
+        const row=el('div','tablet-detail-probe');
+        row.dataset.tone=status==='red'?'danger':status==='yellow'?'warn':'';
+        row.append(el('span','',label),el('b','',value==null?'—':Math.round(value)+' ms'));network.append(row);
+      }
+      const exits=el('div','tablet-detail-outbound');
+      for(const selector of agent.outbounds?.selectors||[]){
+        const row=el('div','tablet-detail-probe');
+        row.append(el('span','',selector.name),el('b','',selector.current||'—'));exits.append(row);
+      }
+      if(!network.childElementCount)network.append(el('span','tablet-description','暂无卡片监测目标数据'));
+      if(!exits.childElementCount)exits.append(el('span','tablet-description','没有出站分组'));
+      return {network,exits};
     }
     function description(a){
       const f=M.flags(a,server,now()), status=M.lifecycle(a), first=reasons(a)[0]||(status==='paused'?'已暂停':'');
@@ -455,7 +478,9 @@
         text(detailTitle,name(a));text(detailReason,issue?label:M.STATUS[M.lifecycle(a)]||label);
         detailReason.dataset.tone=tone;
         if(key==='devices'&&requestedDetail!==agentId){
-          requestedDetail=agentId;onDetails(agentId,nextTab,null,{...nextOptions,embedded:true});
+          requestedDetail=agentId;
+          const tab=nextTab==='overview'&&history.state?.tabletDetail?.id===agentId?history.state.tabletDetail.tab:nextTab;
+          onDetails(agentId,tab,null,{...nextOptions,embedded:true});
           nextTab='overview';nextOptions=undefined;
         }
       }
@@ -475,7 +500,7 @@
       paintStatus();paintClock();
       return {...models,prefs:{...prefs.devices,viewMode:mode}};
     }
-    return {active,update,openDevice,openSheet,closeSheets,close(){
+    return {active,update,openDevice,openSheet,closeSheets,detailPane,close(){
       events.abort();watch.disconnect();guard.close();clearInterval(timer);closePop();closeSheets();
     }};
   }

@@ -48,9 +48,10 @@ function transport({slots=4,events=[]}={}){
     if(pathname.endsWith('/outbound-traffic')){json({state:'ok',edges:[]});return true;}
     if(pathname.endsWith('/outbounds/switch')&&req.method==='POST'){
       fixture.switches++;events.push(fixture.switchState);
-      if(fixture.switchState==='unknown'){fail('unavailable',503);return true;}
+      if(fixture.switchState==='unknown'){fail('outcome_unknown',503);return true;}
       json({job_id:'1'},201);return true;
     }
+    if(pathname.endsWith('/web/jobs')){json({items:[]});return true;}
     if(pathname.endsWith('/web/jobs/1')){
       if(fixture.switchState==='failure')json({operation_status:'failed',result:{success:false}});
       else{
@@ -73,7 +74,7 @@ function transport({slots=4,events=[]}={}){
 
 async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences,sameItems}={}){
   const fixture=transport({slots});
-  const f=await start({n,handle:fixture.handle});
+  const f=await start({n,handle:fixture.handle,staticRoot:baseAssets});
   fixture.items=f.state.items;
   for(const [i,a]of fixture.items.entries()){
     a.created_at=NOW-200*HOUR;a.last_seen=NOW-1000;a.state.collected_at=NOW-1000;
@@ -101,14 +102,7 @@ async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,s
     localStorage.setItem('probe.outboundCanvas.tourDone.v2','1');
     if(preferences)localStorage.setItem('404-probe.dashboard.v1',JSON.stringify({version:1,...preferences}));
   },{theme,preferences});
-  await context.route('**/*',async route=>{
-    const u=new URL(route.request().url());
-    if(u.origin!==f.base)return route.abort();
-    if(!baseAssets||u.pathname.startsWith('/api/'))return route.continue();
-    const file=path.resolve(baseAssets,'.'+(u.pathname==='/'?'/index.html':u.pathname));
-    if(!file.startsWith(path.resolve(baseAssets)+path.sep)||!fs.existsSync(file))return route.fulfill({status:404});
-    return route.fulfill({path:file});
-  });
+  await context.route(url=>url.origin!==f.base,route=>route.abort());
   await page.goto(f.base);
   await page.waitForFunction(n=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===n&&!renderFrame,n);
   return {page,context,errors,f,fixture};
@@ -217,7 +211,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       await page.setViewportSize({width:834,height:1075});
       await validateViewport(page);
       await tab(page,'出站');
-      assert.equal(await page.locator('#m-outbounds-page').evaluate(e=>e.textContent.includes('1 台没有出站分组')),true);
+      await visible(page.locator('#m-outbounds-page').getByText('1 台没有出站分组'));
       await tab(page,'设置');
       await visible(page.locator('#appearance'));
       for(const key of ['system-updates','clock','targets','regions','sessions','password','backup','ha','update','about']){
@@ -237,12 +231,60 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       const empty=await open(t,browser,{n:0});
       assert.equal(await empty.page.locator('.tablet-empty').textContent(),'还没有设备');
     });
+    await t.test('live updates preserve scroll, taps, and the exit picker',async t=>{
+      const {page,fixture:fleet,f,errors}=await open(t,browser,{groups:6});
+      await visible(page.locator('.tablet-cards .tablet-card').first());
+      const scroll=page.locator('.tablet-body');
+      await scroll.evaluate(node=>{node.scrollTop=240;});
+      const position=await scroll.evaluate(node=>node.scrollTop);
+      const refresh=()=>{
+        fleet.items[0].resources.cpu_percent++;
+        f.publish('agent',fleet.items[0]);
+        return page.evaluate(()=>{dashboardData.notify(agents.keys().next().value);});
+      };
+      for(let i=0;i<5;i++)await refresh();
+      assert.equal(await scroll.evaluate(node=>node.scrollTop),position);
+      await tab(page,'出站');
+      const card=page.locator('#m-outbounds-page [data-agent-id="'+ID(0)+'"]');
+      const choice=card.locator('[data-m-ob-group]');
+      await choice.tap();
+      const picker=page.locator('.tablet-picker[open]');
+      await visible(picker);
+      const proposed=picker.getByRole('radio',{name:new RegExp(secondExit)});
+      await proposed.tap();
+      for(let i=0;i<5;i++)await refresh();
+      await visible(picker);
+      assert.equal(await proposed.getAttribute('aria-checked'),'true');
+      for(const [state,reason]of [['failure','切换失败'],['unknown','outcome_unknown'],['success',null]]){
+        fleet.switchState=state;
+        const confirm=picker.locator('[data-m-ob-switch]');
+        await confirm.tap();
+        if(reason){
+          await visible(picker.locator('.m-ob-msg'));
+          assert.equal(await picker.isVisible(),true);
+          await page.keyboard.press('Escape');
+          await picker.waitFor({state:'hidden'});
+          await choice.tap();
+          await proposed.tap();
+        }else{
+          await picker.waitFor({state:'hidden'});
+          assert.match(await choice.textContent(),new RegExp(secondExit));
+        }
+      }
+      assert.equal(fleet.switches,3);
+      await card.locator('button.m-box-h').tap();
+      await visible(page.locator('.ob-stage'));
+      await visible(page.locator('.ob-node[data-node-name="'+group+'"]'));
+      assert.ok((await page.locator('.ob-exit-drawer').boundingBox()).x>(await page.locator('.ob-stage').boundingBox()).x);
+      assert.deepEqual(errors,[]);
+    });
   });
 }
 
 if(process.env.V230_BASELINE_STATIC){
   test('1440×900 desktop and 390×844 phone are pixel identical',async t=>{
-    const browser=await chromium.launch({executablePath:process.env.M02_CHROMIUM});
+    const browser=await chromium.launch({executablePath:process.env.M02_CHROMIUM,
+      args:['--disable-lcd-text','--disable-gpu','--disable-font-subpixel-positioning','--disable-skia-runtime-opts']});
     t.after(()=>browser.close());
     for(const hasTouch of [false,true]){
       const size=hasTouch?[390,844]:[1440,900];

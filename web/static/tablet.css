@@ -314,3 +314,47 @@ html[data-layout=tablet] .tablet-net-alerts[open] summary::before {transform:rot
 }
 
 html[data-layout=tablet] .agent-card .c7-sub[data-tablet-issue] > :not(.tablet-description) {display:none}
+
+html[data-layout=tablet] .tablet-tabs .tablet-button {display:flex;align-items:center;gap:8px;width:auto}
+html[data-layout=tablet] .tablet-tabs svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+html[data-layout=tablet] #device-details.tablet-embedded .details-overview {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
+html[data-layout=tablet] #device-details.tablet-embedded .details-grid {display:contents}
+html[data-layout=tablet] #device-details.tablet-embedded .details-metrics {grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:0;background:var(--tablet-card);border:1px solid var(--tablet-line);border-radius:12px;padding:10px}
+html[data-layout=tablet] #device-details.tablet-embedded .details-metrics .details-metric {margin:0;background:transparent;border:0;padding:3px;min-height:0;height:auto}
+html[data-layout=tablet] #device-details.tablet-embedded .details-metrics::before {content:"资源";grid-column:1/-1;font-weight:700}
+html[data-layout=tablet] #device-details.tablet-embedded .details-overview > .score-breakdown {order:4;min-width:0;width:auto;background:var(--tablet-card)}
+html[data-layout=tablet] #device-details.tablet-embedded .details-box {min-width:0;padding:9px 11px;overflow-wrap:anywhere}
+html[data-layout=tablet] #device-details.tablet-embedded .details-metrics {order:1}
+html[data-layout=tablet] #device-details.tablet-embedded [data-tablet-overview=network] {order:2}
+html[data-layout=tablet] #device-details.tablet-embedded [data-tablet-overview=traffic] {order:3}
+html[data-layout=tablet] #device-details.tablet-embedded [data-tablet-overview=outbounds] {order:5}
+html[data-layout=tablet] #device-details.tablet-embedded [data-tablet-overview=plan] {order:6}
+html[data-layout=tablet] #device-details.tablet-embedded .details-grid > :not([data-tablet-overview]) {order:7}
+html[data-layout=tablet] #device-details.tablet-embedded .m-go {display:none}
+html[data-layout=tablet] .tablet-detail-probe {min-height:24px;display:flex;justify-content:space-between;gap:6px;font-size:13px}
+html[data-layout=tablet] .tablet-detail-probe[data-tone=danger] {color:var(--tablet-danger)}
+html[data-layout=tablet] .tablet-detail-probe[data-tone=warn] {color:var(--tablet-warning)}
+html[data-layout=tablet] .tablet-net-legend-item b {color:var(--rc,var(--tablet-link))}
+@media(orientation:portrait){
+  html[data-layout=tablet] #device-details.tablet-embedded .details-overview {grid-template-columns:repeat(2,minmax(0,1fr))}
+  html[data-layout=tablet] .tablet-tabs svg {display:none}
+}
+
+html[data-layout=tablet] .tablet-net-flag {width:22px;height:16px;object-fit:cover;border-radius:3px;vertical-align:middle}
+html[data-layout=tablet] .tablet-net-machine .tablet-net-flag {margin-right:7px}
+html[data-layout=tablet] .tablet-picker .m-ex {
+  width:100%;display:flex;gap:8px;align-items:center;text-align:start;border:0;border-radius:10px;
+  color:var(--tablet-ink);background:transparent;font:inherit;overflow-wrap:anywhere;
+}
+html[data-layout=tablet] .tablet-picker .m-ex b {flex:1;min-width:0}
+html[data-layout=tablet] .tablet-picker .m-ex i {flex:0 0 13px;height:13px;border:1px solid var(--tablet-link);border-radius:50%}
+html[data-layout=tablet] .tablet-picker .m-ex[aria-checked=true] {background:var(--tablet-selected)}
+html[data-layout=tablet] .tablet-picker .m-ex[aria-checked=true] i {background:var(--tablet-link)}
+html[data-layout=tablet] .tablet-picker .m-sub {font-size:13px;color:var(--tablet-muted);margin:3px 0 7px}
+html[data-layout=tablet] .tablet-picker .m-btn {border:1px solid var(--tablet-line);border-radius:10px;background:var(--tablet-fill);color:inherit}
+html[data-layout=tablet] .tablet-picker .m-btn.primary {flex:1;color:white;background:var(--tablet-primary)}
+html[data-layout=tablet] .tablet-picker .m-ob-msg[data-tone=warn] {color:var(--tablet-warning)}
+html[data-layout=tablet] .tablet-picker .m-ob-msg[data-tone=error] {color:var(--tablet-danger)}
+@media(orientation:portrait){
+  html[data-layout=tablet] .tablet-net-toolbar.is-device .tablet-net-flag {display:none}
+}
