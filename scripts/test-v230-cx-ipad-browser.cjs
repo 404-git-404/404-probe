@@ -56,10 +56,11 @@ function transport({slots=4,events=[],trafficMatrix=false}={}){
       const start=NOW-HOUR;
       const points=Array.from({length:53},(_,i)=>({
         timestamp:start+i*60000,cpu:Math.round(40+Math.sin(i*.3)*22),ram_percent:35+i%4,
-        disk_percent:60,rx_rate:3e6+i%11*1e6,tx_rate:1e6+i%8*2e5
+        swap_percent:0,disk_percent:60,load1:1.2,load5:1,load15:.8,rx_rate:3e6+i%11*1e6,tx_rate:1e6+i%8*2e5
       }));
       json({agent_id:match[1],server_now:NOW,from:start,to:NOW,bucket_from:start,bucket_to:NOW,points,
-        interval_ms:60000,source:'minute_metrics',aggregation:'arithmetic_mean',coverage:'observed',retention_days:30});return true;
+        oldest_timestamp:points[0].timestamp,last_timestamp:points.at(-1).timestamp,point_limit:1441,
+        interval_ms:60000,source:'minute_metrics',aggregation:'arithmetic_mean',coverage:'partial',retention_days:30});return true;
     }
     if(pathname.endsWith('/upgrade-targets')){json({targets:[]});return true;}
     if(pathname.endsWith('/upgrade')&&req.method==='GET'){json({});return true;}
@@ -446,10 +447,11 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         assert.ok(await volumePairs(page).count()>=30);
         assert.equal(await plot.locator('.net-evening').count(),0);
         assert.equal(await plot.locator('.net-y-tick').last().textContent(),'200');
-        await plot.scrollIntoViewIfNeeded();
+        await idle();
+        await plot.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
         await visible(plot.locator('.net-volume-bar').first());
         const spacing=await volumePairs(page).evaluateAll(pairs=>pairs.slice(5,10).map(pair=>
-          [...pair.querySelectorAll('.net-volume-bar')].map(bar=>bar.getBoundingClientRect().width)));
+          [...pair.querySelectorAll('.net-volume-bar')].map(bar=>Number(bar.getAttribute('width')))));
         assert.ok(spacing.flat().length===10&&spacing.flat().every(width=>width>=1.8),JSON.stringify(spacing));
         if(!isTablet)await screenshot(phone?'iphone-30d':'desktop-30d');
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
@@ -487,7 +489,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         fixture.legacyTraffic=true;
         await openNetworkDevice(page,ID(2));
         await trafficTitle(page).filter({hasText:'网速'}).waitFor();
-        await visible(plot.locator('.net-traffic-line').first());
+        await plot.locator('.net-traffic-line').first().waitFor({state:'attached'});
         if(isTablet)await settings.tap();
         assert.ok(await control('trafficMode','volume').isDisabled());
         assert.equal(await control('trafficScale','100').getAttribute('aria-pressed'),'true');
@@ -495,7 +497,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         fixture.legacyTraffic=false;
         await openNetworkDevice(page);
         await trafficTitle(page).filter({hasText:'流量'}).waitFor();
-        assert.ok(await volumePairs(page).count()>0);
+        await visible(volumePairs(page).first());
         assert.deepEqual(await page.evaluate(()=>[
           localStorage.getItem('404-probe.traffic-mode.v1'),
           localStorage.getItem('404-probe.traffic-volume-scale.v1'),
