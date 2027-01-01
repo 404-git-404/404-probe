@@ -64,7 +64,7 @@
     snapshotTime=0;
     clearTimeout(noticeTimer);clearTimeout(noticeReset);
     const stream=get('stream');
-    if(stream)stream.hidden=false;
+    stream?.removeAttribute('data-snapshot');
     status('');
     resolveFresh(true);
   }
@@ -84,7 +84,7 @@
     revealShell();
     snapshotTime=data.savedAt;
     const stream=get('stream');
-    if(stream)stream.hidden=true;
+    stream?.setAttribute('data-snapshot','');
     noticeTimer=setTimeout(notice,2000);
   }
   function revealShell(){doc.documentElement.removeAttribute('data-snapshot-shell');}

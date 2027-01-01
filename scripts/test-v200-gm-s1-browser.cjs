@@ -446,16 +446,19 @@ test('v2.0.0 panel node display, upstream lost banner + recovery, write error di
   });
   const {page} = session;
   try {
-    await page.waitForFunction(() => !document.getElementById('served-by').hidden);
+    await page.waitForFunction(() => document.getElementById('served-by').textContent.includes('洛杉矶'));
+    await page.locator('#stream.live').waitFor({state: 'attached'});
 
-    assert.equal(await page.locator('#stream').textContent(), '实时连接');
-    assert.equal(await page.locator('#served-by').textContent(), '· 由 洛杉矶 提供');
+    assert.equal(await page.locator('#stream').isVisible(), false);
+    assert.equal(await page.locator('#served-by').isVisible(), false);
     assert.equal(await page.locator('#stale-bar').isVisible(), false);
 
     // Emit upstream: lost over SSE
     session.emitPanel({enabled: true, node: 'la', label: '洛杉矶', upstream: 'lost', data_at: dataAt, writable: false});
 
     await page.waitForFunction(() => document.getElementById('stream').textContent === '当班机失联');
+    assert.equal(await page.locator('#served-by').textContent(), '· 由 洛杉矶 提供');
+    assert.equal(await page.locator('#served-by').isVisible(), true);
     assert.equal(await page.locator('#stale-bar').isVisible(), true);
     assert.equal(await page.locator('#stale-bar-title').textContent(), '当班机失联');
     assert.equal(await page.locator('#stale-bar-text').textContent(), '显示的是 21:04 的数据，暂时不能修改');
@@ -485,7 +488,7 @@ test('v2.0.0 panel node display, upstream lost banner + recovery, write error di
     // Recovery hides banner and restores status line
     session.emitPanel({enabled: true, node: 'la', label: '洛杉矶', upstream: 'ok', data_at: dataAt + 60000, writable: true});
     await page.waitForFunction(() => document.getElementById('stale-bar').hidden);
-    assert.equal(await page.locator('#stream').textContent(), '实时连接');
+    assert.equal(await page.locator('#stream').textContent(), '');
 
     // Nearest-node SSE reconnect: 2 consecutive GET reads with X-404-Probe-Node: sgp reconnect EventSource
     const beforeConn = session.getEventsConnections();

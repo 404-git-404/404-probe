@@ -955,13 +955,16 @@
     };
   }
   const RECONNECT_COOLDOWN_MS = 60 * 1000;
+  // A stream that is back within this time is never mentioned.
+  const STREAM_GRACE_MS = 3000;
   function formatDataTime(ms) {
     if (!Number.isFinite(ms) || ms <= 0) return '';
     const d = new Date(ms);
     const pad = n => String(n).padStart(2, '0');
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
-  function createPanelStatus({doc = root.document, fetcher = (...args) => root.fetch(...args), onReconnect = () => {}, now = () => Date.now()} = {}) {
+  function createPanelStatus({doc = root.document, fetcher = (...args) => root.fetch(...args), onReconnect = () => {}, now = () => Date.now(),
+      schedule = (fn, ms) => root.setTimeout(fn, ms), cancel = timer => root.clearTimeout(timer)} = {}) {
     const streamEl = doc?.getElementById('stream') || null;
     const servedByEl = doc?.getElementById('served-by') || null;
     const staleBarEl = doc?.getElementById('stale-bar') || null;
@@ -969,20 +972,32 @@
     let state = {enabled: false, node: '', label: '', upstream: 'ok', data_at: 0, writable: true};
     let streamState = 'connecting', streamNode = '', mismatchCount = 0, lastReconnectAt = -Infinity, closed = false;
     let receivedPanelEvent = false;
+    // The line stays empty while all is well: connection tracks the stream, readFailed the last read.
+    let connection = 'connecting', readFailed = false, overdue = false, graceTimer = 0;
+    function wait() {
+      if (overdue || graceTimer) return;
+      graceTimer = schedule(() => { graceTimer = 0; overdue = true; render(); }, STREAM_GRACE_MS);
+    }
+    function stopWaiting() {
+      if (graceTimer) cancel(graceTimer);
+      graceTimer = 0;
+      overdue = false;
+    }
     function render() {
       const enabled = state.enabled === true;
       const lost = enabled && state.upstream === 'lost';
+      // Reads fail too while the stream is down; the delayed reconnect notice covers that.
+      const failed = !lost && readFailed && connection !== 'reconnecting';
       if (servedByEl) {
         const displayLabel = state.label || state.node;
         if (enabled && displayLabel) {
           const b = doc.createElement('b');
           b.textContent = displayLabel;
           servedByEl.replaceChildren(doc.createTextNode('· 由 '), b, doc.createTextNode(' 提供'));
-          servedByEl.hidden = false;
         } else {
           servedByEl.replaceChildren();
-          servedByEl.hidden = true;
         }
+        servedByEl.hidden = !(enabled && displayLabel && (lost || failed));
       }
       if (staleBarEl) {
         staleBarEl.hidden = !lost;
@@ -992,17 +1007,14 @@
         }
       }
       if (streamEl) {
-        if (lost) {
-          streamEl.textContent = '当班机失联';
-          streamEl.classList.remove('live');
-          streamEl.classList.add('lost');
-        } else {
-          streamEl.classList.remove('lost');
-          if (streamState === 'live') { streamEl.textContent = '实时连接'; streamEl.classList.add('live'); }
-          else if (streamState === 'reconnecting') { streamEl.textContent = '正在重连'; streamEl.classList.remove('live'); }
-          else if (streamState === 'error') { streamEl.textContent = '部分资料读取失败'; streamEl.classList.remove('live'); }
-          else { streamEl.textContent = '正在连接'; streamEl.classList.remove('live'); }
-        }
+        let text = '';
+        if (lost) text = '当班机失联';
+        else if (failed) text = '部分资料读取失败';
+        else if (connection !== 'live' && overdue) text = connection === 'reconnecting' ? '连接断开，正在重连' : '正在连接';
+        if (streamEl.textContent !== text) streamEl.textContent = text;
+        streamEl.hidden = !text;
+        streamEl.classList.toggle('lost', lost);
+        streamEl.classList.toggle('live', !lost && !failed && connection === 'live');
       }
     }
     function applyState(raw, {fromStream = false} = {}) {
@@ -1043,7 +1055,16 @@
       receivedPanelEvent = true;
       applyState(data, {fromStream: true});
     }
-    function setStreamState(next) { streamState = next; render(); }
+    function setStreamState(next) {
+      streamState = next;
+      if (next === 'error') readFailed = true;
+      else {
+        connection = next;
+        readFailed = false;
+        if (next === 'live') stopWaiting(); else wait();
+      }
+      render();
+    }
     function observeResponse(response) {
       if (closed || !response?.headers?.get) return false;
       const headerNode = (response.headers.get('X-404-Probe-Node') || '').trim();
@@ -1058,7 +1079,8 @@
       onReconnect();
       return true;
     }
-    return {load, onPanelEvent, setStreamState, observeResponse, close() { closed = true; }, snapshot: () => ({...state, streamNode, mismatchCount, streamState})};
+    wait();
+    return {load, onPanelEvent, setStreamState, observeResponse, close() { closed = true; stopWaiting(); }, snapshot: () => ({...state, streamNode, mismatchCount, streamState})};
   }
   const PanelStatus = {create: createPanelStatus, formatDataTime, RECONNECT_COOLDOWN_MS};
     function renderHAAlert(panelAlert,view) {

@@ -410,10 +410,10 @@ test('actual dashboard single entity failure/404/abort do not block others, 401 
 test('actual dashboard reconnect requests fresh HTTP baseline, not a frozen prior stream',async()=>{
   const app=dashboard(); await flush(); seed(app.state);
   app.setRoute(url=>url.endsWith('/web/dashboard')?summaries(dto(A,91,'reconnected')):undefined);
-  app.sources[0].onerror(); assert.equal(app.nodes.get('#stream').textContent,'正在重连');
+  app.sources[0].onerror(); assert.equal(app.nodes.get('#stream').textContent,'');
   app.sources[0].onopen(); await flush(10);
   assert.equal(app.state.agents.get(A).name,'reconnected'); assert.equal(app.state.agents.get(A).state.cpu_percent,91);
-  assert.equal(app.nodes.get('#stream').textContent,'实时连接');
+  assert.equal(app.nodes.get('#stream').textContent,'');
 });
 test('actual dashboard delete fails honestly and restores via fresh read; late success cannot resurrect',async()=>{
   const app=dashboard();seed(app.state);app.eval(`openRemoveAgentDialog(agents.get('${A}'))`);

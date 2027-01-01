@@ -3197,7 +3197,8 @@ async function hydrateDetails(records, context) {
       const results = await Promise.allSettled([readAgentDetail(record.agent_id, context?.controller.signal, context),
         readAgentUpgrade(record.agent_id, context)]);
       if (results.some(result => result.status === 'rejected') && (!context || agentState.validCycle(context))) {
-        stream.textContent = '部分资料读取失败'; stream.classList.remove('live');
+        if (panelStatus) panelStatus.setStreamState('error');
+        else { stream.textContent = '部分资料读取失败'; stream.classList.remove('live'); }
       }
     }
   };

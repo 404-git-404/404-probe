@@ -321,7 +321,7 @@ test('1440 desktop home renders pixel-identically without flags', {skip: !proces
       await page.goto('about:blank');
       await go();
       await page.locator('#agents .agent-card').first().waitFor({state: 'visible'});
-      await page.locator('#stream.live').waitFor({state: 'visible'});
+      await page.locator('#stream.live').waitFor({state: 'attached'});
       await page.waitForFunction(() => {
         const rows = [...document.querySelectorAll('#agents .nq7-rows')].filter(node => {
           const box = node.getBoundingClientRect();

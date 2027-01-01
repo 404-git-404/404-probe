@@ -140,6 +140,7 @@ body .dialog-shell .selector-canvas-link:hover,body .dialog-shell .selector-canv
 .dashboard-panel .panel-add-agent:is(:hover,:focus-visible):not(:disabled) svg{color:var(--color-text)}
 .dashboard-panel .panel-add-agent:disabled{opacity:.6}
 .panel-status{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;padding:.25rem .55rem 0}
+.panel-status:not(:has(>:not([hidden],[data-snapshot]))),.panel-status [data-snapshot]{display:none}
 .panel-status a{color:var(--color-accent-text);text-decoration:none}
 .panel-status a:hover{text-decoration:underline}
 .panel-status #stream{font-size:.67rem;border:0;padding:0}.panel-status #stream::before{content:'●';margin-right:.3rem}
