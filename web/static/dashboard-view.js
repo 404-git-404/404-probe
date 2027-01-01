@@ -55,6 +55,13 @@
         visibilityProperty: true, opacityProperty: true, contentVisibilityAuto: true,
       }) ?? root.getComputedStyle(node).visibility === 'visible'));
     }
+    // For the anchor of an open popover. content-visibility is left out on purpose: a badge
+    // button that a refresh has just put in place reads as skipped until the next paint.
+    function anchorShown(node) {
+      return Boolean(node?.getClientRects().length && (node.checkVisibility?.({
+        visibilityProperty: true, opacityProperty: true,
+      }) ?? root.getComputedStyle(node).visibility === 'visible'));
+    }
     function isUIInteracting() {
       if (pressedPointers.size) return true;
       const popups = doc.querySelectorAll('dialog[open], #dashboard-tags-more[open], .banner-slot-picker[open], .agent-name-editor, [role="dialog"]:not(dialog), [role="alertdialog"], [role="menu"], [role="tooltip"], :is(select:open, [popover]:popover-open)');
@@ -775,7 +782,7 @@
       paintCurrentMachine();
       lastSummary=model.summary;
       root.Card?.hideInactiveDiskTooltip?.(visiblePopup);
-      root.StatusRow?.hideInactivePopup?.(visiblePopup);
+      root.StatusRow?.hideInactivePopup?.(anchorShown);
       order.apply(model,catalog,p,{now:Date.now(),lastInteractionAt,busy:isUIInteracting});
       mobileOutbounds?.update(agents,model.sections.flatMap(s=>s.items));
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
