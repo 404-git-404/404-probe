@@ -315,4 +315,17 @@
  .agent-card .edit-plan .c7-money-side::after{content:'✎';font-size:14px}
  .agent-card :is(.nq7-head small,.nq7-sub,.nq7-right,.nq7-text,.c7-sub,.c7-runtime,.c7-sub .status,.c7-cyc,.c7-quota-text,.c7-quota-empty,.c7-row,.c7-ring-name,.c7-disk-count,.check-result,.c7-offline-note,.tag,.status-tag,.status-fault,.status-more){font-size:12.5px}
  .net-segment button{min-height:44px;padding-inline:15px;font-size:14px}
+ /* The side panel: the four menu entries always fit; the block below them gives way and scrolls. */
+ .dashboard-panel .panel-scroll{flex:1 1 0;min-height:14.5rem;display:flex;flex-direction:column;overflow-y:auto}
+ .dashboard-panel .panel-scroll>*{flex:0 0 auto}
+ /* An open drawer scrolls inside itself on short screens too; the drawer's own overflow covers Safari without ::details-content. */
+ .dashboard-panel .panel-scroll>details.panel-drawer[open],.dashboard-panel .panel-scroll>div.panel-drawer:has(>[aria-expanded=true]){flex:0 1 auto;min-height:44px;display:flex;flex-direction:column;overflow:hidden auto}
+ .dashboard-panel .panel-scroll>details.panel-drawer[open]::details-content{flex:1 1 auto;min-height:0;overflow:auto;scrollbar-width:thin}
+ .dashboard-panel .panel-scroll>div.panel-drawer>:not(.panel-items){flex:none}
+ .dashboard-panel .panel-scroll>div.panel-drawer>.panel-items{flex:1 1 auto;min-height:0;overflow:auto;scrollbar-width:thin}
+ .dashboard-panel .panel-bottom{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+ .dashboard-panel .overview-compact{min-height:44px;margin-right:0;font-size:11.5px}
+ .dashboard-panel .overview-compact-line{gap:.1rem}
+ .dashboard-panel .overview-compact-btn{min-height:44px;padding-inline:.1rem;font-size:11.5px}
+ .dashboard-panel .panel-bottom .panel-mini-toggle{width:44px;height:44px;margin:-6px -10px -6px 0;font-size:1rem}
 }

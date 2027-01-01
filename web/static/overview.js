@@ -3,8 +3,15 @@
   const M=root.DashboardModel||(typeof require==='function'?require('./dashboard-model.js'):null);
   const C=root.CardMetrics||(typeof require==='function'?require('./card-metrics.js'):null);
   const COLLAPSED_KEY='probe.panelOverview.collapsed';
-  function readCollapsed(storage){try{return Boolean(storage&&storage.getItem(COLLAPSED_KEY)==='1');}catch{return false;}}
-  function writeCollapsed(storage,val){try{if(storage)storage.setItem(COLLAPSED_KEY,val?'1':'0');}catch{}}
+  // Touch tablets remember their own choice and start with one line, so the menu keeps its room.
+  const TABLET_KEY=COLLAPSED_KEY+'.tablet';
+  const TABLET_QUERY='(min-width:44.01rem) and (pointer:coarse)';
+  function readCollapsed(storage,tablet){
+    let value=null;
+    try{value=storage?storage.getItem(tablet?TABLET_KEY:COLLAPSED_KEY):null;}catch{}
+    return tablet?value!=='0':value==='1';
+  }
+  function writeCollapsed(storage,val,tablet){try{if(storage)storage.setItem(tablet?TABLET_KEY:COLLAPSED_KEY,val?'1':'0');}catch{}}
   function create({doc=root.document,preferences,onfilter=()=>{},onexpense=()=>{},storage=null}={}){
     const get=id=>doc.getElementById('overview-'+id),p=preferences?.value||M.defaults();
     const getStorage=()=>{if(storage!==null)return storage;try{return root.localStorage;}catch{return null;}};
@@ -23,7 +30,9 @@
     const compactHealthNum=get('compact-health-num');
     const compactRenewalBtn=get('compact-renewal');
     const compactRenewalNum=get('compact-renewal-num');
-    let collapsed=readCollapsed(getStorage());
+    const tabletMedia=root.matchMedia?.(TABLET_QUERY);
+    const onTablet=()=>Boolean(tabletMedia?.matches);
+    let collapsed=readCollapsed(getStorage(),onTablet());
     function syncCollapse(){
       if(section?.dataset) section.dataset.collapsed=String(collapsed);
       if(headEl) headEl.hidden=collapsed;
@@ -34,7 +43,7 @@
     }
     function setCollapsed(next){
       collapsed=Boolean(next);
-      writeCollapsed(getStorage(),collapsed);
+      writeCollapsed(getStorage(),collapsed,onTablet());
       syncCollapse();
     }
     collapseBtn?.addEventListener?.('click',()=>setCollapsed(true));
@@ -42,6 +51,7 @@
     compactHealthBtn?.addEventListener?.('click',()=>onfilter('health'));
     compactRenewalBtn?.addEventListener?.('click',()=>onfilter('renewal'));
     syncCollapse();
+    tabletMedia?.addEventListener?.('change',()=>{collapsed=readCollapsed(getStorage(),onTablet());syncCollapse();});
     let expenses=null, painted='';
     function money(){
       get('money').textContent=expenses&&expenses.included_count!==0
