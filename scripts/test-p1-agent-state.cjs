@@ -111,7 +111,7 @@ function dashboard(file = 'app.js', readTimeout = 1000) {
     Event, CustomEvent: class extends Event {
       constructor(type, {detail} = {}) { super(type); this.detail = detail; }
     },
-    document:{body:new Element(),getElementById:id=>getNode("#"+id),querySelector:getNode,querySelectorAll:()=>[],activeElement:null,createElement:()=>new Element(),createElementNS:()=>new Element(),addEventListener(){},removeEventListener(){},dispatchEvent(){}},
+    document:{documentElement:new Element(),body:new Element(),getElementById:id=>getNode("#"+id),querySelector:getNode,querySelectorAll:()=>[],activeElement:null,createElement:()=>new Element(),createElementNS:()=>new Element(),addEventListener(){},removeEventListener(){},dispatchEvent(){}},
     ProbeTheme:{get:()=> 'light'},requestAnimationFrame:()=>1,cancelAnimationFrame(){},
     setInterval:()=>0,clearInterval(){},setTimeout,clearTimeout,queueMicrotask,addEventListener(type,f){windowListeners.set(type,f);},confirm:()=>true,
     crypto:{randomUUID:()=> 'c'.repeat(32),getRandomValues:a=>require('node:crypto').webcrypto.getRandomValues(a)},fetch:(url,options={})=>{

@@ -331,6 +331,171 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
   });
 }
 
+async function openNetworkDevice(page,id=ID(0)){
+  await page.evaluate(id=>{location.hash='network/'+id;},id);
+  await visible(page.locator('.net-chart-traffic svg'));
+}
+
+const trafficControl=(page,key,value)=>page.locator('[data-net-control="'+key+'"][data-net-value="'+value+'"]');
+const volumePairs=page=>page.locator('.net-chart-traffic .net-volume-pair');
+const trafficTitle=page=>page.locator('.net-traffic-head h3');
+const crossPositions=page=>page.locator('.net-chart svg > .net-cross').evaluateAll(lines=>
+  lines.map(line=>[line.getAttribute('visibility'),line.getAttribute('x1')]));
+
+for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
+  test(engine+' traffic volume matrix',async t=>{
+    const browser=await type.launch(engine==='chromium'?{executablePath:process.env.M02_CHROMIUM}:undefined);
+    t.after(()=>browser.close());
+    for(const theme of ['dark','light'])for(const size of [[1440,900],[1194,715],[834,1075],[390,844]]){
+      await t.test(size.join('x')+' '+theme,async t=>{
+        const isTablet=size[0]===1194||size[0]===834, phone=size[0]===390;
+        const {page,context,fixture,errors,idle}=await open(t,browser,{n:3,size,theme,hasTouch:isTablet||phone,trafficMatrix:true});
+        await openNetworkDevice(page);
+        await visible(volumePairs(page).first());
+        const plot=page.locator('.net-chart-traffic'), notice=page.locator('.net-traffic-over');
+        const settings=page.locator('.tablet-net-options summary');
+        const control=(key,value)=>trafficControl(page,key,value);
+        const setWindow=async value=>{
+          if(isTablet)await page.locator('[data-tablet-window]').selectOption(value);
+          else await control('window',value).click();
+        };
+        const screenshot=async filename=>{
+          if(engine!=='chromium'||theme!=='dark'||!process.env.BT_OUT)return;
+          await page.mouse.move(0,0);await idle();
+          if(!isTablet)await plot.scrollIntoViewIfNeeded();
+          await page.evaluate(async()=>{document.activeElement?.blur();await document.fonts.ready;});
+          await page.screenshot({path:path.join(process.env.BT_OUT,filename+'.png'),animations:'disabled'});
+        };
+        assert.match(await trafficTitle(page).textContent(),/流量 · GB · 每小时/);
+        assert.equal(await volumePairs(page).count(),24);
+        assert.equal(await plot.locator('.net-gap').count(),1);
+        assert.ok(await plot.locator('.net-evening').count()>0);
+        await visible(notice);
+        assert.equal(await plot.locator('.net-y-tick').count(),6);
+        assert.ok(await plot.locator('.net-over').count()>0);
+        assert.equal(await plot.locator('.net-traffic-line').count(),0);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+        if(isTablet){
+          const charts=await page.locator('.tablet-net-plots').boundingBox();
+          assert.ok(charts.y+charts.height<=size[1]+1,JSON.stringify(charts));
+          assert.ok(await page.locator('.tablet-net-toolbar').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+          if(size[0]===1194)await screenshot('ipad-landscape');
+          await touchSwipe(context,page,plot);
+          await visible(page.locator('.net-traffic-reading'));
+          assert.match(await page.locator('.net-traffic-reading').textContent(),/↓ [\d,]+ B.*↑ [\d,]+ B/);
+          assert.equal(await page.locator('.net-traffic-tip').isVisible(),false);
+          await page.locator('.tablet-net-machine').tap();
+          await settings.tap();
+        }else{
+          if(!phone)await screenshot('desktop-24h');
+          const hover=async (chart,fraction)=>{
+            const svg=page.locator('.net-chart-'+chart+' svg');
+            await svg.scrollIntoViewIfNeeded();
+            const {x,y,width,height}=await svg.boundingBox();
+            await page.mouse.move(x+50+(width-60)*fraction,y+height*.55);
+          };
+          await hover('main',.19);
+          assert.equal(await plot.locator('.is-highlighted').getAttribute('data-bucket'),'4');
+          await hover('loss',.19);
+          assert.equal(await plot.locator('.is-highlighted').getAttribute('data-bucket'),'4');
+          await hover('traffic',.19);
+          const hint=page.locator('.net-traffic-tip');
+          await visible(hint);
+          assert.match(await hint.textContent(),/↓ 5,250,000,000 B.*↑ 2,850,000,000 B/);
+          assert.match(await hint.textContent(),/含断开期间的流量/);
+          const crosses=await crossPositions(page);
+          assert.equal(crosses.length,3);
+          assert.ok(crosses.every(([visibility,x])=>visibility==='visible'&&x===crosses[0][1]),JSON.stringify(crosses));
+          await plot.press('ArrowRight');
+          assert.equal(await plot.locator('.is-highlighted').getAttribute('data-bucket'),'5');
+          await plot.press('Escape');
+        }
+
+        const reads=fixture.trafficCalls.length;
+        const before=await plot.locator('.net-grid-v').evaluateAll(lines=>lines.map(line=>line.getAttribute('x1')));
+        await control('volumeScale','2').click();
+        assert.equal(await control('volumeScale','2').getAttribute('aria-pressed'),'true');
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'20');
+        assert.equal(await notice.isVisible(),false);
+        await control('volumeScale','auto').click();
+        assert.equal(await plot.locator('.net-over').count(),0);
+        assert.equal(await plot.locator('.net-y-tick').count(),6);
+        await control('volumeScale','2').click();
+        await control('trafficMode','rate').click();
+        assert.match(await trafficTitle(page).textContent(),/^网速 · MB\/s$/);
+        assert.equal(await plot.locator('.net-traffic-line').count(),2);
+        assert.equal(await control('trafficScale','10').getAttribute('aria-pressed'),'true');
+        await control('trafficScale','100').click();
+        await control('trafficMode','volume').click();
+        assert.equal(await control('volumeScale','2').getAttribute('aria-pressed'),'true');
+        assert.deepEqual(await plot.locator('.net-grid-v').evaluateAll(lines=>lines.map(line=>line.getAttribute('x1'))),before);
+        assert.equal(fixture.trafficCalls.length,reads,'mode and scale must use the current response');
+        if(isTablet)await settings.tap();
+
+        await setWindow('30d');
+        await trafficTitle(page).filter({hasText:'每天'}).waitFor();
+        assert.ok(await volumePairs(page).count()>=30);
+        assert.equal(await plot.locator('.net-evening').count(),0);
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'200');
+        const spacing=await volumePairs(page).evaluateAll(pairs=>pairs.slice(5,10).map(pair=>
+          [...pair.querySelectorAll('.net-volume-bar')].map(bar=>bar.getBoundingClientRect().width)));
+        assert.ok(spacing.flat().length===10&&spacing.flat().every(width=>width>=1.8),JSON.stringify(spacing));
+        if(!isTablet)await screenshot(phone?'iphone-30d':'desktop-30d');
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+
+        if(!isTablet&&!phone){
+          const svg=plot.locator('svg');
+          await svg.scrollIntoViewIfNeeded();
+          const box=await svg.boundingBox(), y=box.y+box.height*.52;
+          await page.mouse.move(box.x+80,y);
+          await page.mouse.down();
+          await page.mouse.move(box.x+95,y,{steps:5});
+          await page.mouse.up();
+          const reset=page.locator('[data-net-reset]');
+          await visible(reset);
+          await trafficTitle(page).filter({hasText:'每小时'}).waitFor();
+          const zoom=fixture.trafficCalls.at(-1), zoomReads=fixture.trafficCalls.length;
+          assert.ok(zoom.end-zoom.start<48*HOUR&&zoom.end-zoom.start>2*HOUR);
+          await control('trafficMode','rate').click();
+          assert.equal(await control('trafficScale','100').getAttribute('aria-pressed'),'true');
+          await control('trafficMode','volume').click();
+          assert.equal(fixture.trafficCalls.length,zoomReads);
+          await reset.click();
+          await trafficTitle(page).filter({hasText:'每天'}).waitFor();
+        }
+
+        await setWindow('1h');
+        await trafficTitle(page).filter({hasText:'每 5 分钟'}).waitFor();
+        assert.equal(await volumePairs(page).count(),12);
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'2');
+        await openNetworkDevice(page,ID(1));
+        await visible(page.locator('.net-empty').filter({hasText:'还没有监测目标'}));
+        assert.equal(await page.locator('.net-chart-main').count(),0);
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'20');
+        await idle();
+        fixture.legacyTraffic=true;
+        await openNetworkDevice(page,ID(2));
+        await trafficTitle(page).filter({hasText:'网速'}).waitFor();
+        await visible(plot.locator('.net-traffic-line').first());
+        if(isTablet)await settings.tap();
+        assert.ok(await control('trafficMode','volume').isDisabled());
+        assert.equal(await control('trafficScale','100').getAttribute('aria-pressed'),'true');
+        if(isTablet)await settings.tap();
+        fixture.legacyTraffic=false;
+        await openNetworkDevice(page);
+        await trafficTitle(page).filter({hasText:'流量'}).waitFor();
+        assert.ok(await volumePairs(page).count()>0);
+        assert.deepEqual(await page.evaluate(()=>[
+          localStorage.getItem('404-probe.traffic-mode.v1'),
+          localStorage.getItem('404-probe.traffic-volume-scale.v1'),
+          localStorage.getItem('404-probe.traffic-scale.v1')
+        ]),['volume','2','100']);
+        assert.deepEqual(errors,[]);
+      });
+    }
+  });
+}
+
 if(process.env.V230_BASELINE_STATIC){
   test('1440×900 desktop and 390×844 phone are pixel identical',async t=>{
     const browser=await chromium.launch({executablePath:process.env.M02_CHROMIUM,

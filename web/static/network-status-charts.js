@@ -19,8 +19,10 @@
     const local=at=>new Date(at+BEIJING).toISOString();
     const from=local(bucket.start), to=local(bucket.end);
     const fullDay=bucket.end-bucket.start===DAY&&(bucket.start+BEIJING)%DAY===0;
-    const time=fullDay?from.slice(0,10):from.slice(5,16).replace('T',' ')+' – '+
-      (from.slice(0,10)===to.slice(0,10)?to.slice(11,16):to.slice(5,16).replace('T',' '));
+    const clock=(iso,at)=>iso.slice(11,at%60000===0?16:at%1000===0?19:23);
+    const fromTime=from.slice(5,10)+' '+clock(from,bucket.start);
+    const toTime=(from.slice(0,10)===to.slice(0,10)?'':to.slice(5,10)+' ')+clock(to,bucket.end);
+    const time=fullDay?from.slice(0,10):fromTime+' – '+toTime;
     const values=bucket.rx_bytes==null?'无数据':'<span class="net-traffic-down">↓ '+bytes.format(bucket.rx_bytes)+
       ' B</span> <span class="net-traffic-up">↑ '+bytes.format(bucket.tx_bytes)+' B</span>';
     const gap=bucket.includes_gap?'含断开期间的流量':'';

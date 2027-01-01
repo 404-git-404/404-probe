@@ -6,7 +6,16 @@ const flush=async()=>{for(let i=0;i<12;i++)await new Promise(r=>setImmediate(r))
 function dom(){
  const doc={hidden:false,activeElement:null,listeners:new Map()};
  class Element {
-  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.listeners=new Map();this.style={};this.isConnected=true;this.hidden=false;this.open=false;this.value='';this.textContent='';this.classList={add:c=>{this.className=((this.className||'')+' '+c).trim();}};}
+  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.listeners=new Map();this.style={};this.isConnected=true;this.hidden=false;this.open=false;this.value='';this.textContent='';this.classList={
+    add:c=>this.classList.toggle(c,true),
+    toggle:(c,force)=>{
+     const classes=new Set((this.className||'').split(' ').filter(Boolean));
+     const enabled=force??!classes.has(c);
+     if(enabled)classes.add(c);else classes.delete(c);
+     this.className=[...classes].join(' ');
+     return enabled;
+    }
+   };}
   append(...nodes){for(const node of nodes){if(node.parent)node.parent.children=node.parent.children.filter(n=>n!==node);node.parent=this;this.children.push(node);}}
   get firstElementChild(){return this.children[0]||null;}get lastElementChild(){return this.children.at(-1)||null;}
   get parentNode(){return this.parent||null;}get nextElementSibling(){const a=this.parent?.children||[];return a[a.indexOf(this)+1]||null;}
