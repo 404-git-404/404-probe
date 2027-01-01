@@ -402,7 +402,18 @@
   }
   return a.name||'';
  }
- function comparator(p,server,catalog,now=Date.now(),scores=null){return (a,b)=>{const x=sortValue(a,p.sort,p,server,catalog,now,scores),y=sortValue(b,p.sort,p,server,catalog,now,scores),valid=v=>v!=null&&(typeof v!=='number'||Number.isFinite(v));if(!valid(x)||!valid(y))return valid(x)?-1:valid(y)?1:byName(a,b);const delta=p.sort==='price'?x.n*y.d-y.n*x.d:null,c=delta!==null?(delta<0n?-1:delta>0n?1:0):typeof x==='string'?collator.compare(x,y):x-y;return c*(p.sortDir==='desc'?-1:1)||byName(a,b);};}
+ function attentionRank(agent,server,now){
+  const state=lifecycle(agent), f=flags(agent,server,now);
+  if(state==='paused')return 5;
+  if(state==='offline')return 0;
+  if(f.network||f.disk)return 1;
+  if(f.health)return 2;
+  if(f.renewal)return 3;
+  return 4;
+ }
+ function comparator(p,server,catalog,now=Date.now(),scores=null){
+  if(p.sort==='attention')return (a,b)=>(attentionRank(a,server,now)-attentionRank(b,server,now))*(p.sortDir==='desc'?-1:1)||byName(a,b);
+  return (a,b)=>{const x=sortValue(a,p.sort,p,server,catalog,now,scores),y=sortValue(b,p.sort,p,server,catalog,now,scores),valid=v=>v!=null&&(typeof v!=='number'||Number.isFinite(v));if(!valid(x)||!valid(y))return valid(x)?-1:valid(y)?1:byName(a,b);const delta=p.sort==='price'?x.n*y.d-y.n*x.d:null,c=delta!==null?(delta<0n?-1:delta>0n?1:0):typeof x==='string'?collator.compare(x,y):x-y;return c*(p.sortDir==='desc'?-1:1)||byName(a,b);};}
  // Full reads, SSE and calibration contain no order signal. Keep ids, not DTOs.
  // Non-name sorts may refresh order at most once every 60s when idle (>=30s) and not busy.
  function createOrder(){

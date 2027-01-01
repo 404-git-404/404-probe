@@ -542,7 +542,9 @@
   let exitSort=readPreference(getStorage(),EXIT_SORT_KEY);
   if(!EXIT_SORTS.some(([value])=>value===exitSort))exitSort='pull';
   let exitCollapsePreference=readPreference(getStorage(),EXIT_COLLAPSED_KEY),exitCollapsed=false,exitHovered=false;
-  const tabletScreen=root.matchMedia('(44rem <= width < 82rem)'),coarsePointer=root.matchMedia('(pointer: coarse)');
+  const mediumScreen=root.matchMedia('(44rem <= width < 82rem)'),coarsePointer=root.matchMedia('(pointer: coarse)');
+  const tablet=()=>host.ownerDocument?.documentElement?.dataset.layout==='tablet';
+  const fitsScreen=()=>tablet()||mediumScreen.matches;
   let exitDrag=null,switchingPlacement=null,queuedGraph=null,drawerSortFrame=null;
   let selectedGroup=null,showAllCandidates=false,panX=0,panY=0,zoom=1;
   let fitPending=true,pinch=null,ignoreTouchClick=false,lastPressWasDirect=false;
@@ -664,7 +666,7 @@
   asideBody.append(legendSec,helpSec);
   aside.append(asideToggle,asideBody);
   let desktopAsideCollapsed=readPreference(getStorage(),ASIDE_COLLAPSED_KEY)!=='0',tabletAsideCollapsed=true;
-  const isAsideCollapsed=()=>tabletScreen.matches?tabletAsideCollapsed:desktopAsideCollapsed;
+  const isAsideCollapsed=()=>fitsScreen()?tabletAsideCollapsed:desktopAsideCollapsed;
   function applyAsideCollapsed({syncTransform=false}={}){
    const asideCollapsed=isAsideCollapsed();
    bodyGrid.classList.toggle('is-aside-collapsed',asideCollapsed);
@@ -673,7 +675,7 @@
    asideToggle.setAttribute('aria-expanded',String(!asideCollapsed));
    const label=asideCollapsed?'展开图例与说明':'收起图例与说明';
    asideToggle.setAttribute('aria-label',label);asideToggle.title=label;
-   asideToggleIcon.textContent=tabletScreen.matches?(asideCollapsed?'⌄':'⌃'):(asideCollapsed?'‹':'›');
+   asideToggleIcon.textContent=fitsScreen()?(asideCollapsed?'⌄':'⌃'):(asideCollapsed?'‹':'›');
    if(syncTransform)root.requestAnimationFrame(()=>{if(layout?.hasGroups)applyTransform();if(tourState)positionTourStep();});
   }
   applyAsideCollapsed();
@@ -868,7 +870,7 @@
   }
 
   function sizeWorkspace(){
-   if(canvasView.hidden||!tabletScreen.matches)return;
+   if(canvasView.hidden||!fitsScreen())return;
    const top=bodyGrid.getBoundingClientRect().top+root.scrollY;
    bodyGrid.style.setProperty('--ob-workspace-top',`${top}px`);
   }
@@ -876,7 +878,7 @@
   function fitInitialView(){
    if(!fitPending||!stage.clientWidth||!stage.clientHeight)return;
    fitPending=false;
-   if(!tabletScreen.matches)return;
+   if(!fitsScreen())return;
    const {minX,minY,maxX,maxY}=contentBounds(),inset=12;
    zoom=Math.max(MIN_FIT_ZOOM,Math.min(1,
     (stage.clientWidth-2*inset)/(maxX-minX),(stage.clientHeight-2*inset)/(maxY-minY)));
@@ -1467,7 +1469,7 @@
    edgesHitGroup.replaceChildren(hitFrag);
    updateAllGroupContents();updateAllEdgeGeometry();applyTrafficVisuals();
    renderExitDrawer();
-   updateHeader();sizeWorkspace();fitInitialView();applyTransform({syncHeader:true,clamp:!tabletScreen.matches});
+   updateHeader();sizeWorkspace();fitInitialView();applyTransform({syncHeader:true,clamp:!fitsScreen()});
    flashRepeatedExits(repeated);
    if(switching)renderSwitchOverlay(switching);
 
@@ -2345,12 +2347,12 @@
   prevBtn.addEventListener('click',()=>stepMachine(-1),sig);
   nextBtn.addEventListener('click',()=>stepMachine(1),sig);
   asideToggle.addEventListener('click',()=>{
-   if(tabletScreen.matches)tabletAsideCollapsed=!tabletAsideCollapsed;
+   if(fitsScreen())tabletAsideCollapsed=!tabletAsideCollapsed;
    else{
     desktopAsideCollapsed=!desktopAsideCollapsed;
     writePreference(getStorage(),ASIDE_COLLAPSED_KEY,desktopAsideCollapsed?'1':'0');
    }
-   applyAsideCollapsed({syncTransform:!tabletScreen.matches});
+   applyAsideCollapsed({syncTransform:!fitsScreen()});
   },sig);
   tourBtn.addEventListener('click',()=>openTour(),sig);
   testAllBtn.addEventListener('click',()=>triggerDelayTest(pullOrder),sig);
@@ -2624,7 +2626,7 @@
    if(mode!=='canvas')return;
    if(isDragging()||touches.size)cancelInteraction();
    applyAsideCollapsed();sizeWorkspace();
-   if(layout?.hasGroups)applyTransform({clamp:!tabletScreen.matches});
+   if(layout?.hasGroups){if(tablet()){fitPending=true;fitInitialView();}applyTransform({clamp:!fitsScreen()});}
    if(tourState)positionTourStep();
   },sig);
   coarsePointer.addEventListener('change',()=>{

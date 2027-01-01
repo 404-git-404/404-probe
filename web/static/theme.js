@@ -23,6 +23,20 @@
   root.addEventListener('storage',event=>{if(event.key===key||event.key===null){preference=normalize(event.newValue);apply();}});
   apply();
   const ua=root.navigator.userAgent;
+  const tabletWidth=root.matchMedia('(min-width:44.01rem)');
+  const coarsePointer=root.matchMedia('(pointer:coarse)');
+  function applyLayout(){
+    const html=root.document.documentElement;
+    const tablet=tabletWidth.matches&&(coarsePointer.matches||
+      (/\b(?:iPad|Macintosh)\b/i.test(ua)&&root.navigator.maxTouchPoints>1));
+    if(tablet===(html.dataset.layout==='tablet'))return;
+    if(tablet)html.dataset.layout='tablet';
+    else delete html.dataset.layout;
+    root.dispatchEvent(new CustomEvent('404-probe:layoutchange'));
+  }
+  applyLayout();
+  tabletWidth.addEventListener('change',applyLayout);
+  coarsePointer.addEventListener('change',applyLayout);
   if(/\bWindows\b/i.test(ua)&&!/\bFirefox\//i.test(ua)&&typeof root.FontFace==='function'&&root.document.fonts){
     const flags=new root.FontFace('Probe Flags','url("/vendor/flag-font/TwemojiCountryFlags.woff2") format("woff2")',{
       display:'swap',

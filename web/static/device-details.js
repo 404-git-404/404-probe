@@ -407,6 +407,7 @@
     attentionReasons=()=>[],backLabel=()=>'设备',isTargetCurrent=null,onNavigateNetwork=null,onNavigateOutbounds=null}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
+    let embedded=false;
     let pushedHistory=false,historySerial=0,activeHistoryToken='';
     const nextHistoryToken=()=>typeof root.crypto?.randomUUID==='function'?root.crypto.randomUUID():`${Date.now()}-${Math.random().toString(36).slice(2)}-${++historySerial}`;
     const readMobileDetails=()=>{const md=root.history?.state?.mobileDetails;return md&&typeof md==='object'&&md.id&&md.token?md:null;};
@@ -470,8 +471,9 @@
     let titleIdentity = null, securityIdentity = null, systemIdentity = null;
     function updateTitle(){const agent=agents.get(current),s=agent?.state||{};machine.replaceChildren();const mark=identity(agent);if(mark)machine.append(mark);
       const group=el('div','details-identity'),line=el('div','details-title-line'),name=el('strong','',agent?.name||s.hostname||'未命名设备');
+      const reason=embedded&&attentionReasons(agent)[0];
       const lifecycle=agent?.revoked?'已撤销':agent?.disabled_at?'已暂停':agent?.online?'在线':'离线';
-      name.title=name.textContent;line.append(name,el('span','details-status status-'+(agent?.revoked?'revoked':agent?.disabled_at?'paused':agent?.online?'online':'offline'),'● '+lifecycle+(agent?.last_seen?' · '+Math.max(0,Math.floor((Date.now()-agent.last_seen)/1000))+' 秒前上报':'')));
+      name.title=name.textContent;line.append(name,el('span','details-status status-'+(agent?.revoked?'revoked':agent?.disabled_at?'paused':agent?.online?'online':'offline'),embedded?(reason||lifecycle):'● '+lifecycle+(agent?.last_seen?' · '+Math.max(0,Math.floor((Date.now()-agent.last_seen)/1000))+' 秒前上报':'')));
       if(agent?.server_local){const badge=el('span','system-pill','Server');badge.dataset.tone='server';line.append(badge);}
       const virt=agent?.system_checks?.virtualization;
       const nameText=s.os||'系统未知',rest=' · '+[...(virt?[root.SystemChecks?.virtualization(virt)||virt]:[]),s.arch||'架构未知','Agent '+(agent?.version||'未知'),s.uptime==null?'运行时长未知':`运行 ${Math.floor(s.uptime/86400)} 天${!agent?.online?'（旧数据）':''}`].join(' · ');
@@ -547,17 +549,17 @@
 
     }
     function open(id,key='overview',trigger=null,options=null){if(dead||!agents.has(id))return;
-      if(current!==id){conceal();leave();release();inventoryOpenState.clear();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
+      if(current!==id){if(embedded)body.scrollTop=0;conceal();leave();release();inventoryOpenState.clear();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
       const scrollTo=options?.scrollTo||'';
       if(trigger||current!==origin?.id)origin={node:trigger,id,key:trigger?.dataset?.focusKey||'manage'};
-      const opening=!dialog.open;if(opening){opened=true;if(mobileBackText)mobileBackText.textContent=backLabel()||'设备';if(root.matchMedia?.('(max-width:44rem)')?.matches&&root.history?.pushState&&!pushedHistory){if(options?.historyToken){activeHistoryToken=options.historyToken;pushedHistory=true;}else{activeHistoryToken=nextHistoryToken();const baseState=root.history.state&&typeof root.history.state==='object'?root.history.state:{};root.history.pushState({...baseState,mobileDetails:{token:activeHistoryToken,id,tab:key}},'',root.location.href);pushedHistory=true;}}if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
+      const opening=!dialog.open;if(opening){opened=true;embedded=Boolean(options?.embedded);dialog.classList.toggle('tablet-embedded',embedded);if(mobileBackText)mobileBackText.textContent=backLabel()||'设备';if(root.matchMedia?.('(max-width:44rem)')?.matches&&root.history?.pushState&&!pushedHistory){if(options?.historyToken){activeHistoryToken=options.historyToken;pushedHistory=true;}else{activeHistoryToken=nextHistoryToken();const baseState=root.history.state&&typeof root.history.state==='object'?root.history.state:{};root.history.pushState({...baseState,mobileDetails:{token:activeHistoryToken,id,tab:key}},'',root.location.href);pushedHistory=true;}}if(embedded)dialog.show();else if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
       updateTitle();activate(key,scrollTo);
       if(scrollTo){root.requestAnimationFrame?.(()=>{if(dialog.open&&tab===key)panes[key]?.querySelector(scrollTo)?.scrollIntoView({block:'start'});});}
       if(opening)tabs[tab].focus({preventScroll:true});
     }
-    function close({restoreFocus=true,fromPopstate=false,replaceHistory=false}={}){if(!opened)return;opened=false;const hadHistory=pushedHistory;pushedHistory=false;activeHistoryToken='';conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
-      if(!shell&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}
-      if(!shell&&scroll)root.scrollTo?.(...scroll);
+    function close({restoreFocus=true,fromPopstate=false,replaceHistory=false}={}){if(!opened)return;opened=false;const hadHistory=pushedHistory;pushedHistory=false;activeHistoryToken='';conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell&&!embedded)doc.body.style.overflow=overflow;
+      if(!shell&&!embedded&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}
+      if(!shell&&!embedded&&scroll)root.scrollTo?.(...scroll);
       if(hadHistory&&!fromPopstate&&!replaceHistory){root.history?.back?.();}}
     function apply(next){release();query=next;data=null;error='';pending=false;renderPlot();request();}
     function statusText(){for(const [hours,b]of hoursButtons)b.setAttribute('aria-pressed',String(query.hours===hours));

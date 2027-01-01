@@ -19,7 +19,7 @@ async function tellPages(message,except){
 
 function isHome(path){return path==='/'||path==='/index.html';}
 function isPicture(path){
-  return path==='/skin.css'||path==='/score-stamps.svg'||
+  return path==='/skin.css'||path==='/score-stamps.svg'||path==='/sky/day.webp'||path==='/sky/night.webp'||
     path==='/vendor/flag-font/TwemojiCountryFlags.woff2'||
     /^\/vendor\/(?:flag-icons|card-icons)\/[\w/-]+\.svg$/.test(path);
 }

@@ -1,0 +1,283 @@
+'use strict';
+
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {start,ID}=require('./lib/v110-dashboard-fixture.cjs');
+const {chromium,webkit}=require(process.env.M02_PLAYWRIGHT||'playwright-core');
+const {performance}=require('node:perf_hooks');
+
+const HOUR=3600000, NOW=Date.UTC(2027,0,1,12), allSizes=[[1194,715],[834,1075],[744,1000],[1366,905]];
+const targetNames=['东京','法兰克福','洛杉矶','新加坡','香港','赫尔辛基','台北','马赛'];
+const group='默认出口', firstExit='直连', secondExit='备用出口';
+
+function stats(i=0){
+  return {samples:12,p50_ms:20+i,p95_ms:35+i,mean_ms:26+i,jitter_ms:6+i,packet_loss_percent:i%4,error_percent:0,state:'green'};
+}
+function graph(current=firstExit){
+  return {configured:true,available:true,status:'connected',stale:false,graph_state:'ok',order_source:'config',updated_at:NOW,
+    graph:{nodes:[{name:group,type:'selector',current,choices:[firstExit,secondExit]},
+      {name:firstExit,type:'direct',delay_ms:10},{name:secondExit,type:'vless',delay_ms:20}]}};
+}
+function transport({slots=4,events=[]}={}){
+  const objects=targetNames.slice(0,slots).map((host,i)=>({slot:'slot'+i,host,slot_enabled:true,show_on_card:i<3,ipv4_tcp:true,ipv4_icmp:true,ipv6_tcp:true,ipv6_icmp:true}));
+  const fleetItem=a=>({
+    agent_id:a.agent_id,name:a.name,country_code:a.country_code,status:a.disabled_at?'paused':a.online?'online':'offline',
+    current_alerts:a.network?.active?1:0,alerts_30d:a.network?.active?1:0,slow_threshold_ms:200,last_seen:NOW-1000,
+    objects,lines:objects.map((obj,i)=>({slot:obj.slot,stats:stats(i),status:'normal',latest_p50_ms:35+i,evening_p50_ms:44+i,
+      spark:Array.from({length:24},(_,k)=>({start:NOW-HOUR+k*150000,p50_ms:22+i+k}))})),
+  });
+  const fixture={items:[],switchState:'success',exit:firstExit,switches:0,handle({req,url,json,fail}){
+    const {pathname}=url;
+    const match=pathname.match(/^\/api\/v1\/web\/agents\/([a-f0-9]{32})(.*)$/);
+    if(pathname.endsWith('/network-quality/fleet')){
+      const wanted=url.searchParams.get('agent_id');
+      json({start:NOW-HOUR,end:NOW,now:NOW,machines:fixture.items.filter(a=>!wanted||a.agent_id===wanted).map(fleetItem)});
+      return true;
+    }
+    if(pathname.endsWith('/network-quality/range')){
+      const offset=objects.findIndex(o=>o.slot===url.searchParams.get('slot'));
+      json({start:NOW-HOUR,end:NOW,resolution_ms:150000,points:Array.from({length:24},(_,i)=>({start:NOW-HOUR+i*150000,end:NOW-HOUR+(i+1)*150000,...stats(offset+i)}))});return true;
+    }
+    if(pathname.endsWith('/network-quality/alerts')){json([]);return true;}
+    if(pathname.endsWith('/network-quality/heatmap')){json({buckets:[],cells:[]});return true;}
+    if(pathname.endsWith('/traffic/range')){
+      json({start:NOW-HOUR,end:NOW,first:NOW-HOUR,resolution_ms:150000,points:Array.from({length:24},(_,i)=>[10000+i*400,28000-i*300]),rx_total:80000,tx_total:150000});return true;
+    }
+    if(pathname.endsWith('/outbound-graph')){json(graph(fixture.exit));return true;}
+    if(pathname.endsWith('/outbound-traffic')){json({state:'ok',edges:[]});return true;}
+    if(pathname.endsWith('/outbounds/switch')&&req.method==='POST'){
+      fixture.switches++;events.push(fixture.switchState);
+      if(fixture.switchState==='unknown'){fail('unavailable',503);return true;}
+      json({job_id:'1'},201);return true;
+    }
+    if(pathname.endsWith('/web/jobs/1')){
+      if(fixture.switchState==='failure')json({operation_status:'failed',result:{success:false}});
+      else{
+        fixture.exit=secondExit;
+        for(const a of fixture.items)if(a.outbounds?.selectors?.length)a.outbounds.selectors[0].current=fixture.exit;
+        json({operation_status:'success',result:{success:true,measurement:{selector_switch:{current:fixture.exit}}}});
+      }
+      return true;
+    }
+    if(pathname.endsWith('/web/clock')){json({cities:[{name:'东京',timezone:'Asia/Tokyo'}]});return true;}
+    if(pathname.endsWith('/web/version')){json({version:'v2.2.0',schema_version:59,upgrade_eligible:true,update:{enabled:true,newer:true,latest:'v2.3.0'}});return true;}
+    if(match&&match[2]===''&&req.method==='GET'){
+      const agent=fixture.items.find(a=>a.agent_id===match[1]);
+      if(agent){json(agent);return true;}
+    }
+    return false;
+  }};
+  return fixture;
+}
+
+async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences}={}){
+  const fixture=transport({slots});
+  const f=await start({n,handle:fixture.handle});
+  fixture.items=f.state.items;
+  for(const [i,a]of fixture.items.entries()){
+    a.created_at=NOW-200*HOUR;a.last_seen=NOW-1000;a.state.collected_at=NOW-1000;
+    a.resources.collected_at=NOW-1000;a.resources.max_age_ms=24*HOUR;a.network.expires_at=NOW+HOUR;
+    a.disabled_at=i===5?NOW-1000:null;a.version=i<2?'v2.1.0':'v2.2.0';
+    a.outbounds.selectors=[{name:group,current:firstExit,choices:[firstExit,secondExit]}];
+  }
+  if(fixture.items.length){
+    fixture.items[0].name='西雅图的设备名称很长'.repeat(7);
+    fixture.items.at(-1).outbounds={configured:false,status:'not_detected',selectors:[]};
+  }
+  if(groups){
+    f.state.groups=Array.from({length:groups},(_,i)=>({id:ID(100+i),name:'分组 '+(i+1),sort_order:i}));
+    fixture.items.forEach((a,i)=>a.group_id=f.state.groups[i%groups].id);
+  }
+  const context=await browser.newContext({viewport:{width:size[0],height:size[1]},hasTouch,locale:'zh-CN',colorScheme:theme,reducedMotion:'reduce'});
+  t.after(async()=>{await context.close();f.close();});
+  const page=await context.newPage(), errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  page.setDefaultTimeout(7000);
+  await page.clock.setFixedTime(new Date(NOW));
+  await page.addInitScript(({theme,preferences})=>{
+    localStorage.setItem('404-probe.theme.v1',theme);
+    localStorage.setItem('probe.outboundCanvas.tourDone.v2','1');
+    if(preferences)localStorage.setItem('404-probe.dashboard.v1',JSON.stringify({version:1,...preferences}));
+  },{theme,preferences});
+  await context.route('**/*',async route=>{
+    const u=new URL(route.request().url());
+    if(u.origin!==f.base)return route.abort();
+    if(!baseAssets||u.pathname.startsWith('/api/'))return route.continue();
+    const file=path.resolve(baseAssets,'.'+(u.pathname==='/'?'/index.html':u.pathname));
+    if(!file.startsWith(path.resolve(baseAssets)+path.sep)||!fs.existsSync(file))return route.fulfill({status:404});
+    return route.fulfill({path:file});
+  });
+  await page.goto(f.base);
+  await page.waitForFunction(n=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===n&&!renderFrame,n);
+  return {page,context,errors,f,fixture};
+}
+
+const tap=(page,selector)=>page.locator(selector).tap();
+const tab=(page,label)=>page.locator('.tablet-tabs').getByRole('button',{name:label,exact:true}).tap();
+const cardMode=(page,key)=>tap(page,'.tablet-controls [data-card-mode='+key+']');
+const detail=(page,id)=>page.waitForURL(url=>url.hash==='#device/'+id);
+const visible=async node=>{await node.waitFor({state:'visible'});assert.equal(await node.isVisible(),true);};
+async function validateViewport(page,{oneScreen=false}={}){
+  const geometry=await page.evaluate(()=>{
+    const scroller=document.querySelector('.tablet-body'), rect=scroller.getBoundingClientRect();
+    const buttons=[...document.querySelectorAll('.tablet-frame button')].filter(b=>b.getClientRects().length&&b.checkVisibility?.()!==false)
+      .filter(b=>{const r=b.getBoundingClientRect();return r.width<43.75||r.height<43.75;}).map(b=>b.getAttribute('aria-label')||b.textContent.trim()).slice(0,20);
+    return {horizontal:document.documentElement.scrollWidth-innerWidth,local:scroller.scrollWidth-scroller.clientWidth,
+      vertical:scroller.scrollHeight-scroller.clientHeight,buttons,bottom:rect.bottom};
+  });
+  assert.ok(geometry.horizontal<=1,JSON.stringify(geometry));
+  assert.ok(geometry.local<=1,JSON.stringify(geometry));
+  assert.deepEqual(geometry.buttons,[]);
+  if(oneScreen)assert.ok(geometry.vertical<=1,JSON.stringify(geometry));
+}
+
+async function touchSwipe(context,page,chart){
+  const box=await chart.boundingBox(), y=Math.round(box.y+box.height/2);
+  const left=Math.round(box.x+box.width*.25),right=Math.round(box.x+box.width*.8);
+  if(page.context().browser().browserType().name()==='chromium'){
+    const cdp=await context.newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:left,y}]});
+    for(let i=1;i<=10;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:left+(right-left)*i/10,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await cdp.detach();
+  }else{
+    await chart.dispatchEvent('pointerdown',{pointerId:12,pointerType:'touch',clientX:left,clientY:y,button:0});
+    await chart.dispatchEvent('pointermove',{pointerId:12,pointerType:'touch',clientX:right,clientY:y,button:0});
+    await chart.dispatchEvent('pointerup',{pointerId:12,pointerType:'touch',clientX:right,clientY:y,button:0});
+  }
+}
+
+for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
+  test(engine+' iPad touch matrix',async t=>{
+    const browser=await type.launch(engine==='chromium'?{executablePath:process.env.M02_CHROMIUM}:undefined);
+    t.after(()=>browser.close());
+    for(const theme of ['dark','light'])for(const size of allSizes){
+      await t.test(size.join('x')+' '+theme,async t=>{
+        const {page,context,errors}=await open(t,browser,{size,theme});
+        await visible(page.locator('.tablet-frame'));
+        assert.equal(await page.locator('html').getAttribute('data-layout'),'tablet');
+        assert.equal(await page.locator('.tablet-cards .tablet-card').count(),28);
+        await validateViewport(page);
+        if(process.env.BT_OUT&&size[0]===1194||process.env.BT_OUT&&size[0]===834){
+          await page.screenshot({path:path.join(process.env.BT_OUT,engine+'-'+size[0]+'-'+theme+'.png'),animations:'disabled'});
+        }
+        await cardMode(page,'mini');
+        assert.equal(await page.locator('.tablet-cards .tablet-card').count(),28);
+        await validateViewport(page,{oneScreen:size[0]===1194||size[0]===834});
+        await page.locator('.tablet-cards [data-agent-id="'+ID(0)+'"]').tap();
+        await detail(page,ID(0));await visible(page.locator('#device-details.tablet-embedded[open]'));
+        await page.locator('.tablet-sidebar [data-agent-id="'+ID(1)+'"]').tap();
+        await detail(page,ID(1));
+        await page.reload();await visible(page.locator('#device-details.tablet-embedded[open]'));
+        assert.match(await page.locator('.details-title-line').textContent(),/Synthetic-HKG/);
+        await tab(page,'网络');
+        await visible(page.locator('.tablet-net-fleet .tablet-card').first());
+        await tap(page,'.tablet-net-fleet [data-net-agent="'+ID(0)+'"]');
+        await visible(page.locator('.net-chart-traffic svg'));
+        const charts=await page.locator('.tablet-net-plots').boundingBox();
+        assert.ok(charts.y+charts.height<=size[1]+1,JSON.stringify(charts));
+        const values=page.locator('[data-tablet-legend-value]');
+        const latest=await values.allTextContents();
+        await touchSwipe(context,page,page.locator('.net-chart-main'));
+        await visible(page.locator('.tablet-net-timestamp'));
+        assert.notDeepEqual(await values.allTextContents(),latest);
+        await page.locator('.tablet-net-machine').tap();
+        assert.deepEqual(await values.allTextContents(),latest);
+        await page.locator('.tablet-net-legend-item').first().tap();
+        await visible(page.locator('.tablet-net-focus'));
+        assert.equal(await page.locator('.tablet-net-legend-item.is-dimmed').count(),3);
+        assert.equal(await page.locator('.tablet-net-toolbar').evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
+        await page.goBack();
+        await visible(page.locator('.tablet-net-fleet'));
+        await page.goBack();
+        await visible(page.locator('#device-details.tablet-embedded[open]'));
+        await page.goBack();
+        await visible(page.locator('.tablet-cards'));
+        assert.deepEqual(errors,[]);
+      });
+    }
+    await t.test('independent filters, 8 targets, resize, settings and empty',async t=>{
+      const {page,errors}=await open(t,browser,{slots:8,groups:6});
+      await page.locator('.tablet-controls').getByRole('button',{name:'筛选',exact:true}).tap();
+      await page.locator('.tablet-popover').getByRole('button',{name:'分组 1',exact:true}).tap();
+      await page.locator('.tablet-popover').getByRole('button',{name:'完成',exact:true}).tap();
+      assert.equal(await page.locator('.tablet-cards .tablet-card').count(),5);
+      await tab(page,'网络');
+      await visible(page.locator('.tablet-net-fleet .tablet-card').first());
+      assert.equal(await page.locator('.tablet-net-fleet .tablet-card').count(),28);
+      await tap(page,'.tablet-net-fleet [data-net-agent="'+ID(0)+'"]');
+      await visible(page.locator('.net-chart-traffic svg'));
+      assert.equal(await page.locator('.tablet-net-legend-item').count(),8);
+      await page.setViewportSize({width:834,height:1075});
+      await validateViewport(page);
+      await tab(page,'出站');
+      assert.equal(await page.locator('#m-outbounds-page').evaluate(e=>e.textContent.includes('1 台没有出站分组')),true);
+      await tab(page,'设置');
+      await visible(page.locator('#appearance'));
+      for(const key of ['system-updates','clock','targets','regions','sessions','password','backup','ha','update','about']){
+        const label={ 'system-updates':'系统更新',clock:'时钟',targets:'网络目标',regions:'YouTube 无广告地区',
+          sessions:'已登录的设备',password:'修改密码',backup:'备份',ha:'主备',update:'检查新版本',about:'关于'}[key];
+        await page.locator('.tablet-sidebar').getByRole('button',{name:new RegExp('^'+label)}).tap();
+        await visible(page.locator('#'+key));
+      }
+      await page.locator('.tablet-top').getByRole('button',{name:'搜索设备'}).tap();
+      await page.locator('.tablet-search-input').fill('NRT');
+      await page.locator('.tablet-search-results button').tap();
+      await detail(page,ID(2));
+      await page.setViewportSize({width:600,height:900});
+      await page.waitForFunction(()=>!document.documentElement.dataset.layout&&!location.hash);
+      await visible(page.locator('#m-chrome-top'));
+      assert.deepEqual(errors,[]);
+      const empty=await open(t,browser,{n:0});
+      assert.equal(await empty.page.locator('.tablet-empty').textContent(),'还没有设备');
+    });
+  });
+}
+
+if(process.env.V230_BASELINE_STATIC){
+  test('1440×900 desktop and 390×844 phone are pixel identical',async t=>{
+    const browser=await chromium.launch({executablePath:process.env.M02_CHROMIUM});
+    t.after(()=>browser.close());
+    for(const hasTouch of [false,true]){
+      const size=hasTouch?[390,844]:[1440,900];
+      const views=hasTouch?['compact','network','outbounds','settings']:['cards','compact','list','network','outbounds','settings'];
+      for(const view of views){
+        await t.test(size.join('x')+' '+view,async t=>{
+          const pair=[];
+          for(const baseAssets of [process.env.V230_BASELINE_STATIC,undefined]){
+            const op=await open(t,browser,{size,hasTouch,baseAssets,n:3,preferences:{viewMode:view,viewModeSet:true}});
+            const {page,errors}=op;
+            if(view==='network'||view==='outbounds'){
+              await page.evaluate(view=>{location.hash=view;},view);
+              await visible(page.locator(view==='network'?'.net-fleet':hasTouch?'#m-outbounds-page .m-box':'.ob-overview'));
+            }else if(view==='settings'){
+              await page.evaluate(()=>{location.hash='appearance';});
+              await visible(page.locator('#appearance'));
+            }
+            const before=performance.now();
+            await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
+            assert.deepEqual(errors,[]);
+            const screenshot=await page.screenshot({animations:'disabled'});
+            pair.push({screenshot,page,before});
+          }
+          const pixels=await pair[1].page.evaluate(async encoded=>{
+            const bitmaps=await Promise.all(encoded.map(async value=>createImageBitmap(await (await fetch('data:image/png;base64,'+value)).blob())));
+            const canvas=document.createElement('canvas');canvas.width=bitmaps[0].width;canvas.height=bitmaps[0].height;
+            const ctx=canvas.getContext('2d',{willReadFrequently:true});
+            ctx.drawImage(bitmaps[0],0,0);const old=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+            ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmaps[1],0,0);
+            const next=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+            let changed=0;
+            for(let i=0;i<next.length;i+=4){
+              if(old[i]!==next[i]||old[i+1]!==next[i+1]||old[i+2]!==next[i+2]||old[i+3]!==next[i+3])changed++;
+            }
+            return changed;
+          },pair.map(item=>item.screenshot.toString('base64')));
+          assert.equal(pixels,0);
+        });
+      }
+    }
+  });
+}

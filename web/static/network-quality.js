@@ -794,7 +794,10 @@
         c.faceA.hidden=face!=='A';c.faceA.inert=face!=='A';hideTip(c);c.generation++;c.summaryLoading=false;queue.release(c.historyOwner);
         if(face==='A')refreshCard(c);},
       faceNode:id=>cards.get(id)?.faceA,
-      familyOf:id=>cards.get(id)?.family||'ipv4',
+      familyOf(id){
+        if(cards.has(id))return cards.get(id).family;
+        try{return root.localStorage?.getItem('404-probe:nq-family:'+id)==='ipv6'?'ipv6':'ipv4';}catch{return 'ipv4';}
+      },
       setFamily(id,value){const c=cards.get(id);if(c&&['ipv4','ipv6'].includes(value))family(c,value);},
       configOf:id=>cards.get(id)?.config||null,
       openSettings(id,trigger){const c=cards.get(id);if(c)openPanel(c,trigger);},
