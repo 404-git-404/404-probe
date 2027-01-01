@@ -268,6 +268,11 @@ test('the service worker caches the font and an offline reopen still shapes the 
   await go();
   const cardName = page.locator(`#agents .agent-card[data-agent-id="${ID(0)}"]`).getByRole('heading', {name: flags.device});
   await usesFlags(cardName, 'online device card');
+  // The first visit can draw its flags before the worker takes over, which leaves the font uncached
+  // until the next visit. Visit again through the worker.
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+  await page.reload();
+  await usesFlags(cardName, 'second visit');
   // waitForFunction does not wait for a promise, so poll from here.
   for (const end = Date.now() + 20000; ; await new Promise(resolve => setTimeout(resolve, 100))) {
     const ready = await page.evaluate(async font => Boolean(navigator.serviceWorker.controller &&
