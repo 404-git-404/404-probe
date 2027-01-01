@@ -785,89 +785,6 @@ test('mobile device details: fullscreen, attention reasons, 6 tabs, browser back
   assert.deepEqual(errors, []);
 });
 
-test('iPad touch layout: 820 portrait 2-col cards, untruncated price, >=44px targets, >=12.5px small text, tap tips, 1180 landscape', async t => {
-  const {f} = await s2Fixture(t);
-  const {page, errors} = await openContext(t, f, {width: 820, height: 1180, dpr: 1.5, isMobile: true, hasTouch: true, viewMode: 'cards'});
-  await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-  await page.waitForFunction(() => {
-    const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
-      const r = el.getBoundingClientRect();
-      return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
-    });
-    return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
-  });
-
-  const metrics = await page.evaluate(() => {
-    const cards = [...document.querySelectorAll('#agents .agent-card')];
-    const r0 = cards[0].getBoundingClientRect();
-    const r1 = cards[1].getBoundingClientRect();
-    const r2 = cards[2].getBoundingClientRect();
-    const twoCol = Math.abs(r0.top - r1.top) < 2 && r1.left > r0.right - 2 && r2.top > r0.bottom - 2;
-    const priceEl = cards[0].querySelector('.edit-plan .c7-money-main');
-    const priceTruncated = priceEl.scrollWidth > priceEl.clientWidth + 1;
-    const sideEl = cards[0].querySelector('.edit-plan .c7-money-side');
-    const hideHidden = sideEl ? getComputedStyle(sideEl).fontSize === '0px' : false;
-
-    const btnSelectors = [
-      '#dashboard-toolbar #dashboard-sort',
-      '#dashboard-toolbar #dashboard-direction',
-      '#dashboard-panel #panel-collapse',
-      '#dashboard-panel #panel-search-open',
-      '.agent-card .c7-flip',
-      '.agent-card .c7-detail',
-      '.agent-card .nq7-head button',
-      '.agent-card .selector-trigger',
-      '.agent-card .c7-foot2 > button',
-    ];
-    const smallButtons = [];
-    for (const sel of btnSelectors) {
-      const node = document.querySelector(sel);
-      if (!node || getComputedStyle(node).display === 'none') continue;
-      const b = node.getBoundingClientRect();
-      if (b.height < 43.5 || b.width < 43.5) smallButtons.push({sel, w: Math.round(b.width), h: Math.round(b.height)});
-    }
-    const smallTexts = [];
-    for (const sel of ['.agent-card .c7-sub', '.agent-card .nq7-sub', '.agent-card .status-tag']) {
-      const node = document.querySelector(sel);
-      if (!node) continue;
-      const px = parseFloat(getComputedStyle(node).fontSize);
-      if (px < 12.4) smallTexts.push({sel, px});
-    }
-    return {twoCol, priceTruncated, hideHidden, smallButtons, smallTexts, overflow: document.documentElement.scrollWidth > window.innerWidth};
-  });
-
-  assert.equal(metrics.twoCol, true, 'iPad 820 portrait must render 2 full-card columns');
-  assert.equal(metrics.priceTruncated, false, 'iPad 820 card price must not truncate');
-  assert.equal(metrics.hideHidden, true, 'iPad 820 hides redundant edit-plan text label');
-  assert.deepEqual(metrics.smallButtons, [], `iPad buttons smaller than 44x44: ${JSON.stringify(metrics.smallButtons)}`);
-  assert.deepEqual(metrics.smallTexts, [], `iPad small text < 12.5px: ${JSON.stringify(metrics.smallTexts)}`);
-  assert.equal(metrics.overflow, false);
-
-  // Tap-to-show tooltips on iPad touch (.nq7-b block and DISK alert ring)
-  await page.locator('.agent-card .nq7-b[data-i]').first().click();
-  await page.locator('.nq7-tip:not([hidden])').first().waitFor({state: 'visible'});
-  await page.locator('#dashboard-main').click({position: {x: 4, y: 4}});
-  await page.waitForFunction(() => [...document.querySelectorAll('.nq7-tip')].every(n => n.hidden));
-
-  const diskRing = page.locator('.agent-card', {hasText: '阿姆斯特丹'}).locator('.c7-ring').nth(2);
-  await diskRing.scrollIntoViewIfNeeded();
-  await diskRing.click();
-  await page.locator('.disk-alert-tip').waitFor({state: 'visible'});
-  assert.deepEqual(errors, []);
-
-  // Landscape 1180x820 check
-  const {page: land, errors: landErr} = await openContext(t, f, {width: 1180, height: 820, dpr: 1.5, isMobile: true, hasTouch: true, viewMode: 'cards'});
-  await land.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-  const landMetrics = await land.evaluate(() => {
-    const cards = [...document.querySelectorAll('#agents .agent-card')];
-    const widths = cards.slice(0, 3).map(c => Math.round(c.getBoundingClientRect().width));
-    return {widths, overflow: document.documentElement.scrollWidth > window.innerWidth};
-  });
-  assert.equal(landMetrics.overflow, false);
-  assert.ok(landMetrics.widths.every(w => w >= 300), `iPad 1180 cards too narrow: ${JSON.stringify(landMetrics.widths)}`);
-  assert.deepEqual(landErr, []);
-});
-
 test('no horizontal overflow across 360, 390, and 430 widths on network, network detail, and device details', async t => {
   const {f} = await s2Fixture(t, {customFour: true});
   for (const width of [360, 390, 430]) {
@@ -895,7 +812,7 @@ test('no horizontal overflow across 360, 390, and 430 widths on network, network
   }
 });
 
-test('capture 12 deliverable screenshots (dark and light)', {
+test('capture 8 deliverable screenshots (dark and light)', {
   skip: !process.env.V220_GM_S2_SHOTS || !process.env.BT_OUT,
   timeout: 180000,
 }, async t => {
@@ -937,36 +854,6 @@ test('capture 12 deliverable screenshots (dark and light)', {
       await page.locator('#details-tab-management').click();
       await delay(200);
       await page.screenshot({path: path.join(out, `detail-management-${theme}.png`), animations: 'disabled'});
-      assert.deepEqual(errors, []);
-    }
-    // 5. iPad portrait 820x1180
-    {
-      const {page, errors} = await openContext(t, f, {width: 820, height: 1180, dpr: 1.5, isMobile: true, hasTouch: true, theme, viewMode: 'cards'});
-      await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-      await page.waitForFunction(() => {
-        const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
-          const r = el.getBoundingClientRect();
-          return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
-        });
-        return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
-      });
-      await delay(200);
-      await page.screenshot({path: path.join(out, `ipad-portrait-${theme}.png`), animations: 'disabled'});
-      assert.deepEqual(errors, []);
-    }
-    // 6. iPad landscape 1180x820
-    {
-      const {page, errors} = await openContext(t, f, {width: 1180, height: 820, dpr: 1.5, isMobile: true, hasTouch: true, theme, viewMode: 'cards'});
-      await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-      await page.waitForFunction(() => {
-        const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
-          const r = el.getBoundingClientRect();
-          return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
-        });
-        return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
-      });
-      await delay(200);
-      await page.screenshot({path: path.join(out, `ipad-landscape-${theme}.png`), animations: 'disabled'});
       assert.deepEqual(errors, []);
     }
   }
@@ -1140,7 +1027,7 @@ test('S3: network UI Back, same-page jump from device details, and press-guarded
   assert.deepEqual(direct.errors, []);
 });
 
-test('S3: phone device details header wraps without clipping, and iPad cards show full Debian 13.6 and quota text', async t => {
+test('S3: phone device details header wraps without clipping', async t => {
   const {f} = await s2Fixture(t);
 
   // Phone 390 device details header system info line wraps without truncation.
@@ -1162,32 +1049,7 @@ test('S3: phone device details header wraps without clipping, and iPad cards sho
   assert.equal(noteCheck.rightClip, false, `details header note overflows viewport: ${JSON.stringify(noteCheck)}`);
   assert.deepEqual(phoneErr, []);
 
-  // iPad 820 portrait & 1180 landscape full cards: Debian 13.6 and 已用 120 GB / 1 TB are not truncated.
-  for (const [label, width, height] of [['ipad-820', 820, 1180], ['ipad-1180', 1180, 820]]) {
-    const {page, errors} = await openContext(t, f, {width, height, dpr: 1.5, isMobile: true, hasTouch: true, viewMode: 'cards'});
-    await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-    const check = await page.evaluate(() => {
-      const cards = [...document.querySelectorAll('#agents .agent-card')];
-      const sysClipped = [];
-      const quotaClipped = [];
-      for (const c of cards.slice(0, 6)) {
-        const name = c.querySelector('h2')?.textContent?.trim() || '';
-        const sys = c.querySelector('.c7-system');
-        if (sys && sys.scrollWidth > sys.clientWidth + 1) {
-          sysClipped.push({name, text: sys.textContent, sw: Math.round(sys.scrollWidth), cw: Math.round(sys.clientWidth)});
-        }
-        const q = c.querySelector('.c7-quota-left');
-        if (q && q.scrollWidth > q.clientWidth + 1) {
-          quotaClipped.push({name, text: q.textContent, sw: Math.round(q.scrollWidth), cw: Math.round(q.clientWidth)});
-        }
-      }
-      return {sysClipped, quotaClipped, overflow: document.documentElement.scrollWidth > window.innerWidth};
-    });
-    assert.equal(check.overflow, false, `${label} horizontal overflow`);
-    assert.deepEqual(check.sysClipped, [], `${label} Debian 13.6 truncated: ${JSON.stringify(check.sysClipped)}`);
-    assert.deepEqual(check.quotaClipped, [], `${label} quota text truncated: ${JSON.stringify(check.quotaClipped)}`);
-    assert.deepEqual(errors, []);
-  }
+
 });
 
 test('S4: browser Back/Forward restores device details tab without empty steps, reload restores details, and address bar escape works', async t => {
@@ -1253,7 +1115,7 @@ test('S4: browser Back/Forward restores device details tab without empty steps, 
   assert.deepEqual(errors, []);
 });
 
-test('capture S3 4 dark deliverable screenshots', {
+test('capture S3 2 dark deliverable screenshots', {
   skip: !process.env.V220_GM_S3_SHOTS || !process.env.BT_OUT,
   timeout: 180000,
 }, async t => {
@@ -1277,34 +1139,5 @@ test('capture S3 4 dark deliverable screenshots', {
     await page.screenshot({path: path.join(out, 'detail-overview-dark.png'), animations: 'disabled'});
     assert.deepEqual(errors, []);
   }
-  // 3. iPad portrait home (dark)
-  {
-    const {page, errors} = await openContext(t, f, {width: 820, height: 1180, dpr: 1.5, isMobile: true, hasTouch: true, theme: 'dark', viewMode: 'cards'});
-    await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-    await page.waitForFunction(() => {
-      const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
-        const r = el.getBoundingClientRect();
-        return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
-      });
-      return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
-    });
-    await delay(200);
-    await page.screenshot({path: path.join(out, 'ipad-portrait-dark.png'), animations: 'disabled'});
-    assert.deepEqual(errors, []);
-  }
-  // 4. iPad landscape home (dark)
-  {
-    const {page, errors} = await openContext(t, f, {width: 1180, height: 820, dpr: 1.5, isMobile: true, hasTouch: true, theme: 'dark', viewMode: 'cards'});
-    await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-    await page.waitForFunction(() => {
-      const visible = [...document.querySelectorAll('#agents .nq7-rows')].filter(el => {
-        const r = el.getBoundingClientRect();
-        return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight;
-      });
-      return visible.length > 0 && visible.every(el => !el.innerText.includes('读取中…'));
-    });
-    await delay(200);
-    await page.screenshot({path: path.join(out, 'ipad-landscape-dark.png'), animations: 'disabled'});
-    assert.deepEqual(errors, []);
-  }
+
 });

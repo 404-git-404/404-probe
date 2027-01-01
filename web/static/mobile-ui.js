@@ -300,7 +300,7 @@ sheetOnClose = null;
 mask.classList.remove('open');
 mask.hidden = true;
 for (const s of [filterSheet, obSheet]) {
-if (!s) continue;
+if (!s || s.closest?.('.tablet-picker[open]')) continue;
 s.classList.remove('open');
 s.hidden = true;
 }

@@ -1,5 +1,5 @@
 'use strict';
-// v2.2.0 beta.2: the tablet side panel, the quiet connection line and fault popovers across refreshes.
+// v2.2.0 beta.2: the quiet connection line and fault popovers across refreshes.
 // Runs in Chromium, or in WebKit when M02_PLAYWRIGHT points at a WebKit launcher.
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -19,12 +19,6 @@ const CITIES = ['东京', '洛杉矶', '上海'].map((name, i) => ({
 
 const ready = page => page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && !renderFrame);
 // Below 80rem the side panel starts as a narrow rail; the button in its header opens it.
-async function openPanel(page) {
-  if (await page.locator('.dashboard-app.panel-collapsed').count()) await page.locator('#panel-collapse').tap();
-}
-
-// server is a stand-in for the parts of the dashboard the tests steer: clock, panel identity,
-// the event stream and failing reads.
 async function scene(t, options = {}, server = {}) {
   const streams = new Set();
   const control = {down: false, hang: false, failReads: false, panel: null, ...server};
@@ -62,98 +56,18 @@ async function scene(t, options = {}, server = {}) {
   return opened;
 }
 
-// ---- 1. tablet side panel ----
-
-const ENTRIES = ['#dashboard-devices > summary', '#dashboard-network', '#dashboard-outbounds', '#dashboard-settings > summary'];
-
-async function assertEntriesVisible(page, label) {
-  const result = await page.evaluate(selectors => {
-    const scroll = document.querySelector('.panel-scroll').getBoundingClientRect();
-    const bottom = document.querySelector('.panel-bottom').getBoundingClientRect();
-    return selectors.map(selector => {
-      const node = document.querySelector(selector), r = node.getBoundingClientRect();
-      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return {selector, inside: r.height > 0 && r.top >= scroll.top - .5 && r.bottom <= scroll.bottom + .5,
-        clear: r.bottom <= bottom.top + .5, hit: node.contains(hit)};
-    });
-  }, ENTRIES);
-  for (const entry of result) {
-    assert.deepEqual(entry, {selector: entry.selector, inside: true, clear: true, hit: true}, `${label}: ${entry.selector}`);
-  }
-}
-
+// Tablet navigation and overview coverage moved to test-v230-cx-ipad-browser.cjs.
 const overviewState = page => page.evaluate(() => ({
   expanded: !document.getElementById('overview-expanded').hidden,
   compact: !document.getElementById('overview-compact').hidden,
-  tablet: localStorage.getItem('probe.panelOverview.collapsed.tablet'),
   desktop: localStorage.getItem('probe.panelOverview.collapsed'),
 }));
 
-for (const [width, height] of [[1194, 715], [1133, 625], [1366, 905], [834, 1075]]) {
-  test(`tablet ${width}x${height}: menu stays whole, overview starts as one line and remembers`, async t => {
-    const {page, errors} = await scene(t, {width, height, hasTouch: true, theme: 'dark'});
-    assert.equal(await page.evaluate(() => matchMedia('(pointer:coarse)').matches), true, 'touch emulation');
-    await openPanel(page);
-    await page.locator('#panel-clock').waitFor({state: 'visible'});
-    assert.deepEqual(await overviewState(page), {expanded: false, compact: true, tablet: null, desktop: null});
-    await assertEntriesVisible(page, 'collapsed');
-
-    const row = await page.evaluate(() => {
-      const compact = document.getElementById('overview-compact'), line = compact.querySelector('.overview-compact-line');
-      const size = node => { const r = node.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; };
-      return {height: Math.round(compact.getBoundingClientRect().height), font: getComputedStyle(compact).fontSize,
-        cut: line.scrollWidth > line.clientWidth, widths: [line.scrollWidth, line.clientWidth, compact.clientWidth, line.textContent.replace(/\s+/g, ' ').trim()], lines: Math.round(line.getBoundingClientRect().height),
-        clock: size(document.getElementById('clock-toggle')), overview: size(document.getElementById('overview-expand')),
-        clockCollapsed: document.getElementById('panel-clock').dataset.collapsed};
-    });
-    assert.equal(row.height, 44);
-    assert.equal(row.font, '11.5px');
-    assert.equal(row.cut, false, `the one-line summary is not truncated ${JSON.stringify(row.widths)}`);
-    assert.deepEqual(row.clock, [44, 44]);
-    assert.deepEqual(row.overview, [44, 44]);
-    assert.equal(row.clockCollapsed, 'false');
-    if (SHOTS) await page.locator('.dashboard-panel').screenshot({path: path.join(SHOTS, `ipad-${width}x${height}-collapsed.png`)});
-
-    await page.locator('#overview-expand').tap();
-    assert.deepEqual(await overviewState(page), {expanded: true, compact: false, tablet: '0', desktop: null});
-    await assertEntriesVisible(page, 'expanded');
-    // Every drawer that can grow below the entries leaves them where they can be tapped.
-    for (const [open, label] of [['#dashboard-settings > summary', 'settings open'], ['#dashboard-network', 'network open'],
-      ['#dashboard-outbounds', 'outbounds open'], ['#dashboard-devices > summary', 'devices open again']]) {
-      await page.locator(open).tap();
-      await page.waitForFunction(() => !renderFrame);
-      await openPanel(page);
-      await assertEntriesVisible(page, label);
-    }
-    const bottom = await page.evaluate(() => {
-      const node = document.querySelector('.panel-bottom');
-      node.scrollTop = node.scrollHeight;
-      const add = document.getElementById('add-agent').getBoundingClientRect(), box = node.getBoundingClientRect();
-      const reached = add.bottom <= box.bottom + .5 && add.top >= box.top - .5;
-      node.scrollTop = 0;
-      return {overflow: getComputedStyle(node).overflowY, reached};
-    });
-    assert.deepEqual(bottom, {overflow: 'auto', reached: true}, 'the block below scrolls to its last control');
-    if (SHOTS) await page.locator('.dashboard-panel').screenshot({path: path.join(SHOTS, `ipad-${width}x${height}-expanded.png`)});
-
-    await page.reload();
-    await ready(page);
-    await openPanel(page);
-    assert.deepEqual(await overviewState(page), {expanded: true, compact: false, tablet: '0', desktop: null});
-    await page.locator('#overview-collapse').tap();
-    await page.reload();
-    await ready(page);
-    await openPanel(page);
-    assert.deepEqual(await overviewState(page), {expanded: false, compact: true, tablet: '1', desktop: null});
-    assert.deepEqual(errors, []);
-  });
-}
-
 test('desktop keeps the expanded overview and its own key', async t => {
   const {page} = await scene(t, {width: 1440, height: 900});
-  assert.deepEqual(await overviewState(page), {expanded: true, compact: false, tablet: null, desktop: null});
+  assert.deepEqual(await overviewState(page), {expanded: true, compact: false, desktop: null});
   await page.locator('#overview-collapse').click();
-  assert.deepEqual(await overviewState(page), {expanded: false, compact: true, tablet: null, desktop: '1'});
+  assert.deepEqual(await overviewState(page), {expanded: false, compact: true, desktop: '1'});
 });
 
 // ---- 2. connection line ----

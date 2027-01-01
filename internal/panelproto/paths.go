@@ -42,9 +42,10 @@ func Open(p string) bool {
 }
 
 // StaticPath identifies fixed asset paths outside /assets/: flags, system
-// icons, score stamps and the country flag font.
+// icons, score stamps, the country flag font and the tablet skies.
 func StaticPath(p string) bool {
-	if p == "/score-stamps.svg" || p == "/vendor/flag-font/TwemojiCountryFlags.woff2" {
+	if p == "/score-stamps.svg" || p == "/vendor/flag-font/TwemojiCountryFlags.woff2" ||
+		p == "/sky/day.webp" || p == "/sky/night.webp" {
 		return true
 	}
 	if !strings.HasSuffix(p, ".svg") {

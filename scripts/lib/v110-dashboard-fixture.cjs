@@ -17,7 +17,7 @@ function makeRows(n){const now=Date.now(),names=['Synthetic-LAX-1','Synthetic-HK
   if(n>3){if(i<7)a.tag_ids.push(ID(200));if([0,1,7,8,9,10].includes(i))a.tag_ids.push(ID(201));if([1,2,11].includes(i))a.tag_ids.push(ID(202));if([5,12,13,14].includes(i))a.tag_ids.push(ID(203));if([6,15].includes(i))a.tag_ids.push(ID(204));}return a;
  });
 }
-async function start({n=28,handle=null}={}){
+async function start({n=28,handle=null,staticRoot=root}={}){
  const state={items:makeRows(n),revision:1,groups:n>3?[{id:ID(100),name:'常用',sort_order:0},{id:ID(101),name:'备用',sort_order:1}]:[],tags:n>3?['GIA','便宜','视频专用','测试','大硬盘'].map((name,i)=>({id:ID(200+i),name})):[],exchange_rates:[{currency:'USD',units_per_usd:'1'},{currency:'CNY',units_per_usd:'7.1'},{currency:'EUR',units_per_usd:'.93'.replace(/^\./,'0.')},{currency:'HKD',units_per_usd:'7.78'},{currency:'JPY',units_per_usd:'152'}]},requests=[],streams=new Set();let counter=500,conflict=false;
  const expense=ids=>{const selected=ids===null?state.items:state.items.filter(a=>ids.includes(a.agent_id)),out={revision:state.revision,scope_count:selected.length,included_count:0,once_count:0,missing_price_count:0,excluded_count:0,currencies:[],devices:[],excluded:[],missing_price_devices:[],missing_rates:[]};let total=rat(0);const currencies=new Map(),missing=new Map();
   for(const a of selected){const p=a.plan||{},purchase=!p.renewal_price&&p.renewal_price!=='0',price=purchase?p.purchase_price:p.renewal_price,period=purchase?p.purchase_price_period:p.renewal_price_period,device={id:a.agent_id,name:a.name,currency:p.currency,price:price||'',period,estimated_from_purchase:purchase,monthly_usd:null,monthly_original:'0'};let reason=period==='once'?'once':price===undefined||price===''?'missing_price':!p.currency?'missing_currency':!period?'missing_period':!['monthly','quarterly','semiannual','yearly'].includes(period)?'invalid_period':'';
@@ -76,7 +76,7 @@ async function start({n=28,handle=null}={}){
    state.revision++;return json({revision:state.revision,changed_agent_ids:state.items.map(a=>a.agent_id)});
   }
   if(url.pathname.startsWith('/api/'))return fail('not_found',404);
-  const file=path.resolve(root,'.'+(url.pathname==='/'?'/index.html':url.pathname));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.statusCode=404;return res.end();}res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html'});res.end(fs.readFileSync(file));
+  const assets=typeof staticRoot==='function'?staticRoot():staticRoot;const file=path.resolve(assets,'.'+(url.pathname==='/'?'/index.html':url.pathname));if(!file.startsWith(assets+path.sep)||!fs.existsSync(file)){res.statusCode=404;return res.end();}res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.webp')?'image/webp':'text/html'});res.end(fs.readFileSync(file));
  });await require('./browser-safe-port.cjs').listen(server);
  return {base:'http://127.0.0.1:'+server.address().port,state,requests,catalog,expense,conflict(){conflict=true;},disconnect(){for(const s of streams)s.end();streams.clear();},publish(event,data){for(const s of streams)s.write('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n');},close(){server.closeAllConnections();server.close();}};
 }

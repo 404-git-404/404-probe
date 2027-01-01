@@ -21,6 +21,8 @@ unauthorized = () => {},
 snapshot = null,
 onSwitched = () => {},
 countryMark = null,
+tablet = () => false,
+onOpenCanvas = () => {},
 } = {}) {
 if (!host || !sheet || !selectorController || !Selector) {
 return {show() {}, update() {}, refresh() {}, count: () => 0, close() {}};
@@ -32,6 +34,7 @@ let visible = false;
 let focusAgentID = '';
 let lastAgents = new Map();
 let lastModelList = null;
+let lastSections = null;
 let activeCardCount = 0;
 let lastListKey = '';
 let activePick = null; // {agentID, groupName, session, recoveredLive}
@@ -180,7 +183,7 @@ const {agentID, session} = activePick;
 void runRecovery(agentID, session);
 void loadGraphHints(agentID, session);
 }
-function openPicker(agentID, groupName) {
+function openPicker(agentID, groupName, anchor) {
 const agent = lastAgents.get(agentID);
 if (!agent) return;
 const cls = classifyAgent(agent);
@@ -197,7 +200,7 @@ groupState.draft = null;
 selectorController.open(agentID);
 ensureLiveReconciled();
 paintSheet();
-mobileUI?.openSheet(sheet, () => closeSheet());
+mobileUI?.openSheet(sheet, () => closeSheet(), anchor);
 }
 function formatChoiceDelay(choiceName) {
 const tested = delayResults.get(choiceName);
@@ -419,7 +422,7 @@ let noGroupCount = 0;
 for (const agent of items) {
 const cls = classifyAgent(agent);
 if (cls.kind === 'skip') continue;
-if (cls.kind === 'none') {
+if (cls.kind === 'none' || tablet() && !cls.selectors?.length) {
 noGroupCount++;
 continue;
 }
@@ -435,15 +438,25 @@ M.lifecycle(agent), cls.kind, cls.reason || '', cls.tone || '',
 ]),
 noGroupCount,
 focusAgentID,
+tablet(),
+lastSections?.map(g => [g.id, g.name, g.items.map(a => a.agent_id)]),
 ]);
 if (!force && key === lastListKey) return activeCardCount;
 if (listGuard.defer(() => paintList(force))) return activeCardCount;
 lastListKey = key;
 const list = el('div', 'm-list');
+const boxes = new Map();
 for (const {agent, cls} of cards) {
 const box = el('section', 'm-box');
 box.dataset.agentId = agent.agent_id;
-const head = el('div', 'm-box-h');
+const head = el(tablet() ? 'button' : 'div', 'm-box-h');
+if (tablet()) {
+head.type = 'button';
+head.addEventListener('click', () => {
+doc.dispatchEvent(new Event('tablet:select-device'));
+onOpenCanvas(agent.agent_id);
+});
+}
 const dot = el('i', 'compact-dot');
 dot.dataset.state = M.lifecycle(agent);
 dot.setAttribute('aria-hidden', 'true');
@@ -452,6 +465,7 @@ if (agent.country_lookup_enabled !== false && typeof countryMark === 'function')
 head.append(countryMark(agent.country_code, agent.country_source, true));
 }
 head.append(el('span', 'm-box-title', agent.name || agent.state?.hostname || '未命名设备'));
+if (tablet()) head.append(el('small', 'tablet-outbound-link', '画布 ›'));
 box.append(head);
 if (cls.kind === 'active') {
 for (const sel of cls.selectors) {
@@ -462,7 +476,7 @@ row.dataset.mObGroup = sel.name;
 const left = el('span');
 left.append(el('i', '', sel.name));
 row.append(left, el('b', '', sel.current || '—'), chevron());
-row.addEventListener('click', () => openPicker(agent.agent_id, sel.name));
+row.addEventListener('click', () => openPicker(agent.agent_id, sel.name, row));
 box.append(row);
 }
 } else {
@@ -479,15 +493,29 @@ row.append(left, el('b', '', sel.current || '—'));
 box.append(row);
 }
 }
-list.append(box);
+boxes.set(agent.agent_id, box);
 }
+if (tablet() && lastSections) {
+for (const group of lastSections) {
+const items = group.items.map(a => boxes.get(a.agent_id)).filter(Boolean);
+if (!items.length) continue;
+const section = el('section', 'tablet-group');
+const groupHead = el('h3', 'tablet-group-title', group.name + ' · ' + items.length + ' 台');
+groupHead.hidden = group.id === '__all';
+const grid = el('div', 'tablet-group-items');
+grid.append(...items);section.append(groupHead, grid);list.append(section);
+}
+} else list.append(...boxes.values());
 if (!cards.length && !noGroupCount) {
 list.append(el('div', 'empty', lastAgents.size ? '没有符合筛选的设备' : '还没有设备'));
 }
 if (noGroupCount > 0) {
 list.append(el('div', 'm-fold', `${noGroupCount} 台没有出站分组`));
 }
+const scroll = host.closest('.tablet-body');
+const offset = scroll?.scrollTop;
 host.replaceChildren(list);
+if (scroll) scroll.scrollTop = offset;
 if (focusAgentID) {
 const wantID = focusAgentID;
 focusAgentID = '';
@@ -518,9 +546,10 @@ visible = true;
 focusAgentID = agentID || '';
 paintList(true);
 }
-function update(agents, modelList = null) {
+function update(agents, modelList = null, sections = null) {
 lastAgents = agents || new Map();
 lastModelList = modelList;
+lastSections = sections;
 const count = paintList(false);
 if (activePick) paintSheet();
 return count;

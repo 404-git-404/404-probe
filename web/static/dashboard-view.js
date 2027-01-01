@@ -17,6 +17,8 @@
     const panel = get('dashboard-panel'), app = doc.querySelector('.dashboard-app'), mobile = get('panel-mobile-dialog');
     const mobileOpen = get('panel-mobile-open'), collapseButton = get('panel-collapse');
     const phone = root.matchMedia('(max-width:44rem)'), narrow = root.matchMedia('(max-width:80rem)');
+    const tablet = () => doc.documentElement?.dataset.layout === 'tablet';
+    const tabletCardsForOutbounds = () => tablet() && page === 'outbounds';
     const order = M.createOrder();
     let lastInteractionAt = -Infinity, suppressScrollUntil = 0, pointerX, pointerY;
     const pressedPointers = new Set();
@@ -122,7 +124,7 @@
     const settingsHomeHost=get('m-settings-home');
     const createNetwork=()=>root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
-      select:id=>{setMainDrawer('network',true);navigate('network/'+encodeURIComponent(id),{closeMobile:true});onchange();},
+      select:id=>{setMainDrawer('network',true);navigate('network/'+encodeURIComponent(id),{closeMobile:true,replace:tablet()&&page.startsWith('network/')});onchange();},
     });
     const networkPage=()=>page==='network'||page.startsWith('network/');
     function setNetworkExpanded(expanded){
@@ -251,8 +253,8 @@
       if(settingsHomeHost) settingsHomeHost.hidden=!(page==='settings'&&phone.matches);
       settingsHost.hidden=true;
       if(!networkPage()) network?.show(null);
-      if(!outboundsPage()||phone.matches) outbounds?.show(null);
-      if(!outboundsPage()||!phone.matches) mobileOutbounds?.show(null);
+      if(!outboundsPage()||phone.matches||tabletCardsForOutbounds()) outbounds?.show(null);
+      if(!outboundsPage()||(!phone.matches&&!tabletCardsForOutbounds())) mobileOutbounds?.show(null);
       paintDevicesActive();
       pressed(networkButton,page==='network');
       if(outboundsButton) pressed(outboundsButton,page==='outbounds');
@@ -270,7 +272,7 @@
         onchange();
       });
       if(outboundsPage()) {
-        if(phone.matches && typeof createMobileOutbounds==='function'){
+        if((phone.matches || tabletCardsForOutbounds()) && typeof createMobileOutbounds==='function'){
           load('mobile-outbounds',()=>{
             mobileOutbounds ||= createMobileOutbounds();
             if(mobileOutboundsHost) mobileOutboundsHost.hidden=false;
@@ -336,7 +338,9 @@
     function fromHash(){
       const hash = root.location.hash.slice(1);
       const validSettingsHome = hash==='settings'&&phone.matches;
-      const next = validSettingsHome||settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
+      const deviceHash = /^device\/[a-zA-Z0-9_-]+$/.test(hash);
+      if(deviceHash&&!tablet())root.history.replaceState({panelPage:'devices'},'',root.location.pathname+root.location.search);
+      const next = (deviceHash&&tablet())||validSettingsHome||settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
       const curState = root.history?.state && typeof root.history.state === 'object' ? root.history.state : null;
       if(root.history?.replaceState && !curState?.panelPage){
         const detailsOpen = Boolean(doc.getElementById('device-details')?.open);
@@ -352,6 +356,11 @@
     }
     root.addEventListener('popstate',fromHash);
     root.addEventListener('hashchange',fromHash);
+    const layoutChange=()=>{
+      if(page.startsWith('device/')&&!tablet()) fromHash();
+      else {paintPage();onchange();}
+    };
+    root.addEventListener('404-probe:layoutchange',layoutChange);
 
     function change(){ preferences.save(); onchange(); }
     function showDirection(){
@@ -625,8 +634,10 @@
     const toolbarActions = doc.querySelector('.dashboard-toolbar-actions');
     if(toolbarActions) tagResize.observe(toolbarActions);
     const initialPage=root.location.hash.slice(1);
+    const initialDevice=/^device\/[a-zA-Z0-9_-]+$/.test(initialPage);
+    if(initialDevice&&!tablet())root.history.replaceState({panelPage:'devices'},'',root.location.pathname+root.location.search);
     setSubDrawer(p.panelOpenSub,Boolean(p.panelOpenSub),{save:false,scroll:false});
-    if((initialPage==='settings'&&phone.matches)||settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
+    if((initialDevice&&tablet())||(initialPage==='settings'&&phone.matches)||settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
       page=initialPage;
       if(initialPage==='network'||initialPage.startsWith('network/')) setMainDrawer('network',true,{save:false,scroll:false});
       else if(initialPage==='outbounds'||initialPage.startsWith('outbounds/')) setMainDrawer('outbounds',true,{save:false,scroll:false});
@@ -768,14 +779,14 @@
       }
     }
 
-    function update(agents,catalog,server,ready){
+    function update(agents,catalog,server,ready,tabletView=null){
       if(ready) preferences.validate(catalog);
       lastAgents=agents;
       const model=M.select(agents,catalog,p,server,displayNow());
       for(const scope of Object.values(scopes)) paintScope(scope,catalog,ready);
-      const networkScope=phone.matches
+      const networkScope=tabletView?.network||(phone.matches
         ?{sections:model.sections,segmented:model.segmented,single:M.active(p),totalCount:model.summary.registered}
-        :M.drawerScope(agents,catalog,scopes.network.value);
+        :M.drawerScope(agents,catalog,scopes.network.value));
       network?.updateAgents(agents,networkScope);
       outbounds?.updateAgents(agents,M.drawerScope(agents,catalog,scopes.outbounds.value));
       scrollPendingMachine();
@@ -784,7 +795,7 @@
       root.Card?.hideInactiveDiskTooltip?.(visiblePopup);
       root.StatusRow?.hideInactivePopup?.(anchorShown);
       order.apply(model,catalog,p,{now:Date.now(),lastInteractionAt,busy:isUIInteracting});
-      mobileOutbounds?.update(agents,model.sections.flatMap(s=>s.items));
+      mobileOutbounds?.update(agents,tabletView?.outbounds.items||model.sections.flatMap(s=>s.items),tabletView?.outbounds.cardSections);
       if(ready&&p.quick.length&&!lastSummary[p.quick[0]]){
         p.quick=[];
         preferences.save();
@@ -861,7 +872,11 @@
       resetOrder(){order.reset();},
       update,apply,clear,sortBy,setView,updateVersion,refreshVersion,backupAvailable:()=>backupAvailable,version:()=>serverVersion,
       countryName:country,
-      openDevices(){navigate('devices',{closeMobile:true});onchange();},
+      tabletOrder(model,catalog,prefs,tabletOrder){
+        tabletOrder.apply(model,catalog,prefs,{lastInteractionAt,busy:()=>pressedPointers.size||Boolean(doc.querySelector('dialog[open]:not(.tablet-embedded), .tablet-popover[open]'))});
+      },
+      openDevices(opts){navigate('devices',{closeMobile:true,replace:Boolean(opts?.replace)});onchange();},
+      openTabletDevice(id,opts){if(!tablet())return; navigate('device/'+encodeURIComponent(id),{replace:Boolean(opts?.replace)});onchange();},
       openSettingsHome(){navigate('settings',{closeMobile:true});onchange();},
       navigateBack,
       setSearch(value){p.search=search.value=value;change();},
@@ -946,6 +961,7 @@
         if(dialogFrame) root.cancelAnimationFrame(dialogFrame);
         root.removeEventListener?.('scroll',updateBackTop);
         root.removeEventListener?.('resize',updateBackTop);
+        root.removeEventListener?.('404-probe:layoutchange',layoutChange);
         if(tagFrame) root.cancelAnimationFrame(tagFrame);
         phone.removeEventListener('change',breakpoint);
         narrow.removeEventListener('change',breakpoint);
