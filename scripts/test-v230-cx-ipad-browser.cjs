@@ -523,7 +523,7 @@ if(compareBaseline){
       for(const view of views){
         await t.test(size.join('x')+' '+view,async t=>{
           const op=await open(t,browser,{size,hasTouch,baseAssets:compareBaseline,trafficMatrix:Boolean(trafficBaseline),
-            n:3,preferences:{viewMode:view,viewModeSet:true}});
+            n:3,preferences:{viewMode:view==='resources'?'compact':view,viewModeSet:true}});
           const {page,errors,idle}=op;
           let moduleHeight;
           const screenshot=async candidate=>{
@@ -539,15 +539,22 @@ if(compareBaseline){
               await visible(page.locator(selector).first());
             }else if(view.startsWith('network-')){
               await openNetworkDevice(page);
+              await visible(page.locator('.net-chart-loss svg'));
+              await idle();
               const module=page.locator('.net-traffic-panel');
               mask.push(module);
               // Pin the masked module's height so its controls may wrap without
               // shifting the sections being compared below it.
               moduleHeight??=await module.evaluate(el=>el.getBoundingClientRect().height);
-              await module.evaluate((el,height)=>{el.style.height=height+'px';},moduleHeight);
+              await module.evaluate((el,height)=>{
+                el.style.height=height+'px';
+                el.style.overflow='hidden';
+              },moduleHeight);
               if(view==='network-plots')anchor=module;
             }else if(view==='resources'){
-              await page.evaluate(id=>{location.hash='device/'+id;},ID(0));
+              if(!await page.locator('#device-details[open]').isVisible()){
+                await page.locator('#agent-compact .compact-card').filter({hasText:'Synthetic-HKG-2'}).click();
+              }
               await page.locator('#details-tab-resources').click();
               const title=page.locator('#device-details .resource-wide h2');
               await visible(title);
