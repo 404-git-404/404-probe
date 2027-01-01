@@ -296,13 +296,14 @@ test('pinch midpoint, continuous scale, limits and single-finger recovery', {tim
   assert.match(selection, /默认出口 可以连/);
   const center = await point(stage(page), .5, .55);
   const rect = await stage(page).boundingBox();
+  const initial=await view(page);
   const a = offset(center, -55, 0, 1), b = offset(center, 55, 0, 2);
   await touch('Start', a, b);
   await touch('Move', offset(a, -10, 31), offset(b, 26, 31));
   const pinched = await view(page);
-  closeTo(pinched.zoom, 146 / 110, .00001);
-  closeTo((center.x - rect.x - 1) * pinched.zoom + pinched.x, center.x + 8 - rect.x - 1);
-  closeTo((center.y - rect.y - 1) * pinched.zoom + pinched.y, center.y + 31 - rect.y - 1);
+  closeTo(pinched.zoom, initial.zoom * 146 / 110, .00001);
+  closeTo((center.x - rect.x - 1 - initial.x) * pinched.zoom / initial.zoom + pinched.x, center.x + 8 - rect.x - 1);
+  closeTo((center.y - rect.y - 1 - initial.y) * pinched.zoom / initial.zoom + pinched.y, center.y + 31 - rect.y - 1);
   assert.equal(await page.evaluate(() => visualViewport.scale), 1);
   await touch('Move', offset(center, -180, 0, 1), offset(center, 180, 0, 2));
   assert.equal((await view(page)).zoom, 2);
@@ -346,7 +347,7 @@ test('second finger aborts a pending switch and cancellation clears the gesture'
   await touch('End');
   await node(page, west).waitFor();
   const source = await point(port(page, primary));
-  const to = await point(node(page, west), .15);
+  const to = await point(node(page, west), .5);
   await touch('Start', source);
   await move(touch, source, to);
   await node(page, west).and(page.locator('.is-drop-hover')).waitFor();

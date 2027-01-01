@@ -39,6 +39,9 @@ function transport({slots=4,events=[]}={}){
       const offset=objects.findIndex(o=>o.slot===url.searchParams.get('slot'));
       json({start:NOW-HOUR,end:NOW,resolution_ms:150000,points:Array.from({length:24},(_,i)=>({start:NOW-HOUR+i*150000,end:NOW-HOUR+(i+1)*150000,...stats(offset+i)}))});return true;
     }
+    if(pathname.endsWith('/outages')){json({details:[]});return true;}
+    if(pathname.endsWith('/upgrade-targets')){json({targets:[]});return true;}
+    if(pathname.endsWith('/upgrade')&&req.method==='GET'){json({});return true;}
     if(pathname.endsWith('/network-quality/alerts')){json([]);return true;}
     if(pathname.endsWith('/network-quality/heatmap')){json({days:[]});return true;}
     if(pathname.endsWith('/traffic/range')){
@@ -74,7 +77,8 @@ function transport({slots=4,events=[]}={}){
 
 async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences,sameItems}={}){
   const fixture=transport({slots});
-  const f=await start({n,handle:fixture.handle,staticRoot:baseAssets});
+  let assets=baseAssets||path.resolve(__dirname,'../web/static');
+  const f=await start({n,handle:fixture.handle,staticRoot:()=>assets});
   fixture.items=f.state.items;
   for(const [i,a]of fixture.items.entries()){
     a.created_at=NOW-200*HOUR;a.last_seen=NOW-1000;a.state.collected_at=NOW-1000;
@@ -93,7 +97,17 @@ async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,s
   if(sameItems)fixture.items.splice(0,fixture.items.length,...structuredClone(sameItems));
   const context=await browser.newContext({viewport:{width:size[0],height:size[1]},hasTouch,locale:'zh-CN',colorScheme:theme,reducedMotion:'reduce'});
   t.after(async()=>{await context.close();f.close();});
-  const page=await context.newPage(), errors=[];
+  const page=await context.newPage(), errors=[], requests=new Set();
+  const background=req=>req.resourceType()==='eventsource'||req.url().endsWith('/api/v1/web/events');
+  page.on('request',request=>{if(!background(request))requests.add(request);});
+  page.on('requestfinished',request=>requests.delete(request));
+  page.on('requestfailed',request=>requests.delete(request));
+  async function idle(){
+    for(let attempts=0;attempts<80;attempts++){
+      await new Promise(r=>setTimeout(r,20));
+      if(!requests.size)return;
+    }
+  }
   page.on('pageerror',error=>errors.push(error.message));
   page.setDefaultTimeout(7000);
   await page.clock.setFixedTime(new Date(NOW));
@@ -105,7 +119,7 @@ async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,s
   await context.route(url=>url.origin!==f.base,route=>route.abort());
   await page.goto(f.base);
   await page.waitForFunction(n=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===n&&!renderFrame,n);
-  return {page,context,errors,f,fixture};
+  return {page,context,errors,f,fixture,idle,setAssets(root){assets=root;}};
 }
 
 const tap=(page,selector)=>page.locator(selector).tap();
@@ -153,7 +167,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
     t.after(()=>browser.close());
     for(const theme of ['dark','light'])for(const size of allSizes){
       await t.test(size.join('x')+' '+theme,async t=>{
-        const {page,context,errors}=await open(t,browser,{size,theme});
+        const {page,context,errors,idle}=await open(t,browser,{size,theme});
         await visible(page.locator('.tablet-frame'));
         assert.equal(await page.locator('html').getAttribute('data-layout'),'tablet');
         assert.equal(await page.locator('.tablet-cards .tablet-card').count(),28);
@@ -168,8 +182,9 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await detail(page,ID(0));await visible(page.locator('#device-details.tablet-embedded[open]'));
         await page.locator('.tablet-sidebar [data-agent-id="'+ID(1)+'"]').tap();
         await detail(page,ID(1));
-        await page.reload();await visible(page.locator('#device-details.tablet-embedded[open]'));
+        await idle();await page.reload();await visible(page.locator('#device-details.tablet-embedded[open]'));
         assert.match(await page.locator('.details-title-line').textContent(),/Synthetic-HKG/);
+        await idle();
         await tab(page,'网络');
         await visible(page.locator('.tablet-net-fleet .tablet-card').first());
         await tap(page,'.tablet-net-fleet [data-net-agent="'+ID(0)+'"]');
@@ -239,7 +254,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       const position=await scroll.evaluate(node=>node.scrollTop);
       const refresh=()=>{
         fleet.items[0].resources.cpu_percent++;
-        f.publish('agent',fleet.items[0]);
+        f.publish('agent',{agent_id:ID(0),resources:fleet.items[0].resources});
         return page.evaluate(()=>{dashboardData.notify(agents.keys().next().value);});
       };
       for(let i=0;i<5;i++)await refresh();
@@ -250,7 +265,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       await choice.tap();
       const picker=page.locator('.tablet-picker[open]');
       await visible(picker);
-      const proposed=picker.getByRole('radio',{name:new RegExp(secondExit)});
+      const proposed=picker.locator('[data-m-choice="'+secondExit+'"]');
       await proposed.tap();
       for(let i=0;i<5;i++)await refresh();
       await visible(picker);
@@ -291,12 +306,11 @@ if(process.env.V230_BASELINE_STATIC){
       const views=hasTouch?['compact','network','outbounds','settings']:['cards','compact','list','network','outbounds','settings'];
       for(const view of views){
         await t.test(size.join('x')+' '+view,async t=>{
-          const pair=[];
-          let sameItems;
-          for(const baseAssets of [process.env.V230_BASELINE_STATIC,undefined]){
-            const op=await open(t,browser,{size,hasTouch,baseAssets,n:3,preferences:{viewMode:view,viewModeSet:true},sameItems});
-            sameItems=structuredClone(op.fixture.items);
-            const {page,errors}=op;
+          const op=await open(t,browser,{size,hasTouch,baseAssets:process.env.V230_BASELINE_STATIC,
+            n:3,preferences:{viewMode:view,viewModeSet:true}});
+          const {page,errors,idle}=op;
+          const screenshot=async()=>{
+            await idle();
             if(view==='network'||view==='outbounds'){
               await page.evaluate(view=>{location.hash=view;},view);
               await visible(page.locator(view==='network'?'.net-fleet':hasTouch?'#m-outbounds-page .m-box':'.ob-overview').first());
@@ -307,10 +321,13 @@ if(process.env.V230_BASELINE_STATIC){
             await page.waitForTimeout(450);
             await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
             assert.deepEqual(errors,[]);
-            const screenshot=await page.screenshot({animations:'disabled'});
-            pair.push({screenshot,page});
-          }
-          const pixels=await pair[1].page.evaluate(async encoded=>{
+            return page.screenshot({animations:'disabled'});
+          };
+          const baseline=await screenshot();
+          op.setAssets(path.resolve(__dirname,'../web/static'));
+          await page.reload();
+          const candidate=await screenshot();
+          const pixels=await page.evaluate(async encoded=>{
             const bitmaps=await Promise.all(encoded.map(async value=>createImageBitmap(await (await fetch('data:image/png;base64,'+value)).blob())));
             const canvas=document.createElement('canvas');canvas.width=bitmaps[0].width;canvas.height=bitmaps[0].height;
             const ctx=canvas.getContext('2d',{willReadFrequently:true});
@@ -322,8 +339,8 @@ if(process.env.V230_BASELINE_STATIC){
               if(old[i]!==next[i]||old[i+1]!==next[i+1]||old[i+2]!==next[i+2]||old[i+3]!==next[i+3])changed++;
             }
             return changed;
-          },pair.map(item=>item.screenshot.toString('base64')));
-          if(pixels&&process.env.BT_OUT)pair.forEach((item,index)=>fs.writeFileSync(path.join(process.env.BT_OUT,'compare-'+size[0]+'-'+view+'-'+index+'.png'),item.screenshot));
+          },[baseline,candidate].map(image=>image.toString('base64')));
+          if(pixels&&process.env.BT_OUT)[baseline,candidate].forEach((image,index)=>fs.writeFileSync(path.join(process.env.BT_OUT,'compare-'+size[0]+'-'+view+'-'+index+'.png'),image));
           assert.equal(pixels,0);
         });
       }
