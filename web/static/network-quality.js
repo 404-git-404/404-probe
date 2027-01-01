@@ -238,11 +238,15 @@
       card.node.dataset.alertActive=String(!!summary?.alert_active);
       const settings=card.head.querySelector('.nq-link');settings.title='网络质量设置';
     }
+    function savedFamily(agent){
+      try{if(root.localStorage?.getItem('404-probe:nq-family:'+agent.agent_id)==='ipv6')return 'ipv6';}catch{}
+      return 'ipv4';
+    }
     function mount(agent) {
       let card=cards.get(agent.agent_id);
       if(!card){
         const node=el('section','network-quality');node.dataset.qualityAgent=agent.agent_id;
-        let saved='ipv4';try{if(root.localStorage?.getItem('404-probe:nq-family:'+agent.agent_id)==='ipv6')saved='ipv6';}catch{}
+        const saved=savedFamily(agent);
         card={id:agent.agent_id,agent,node,family:saved,face:'A',config:null,raw:null,previous:[],generation:0,configSerial:0,visible:false,
           summary:null,summaryAt:0,summaryError:'',summaryLoading:false,
           historyOwner:{},configOwner:{},panelReadOwner:{},writeOwner:{},reading:false,dead:false,error:''};
@@ -794,10 +798,7 @@
         c.faceA.hidden=face!=='A';c.faceA.inert=face!=='A';hideTip(c);c.generation++;c.summaryLoading=false;queue.release(c.historyOwner);
         if(face==='A')refreshCard(c);},
       faceNode:id=>cards.get(id)?.faceA,
-      familyOf(id){
-        if(cards.has(id))return cards.get(id).family;
-        try{return root.localStorage?.getItem('404-probe:nq-family:'+id)==='ipv6'?'ipv6':'ipv4';}catch{return 'ipv4';}
-      },
+      familyOf:id=>cards.get(id)?.family||savedFamily({agent_id:id}),
       setFamily(id,value){const c=cards.get(id);if(c&&['ipv4','ipv6'].includes(value))family(c,value);},
       configOf:id=>cards.get(id)?.config||null,
       openSettings(id,trigger){const c=cards.get(id);if(c)openPanel(c,trigger);},
