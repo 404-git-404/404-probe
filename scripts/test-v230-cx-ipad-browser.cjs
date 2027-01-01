@@ -52,6 +52,15 @@ function transport({slots=4,events=[],trafficMatrix=false}={}){
       json({start,end,resolution_ms:step,points:Array.from({length:count},(_,i)=>({start:start+i*step,end:Math.min(end,start+(i+1)*step),...stats(offset+i)}))});return true;
     }
     if(pathname.endsWith('/outages')){json({details:[]});return true;}
+    if(trafficMatrix&&pathname.endsWith('/resources/history')){
+      const start=NOW-HOUR;
+      const points=Array.from({length:53},(_,i)=>({
+        timestamp:start+i*60000,cpu:Math.round(40+Math.sin(i*.3)*22),ram_percent:35+i%4,
+        disk_percent:60,rx_rate:3e6+i%11*1e6,tx_rate:1e6+i%8*2e5
+      }));
+      json({agent_id:match[1],server_now:NOW,from:start,to:NOW,bucket_from:start,bucket_to:NOW,points,
+        interval_ms:60000,source:'minute_metrics',aggregation:'arithmetic_mean',coverage:'observed',retention_days:30});return true;
+    }
     if(pathname.endsWith('/upgrade-targets')){json({targets:[]});return true;}
     if(pathname.endsWith('/upgrade')&&req.method==='GET'){json({});return true;}
     if(pathname.endsWith('/network-quality/alerts')){json([]);return true;}
@@ -437,6 +446,8 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         assert.ok(await volumePairs(page).count()>=30);
         assert.equal(await plot.locator('.net-evening').count(),0);
         assert.equal(await plot.locator('.net-y-tick').last().textContent(),'200');
+        await plot.scrollIntoViewIfNeeded();
+        await visible(plot.locator('.net-volume-bar').first());
         const spacing=await volumePairs(page).evaluateAll(pairs=>pairs.slice(5,10).map(pair=>
           [...pair.querySelectorAll('.net-volume-bar')].map(bar=>bar.getBoundingClientRect().width)));
         assert.ok(spacing.flat().length===10&&spacing.flat().every(width=>width>=1.8),JSON.stringify(spacing));
@@ -471,7 +482,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await openNetworkDevice(page,ID(1));
         await visible(page.locator('.net-empty').filter({hasText:'还没有监测目标'}));
         assert.equal(await page.locator('.net-chart-main').count(),0);
-        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'20');
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'2');
         await idle();
         fixture.legacyTraffic=true;
         await openNetworkDevice(page,ID(2));
@@ -496,27 +507,51 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
   });
 }
 
-if(process.env.V230_BASELINE_STATIC){
-  test('1440×900 desktop and 390×844 phone are pixel identical',async t=>{
+const trafficBaseline=process.env.V230_TRAFFIC_BASELINE_STATIC;
+const compareBaseline=trafficBaseline||process.env.V230_BASELINE_STATIC;
+if(compareBaseline){
+  test('1440×900 desktop and 390×844 phone are pixel identical outside changed elements',async t=>{
     const browser=await chromium.launch({executablePath:process.env.M02_CHROMIUM,
       args:['--disable-lcd-text','--disable-gpu','--force-color-profile=srgb','--disable-partial-raster','--disable-font-subpixel-positioning','--disable-skia-runtime-opts']});
     t.after(()=>browser.close());
     for(const hasTouch of [false,true]){
       const size=hasTouch?[390,844]:[1440,900];
       const views=hasTouch?['compact','network','outbounds','settings']:['cards','compact','list','network','outbounds','settings'];
+      if(trafficBaseline)views.push('network-device','network-plots','resources');
       for(const view of views){
         await t.test(size.join('x')+' '+view,async t=>{
-          const op=await open(t,browser,{size,hasTouch,baseAssets:process.env.V230_BASELINE_STATIC,
+          const op=await open(t,browser,{size,hasTouch,baseAssets:compareBaseline,trafficMatrix:Boolean(trafficBaseline),
             n:3,preferences:{viewMode:view,viewModeSet:true}});
           const {page,errors,idle}=op;
+          let moduleHeight;
           const screenshot=async candidate=>{
-            await page.waitForFunction(value=>Boolean(window.TabletUI)===value,candidate);
+            await page.waitForFunction(value=>Boolean(window.TabletUI)===value,Boolean(trafficBaseline)||candidate);
+            await page.waitForFunction(()=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===3&&!renderFrame);
+            const mask=[];
+            let anchor;
             const destination=view==='settings'?(hasTouch?'settings':'appearance'):view;
             if(['network','outbounds','settings'].includes(view)){
               await page.evaluate(hash=>{location.hash=hash;},destination);
               const selector=view==='network'?'.net-fleet':view==='outbounds'?
                 hasTouch?'#m-outbounds-page .m-box':'.ob-overview':hasTouch?'#m-settings-home':'#appearance';
               await visible(page.locator(selector).first());
+            }else if(view.startsWith('network-')){
+              await openNetworkDevice(page);
+              const module=page.locator('.net-traffic-panel');
+              mask.push(module);
+              // Pin the masked module's height so its controls may wrap without
+              // shifting the sections being compared below it.
+              moduleHeight??=await module.evaluate(el=>el.getBoundingClientRect().height);
+              await module.evaluate((el,height)=>{el.style.height=height+'px';},moduleHeight);
+              if(view==='network-plots')anchor=module;
+            }else if(view==='resources'){
+              await page.evaluate(id=>{location.hash='device/'+id;},ID(0));
+              await page.locator('#details-tab-resources').click();
+              const title=page.locator('#device-details .resource-wide h2');
+              await visible(title);
+              assert.equal(await title.textContent(),candidate?'网速':'流量');
+              mask.push(title);
+              anchor=title;
             }else{
               await visible(page.locator(view==='cards'?'.agent-card':view==='compact'?'.compact-card':'#agent-list').first());
             }
@@ -526,10 +561,11 @@ if(process.env.V230_BASELINE_STATIC){
               document.activeElement?.blur();scrollTo(0,0);await document.fonts.ready;
               await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
             });
+            if(anchor)await anchor.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
             assert.deepEqual(errors,[]);
-            return page.screenshot({animations:'disabled',scale:'css'});
+            return page.screenshot({animations:'disabled',scale:'css',mask});
           };
-          const baselineRoot=process.env.V230_BASELINE_STATIC,candidateRoot=path.resolve(__dirname,'../web/static');
+          const baselineRoot=compareBaseline,candidateRoot=path.resolve(__dirname,'../web/static');
           const baselines=[await screenshot(false)], candidates=[];
           let pixels=Infinity;
           // Chromium's software rasterizer can round a few antialiasing pixels
