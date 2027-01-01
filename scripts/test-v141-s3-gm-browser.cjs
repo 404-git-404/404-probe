@@ -584,6 +584,8 @@ for (const theme of ['dark', 'light']) {
         await dashboardData.reload();
         return [...agents.values()].some(a => a.system_attention?.items?.some(i => i.item.includes('my certs')));
       });
+      // The card redraws after the data arrives; its badges carry the details they were drawn with.
+      await cardOf(page, 1).locator('.status-row[data-signature*="my certs"]').waitFor();
       await settle(page);
       await cardOf(page, 1).locator('.status-fault[data-fault-kind="certificate"]').click();
       await faultPop.waitFor();
