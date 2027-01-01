@@ -5,6 +5,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const {start,ID}=require('./lib/v110-dashboard-fixture.cjs');
+const {volumeFixture}=require('./lib/traffic-volume-fixture.cjs');
 const {chromium,webkit}=require(process.env.M02_PLAYWRIGHT||'playwright-core');
 
 const HOUR=3600000, NOW=Date.UTC(2027,0,1,12), allSizes=[[1194,715],[834,1075],[744,1000],[1366,905]];
@@ -19,25 +20,36 @@ function graph(current=firstExit){
     graph:{nodes:[{name:group,type:'selector',current,choices:[firstExit,secondExit]},
       {name:firstExit,type:'direct',delay_ms:10},{name:secondExit,type:'vless',delay_ms:20}]}};
 }
-function transport({slots=4,events=[]}={}){
+function transport({slots=4,events=[],trafficMatrix=false}={}){
+  function range(q){
+    const window=q.get('window');
+    const hours=trafficMatrix?({'1h':1,'24h':24,'7d':168,'30d':720}[window]??24):1;
+    const end=q.has('end')?Number(q.get('end')):NOW;
+    const start=q.has('start')?Number(q.get('start')):NOW-hours*HOUR;
+    const step=end-start<=HOUR?150000:end-start<=24*HOUR?HOUR:4*HOUR;
+    return {start,end,step,count:Math.ceil((end-start)/step)};
+  }
   const objects=targetNames.slice(0,slots).map((host,i)=>({slot:'slot'+i,host,slot_enabled:true,show_on_card:i<3,ipv4_tcp:true,ipv4_icmp:true,ipv6_tcp:true,ipv6_icmp:true}));
+  const targets=a=>trafficMatrix&&a.agent_id===ID(1)?[]:objects;
   const fleetItem=a=>({
     agent_id:a.agent_id,name:a.name,country_code:a.country_code,status:a.disabled_at?'paused':a.online?'online':'offline',
     current_alerts:a.network?.active?1:0,alerts_30d:a.network?.active?1:0,slow_threshold_ms:200,last_seen:NOW-1000,
-    objects,lines:objects.map((obj,i)=>({slot:obj.slot,stats:stats(i),status:'normal',latest_p50_ms:35+i,evening_p50_ms:44+i,
+    objects:targets(a),lines:targets(a).map((obj,i)=>({slot:obj.slot,stats:stats(i),status:'normal',latest_p50_ms:35+i,evening_p50_ms:44+i,
       spark:Array.from({length:24},(_,k)=>({start:NOW-HOUR+k*150000,p50_ms:22+i+k}))})),
   });
-  const fixture={items:[],switchState:'success',exit:firstExit,switches:0,handle({req,url,json,fail}){
+  const fixture={items:[],trafficCalls:[],legacyTraffic:false,switchState:'success',exit:firstExit,switches:0,handle({req,url,json,fail}){
     const {pathname}=url;
     const match=pathname.match(/^\/api\/v1\/web\/agents\/([a-f0-9]{32})(.*)$/);
     if(pathname.endsWith('/network-quality/fleet')){
       const wanted=url.searchParams.get('agent_id');
-      json({start:NOW-HOUR,end:NOW,now:NOW,machines:fixture.items.filter(a=>!wanted||a.agent_id===wanted).map(fleetItem)});
+      const {start,end}=range(url.searchParams);
+      json({start,end,now:NOW,machines:fixture.items.filter(a=>!wanted||a.agent_id===wanted).map(fleetItem)});
       return true;
     }
     if(pathname.endsWith('/network-quality/range')){
       const offset=objects.findIndex(o=>o.slot===url.searchParams.get('slot'));
-      json({start:NOW-HOUR,end:NOW,resolution_ms:150000,points:Array.from({length:24},(_,i)=>({start:NOW-HOUR+i*150000,end:NOW-HOUR+(i+1)*150000,...stats(offset+i)}))});return true;
+      const {start,end,step,count}=range(url.searchParams);
+      json({start,end,resolution_ms:step,points:Array.from({length:count},(_,i)=>({start:start+i*step,end:Math.min(end,start+(i+1)*step),...stats(offset+i)}))});return true;
     }
     if(pathname.endsWith('/outages')){json({details:[]});return true;}
     if(pathname.endsWith('/upgrade-targets')){json({targets:[]});return true;}
@@ -45,7 +57,12 @@ function transport({slots=4,events=[]}={}){
     if(pathname.endsWith('/network-quality/alerts')){json([]);return true;}
     if(pathname.endsWith('/network-quality/heatmap')){json({days:[]});return true;}
     if(pathname.endsWith('/traffic/range')){
-      json({start:NOW-HOUR,end:NOW,first:NOW-HOUR,resolution_ms:150000,points:Array.from({length:24},(_,i)=>[10000+i*400,28000-i*300]),rx_total:80000,tx_total:150000});return true;
+      const {start,end,step,count}=range(url.searchParams);
+      const agent=fixture.items.findIndex(a=>a.agent_id===match[1]);
+      fixture.trafficCalls.push({agent,start,end});
+      json({start,end,first:start,resolution_ms:step,
+        points:Array.from({length:count},(_,i)=>[10000+i*400,28000-i*300,28000+i*400,48000-i*150]),
+        rx_total:80000,tx_total:150000,...(fixture.legacyTraffic?{}:volumeFixture(start,end,agent))});return true;
     }
     if(pathname.endsWith('/outbound-graph')){json(graph(fixture.exit));return true;}
     if(pathname.endsWith('/outbound-traffic')){json({state:'ok',edges:[]});return true;}
@@ -75,8 +92,8 @@ function transport({slots=4,events=[]}={}){
   return fixture;
 }
 
-async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences,sameItems}={}){
-  const fixture=transport({slots});
+async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences,sameItems,trafficMatrix}={}){
+  const fixture=transport({slots,trafficMatrix});
   let assets=baseAssets||path.resolve(__dirname,'../web/static');
   const f=await start({n,handle:fixture.handle,staticRoot:()=>assets});
   fixture.items=f.state.items;
@@ -203,12 +220,14 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await visible(page.locator('.tablet-net-fleet .tablet-card').first());
         await tap(page,'.tablet-net-fleet [data-net-agent="'+ID(0)+'"]');
         await visible(page.locator('.tablet-net-plots .net-chart-traffic svg'));
+        assert.match(await page.locator('.net-traffic-head h3').textContent(),/流量.*每 5 分钟/);
         const charts=await page.locator('.tablet-net-plots').boundingBox();
         assert.ok(charts.y+charts.height<=size[1]+1,JSON.stringify(charts));
         const values=page.locator('[data-tablet-legend-value]');
         const latest=await values.allTextContents();
         await touchSwipe(context,page,page.locator('.net-chart-main'));
         await visible(page.locator('.tablet-net-timestamp'));
+        await visible(page.locator('.net-traffic-reading'));
         assert.notDeepEqual(await values.allTextContents(),latest);
         await page.locator('.tablet-net-machine').tap();
         assert.deepEqual(await values.allTextContents(),latest);

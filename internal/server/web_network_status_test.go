@@ -157,11 +157,14 @@ func TestTrafficRangeWebRoute(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated: %d", response.Code)
 	}
-	for window, ms := range map[string]int64{"1h": 60000, "24h": 60000, "7d": 300000, "30d": 3600000} {
+	for window, ms := range map[string][2]int64{"1h": {60000, 300000}, "24h": {60000, 3600000}, "7d": {300000, 86400000}, "30d": {3600000, 86400000}} {
 		w := webAgentResponse(t, app, http.MethodGet, path+"?window="+window)
 		var out storage.TrafficRange
 		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" ||
-			json.Unmarshal(w.Body.Bytes(), &out) != nil || out.ResolutionMS != ms || len(out.Points) == 0 || out.Points[0] != nil {
+			json.Unmarshal(w.Body.Bytes(), &out) != nil || out.ResolutionMS != ms[0] || len(out.Points) == 0 || out.Points[0] != nil ||
+			out.VolumeResolutionMS != ms[1] || len(out.VolumeBuckets) == 0 || out.VolumeBuckets[0].Start != out.Start ||
+			out.VolumeBuckets[len(out.VolumeBuckets)-1].End != out.End || out.VolumeBuckets[0].RXBytes != nil ||
+			out.VolumeBuckets[0].TXBytes != nil {
 			t.Fatalf("%s: status=%d headers=%v result=%+v", window, w.Code, w.Header(), out)
 		}
 	}

@@ -229,7 +229,20 @@
   min-width: 0;
 }
 .net-traffic-head { flex-wrap: wrap; row-gap: 4px; }
-.net-traffic-head .net-toolbar-right { flex-wrap: wrap; }
+html:not([data-layout=tablet]) .net-traffic-head :is(.net-traffic-controls, .net-traffic-scale) { display: contents; }
+html:not([data-layout=tablet]) .net-traffic-head .net-traffic-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.net-traffic-head > h3 { order: 1; }
+.net-traffic-scale > .net-segment { order: 2; }
+.net-traffic-over { order: 3; }
+.net-traffic-head .net-toolbar-right { order: 4; flex-wrap: wrap; }
+.net-traffic-reading { order: 5; }
 .net-traffic-over { font-size: .75rem; color: var(--color-text-secondary); }
 .net-over { stroke: var(--color-status-18); stroke-width: 3; }
 .net-hold { display: block; visibility: hidden; }
@@ -254,6 +267,10 @@
   stroke-linejoin: round;
   stroke-linecap: round;
 }
+.net-volume-bar { fill: currentColor; }
+.net-volume-highlight { fill: transparent; }
+.net-volume-pair.is-highlighted .net-volume-highlight { fill: var(--color-text-secondary); opacity: .18; }
+.net-volume-pair.is-highlighted .net-volume-bar { stroke: var(--color-text-primary); stroke-width: .65px; }
 .net-traffic-fill { fill: var(--color-net-traffic-down); fill-opacity: .16; }
 .net-traffic-tip[hidden] { display: none; }
 .net-traffic-tip-rates { display: flex; flex-wrap: wrap; gap: 2px 12px; }

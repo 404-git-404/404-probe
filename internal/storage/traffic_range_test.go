@@ -120,6 +120,111 @@ func TestTrafficRangeRatesAndTotals(t *testing.T) {
 	}
 }
 
+func TestTrafficVolumeGrid(t *testing.T) {
+	midnight := time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC).UnixMilli()
+	start := midnight - 91_000 // 23:58:29 in Beijing
+	for _, tc := range []struct {
+		name string
+		span int64
+		res  int64
+	}{
+		{"2h", 7_200_000, 300_000},
+		{"2h+1ms", 7_200_001, 3_600_000},
+		{"48h", 172_800_000, 3_600_000},
+		{"48h+1ms", 172_800_001, 86_400_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, res, count := trafficVolumeGrid(start, start+tc.span)
+			if res != tc.res || first != midnight-tc.res || first+int64(count-1)*res >= start+tc.span || first+int64(count)*res < start+tc.span {
+				t.Fatalf("bad volume grid: first=%d resolution=%d count=%d", first, res, count)
+			}
+		})
+	}
+}
+
+func TestTrafficVolumeCounters(t *testing.T) {
+	s, id, _ := openBackfillTestStore(t)
+	midnight := time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)
+	at := func(minute int) int64 { return midnight.Add(time.Duration(minute) * time.Minute).UnixMilli() }
+	for _, m := range []struct{ minute, rx, tx int }{
+		{-2, 90, 190}, // overlaps the range by 30s in the speed series
+		{-1, 100, 200},
+		{0, 115, 205},
+		{2, 110, 217},  // RX reset: 0 download, 12 upload
+		{15, 250, 208}, // crosses two empty buckets and resets TX
+		{20, 260, 250}, // exactly five minutes after the previous record
+		{21, 270, 260},
+	} {
+		_, err := s.db.ExecContext(t.Context(), `INSERT INTO minute_metrics
+			(agent_id,bucket,samples,rate_samples,rx_rate_sum,tx_rate_sum,rx_total,tx_total,
+			 cpu_sum,ram_sum,swap_sum,disk_sum,load1_sum,load5_sum,load15_sum)
+			VALUES (?,?,1,0,0,0,?,?,0,0,0,0,0,0,0)`, id, at(m.minute), m.rx, m.tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(start, end int64) TrafficRange {
+		t.Helper()
+		result, err := s.TrafficRange(t.Context(), id, start, end, midnight.Add(25*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	start, end := at(-2)+30_000, at(21)+25_000
+	volume := get(start, end)
+	if len(volume.VolumeBuckets) != 6 || volume.VolumeBuckets[0].Start != start || volume.VolumeBuckets[5].End != end {
+		t.Fatalf("expected clipped first and last buckets: %+v", volume.VolumeBuckets)
+	}
+	var sumRX, sumTX int64
+	for i, want := range []struct {
+		from, until int64
+		rx, tx      int64
+		missing     bool
+		gap         bool
+	}{
+		{start, at(0), 0, 0, false, false},
+		{at(0), at(5), 15, 17, false, false},
+		{at(5), at(10), 0, 0, true, false},
+		{at(10), at(15), 0, 0, true, false},
+		{at(15), at(20), 140, 0, false, true},
+		{at(20), end, 20, 52, false, false},
+	} {
+		bucket := volume.VolumeBuckets[i]
+		if bucket.Start != want.from || bucket.End != want.until || bucket.IncludesGap != want.gap {
+			t.Fatalf("bucket %d bounds or gap: %+v", i, bucket)
+		}
+		if want.missing {
+			if bucket.RXBytes != nil || bucket.TXBytes != nil {
+				t.Fatalf("bucket %d must be null", i)
+			}
+			continue
+		}
+		if bucket.RXBytes == nil || bucket.TXBytes == nil || *bucket.RXBytes != want.rx || *bucket.TXBytes != want.tx {
+			t.Fatalf("wrong counters in bucket %d: %+v", i, bucket)
+		}
+		sumRX += *bucket.RXBytes
+		sumTX += *bucket.TXBytes
+	}
+	if volume.RXTotal == nil || volume.TXTotal == nil || *volume.RXTotal != sumRX || *volume.TXTotal != sumTX {
+		t.Fatalf("totals differ from buckets: %+v", volume)
+	}
+	fresh := get(at(20), end)
+	if fresh.RXTotal == nil || fresh.TXTotal == nil || *fresh.RXTotal != 10 || *fresh.TXTotal != 10 {
+		t.Fatalf("new machine: %+v", fresh)
+	}
+	oneRecord := get(at(21), end)
+	if oneRecord.RXTotal != nil || oneRecord.TXTotal != nil || oneRecord.VolumeBuckets[0].RXBytes == nil ||
+		*oneRecord.VolumeBuckets[0].RXBytes != 0 {
+		t.Fatalf("one observed record: %+v", oneRecord)
+	}
+	daily := get(at(-4320)+11_000, end)
+	if n := len(daily.VolumeBuckets); n != 4 || daily.VolumeBuckets[n-1].Start != midnight.UnixMilli() ||
+		daily.VolumeBuckets[0].Start != at(-4320)+11_000 || daily.VolumeBuckets[n-1].End != end {
+		t.Fatalf("Beijing midnight and partial days: %+v", daily.VolumeBuckets)
+	}
+}
+
 func TestTrafficRangeErrors(t *testing.T) {
 	s, id, now := openBackfillTestStore(t)
 	start, end := now.Add(-time.Hour).UnixMilli(), now.UnixMilli()

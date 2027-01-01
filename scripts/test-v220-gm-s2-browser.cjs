@@ -91,6 +91,8 @@ function rangeSpec(searchParams) {
   return {start: st, end, first, resolution: res, count: Math.max(4, Math.ceil((end - first) / res))};
 }
 
+const {volumeFixture} = require('./lib/traffic-volume-fixture.cjs');
+
 function trafficRange(m, r) {
   const k = RES[m % RES.length][3] || 1e5, u = RES[m % RES.length][4] || 1e5;
   const points = Array.from({length: r.count}, (_, n) => {
@@ -102,8 +104,7 @@ function trafficRange(m, r) {
     return [rx, tx, Math.round(rx * 1.2), Math.round(tx * 1.2)];
   });
   const pk = i => points.reduce((a, p, n) => !a || p[i] > a.rate ? {rate: p[i], at: r.first + n * r.resolution} : a, null);
-  const sum = i => points.reduce((a, p) => a + p[i], 0) * r.resolution / 1000;
-  return {start: r.start, end: r.end, first: r.first, resolution_ms: r.resolution, points, rx_total: sum(0), tx_total: sum(1), rx_peak: pk(2), tx_peak: pk(3)};
+  return {start: r.start, end: r.end, first: r.first, resolution_ms: r.resolution, points, ...volumeFixture(r.start, r.end, m), rx_peak: pk(2), tx_peak: pk(3)};
 }
 
 function makeChoices(n) {

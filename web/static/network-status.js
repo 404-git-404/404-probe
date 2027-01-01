@@ -6,9 +6,17 @@
   // The traffic chart's top in bytes per second; one choice for every device, kept in this browser.
   const SCALE_KEY='404-probe.traffic-scale.v1';
   const trafficScales={'1':1e6,'10':1e7,'100':1e8,auto:null};
-  function savedTrafficScale(){
-    try{const value=root.localStorage.getItem(SCALE_KEY);if(Object.hasOwn(trafficScales,value))return value;}catch{/* Storage may be disabled. */}
-    return '10';
+  const MODE_KEY='404-probe.traffic-mode.v1', VOLUME_KEY='404-probe.traffic-volume-scale.v1';
+  const trafficModes=[['volume','流量'],['rate','网速']];
+  const rateOptions=[['1','1 MB/s'],['10','10 MB/s'],['100','100 MB/s'],['auto','自动']];
+  const volumeTops={
+    300000:[100e6,500e6,2e9],
+    3600000:[1e9,5e9,20e9],
+    86400000:[10e9,50e9,200e9]
+  };
+  function savedChoice(key,choices,fallback){
+    try{const value=root.localStorage.getItem(key);if(choices.includes(value))return value;}catch{/* Storage may be disabled. */}
+    return fallback;
   }
   const labels={normal:'正常',slow:'偏慢或失败多',alert:'告警',no_data:'没数据',disabled:'未启用',offline:'离线',paused:'暂停'};
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -65,7 +73,8 @@
     let tabletFocus=null, tabletTime=null, tabletOptions=false, tabletAlerts=false;
     const state={agent:null,window:'24h',family:'ipv4',protocol:'tcp',metric:'p50_ms',chart:'latency',smooth:false,
       customOpen:false,custom:null,zoom:null,hidden:new Set(),heatSlot:null,heatMetric:'p50_ms',
-      alertTarget:'all',alertLimit:20,trafficScale:savedTrafficScale()};
+      alertTarget:'all',alertLimit:20,trafficScale:savedChoice(SCALE_KEY,Object.keys(trafficScales),'10'),
+      trafficMode:savedChoice(MODE_KEY,['volume','rate'],'volume'),volumeScale:savedChoice(VOLUME_KEY,['0','1','2','auto'],'1')};
     const fleetURL='/api/v1/web/network-quality/fleet';
     const events=new AbortController();
     const fleetGuard=root.MobileUI?.createPressGuard?.(host,{document:host?.ownerDocument||root.document})||{defer:()=>false,close(){}};
@@ -147,6 +156,35 @@
     function tabletFlag(code){
       return /^[a-z]{2}$/i.test(code||'')?'<img class="tablet-net-flag" src="/vendor/flag-icons/4x3/'+code.toLowerCase()+'.svg" alt="">':'';
     }
+    function showsVolume(data){
+      return state.trafficMode==='volume'&&Array.isArray(data?.volume_buckets);
+    }
+    function trafficControls(){
+      return '<div class="net-traffic-controls" data-net-traffic-controls>'+
+        segment('trafficMode','图表类型',trafficModes,state.trafficMode)+'<div class="net-traffic-scale"></div></div>';
+    }
+    function trafficControlsState(data){
+      const hasVolume=Array.isArray(data?.volume_buckets);
+      const volume=showsVolume(data);
+      const resolution=data?.volume_resolution_ms;
+      const tops=volumeTops[resolution]||volumeTops[HOUR];
+      const options=tops.map((top,i)=>[String(i),charts.formatTraffic(top)]).concat([['auto','自动']]);
+      const key=volume?'volumeScale':'trafficScale';
+      const buttonMode=hasVolume?state.trafficMode:'rate';
+      for(const controls of host.querySelectorAll('[data-net-traffic-controls]')){
+        const signature=key+':'+resolution;
+        if(controls.dataset.signature!==signature){
+          controls.querySelector('.net-traffic-scale').innerHTML=segment(
+            key,volume?'流量刻度':'网速刻度',volume?options:rateOptions,state[key]);
+          controls.dataset.signature=signature;
+        }
+        controls.querySelector('[data-net-value="volume"]').disabled=!hasVolume;
+        for(const button of controls.querySelectorAll('button')){
+          const selected=button.dataset.netControl==='trafficMode'?buttonMode:state[key];
+          button.setAttribute('aria-pressed',String(button.dataset.netValue===selected));
+        }
+      }
+    }
     function tabletToolbar(machine){
       const wins=[['1h','1 小时'],['24h','24 小时'],['7d','7 天'],['30d','30 天'],['custom','自定义…']];
       const options=(key,values)=>values.map(([value,label])=>'<option value="'+value+'"'+(state[key]===value?' selected':'')+'>'+label+'</option>').join('');
@@ -159,7 +197,7 @@
       const settings='<details class="tablet-net-options"'+(tabletOptions?' open':'')+'><summary>'+label+'</summary><div class="tablet-net-menu">'+
         segment('chart','上图指标',[['latency','延迟'],['jitter','抖动']],state.chart)+family+protocol+metric+
         (state.agent?'<label class="net-smooth"><input type="checkbox" data-net-smooth'+(state.smooth?' checked':'')+'> 平滑</label>'+
-          segment('trafficScale','流量刻度',[['1','1 MB/s'],['10','10 MB/s'],['100','100 MB/s'],['auto','自动']],state.trafficScale):'')+
+          trafficControls():'')+
         '<button type="button" data-net-control="window" data-net-value="custom">自定义时间…</button></div></details>';
       const heading=state.agent?
         '<strong class="tablet-net-machine" title="'+escape(machine?.name||'')+'">'+tabletFlag(machine?.country_code)+escape(machine?.name||agents.find(a=>a.agent_id===state.agent)?.name||'网络')+'</strong>':
@@ -596,14 +634,14 @@
 
     function trafficSection(showReset){
       return '<section class="net-panel net-traffic-panel" aria-label="流量">'+
-        '<header class="net-panel-head net-traffic-head"><h3>流量<span class="net-traffic-unit"></span></h3>'+
-          segment('trafficScale','流量刻度',[['1','1 MB/s'],['10','10 MB/s'],['100','100 MB/s'],['auto','自动']],state.trafficScale)+
+        '<header class="net-panel-head net-traffic-head"><h3><span class="net-traffic-title">流量</span><span class="net-traffic-unit"></span></h3>'+
+          (tablet()?'':trafficControls())+
           '<span class="net-traffic-over" role="status" hidden>有超出刻度的时段</span>'+
           '<div class="net-toolbar-right">'+
             (showReset&&state.zoom?'<button type="button" class="net-reset-btn" data-net-reset>重置</button>':'')+
             '<span class="net-traffic-down">↓ 下载</span><span class="net-traffic-up">↑ 上传</span>'+
             '<span class="net-range-meta net-traffic-resolution"></span>'+
-          '</div></header>'+
+          '</div><span class="net-traffic-reading" hidden></span></header>'+
         '<div class="net-chart-body">'+
           '<div class="net-charts-col"><div class="net-plot-wrap" data-net-traffic-plot hidden>'+
             '<div class="net-chart net-chart-traffic" tabindex="0" role="group" aria-label="流量图，方向键查看数据"></div>'+
@@ -617,21 +655,25 @@
       const panel=host.querySelector('.net-traffic-panel');
       if(!panel)return;
       const data=trafficRead?.data;
-      const hasRates=Boolean(data?.points.some(Boolean));
+      const volume=showsVolume(data);
+      const hasPlot=volume?Boolean(data.volume_buckets.length):Boolean(data?.points?.some(Boolean));
       const resolution=data?.resolution_ms;
-      panel.querySelector('.net-traffic-resolution').textContent=resolution?'分辨率 '+charts.resolutionLabel(resolution):'';
-      if(!hasRates){
+      panel.querySelector('.net-traffic-title').textContent=(volume||!data&&state.trafficMode==='volume')?'流量':'网速';
+      panel.querySelector('.net-traffic-resolution').textContent=!volume&&resolution?'分辨率 '+charts.resolutionLabel(resolution):'';
+      panel.querySelector('.net-chart-traffic').setAttribute('aria-label',(volume?'流量':'网速')+'图，方向键查看数据');
+      trafficControlsState(data);
+      if(!hasPlot){
         panel.querySelector('.net-traffic-unit').textContent='';
         panel.querySelector('.net-traffic-over').hidden=true;
       }
-      panel.querySelector('[data-net-traffic-plot]').hidden=!hasRates;
+      panel.querySelector('[data-net-traffic-plot]').hidden=!hasPlot;
       const message=panel.querySelector('.net-traffic-message');
       if(trafficRead?.error){
         message.innerHTML='<p class="net-empty" role="alert">流量读取失败 <button type="button" data-net-traffic-retry>重试</button></p>';
       }else if(!data){
         message.innerHTML='<p class="net-empty" role="status">正在读取流量…</p>';
       }else{
-        message.innerHTML=hasRates?'':'<p class="net-empty" role="status">这段时间没有流量数据</p>';
+        message.innerHTML=hasPlot?'':'<p class="net-empty" role="status">这段时间没有流量数据</p>';
       }
       const stats=panel.querySelector('.net-traffic-stats');
       stats.hidden=!data;
@@ -643,8 +685,8 @@
         stats.innerHTML=total('下载总量',data.rx_total)+total('上传总量',data.tx_total)+
           peak('下行峰值',data.rx_peak,'net-traffic-down')+peak('上行峰值',data.tx_peak,'net-traffic-up');
       }
-      if(chartView)chartView.setTraffic(hasRates?data:null);
-      else attachCharts(hasRates?data:null);
+      if(chartView)chartView.setTraffic(hasPlot?data:null);
+      else attachCharts(hasPlot?data:null);
     }
 
     function cancelTraffic(){
@@ -759,7 +801,10 @@
         tooltipEl:host.querySelector('.net-tooltip'),
         trafficBox,
         trafficTip:host.querySelector('.net-traffic-tip'),
-        trafficLimit:()=>trafficScales[state.trafficScale]
+        trafficReading:host.querySelector('.net-traffic-reading'),
+        trafficLimit:()=>trafficScales[state.trafficScale],
+        volumeMode:showsVolume,
+        volumeLimit:data=>volumeTops[data.volume_resolution_ms]?.[state.volumeScale]??null
       });
       chartView.setTraffic(traffic);
     }
@@ -875,11 +920,10 @@
       const control=e.target.closest('[data-net-control]');
       if(control){
         const key=control.dataset.netControl,value=control.dataset.netValue;
-        if(key==='trafficScale'){
-          // Only the traffic chart is drawn again: nothing is read, and a zoom stays.
-          state.trafficScale=value;
-          try{root.localStorage.setItem(SCALE_KEY,value);}catch{/* The choice still holds for this page. */}
-          for(const button of control.parentNode.children)button.setAttribute('aria-pressed',String(button===control));
+        const preferenceKey={trafficScale:SCALE_KEY,volumeScale:VOLUME_KEY,trafficMode:MODE_KEY}[key];
+        if(preferenceKey){
+          state[key]=value;
+          try{root.localStorage.setItem(preferenceKey,value);}catch{/* The choice still holds for this page. */}
           paintTraffic();return;
         }
         if(key==='window'){
