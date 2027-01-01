@@ -268,10 +268,15 @@ test('the service worker caches the font and an offline reopen still shapes the 
   await go();
   const cardName = page.locator(`#agents .agent-card[data-agent-id="${ID(0)}"]`).getByRole('heading', {name: flags.device});
   await usesFlags(cardName, 'online device card');
-  await page.waitForFunction(async font => Boolean(navigator.serviceWorker.controller &&
-    (await DashboardSnapshotDB.read(true)).data?.dashboard?.items?.length &&
-    await (await caches.open('404-probe-shell-v1')).match('/') &&
-    await (await caches.open('404-probe-pictures-v1')).match(font)), fontPath);
+  // waitForFunction does not wait for a promise, so poll from here.
+  for (const end = Date.now() + 20000; ; await new Promise(resolve => setTimeout(resolve, 100))) {
+    const ready = await page.evaluate(async font => Boolean(navigator.serviceWorker.controller &&
+      (await DashboardSnapshotDB.read(true)).data?.dashboard?.items?.length &&
+      await (await caches.open('404-probe-shell-v1')).match('/') &&
+      await (await caches.open('404-probe-pictures-v1')).match(font)), fontPath);
+    if (ready) break;
+    assert.ok(Date.now() < end, 'the worker keeps the shell, the snapshot and the font');
+  }
   assert.ok(f.mock.requests.some(request => request.path === fontPath));
   f.disconnect();
   await page.close();
