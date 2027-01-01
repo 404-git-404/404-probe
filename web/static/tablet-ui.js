@@ -100,6 +100,7 @@
     main.append(bar,detailHead,body);workspace.append(side,main);frame.append(top,banners,workspace);
     get('dashboard-main').prepend(frame);
     const modeSettings=el('div','tablet-card-mode'), settingModes=modeGroup();
+    modeSettings.hidden=true;
     modeSettings.append(el('span','','打开时的卡片'),settingModes);get('appearance').append(modeSettings);
     const pop=el('dialog','tablet-popover'), picker=el('dialog','tablet-popover tablet-picker');
     doc.body.append(pop,picker);
@@ -111,7 +112,7 @@
     let anchor=null,sheetHome=null,sheetDone=null;
     function mount(){
       if(mounted===active())return;
-      mounted=active();frame.hidden=!mounted;
+      mounted=active();frame.hidden=modeSettings.hidden=!mounted;
       if(mounted){
         if(currentDetails().open)onCloseDetails();
         for(const {node,host,marker}of placements){node.before(marker);host.append(node);}
@@ -328,7 +329,7 @@
       if(isCard&&(!mini||!issue))row.append(meterGroup(values,mini));
       if(isCard&&!mini){
         const traffic=el('span','tablet-speeds');
-        traffic.append(...speeds.map((value,i)=>el('span','',(i?'↑ ':'↓ ')+(value==null?'—':root.TrafficChart.bytes(value)+'/s'))));
+        traffic.append(...speeds.map((value,i)=>el('span','',(i?'↑ ':'↓ ')+(value==null?'—':root.TrafficChart.bytes(value)))));
         row.append(traffic);
         if(probes.length){
           const latency=el('span','tablet-card-latency');

@@ -6,7 +6,6 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {start,ID}=require('./lib/v110-dashboard-fixture.cjs');
 const {chromium,webkit}=require(process.env.M02_PLAYWRIGHT||'playwright-core');
-const {performance}=require('node:perf_hooks');
 
 const HOUR=3600000, NOW=Date.UTC(2027,0,1,12), allSizes=[[1194,715],[834,1075],[744,1000],[1366,905]];
 const targetNames=['东京','法兰克福','洛杉矶','新加坡','香港','赫尔辛基','台北','马赛'];
@@ -41,7 +40,7 @@ function transport({slots=4,events=[]}={}){
       json({start:NOW-HOUR,end:NOW,resolution_ms:150000,points:Array.from({length:24},(_,i)=>({start:NOW-HOUR+i*150000,end:NOW-HOUR+(i+1)*150000,...stats(offset+i)}))});return true;
     }
     if(pathname.endsWith('/network-quality/alerts')){json([]);return true;}
-    if(pathname.endsWith('/network-quality/heatmap')){json({buckets:[],cells:[]});return true;}
+    if(pathname.endsWith('/network-quality/heatmap')){json({days:[]});return true;}
     if(pathname.endsWith('/traffic/range')){
       json({start:NOW-HOUR,end:NOW,first:NOW-HOUR,resolution_ms:150000,points:Array.from({length:24},(_,i)=>[10000+i*400,28000-i*300]),rx_total:80000,tx_total:150000});return true;
     }
@@ -72,7 +71,7 @@ function transport({slots=4,events=[]}={}){
   return fixture;
 }
 
-async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences}={}){
+async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences,sameItems}={}){
   const fixture=transport({slots});
   const f=await start({n,handle:fixture.handle});
   fixture.items=f.state.items;
@@ -90,6 +89,7 @@ async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,s
     f.state.groups=Array.from({length:groups},(_,i)=>({id:ID(100+i),name:'分组 '+(i+1),sort_order:i}));
     fixture.items.forEach((a,i)=>a.group_id=f.state.groups[i%groups].id);
   }
+  if(sameItems)fixture.items.splice(0,fixture.items.length,...structuredClone(sameItems));
   const context=await browser.newContext({viewport:{width:size[0],height:size[1]},hasTouch,locale:'zh-CN',colorScheme:theme,reducedMotion:'reduce'});
   t.after(async()=>{await context.close();f.close();});
   const page=await context.newPage(), errors=[];
@@ -116,7 +116,10 @@ async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,s
 
 const tap=(page,selector)=>page.locator(selector).tap();
 const tab=(page,label)=>page.locator('.tablet-tabs').getByRole('button',{name:label,exact:true}).tap();
-const cardMode=(page,key)=>tap(page,'.tablet-controls [data-card-mode='+key+']');
+async function cardMode(page,key){
+  await tap(page,'.tablet-controls [data-card-mode='+key+']');
+  await page.waitForFunction(key=>document.querySelector('.tablet-frame').dataset.cardMode===key&&!renderFrame,key);
+}
 const detail=(page,id)=>page.waitForURL(url=>url.hash==='#device/'+id);
 const visible=async node=>{await node.waitFor({state:'visible'});assert.equal(await node.isVisible(),true);};
 async function validateViewport(page,{oneScreen=false}={}){
@@ -124,7 +127,8 @@ async function validateViewport(page,{oneScreen=false}={}){
     const scroller=document.querySelector('.tablet-body'), rect=scroller.getBoundingClientRect();
     const buttons=[...document.querySelectorAll('.tablet-frame button')].filter(b=>b.getClientRects().length&&b.checkVisibility?.()!==false)
       .filter(b=>{const r=b.getBoundingClientRect();return r.width<43.75||r.height<43.75;}).map(b=>b.getAttribute('aria-label')||b.textContent.trim()).slice(0,20);
-    return {horizontal:document.documentElement.scrollWidth-innerWidth,local:scroller.scrollWidth-scroller.clientWidth,
+    const overflow=[...scroller.querySelectorAll('*')].filter(e=>e.getClientRects().length&&e.getBoundingClientRect().right>rect.right+1).slice(0,8).map(e=>e.tagName+'.'+e.className);
+    return {horizontal:document.documentElement.scrollWidth-innerWidth,local:scroller.scrollWidth-scroller.clientWidth,overflow,
       vertical:scroller.scrollHeight-scroller.clientHeight,buttons,bottom:rect.bottom};
   });
   assert.ok(geometry.horizontal<=1,JSON.stringify(geometry));
@@ -159,10 +163,10 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await visible(page.locator('.tablet-frame'));
         assert.equal(await page.locator('html').getAttribute('data-layout'),'tablet');
         assert.equal(await page.locator('.tablet-cards .tablet-card').count(),28);
-        await validateViewport(page);
-        if(process.env.BT_OUT&&size[0]===1194||process.env.BT_OUT&&size[0]===834){
+        if(process.env.BT_OUT&&[1194,834].includes(size[0])){
           await page.screenshot({path:path.join(process.env.BT_OUT,engine+'-'+size[0]+'-'+theme+'.png'),animations:'disabled'});
         }
+        await validateViewport(page);
         await cardMode(page,'mini');
         assert.equal(await page.locator('.tablet-cards .tablet-card').count(),28);
         await validateViewport(page,{oneScreen:size[0]===1194||size[0]===834});
@@ -175,7 +179,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await tab(page,'网络');
         await visible(page.locator('.tablet-net-fleet .tablet-card').first());
         await tap(page,'.tablet-net-fleet [data-net-agent="'+ID(0)+'"]');
-        await visible(page.locator('.net-chart-traffic svg'));
+        await visible(page.locator('.tablet-net-plots .net-chart-traffic svg'));
         const charts=await page.locator('.tablet-net-plots').boundingBox();
         assert.ok(charts.y+charts.height<=size[1]+1,JSON.stringify(charts));
         const values=page.locator('[data-tablet-legend-value]');
@@ -208,7 +212,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       await visible(page.locator('.tablet-net-fleet .tablet-card').first());
       assert.equal(await page.locator('.tablet-net-fleet .tablet-card').count(),28);
       await tap(page,'.tablet-net-fleet [data-net-agent="'+ID(0)+'"]');
-      await visible(page.locator('.net-chart-traffic svg'));
+      await visible(page.locator('.tablet-net-plots .net-chart-traffic svg'));
       assert.equal(await page.locator('.tablet-net-legend-item').count(),8);
       await page.setViewportSize({width:834,height:1075});
       await validateViewport(page);
@@ -246,21 +250,23 @@ if(process.env.V230_BASELINE_STATIC){
       for(const view of views){
         await t.test(size.join('x')+' '+view,async t=>{
           const pair=[];
+          let sameItems;
           for(const baseAssets of [process.env.V230_BASELINE_STATIC,undefined]){
-            const op=await open(t,browser,{size,hasTouch,baseAssets,n:3,preferences:{viewMode:view,viewModeSet:true}});
+            const op=await open(t,browser,{size,hasTouch,baseAssets,n:3,preferences:{viewMode:view,viewModeSet:true},sameItems});
+            sameItems=structuredClone(op.fixture.items);
             const {page,errors}=op;
             if(view==='network'||view==='outbounds'){
               await page.evaluate(view=>{location.hash=view;},view);
-              await visible(page.locator(view==='network'?'.net-fleet':hasTouch?'#m-outbounds-page .m-box':'.ob-overview'));
+              await visible(page.locator(view==='network'?'.net-fleet':hasTouch?'#m-outbounds-page .m-box':'.ob-overview').first());
             }else if(view==='settings'){
-              await page.evaluate(()=>{location.hash='appearance';});
-              await visible(page.locator('#appearance'));
+              await page.evaluate(hasTouch=>{location.hash=hasTouch?'settings':'appearance';},hasTouch);
+              await visible(page.locator(hasTouch?'#m-settings-home':'#appearance'));
             }
-            const before=performance.now();
+            await page.waitForTimeout(450);
             await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
             assert.deepEqual(errors,[]);
             const screenshot=await page.screenshot({animations:'disabled'});
-            pair.push({screenshot,page,before});
+            pair.push({screenshot,page});
           }
           const pixels=await pair[1].page.evaluate(async encoded=>{
             const bitmaps=await Promise.all(encoded.map(async value=>createImageBitmap(await (await fetch('data:image/png;base64,'+value)).blob())));
@@ -275,6 +281,7 @@ if(process.env.V230_BASELINE_STATIC){
             }
             return changed;
           },pair.map(item=>item.screenshot.toString('base64')));
+          if(pixels&&process.env.BT_OUT)pair.forEach((item,index)=>fs.writeFileSync(path.join(process.env.BT_OUT,'compare-'+size[0]+'-'+view+'-'+index+'.png'),item.screenshot));
           assert.equal(pixels,0);
         });
       }

@@ -736,7 +736,7 @@ async function comparePng(beforeBuf, afterBuf) {
   }
 }
 
-test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and after', {
+test('desktop 1440 screenshots are pixel-identical before and after', {
   skip: !process.env.V220_GM_S1_BASE,
   timeout: 240000,
 }, async t => {
@@ -748,8 +748,6 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
 
   const viewports = [
     ['desktop-1440', 1440, 1000, false],
-    ['ipad-820', 820, 1180, true],
-    ['ipad-1180', 1180, 820, true],
   ];
   const pages = [
     ['home', '', '.agent-card'],
@@ -817,8 +815,8 @@ test('desktop 1440 and iPad 820/1180 screenshots are pixel-identical before and 
       await ctx.close();
     }
   }
-  if (out) fs.writeFileSync(path.join(out, 'desktop-ipad-diff.json'), JSON.stringify(report, null, 2) + '\n');
-  console.log('Desktop/iPad pixel diff:', JSON.stringify(report));
+  if (out) fs.writeFileSync(path.join(out, 'desktop-diff.json'), JSON.stringify(report, null, 2) + '\n');
+  console.log('Desktop pixel diff:', JSON.stringify(report));
   for (const [key, diff] of Object.entries(report)) {
     assert.equal(diff.significant, 0, `${key} had ${diff.significant} significant changed pixels (maxDelta=${diff.maxDelta})`);
   }

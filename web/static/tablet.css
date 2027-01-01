@@ -118,7 +118,7 @@ html[data-layout=tablet] .tablet-sidebar {
 html[data-layout=tablet] .tablet-side-head {display:flex;justify-content:space-between;gap:8px;padding:8px 10px;border-bottom:1px solid var(--tablet-line)}
 html[data-layout=tablet] .tablet-side-list {flex:1;overflow:auto;overscroll-behavior:contain;padding:6px 8px 12px;overflow-anchor:none}
 html[data-layout=tablet] .tablet-main {display:flex;flex-direction:column;min-width:0;flex:1}
-html[data-layout=tablet] .tablet-body {position:relative;flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:0 var(--tablet-gutter) 12px}
+html[data-layout=tablet] .tablet-body {scrollbar-width:none;position:relative;flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:0 var(--tablet-gutter) 12px}
 html[data-layout=tablet] .tablet-controls {display:flex;align-items:center;gap:8px;min-height:62px;padding:0 var(--tablet-gutter);flex:none}
 html[data-layout=tablet] .tablet-quick {display:flex;gap:6px;min-width:0;overflow:auto;scrollbar-width:none;margin-right:auto}
 html[data-layout=tablet] .tablet-chip {padding:0 14px;border-radius:22px;white-space:nowrap;background:var(--tablet-card);border-color:var(--tablet-line);flex:none}
@@ -137,6 +137,7 @@ html[data-layout=tablet] .tablet-frame[data-card-mode=mini] .tablet-group-items 
 html[data-layout=tablet] .tablet-side-list .tablet-group-items {display:flex;flex-direction:column;gap:4px}
 html[data-layout=tablet] :is(.tablet-card,.tablet-row) {min-width:0;width:100%;text-align:start}
 html[data-layout=tablet] .tablet-card {
+  grid-template-columns:minmax(0,1fr);
   background:var(--tablet-card);border:1px solid var(--tablet-line);border-radius:13px;
   padding:10px 12px;display:grid;gap:5px;font-size:15px;
 }
