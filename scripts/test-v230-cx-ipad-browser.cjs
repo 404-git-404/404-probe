@@ -170,6 +170,13 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         const {page,context,errors,idle}=await open(t,browser,{size,theme});
         await visible(page.locator('.tablet-frame'));
         assert.equal(await page.locator('html').getAttribute('data-layout'),'tablet');
+        const sky=await page.evaluate(async theme=>{
+          const expected=theme==='dark'?'/sky/night.webp':'/sky/day.webp';
+          const background=getComputedStyle(document.documentElement).backgroundImage;
+          const image=new Image();image.src=expected;await image.decode();
+          return background.includes(expected)&&image.naturalWidth>0&&getComputedStyle(document.body).backgroundColor==='rgba(0, 0, 0, 0)';
+        },theme);
+        assert.equal(sky,true);
         assert.equal(await page.locator('.tablet-cards .tablet-card').count(),28);
         if(process.env.BT_OUT&&[1194,834].includes(size[0])){
           await page.screenshot({path:path.join(process.env.BT_OUT,engine+'-'+size[0]+'-'+theme+'.png'),animations:'disabled'});

@@ -291,7 +291,8 @@
       if(!machine)return [];
       return machine.objects.filter(obj=>obj.show_on_card!==false).slice(0,3).map(obj=>{
         const line=machine.lines.find(line=>line.slot===obj.slot);
-        return [root.NetworkQualityCore.cardLabel({slots:[obj]},obj.slot),line?.latest_p50_ms,line?.stats?.state];
+        const label=obj.region||obj.isp?root.NetworkQualityCore.cardLabel({slots:[obj]},obj.slot):line?.target?.host||obj.host||obj.slot;
+        return [label,line?.latest_p50_ms,line?.stats?.state];
       });
     }
     function detailPane(agent){

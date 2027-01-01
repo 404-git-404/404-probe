@@ -65,7 +65,7 @@ html[data-layout=tablet][data-theme=light] {
   --color-page:#b7c9eb;
   --tablet-sky:url('/sky/day.webp');
 }
-html[data-layout=tablet] body {
+html[data-layout=tablet][data-theme] body {
   margin:0;overflow:hidden;background:transparent;
   font:15px/1.4 "Probe Flags",-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
   font-variant-numeric:tabular-nums;
@@ -80,7 +80,7 @@ html[data-layout=tablet] .tablet-frame {
 }
 html[data-layout=tablet] .tablet-top {
   display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;
-  flex:none;height:calc(60px + env(safe-area-inset-top));padding:env(safe-area-inset-top) 16px 0;
+  width:100%;margin:0;flex:none;height:calc(60px + env(safe-area-inset-top));padding:env(safe-area-inset-top) 16px 0;
   background:var(--tablet-pane);border-bottom:1px solid var(--tablet-line);
   -webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);z-index:5;
 }
