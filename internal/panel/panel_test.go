@@ -1,6 +1,7 @@
 package panel_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 
 	"404-probe/internal/panel"
 	"404-probe/internal/panelproto"
+	"404-probe/internal/protocol"
+	"404-probe/internal/storage"
 )
 
 const card = "/api/v1/web/agents/" + agentA + "/resources/history?hours=24"
@@ -27,6 +30,19 @@ func TestTrafficRangeIsForwardedWithoutCaching(t *testing.T) {
 	node := c.panel("nearby", noRefresh)
 	b := c.browser()
 	path := "/api/v1/web/agents/" + agentA + "/traffic/range"
+	first := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	for i := 1; i <= 2; i++ {
+		at := first.Add(time.Duration(i) * time.Minute)
+		report := protocol.Report{
+			AgentID: agentA, Epoch: 1, SessionID: "session", BootID: "boot", Sequence: uint64(i),
+			CollectedAt: at.UnixMilli(), Hostname: "nearby-fixture", OS: "linux", Arch: "amd64", Uptime: uint64(i * 60),
+			RAMTotal: 2, RAMUsed: 1, RAMPercent: 50, DiskTotal: 2, DiskUsed: 1, DiskPercent: 50,
+			RXBytes: uint64(i * 123), TXBytes: uint64(i * 45),
+		}
+		if _, ok, reason, err := c.store.ProcessReport(context.Background(), agentA, report, at); err != nil || !ok {
+			t.Fatalf("report: %t %s %v", ok, reason, err)
+		}
+	}
 	query := "?window=24h"
 	if got := b.get(node, path+query); got.status != http.StatusUnauthorized {
 		t.Fatalf("before login: %d", got.status)
@@ -35,14 +51,20 @@ func TestTrafficRangeIsForwardedWithoutCaching(t *testing.T) {
 	before := c.reached(http.MethodGet, path)
 	for range 2 {
 		got := b.get(node, path+query)
-		var out struct {
-			ResolutionMS int64             `json:"resolution_ms"`
-			Points       []json.RawMessage `json:"points"`
-		}
+		var out storage.TrafficRange
 		if got.status != http.StatusOK || got.header.Get("Cache-Control") != "no-store" ||
 			json.Unmarshal(got.body, &out) != nil || out.ResolutionMS != 60000 ||
-			len(out.Points) < 1440 || string(out.Points[0]) != "null" {
+			len(out.Points) < 1440 || out.Points[0] != nil || out.VolumeResolutionMS != 3600000 {
 			t.Fatalf("traffic via panel: status=%d, headers=%v, resolution=%d, points=%d", got.status, got.header, out.ResolutionMS, len(out.Points))
+		}
+		var matched bool
+		for _, bucket := range out.VolumeBuckets {
+			if bucket.Start == first.UnixMilli() {
+				matched = bucket.RXBytes != nil && *bucket.RXBytes == 123 && bucket.TXBytes != nil && *bucket.TXBytes == 45
+			}
+		}
+		if !matched {
+			t.Fatalf("panel did not forward the measured volume bucket: %+v", out.VolumeBuckets)
 		}
 	}
 	if count := c.reached(http.MethodGet, path) - before; count != 2 {

@@ -5,6 +5,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const {start,ID}=require('./lib/v110-dashboard-fixture.cjs');
+const {volumeFixture}=require('./lib/traffic-volume-fixture.cjs');
 const {chromium,webkit}=require(process.env.M02_PLAYWRIGHT||'playwright-core');
 
 const HOUR=3600000, NOW=Date.UTC(2027,0,1,12), allSizes=[[1194,715],[834,1075],[744,1000],[1366,905]];
@@ -19,33 +20,59 @@ function graph(current=firstExit){
     graph:{nodes:[{name:group,type:'selector',current,choices:[firstExit,secondExit]},
       {name:firstExit,type:'direct',delay_ms:10},{name:secondExit,type:'vless',delay_ms:20}]}};
 }
-function transport({slots=4,events=[]}={}){
+function transport({slots=4,events=[],trafficMatrix=false}={}){
+  function range(q){
+    const window=q.get('window');
+    const hours=trafficMatrix?({'1h':1,'24h':24,'7d':168,'30d':720}[window]??24):1;
+    const end=q.has('end')?Number(q.get('end')):NOW;
+    const start=q.has('start')?Number(q.get('start')):NOW-hours*HOUR;
+    const step=end-start<=HOUR?150000:end-start<=24*HOUR?HOUR:4*HOUR;
+    return {start,end,step,count:Math.ceil((end-start)/step)};
+  }
   const objects=targetNames.slice(0,slots).map((host,i)=>({slot:'slot'+i,host,slot_enabled:true,show_on_card:i<3,ipv4_tcp:true,ipv4_icmp:true,ipv6_tcp:true,ipv6_icmp:true}));
+  const targets=a=>trafficMatrix&&a.agent_id===ID(1)?[]:objects;
   const fleetItem=a=>({
     agent_id:a.agent_id,name:a.name,country_code:a.country_code,status:a.disabled_at?'paused':a.online?'online':'offline',
     current_alerts:a.network?.active?1:0,alerts_30d:a.network?.active?1:0,slow_threshold_ms:200,last_seen:NOW-1000,
-    objects,lines:objects.map((obj,i)=>({slot:obj.slot,stats:stats(i),status:'normal',latest_p50_ms:35+i,evening_p50_ms:44+i,
+    objects:targets(a),lines:targets(a).map((obj,i)=>({slot:obj.slot,stats:stats(i),status:'normal',latest_p50_ms:35+i,evening_p50_ms:44+i,
       spark:Array.from({length:24},(_,k)=>({start:NOW-HOUR+k*150000,p50_ms:22+i+k}))})),
   });
-  const fixture={items:[],switchState:'success',exit:firstExit,switches:0,handle({req,url,json,fail}){
+  const fixture={items:[],trafficCalls:[],legacyTraffic:false,switchState:'success',exit:firstExit,switches:0,handle({req,url,json,fail}){
     const {pathname}=url;
     const match=pathname.match(/^\/api\/v1\/web\/agents\/([a-f0-9]{32})(.*)$/);
     if(pathname.endsWith('/network-quality/fleet')){
       const wanted=url.searchParams.get('agent_id');
-      json({start:NOW-HOUR,end:NOW,now:NOW,machines:fixture.items.filter(a=>!wanted||a.agent_id===wanted).map(fleetItem)});
+      const {start,end}=range(url.searchParams);
+      json({start,end,now:NOW,machines:fixture.items.filter(a=>!wanted||a.agent_id===wanted).map(fleetItem)});
       return true;
     }
     if(pathname.endsWith('/network-quality/range')){
       const offset=objects.findIndex(o=>o.slot===url.searchParams.get('slot'));
-      json({start:NOW-HOUR,end:NOW,resolution_ms:150000,points:Array.from({length:24},(_,i)=>({start:NOW-HOUR+i*150000,end:NOW-HOUR+(i+1)*150000,...stats(offset+i)}))});return true;
+      const {start,end,step,count}=range(url.searchParams);
+      json({start,end,resolution_ms:step,points:Array.from({length:count},(_,i)=>({start:start+i*step,end:Math.min(end,start+(i+1)*step),...stats(offset+i)}))});return true;
     }
     if(pathname.endsWith('/outages')){json({details:[]});return true;}
+    if(trafficMatrix&&pathname.endsWith('/resources/history')){
+      const start=NOW-HOUR;
+      const points=Array.from({length:53},(_,i)=>({
+        timestamp:start+i*60000,cpu:Math.round(40+Math.sin(i*.3)*22),ram_percent:35+i%4,
+        swap_percent:0,disk_percent:60,load1:1.2,load5:1,load15:.8,rx_rate:3e6+i%11*1e6,tx_rate:1e6+i%8*2e5
+      }));
+      json({agent_id:match[1],server_now:NOW,from:start,to:NOW,bucket_from:start,bucket_to:NOW,points,
+        oldest_timestamp:points[0].timestamp,last_timestamp:points.at(-1).timestamp,point_limit:1441,
+        interval_ms:60000,source:'minute_metrics',aggregation:'arithmetic_mean',coverage:'partial',retention_days:30});return true;
+    }
     if(pathname.endsWith('/upgrade-targets')){json({targets:[]});return true;}
     if(pathname.endsWith('/upgrade')&&req.method==='GET'){json({});return true;}
     if(pathname.endsWith('/network-quality/alerts')){json([]);return true;}
     if(pathname.endsWith('/network-quality/heatmap')){json({days:[]});return true;}
     if(pathname.endsWith('/traffic/range')){
-      json({start:NOW-HOUR,end:NOW,first:NOW-HOUR,resolution_ms:150000,points:Array.from({length:24},(_,i)=>[10000+i*400,28000-i*300]),rx_total:80000,tx_total:150000});return true;
+      const {start,end,step,count}=range(url.searchParams);
+      const agent=fixture.items.findIndex(a=>a.agent_id===match[1]);
+      fixture.trafficCalls.push({agent,start,end});
+      json({start,end,first:start,resolution_ms:step,
+        points:Array.from({length:count},(_,i)=>[10000+i*400,28000-i*300,28000+i*400,48000-i*150]),
+        rx_total:80000,tx_total:150000,...(fixture.legacyTraffic?{}:volumeFixture(start,end,agent))});return true;
     }
     if(pathname.endsWith('/outbound-graph')){json(graph(fixture.exit));return true;}
     if(pathname.endsWith('/outbound-traffic')){json({state:'ok',edges:[]});return true;}
@@ -75,8 +102,8 @@ function transport({slots=4,events=[]}={}){
   return fixture;
 }
 
-async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences,sameItems}={}){
-  const fixture=transport({slots});
+async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,slots=4,baseAssets,groups,preferences,sameItems,trafficMatrix}={}){
+  const fixture=transport({slots,trafficMatrix});
   let assets=baseAssets||path.resolve(__dirname,'../web/static');
   const f=await start({n,handle:fixture.handle,staticRoot:()=>assets});
   fixture.items=f.state.items;
@@ -203,12 +230,14 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await visible(page.locator('.tablet-net-fleet .tablet-card').first());
         await tap(page,'.tablet-net-fleet [data-net-agent="'+ID(0)+'"]');
         await visible(page.locator('.tablet-net-plots .net-chart-traffic svg'));
+        assert.match(await page.locator('.net-traffic-head h3').textContent(),/流量.*每 5 分钟/);
         const charts=await page.locator('.tablet-net-plots').boundingBox();
         assert.ok(charts.y+charts.height<=size[1]+1,JSON.stringify(charts));
         const values=page.locator('[data-tablet-legend-value]');
         const latest=await values.allTextContents();
         await touchSwipe(context,page,page.locator('.net-chart-main'));
         await visible(page.locator('.tablet-net-timestamp'));
+        await visible(page.locator('.net-traffic-reading'));
         assert.notDeepEqual(await values.allTextContents(),latest);
         await page.locator('.tablet-net-machine').tap();
         assert.deepEqual(await values.allTextContents(),latest);
@@ -312,27 +341,230 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
   });
 }
 
-if(process.env.V230_BASELINE_STATIC){
-  test('1440×900 desktop and 390×844 phone are pixel identical',async t=>{
+async function openNetworkDevice(page,id=ID(0)){
+  await page.evaluate(id=>{location.hash='network/'+id;},id);
+  await visible(page.locator('.net-chart-traffic svg'));
+}
+
+const trafficControl=(page,key,value)=>page.locator('[data-net-control="'+key+'"][data-net-value="'+value+'"]');
+const volumePairs=page=>page.locator('.net-chart-traffic .net-volume-pair');
+const trafficTitle=page=>page.locator('.net-traffic-head h3');
+const crossPositions=page=>page.locator('.net-chart svg > .net-cross').evaluateAll(lines=>
+  lines.map(line=>[line.getAttribute('visibility'),line.getAttribute('x1')]));
+
+for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
+  test(engine+' traffic volume matrix',async t=>{
+    const browser=await type.launch(engine==='chromium'?{executablePath:process.env.M02_CHROMIUM}:undefined);
+    t.after(()=>browser.close());
+    for(const theme of ['dark','light'])for(const size of [[1440,900],[1194,715],[834,1075],[390,844]]){
+      await t.test(size.join('x')+' '+theme,async t=>{
+        const isTablet=size[0]===1194||size[0]===834, phone=size[0]===390;
+        const {page,context,fixture,errors,idle}=await open(t,browser,{n:3,size,theme,hasTouch:isTablet||phone,trafficMatrix:true});
+        await openNetworkDevice(page);
+        await visible(volumePairs(page).first());
+        const plot=page.locator('.net-chart-traffic'), notice=page.locator('.net-traffic-over');
+        const settings=page.locator('.tablet-net-options summary');
+        const control=(key,value)=>trafficControl(page,key,value);
+        const setWindow=async value=>{
+          if(isTablet)await page.locator('[data-tablet-window]').selectOption(value);
+          else await control('window',value).click();
+        };
+        const screenshot=async filename=>{
+          if(engine!=='chromium'||theme!=='dark'||!process.env.BT_OUT)return;
+          await page.mouse.move(0,0);await idle();
+          if(!isTablet)await plot.scrollIntoViewIfNeeded();
+          await page.evaluate(async()=>{document.activeElement?.blur();await document.fonts.ready;});
+          await page.screenshot({path:path.join(process.env.BT_OUT,filename+'.png'),animations:'disabled'});
+        };
+        assert.match(await trafficTitle(page).textContent(),/流量 · GB · 每小时/);
+        assert.equal(await volumePairs(page).count(),24);
+        assert.equal(await plot.locator('.net-gap').count(),1);
+        assert.ok(await plot.locator('.net-evening').count()>0);
+        await visible(notice);
+        assert.equal(await plot.locator('.net-y-tick').count(),6);
+        assert.ok(await plot.locator('.net-over').count()>0);
+        assert.equal(await plot.locator('.net-traffic-line').count(),0);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+        if(isTablet){
+          const charts=await page.locator('.tablet-net-plots').boundingBox();
+          assert.ok(charts.y+charts.height<=size[1]+1,JSON.stringify(charts));
+          assert.ok(await page.locator('.tablet-net-toolbar').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+          if(size[0]===1194)await screenshot('ipad-landscape');
+          await touchSwipe(context,page,plot);
+          await visible(page.locator('.net-traffic-reading'));
+          assert.match(await page.locator('.net-traffic-reading').textContent(),/↓ [\d,]+ B.*↑ [\d,]+ B/);
+          assert.equal(await page.locator('.net-traffic-tip').isVisible(),false);
+          await page.locator('.tablet-net-machine').tap();
+          await settings.tap();
+        }else{
+          if(!phone)await screenshot('desktop-24h');
+          const hover=async (chart,fraction)=>{
+            const svg=page.locator('.net-chart-'+chart+' svg');
+            await svg.scrollIntoViewIfNeeded();
+            const {x,y,width,height}=await svg.boundingBox();
+            await page.mouse.move(x+50+(width-60)*fraction,y+height*.55);
+          };
+          await hover('main',.19);
+          assert.equal(await plot.locator('.is-highlighted').getAttribute('data-bucket'),'4');
+          await hover('loss',.19);
+          assert.equal(await plot.locator('.is-highlighted').getAttribute('data-bucket'),'4');
+          await hover('traffic',.19);
+          const hint=page.locator('.net-traffic-tip');
+          await visible(hint);
+          assert.match(await hint.textContent(),/↓ 5,250,000,000 B.*↑ 2,850,000,000 B/);
+          assert.match(await hint.textContent(),/含断开期间的流量/);
+          const crosses=await crossPositions(page);
+          assert.equal(crosses.length,3);
+          assert.ok(crosses.every(([visibility,x])=>visibility==='visible'&&x===crosses[0][1]),JSON.stringify(crosses));
+          await plot.press('ArrowRight');
+          assert.equal(await plot.locator('.is-highlighted').getAttribute('data-bucket'),'5');
+          await plot.press('Escape');
+        }
+
+        const reads=fixture.trafficCalls.length;
+        const before=await plot.locator('.net-grid-v').evaluateAll(lines=>lines.map(line=>line.getAttribute('x1')));
+        await control('volumeScale','2').click();
+        assert.equal(await control('volumeScale','2').getAttribute('aria-pressed'),'true');
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'20');
+        assert.equal(await notice.isVisible(),false);
+        await control('volumeScale','auto').click();
+        assert.equal(await plot.locator('.net-over').count(),0);
+        assert.equal(await plot.locator('.net-y-tick').count(),6);
+        await control('volumeScale','2').click();
+        await control('trafficMode','rate').click();
+        assert.match(await trafficTitle(page).textContent(),/^网速 · MB\/s$/);
+        assert.equal(await plot.locator('.net-traffic-line').count(),2);
+        assert.equal(await control('trafficScale','10').getAttribute('aria-pressed'),'true');
+        await control('trafficScale','100').click();
+        await control('trafficMode','volume').click();
+        assert.equal(await control('volumeScale','2').getAttribute('aria-pressed'),'true');
+        assert.deepEqual(await plot.locator('.net-grid-v').evaluateAll(lines=>lines.map(line=>line.getAttribute('x1'))),before);
+        assert.equal(fixture.trafficCalls.length,reads,'mode and scale must use the current response');
+        if(isTablet)await settings.tap();
+
+        await setWindow('30d');
+        await trafficTitle(page).filter({hasText:'每天'}).waitFor();
+        assert.ok(await volumePairs(page).count()>=30);
+        assert.equal(await plot.locator('.net-evening').count(),0);
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'200');
+        await idle();
+        await plot.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+        await visible(plot.locator('.net-volume-bar').first());
+        const spacing=await volumePairs(page).evaluateAll(pairs=>pairs.slice(5,10).map(pair=>
+          [...pair.querySelectorAll('.net-volume-bar')].map(bar=>Number(bar.getAttribute('width')))));
+        assert.ok(spacing.flat().length===10&&spacing.flat().every(width=>width>=1.8),JSON.stringify(spacing));
+        if(!isTablet)await screenshot(phone?'iphone-30d':'desktop-30d');
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+
+        if(!isTablet&&!phone){
+          const svg=plot.locator('svg');
+          await svg.scrollIntoViewIfNeeded();
+          const box=await svg.boundingBox(), y=box.y+box.height*.52;
+          await page.mouse.move(box.x+80,y);
+          await page.mouse.down();
+          await page.mouse.move(box.x+95,y,{steps:5});
+          await page.mouse.up();
+          const reset=page.locator('[data-net-reset]');
+          await visible(reset);
+          await trafficTitle(page).filter({hasText:'每小时'}).waitFor();
+          const zoom=fixture.trafficCalls.at(-1), zoomReads=fixture.trafficCalls.length;
+          assert.ok(zoom.end-zoom.start<48*HOUR&&zoom.end-zoom.start>2*HOUR);
+          await control('trafficMode','rate').click();
+          assert.equal(await control('trafficScale','100').getAttribute('aria-pressed'),'true');
+          await control('trafficMode','volume').click();
+          assert.equal(fixture.trafficCalls.length,zoomReads);
+          await reset.click();
+          await trafficTitle(page).filter({hasText:'每天'}).waitFor();
+        }
+
+        await setWindow('1h');
+        await trafficTitle(page).filter({hasText:'每 5 分钟'}).waitFor();
+        assert.equal(await volumePairs(page).count(),12);
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'2');
+        await openNetworkDevice(page,ID(1));
+        await visible(page.locator('.net-empty').filter({hasText:'还没有监测目标'}));
+        assert.equal(await page.locator('.net-chart-main').count(),0);
+        assert.equal(await plot.locator('.net-y-tick').last().textContent(),'2');
+        await idle();
+        fixture.legacyTraffic=true;
+        await openNetworkDevice(page,ID(2));
+        await trafficTitle(page).filter({hasText:'网速'}).waitFor();
+        await plot.locator('.net-traffic-line').first().waitFor({state:'attached'});
+        if(isTablet)await settings.tap();
+        assert.ok(await control('trafficMode','volume').isDisabled());
+        assert.equal(await control('trafficScale','100').getAttribute('aria-pressed'),'true');
+        if(isTablet)await settings.tap();
+        fixture.legacyTraffic=false;
+        await openNetworkDevice(page);
+        await trafficTitle(page).filter({hasText:'流量'}).waitFor();
+        await visible(volumePairs(page).first());
+        assert.deepEqual(await page.evaluate(()=>[
+          localStorage.getItem('404-probe.traffic-mode.v1'),
+          localStorage.getItem('404-probe.traffic-volume-scale.v1'),
+          localStorage.getItem('404-probe.traffic-scale.v1')
+        ]),['volume','2','100']);
+        assert.deepEqual(errors,[]);
+      });
+    }
+  });
+}
+
+const trafficBaseline=process.env.V230_TRAFFIC_BASELINE_STATIC;
+const compareBaseline=trafficBaseline||process.env.V230_BASELINE_STATIC;
+if(compareBaseline){
+  test('1440×900 desktop and 390×844 phone are pixel identical outside changed elements',async t=>{
     const browser=await chromium.launch({executablePath:process.env.M02_CHROMIUM,
       args:['--disable-lcd-text','--disable-gpu','--force-color-profile=srgb','--disable-partial-raster','--disable-font-subpixel-positioning','--disable-skia-runtime-opts']});
     t.after(()=>browser.close());
     for(const hasTouch of [false,true]){
       const size=hasTouch?[390,844]:[1440,900];
       const views=hasTouch?['compact','network','outbounds','settings']:['cards','compact','list','network','outbounds','settings'];
+      if(trafficBaseline)views.push('network-device','network-plots','resources');
       for(const view of views){
+        if(process.env.V230_TRAFFIC_COMPARE_VIEW&&view!==process.env.V230_TRAFFIC_COMPARE_VIEW)continue;
         await t.test(size.join('x')+' '+view,async t=>{
-          const op=await open(t,browser,{size,hasTouch,baseAssets:process.env.V230_BASELINE_STATIC,
-            n:3,preferences:{viewMode:view,viewModeSet:true}});
+          const op=await open(t,browser,{size,hasTouch,baseAssets:compareBaseline,trafficMatrix:Boolean(trafficBaseline),
+            n:3,preferences:{viewMode:view==='resources'?'compact':view,viewModeSet:true}});
           const {page,errors,idle}=op;
+          let moduleHeight,resourceVisit=0;
+          const reload=async()=>{
+            if(view==='resources')await page.goto(op.f.base+'?plot-comparison='+(++resourceVisit),{waitUntil:'domcontentloaded'});
+            else await page.reload({waitUntil:'domcontentloaded'});
+          };
           const screenshot=async candidate=>{
-            await page.waitForFunction(value=>Boolean(window.TabletUI)===value,candidate);
+            await page.waitForFunction(value=>Boolean(window.TabletUI)===value,Boolean(trafficBaseline)||candidate);
+            await page.waitForFunction(()=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===3&&!renderFrame);
+            const mask=[];
+            let anchor;
             const destination=view==='settings'?(hasTouch?'settings':'appearance'):view;
             if(['network','outbounds','settings'].includes(view)){
               await page.evaluate(hash=>{location.hash=hash;},destination);
               const selector=view==='network'?'.net-fleet':view==='outbounds'?
                 hasTouch?'#m-outbounds-page .m-box':'.ob-overview':hasTouch?'#m-settings-home':'#appearance';
               await visible(page.locator(selector).first());
+            }else if(view.startsWith('network-')){
+              await openNetworkDevice(page);
+              await visible(page.locator('.net-chart-loss svg'));
+              await idle();
+              const module=page.locator('.net-traffic-panel');
+              mask.push(module);
+              // Pin the masked module's height so its controls may wrap without
+              // shifting the sections being compared below it.
+              moduleHeight??=await module.evaluate(el=>el.getBoundingClientRect().height);
+              await module.evaluate((el,height)=>{
+                el.style.height=height+'px';
+                el.style.overflow='hidden';
+              },moduleHeight);
+              if(view==='network-plots')anchor=module;
+            }else if(view==='resources'){
+              await page.locator('#agent-compact .compact-card').filter({hasText:'Synthetic-HKG-2'}).click();
+              await page.locator('#details-tab-resources').click();
+              const title=page.locator('#device-details .resource-wide h2');
+              await visible(title);
+              assert.equal(await title.textContent(),candidate?'网速':'流量');
+              // The browser's native modal paints above Playwright's page mask.
+              await title.evaluate(el=>{el.style.visibility='hidden';});
+              anchor=title;
             }else{
               await visible(page.locator(view==='cards'?'.agent-card':view==='compact'?'.compact-card':'#agent-list').first());
             }
@@ -342,20 +574,21 @@ if(process.env.V230_BASELINE_STATIC){
               document.activeElement?.blur();scrollTo(0,0);await document.fonts.ready;
               await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
             });
+            if(anchor)await anchor.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
             assert.deepEqual(errors,[]);
-            return page.screenshot({animations:'disabled',scale:'css'});
+            return page.screenshot({animations:'disabled',scale:'css',mask});
           };
-          const baselineRoot=process.env.V230_BASELINE_STATIC,candidateRoot=path.resolve(__dirname,'../web/static');
+          const baselineRoot=compareBaseline,candidateRoot=path.resolve(__dirname,'../web/static');
           const baselines=[await screenshot(false)], candidates=[];
           let pixels=Infinity;
           // Chromium's software rasterizer can round a few antialiasing pixels
           // differently on fresh paints. The release gate still requires an
           // exact pixel match. Keep the first capture and any repeated paints.
           for(let attempt=0;attempt<4&&pixels;attempt++){
-            op.setAssets(candidateRoot);await page.reload({waitUntil:'domcontentloaded'});
+            op.setAssets(candidateRoot);await reload();
             candidates.push(await screenshot(true));
             if(attempt){
-              op.setAssets(baselineRoot);await page.reload({waitUntil:'domcontentloaded'});
+              op.setAssets(baselineRoot);await reload();
               baselines.push(await screenshot(false));
             }
             pixels=await page.evaluate(async ({baseline,candidate})=>{

@@ -274,7 +274,8 @@ for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark'], [3
       assert(heights.statsH <= heights.plotH + 0.5, `right stats taller than chart: ${JSON.stringify(heights)}`);
       assert(heights.headGap >= 6, `right stats too close to header: ${JSON.stringify(heights)}`);
     }
-    assert.equal(await traffic(page).locator('h3').textContent(), '流量 · MB/s');
+    assert.equal(await traffic(page).locator('h3').textContent(), '网速 · MB/s');
+    assert(await control(page, 'trafficMode', 'volume').isDisabled(), 'older Server falls back to speed');
     await waitText(traffic(page).locator('dl'), '482.36 GB');
     assert(await traffic(page).locator('.net-traffic-line').first().evaluate(el =>
       getComputedStyle(el).stroke === getComputedStyle(el).color &&
@@ -722,13 +723,13 @@ test('every device shares one scale, kept across reloads; a bad stored value giv
   await waitText(page.locator('.net-empty'), '还没有监测目标');
   await chart(page, 'traffic').locator('svg').waitFor();
   assert.deepEqual(await ticks(page), ['0', '2', '4', '6', '8', '10'], 'a hundred times less traffic, the same scale');
-  assert.equal(await traffic(page).locator('h3').textContent(), '流量 · MB/s');
+  assert.equal(await traffic(page).locator('h3').textContent(), '网速 · MB/s');
   await control(page, 'trafficScale', '1').click();
   assert.deepEqual(await ticks(page), ['0', '0.2', '0.4', '0.6', '0.8', '1']);
   await control(page, 'trafficScale', '100').click();
   assert.deepEqual(await ticks(page), ['0', '20', '40', '60', '80', '100']);
   await control(page, 'trafficScale', 'auto').click();
-  assert.equal(await traffic(page).locator('h3').textContent(), '流量 · KB/s', 'automatic picks its own unit');
+  assert.equal(await traffic(page).locator('h3').textContent(), '网速 · KB/s', 'automatic picks its own unit');
   const reopen = async () => {
     await page.reload({waitUntil: 'domcontentloaded'});
     await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && agents.size === 3);

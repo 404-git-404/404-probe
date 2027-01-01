@@ -13,6 +13,21 @@
   };
   const resolutionLabel=ms=>({60000:'1 分钟',300000:'5 分钟',3600000:'1 小时'})[ms]||'—';
   const trafficUnits=['B','KB','MB','GB','TB','PB','EB'];
+  const volumePeriods={300000:'每 5 分钟',3600000:'每小时',86400000:'每天'};
+  const bytes=new Intl.NumberFormat('zh-CN');
+  function volumeHint(bucket){
+    const local=at=>new Date(at+BEIJING).toISOString();
+    const from=local(bucket.start), to=local(bucket.end);
+    const fullDay=bucket.end-bucket.start===DAY&&(bucket.start+BEIJING)%DAY===0;
+    const clock=(iso,at)=>iso.slice(11,at%60000===0?16:at%1000===0?19:23);
+    const fromTime=from.slice(5,10)+' '+clock(from,bucket.start);
+    const toTime=(from.slice(0,10)===to.slice(0,10)?'':to.slice(5,10)+' ')+clock(to,bucket.end);
+    const time=fullDay?from.slice(0,10):fromTime+' – '+toTime;
+    const values=bucket.rx_bytes==null?'无数据':'<span class="net-traffic-down">↓ '+bytes.format(bucket.rx_bytes)+
+      ' B</span> <span class="net-traffic-up">↑ '+bytes.format(bucket.tx_bytes)+' B</span>';
+    const gap=bucket.includes_gap?'含断开期间的流量':'';
+    return {time,values,gap};
+  }
   function trafficScale(value){
     let factor=1, index=0;
     while(value/factor>=1000&&index<trafficUnits.length-1){factor*=1000;index++;}
@@ -119,7 +134,7 @@
 
   let uidSeq=0;
 
-  function attach(boxes,{start,end,lines,metric,lossKey,smooth,threshold,onZoom,tooltip,rail,tooltipEl,trafficBox,trafficTip,trafficLimit,tablet=false,pinnedFocus=null,initialCursor=null,onCursor}){
+  function attach(boxes,{start,end,lines,metric,lossKey,smooth,threshold,onZoom,tooltip,rail,tooltipEl,trafficBox,trafficTip,trafficReading,trafficLimit,volumeMode,volumeLimit,tablet=false,pinnedFocus=null,initialCursor=null,onCursor}){
     const uid=++uidSeq;
     const mainBox=boxes[0], lossBox=boxes[1];
     const span=Math.max(1,end-start);
@@ -375,37 +390,44 @@
       if(!trafficBox||!traffic)return;
       const {W,L,R,inner,x,evBands,tickTimes,cEvTop,cEvBot,cHatch}=geo;
       const H=tablet?Math.max(88,trafficBox.clientHeight):200,top=10,low=H-24;
-      const points=traffic.points.map((values,i)=>({start:traffic.first+i*traffic.resolution_ms,values}))
-        .filter(p=>p.start<end&&p.start+traffic.resolution_ms>start);
+      const volume=volumeMode?.(traffic);
+      const resolution=volume?traffic.volume_resolution_ms:traffic.resolution_ms;
+      const samples=volume?traffic.volume_buckets.map((bucket,index)=>({
+        start:bucket.start,end:bucket.end,index,values:bucket.rx_bytes==null?null:[bucket.rx_bytes,bucket.tx_bytes]
+      })):traffic.points.map((values,i)=>{
+        const at=traffic.first+i*resolution;
+        return {start:at,end:at+resolution,values};
+      });
+      const points=samples.filter(p=>p.start<end&&p.end>start);
       const values=[points.map(p=>p.values?.[0]??null),points.map(p=>p.values?.[1]??null)];
-      const maxRate=Math.max(0,...values[0],...values[1]);
-      // A fixed top is always in MB/s with five steps; without one the chart picks its own.
-      const limit=trafficLimit?.()??null;
-      const {factor,unit}=limit?{factor:1e6,unit:'MB'}:trafficScale(maxRate);
-      const scaledMax=maxRate/factor||1;
-      const magnitude=10**Math.floor(Math.log10(scaledMax/4));
-      const step=limit?limit/factor/5:[1,2,2.5,5,10].find(n=>n*magnitude>=scaledMax/4)*magnitude;
-      const ticks=limit?5:Math.ceil(scaledMax/step);
+      const maximum=Math.max(0,...values[0],...values[1]);
+      const limit=volume?volumeLimit?.(traffic):trafficLimit?.();
+      const {factor,unit}=!volume&&limit?{factor:1e6,unit:'MB'}:trafficScale(limit??maximum);
+      const scaledMax=maximum/factor||1;
+      const targetStep=scaledMax/(volume?5:4);
+      const magnitude=10**Math.floor(Math.log10(targetStep));
+      const step=limit?limit/factor/5:[1,2,2.5,5,10].find(n=>n*magnitude>=targetStep)*magnitude;
+      const ticks=volume||limit?5:Math.ceil(scaledMax/step);
       const yTop=ticks*step;
       const y=value=>low-(low-top)*value/(factor*yTop);
       // Above a fixed top the line runs along it and the stretch is marked.
       const drawn=limit?values.map(series=>series.map(v=>v==null?null:Math.min(v,limit))):values;
       const over=[];
-      if(limit)points.forEach((point,i)=>{
+      if(limit&&!volume)points.forEach((point,i)=>{
         if(!(values[0][i]>limit||values[1][i]>limit))return;
-        const until=point.start+traffic.resolution_ms,last=over[over.length-1];
+        const until=point.end,last=over[over.length-1];
         if(last&&last[1]===point.start)last[1]=until;else over.push([point.start,until]);
       });
       const panel=trafficBox.closest('.net-traffic-panel');
-      panel.querySelector('.net-traffic-unit').textContent=' · '+unit+'/s';
-      panel.querySelector('.net-traffic-over').hidden=!over.length;
+      panel.querySelector('.net-traffic-unit').textContent=' · '+unit+(volume?' · '+volumePeriods[resolution]:'/s');
+      let capped=false;
       let svg='<defs>'+
         '<linearGradient id="net-ev-traffic-'+uid+'" x1="0" y1="0" x2="0" y2="1">'+
         '<stop offset="0%" stop-color="'+esc(cEvTop)+'"/><stop offset="100%" stop-color="'+esc(cEvBot)+'"/></linearGradient>'+
         '<pattern id="net-gap-traffic-'+uid+'" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'+
         '<line x1="0" y1="0" x2="0" y2="7" stroke="'+esc(cHatch)+'" stroke-width="2"/></pattern>'+
         '<clipPath id="net-clip-traffic-'+uid+'"><rect x="'+L+'" y="'+(top-2)+'" width="'+inner+'" height="'+(low-top+4)+'"/></clipPath></defs>';
-      for(const [a,b] of evBands){
+      if(!volume||resolution<DAY)for(const [a,b] of evBands){
         svg+='<rect class="net-evening" x="'+a.toFixed(1)+'" y="'+top+'" width="'+Math.max(1,b-a).toFixed(1)+'" height="'+(low-top)+'" fill="url(#net-ev-traffic-'+uid+')"/>';
       }
       let gapStart=null;
@@ -428,19 +450,44 @@
         svg+='<line class="'+(v===0?'net-grid-base':'net-grid')+'" x1="'+L+'" x2="'+(W-R)+'" y1="'+py.toFixed(1)+'" y2="'+py.toFixed(1)+'"/>';
         svg+='<text class="net-y-tick" x="'+(L-8)+'" y="'+(py+4).toFixed(1)+'" text-anchor="end">'+trafficNumber(v)+'</text>';
       }
-      const down=buildPath(points,drawn[0],x,y), up=buildPath(points,drawn[1],x,y);
-      const area=down.segments.map(seg=>seg.d+' L'+seg.x1.toFixed(1)+' '+low+' L'+seg.x0.toFixed(1)+' '+low+' Z').join(' ');
-      svg+='<g clip-path="url(#net-clip-traffic-'+uid+')">'+
-        '<path class="net-traffic-fill" d="'+area+'"/>'+
-        '<path class="net-traffic-line net-traffic-down" d="'+down.linePath+'"/>'+
-        '<path class="net-traffic-line net-traffic-up" d="'+up.linePath+'"/></g>'+
-        over.map(([from,to])=>{const a=x(from),b=Math.min(W-R,Math.max(x(to),a+2));
-          return '<line class="net-over" x1="'+a.toFixed(1)+'" x2="'+b.toFixed(1)+'" y1="'+top+'" y2="'+top+'"/>';}).join('')+
+      svg+='<g clip-path="url(#net-clip-traffic-'+uid+')">';
+      if(volume){
+        points.forEach((point,i)=>{
+          const from=x(point.start),to=x(point.end);
+          const width=Math.max(4,(to-from)*.86);
+          const left=clamp((from+to-width)/2,L,W-R-width);
+          svg+='<g class="net-volume-pair" data-bucket="'+point.index+'">'+
+            '<rect class="net-volume-highlight" x="'+left+'" y="'+top+'" width="'+width+'" height="'+(low-top)+'"/>';
+          if(point.values){
+            for(let series=0;series<2;series++){
+              const a=left+series*width/2,b=a+width/2;
+              const py=Math.min(low-1,y(drawn[series][i]));
+              svg+='<rect class="net-volume-bar '+(series?'net-traffic-up':'net-traffic-down')+
+                '" x="'+a+'" y="'+py+'" width="'+(width/2-.35)+'" height="'+(low-py)+'"/>';
+              if(limit&&values[series][i]>limit){
+                capped=true;
+                svg+='<line class="net-over" x1="'+a+'" x2="'+(b-.35)+'" y1="'+top+'" y2="'+top+'"/>';
+              }
+            }
+          }
+          svg+='</g>';
+        });
+      }else{
+        const down=buildPath(points,drawn[0],x,y),up=buildPath(points,drawn[1],x,y);
+        const area=down.segments.map(seg=>seg.d+' L'+seg.x1.toFixed(1)+' '+low+' L'+seg.x0.toFixed(1)+' '+low+' Z').join(' ');
+        svg+='<path class="net-traffic-fill" d="'+area+'"/>'+
+          '<path class="net-traffic-line net-traffic-down" d="'+down.linePath+'"/>'+
+          '<path class="net-traffic-line net-traffic-up" d="'+up.linePath+'"/>';
+      }
+      panel.querySelector('.net-traffic-over').hidden=!capped&&!over.length;
+      svg+='</g>'+over.map(([from,to])=>{const a=x(from),b=Math.min(W-R,Math.max(x(to),a+2));
+        return '<line class="net-over" x1="'+a.toFixed(1)+'" x2="'+b.toFixed(1)+'" y1="'+top+'" y2="'+top+'"/>';}).join('')+
         '<line class="net-cross" y1="'+top+'" y2="'+low+'" visibility="hidden"/>'+
         '<rect class="net-brush" y="'+top+'" height="'+(low-top)+'" visibility="hidden"/>';
       trafficBox.innerHTML='<svg width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" aria-hidden="true">'+svg+'</svg>';
       Object.assign(geo,{
         trafficTop:top,trafficLow:low,
+        volumeHighlight:null,
         trafficCross:trafficBox.querySelector('.net-cross'),
         trafficBrush:trafficBox.querySelector('.net-brush')
       });
@@ -484,7 +531,13 @@
       const refIdx=findPointIndex(refPts,at);
       const trafficIndex=traffic?clamp(Math.floor((at-traffic.first)/traffic.resolution_ms),0,traffic.points.length-1):-1;
       const snapAt=refIdx>=0?refPts[refIdx].start:traffic?traffic.first+trafficIndex*traffic.resolution_ms:at;
-      const px=geo.x(snapAt);
+      const volume=traffic&&volumeMode?.(traffic);
+      const volumeIndex=volume?findPointIndex(traffic.volume_buckets,at):-1;
+      const bucket=volume?traffic.volume_buckets[volumeIndex]:null;
+      const px=geo.x(volume?at:snapAt);
+      geo.volumeHighlight?.classList.remove('is-highlighted');
+      geo.volumeHighlight=bucket?trafficBox.querySelector('[data-bucket="'+volumeIndex+'"]'):null;
+      geo.volumeHighlight?.classList.add('is-highlighted');
       const focused=activeFocusSlot();
 
       for(const cross of [geo.mainCross,geo.lossCross,geo.trafficCross]){
@@ -508,10 +561,25 @@
         dot.setAttribute('visibility','visible');
       }
 
-      if(tablet){onCursor?.(snapAt);return;}
+      if(tablet){
+        if(trafficReading){
+          trafficReading.hidden=!bucket;
+          if(bucket){
+            const {time,values,gap}=volumeHint(bucket);
+            trafficReading.innerHTML=time+' '+values+(gap?' · '+gap:'');
+          }
+        }
+        onCursor?.(snapAt);
+        return;
+      }
       if(trafficTip){
         trafficTip.hidden=hoverPlot!=='traffic'||!traffic;
-        if(!trafficTip.hidden){
+        if(!trafficTip.hidden&&bucket){
+          const {time,values,gap}=volumeHint(bucket);
+          trafficTip.innerHTML='<div class="net-tip-time">'+time+'</div><div class="net-traffic-tip-rates">'+values+'</div>'+
+            (gap?'<div class="net-tip-sub">'+gap+'</div>':'');
+          positionTooltip(trafficTip,px,geo.W);
+        }else if(!trafficTip.hidden){
           const point=traffic.points[Math.floor((snapAt-traffic.first)/traffic.resolution_ms)];
           const time=beijing(snapAt,2*DAY);
           trafficTip.innerHTML='<div class="net-tip-time">'+time+'</div>'+
@@ -557,6 +625,8 @@
       geo?.mainSvg?.querySelectorAll('.net-hover-dot').forEach(d=>d.setAttribute('visibility','hidden'));
       if(tooltipEl)tooltipEl.hidden=true;
       if(trafficTip)trafficTip.hidden=true;
+      if(trafficReading)trafficReading.hidden=true;
+      geo?.volumeHighlight?.classList.remove('is-highlighted');
     }
 
     function findNearestSlot(px,py,isLoss){
@@ -712,7 +782,8 @@
         if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;
         e.preventDefault();
         const pts=visible[0]?.points||[];
-        const step=pts[0]&&pts[0].end>pts[0].start?pts[0].end-pts[0].start:traffic?.resolution_ms||span/20;
+        const volume=kind==='traffic'&&traffic&&volumeMode?.(traffic);
+        const step=volume?traffic.volume_resolution_ms:pts[0]&&pts[0].end>pts[0].start?pts[0].end-pts[0].start:traffic?.resolution_ms||span/20;
         hoverPlot=kind;
         hoverAt=clamp((hoverAt??start)+step*(e.key==='ArrowLeft'?-1:1),start,end);
         renderHover(hoverAt);
@@ -771,6 +842,7 @@
           if(geo){geo.trafficCross=null;geo.trafficBrush=null;}
           if(hoverPlot==='traffic')clearHover();
           else if(trafficTip)trafficTip.hidden=true;
+          if(trafficReading)trafficReading.hidden=true;
           return;
         }
         if(mainBox)drawTraffic();
