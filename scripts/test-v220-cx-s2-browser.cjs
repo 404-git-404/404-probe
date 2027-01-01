@@ -329,7 +329,7 @@ test('pinch midpoint, continuous scale, limits and single-finger recovery', {tim
 });
 
 test('second finger aborts a pending switch and cancellation clears the gesture', {timeout: 35000}, async t => {
-  const {page, touch, jobs} = await scenario(t);
+  const {page, touch, jobs} = await scenario(t,{width:1194,height:715});
   const box = await point(head(page, primary), .25);
   const second = await point(stage(page), .64, .45);
   await dragFromDrawer(page, touch, west, box);
@@ -342,12 +342,12 @@ test('second finger aborts a pending switch and cancellation clears the gesture'
   await touch('End');
   assert.deepEqual(jobs, []);
 
-  await zoomLabel(page).click();
+  await page.getByRole('button',{name:'重置布局'}).click();
   await dragFromDrawer(page, touch, west, await point(stage(page), .63, .63));
   await touch('End');
   await node(page, west).waitFor();
   const source = await point(port(page, primary));
-  const to = await point(node(page, west), .5);
+  const to = await point(head(page, west), .5);
   await touch('Start', source);
   await move(touch, source, to);
   await node(page, west).and(page.locator('.is-drop-hover')).waitFor();
