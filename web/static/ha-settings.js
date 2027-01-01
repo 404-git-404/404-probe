@@ -227,29 +227,6 @@
       }, delay);
     }
 
-    function renderPanelAlert(view) {
-      if (!panelAlert) return;
-      if (unsupported || !view || view.enabled !== true) {
-        panelAlert.hidden = true;
-        panelAlert.textContent = '';
-        panelAlert.removeAttribute('data-tone');
-        return;
-      }
-      if (view.alert === 'standby_lost') {
-        panelAlert.textContent = '备机失联';
-        panelAlert.removeAttribute('data-tone');
-        panelAlert.hidden = false;
-      } else if (view.alert === 'on_standby') {
-        panelAlert.textContent = '正在备机上运行';
-        panelAlert.dataset.tone = 'warning';
-        panelAlert.hidden = false;
-      } else {
-        panelAlert.hidden = true;
-        panelAlert.textContent = '';
-        panelAlert.removeAttribute('data-tone');
-      }
-    }
-
     function renderBanner(view, currentNow) {
       if (!bannerEl) return;
       bannerEl.replaceChildren();
@@ -394,7 +371,7 @@
     function render(view) {
       state = view;
       renderJoinCommands();
-      renderPanelAlert(view);
+      globalThis.DashboardView?.renderHAAlert(panelAlert,view);
       if (loadingEl) loadingEl.hidden = true;
       if (errorEl) {
         errorEl.textContent = '';
@@ -428,7 +405,7 @@
       clearPollTimer();
       clearSavedTimer();
       if (menuButton) menuButton.hidden = true;
-      renderPanelAlert(null);
+      globalThis.DashboardView?.renderHAAlert(panelAlert,null);
       if (loadingEl) loadingEl.hidden = true;
       if (disabledBox) disabledBox.hidden = true;
       if (enabledBox) enabledBox.hidden = true;

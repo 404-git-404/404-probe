@@ -34,7 +34,7 @@
   const cur=dir==='desc'?'desc':'asc',next=cur==='desc'?'asc':'desc';
   return `现在${meta[cur]}，点一下改成${meta[next]}`;
  }
- const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],panelOpenMain:'devices',panelOpenSub:'groups',expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',sortDir:'asc',sortDirVersion:SORT_DIR_VERSION,latencySlot:1});
+ const defaults=()=>({version:1,search:'',groups:[],tags:[],countries:[],statuses:[],youtubeRegions:[],quick:[],sort:'name',collapsed:[],panelSectionsClosed:['countries','statuses','settings'],panelOpenMain:'devices',panelOpenSub:'groups',expensePeriod:'monthly',panelCollapsed:false,viewMode:'cards',viewModeSet:false,sortDir:'asc',sortDirVersion:SORT_DIR_VERSION,latencySlot:1});
  const MAIN_DRAWERS=['devices','network','outbounds','settings'],SUB_DRAWERS=['groups','countries','statuses'];
  function preferences(storage=()=>root.localStorage){
   let value=defaults(),migrated=false;
@@ -68,7 +68,10 @@
     const validSort=Object.hasOwn(SORTS,saved.sort);
     if(validSort) value.sort=saved.sort;
     else if(typeof saved.sort==='string'&&saved.sort!==value.sort) migrated=true;
-    if(['cards','compact','list'].includes(saved.viewMode)) value.viewMode=saved.viewMode;
+    if(['cards','compact','list'].includes(saved.viewMode)) {
+     value.viewMode=saved.viewMode;
+     value.viewModeSet=saved.viewModeSet!==false;
+    }
     if(saved.sortDirVersion===SORT_DIR_VERSION&&validSort){
      value.sortDir=saved.sortDir==='desc'?'desc':saved.sortDir==='asc'?'asc':defaultSortDir(value.sort);
     }else{
@@ -473,5 +476,60 @@
   sections.push({id:UNGROUPED,name:'未分组',items:live.filter(a=>!known.has(a.group_id))});
   return view(sections.filter(s=>s.items.length),true);
  }
- const api={SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,SORT_META,SORT_DIR_VERSION,RESORT_INTERVAL_MS,INTERACTION_IDLE_MS,defaultSortDir,sortDirectionHint,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,resourcePercent,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,isContainerAgent,effectiveDiskCounts,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
+ function rowPrice(plan){
+  if(!plan)return '未设套餐';
+  const renewal=plan.renewal_price!==''&&plan.renewal_price!=null,value=renewal?plan.renewal_price:plan.purchase_price,period=renewal?plan.renewal_price_period:plan.purchase_price_period;
+  if(value==null||value==='')return '未设价格';if(Number(value)===0)return '免费';
+  const symbol={CNY:'¥',USD:'$',EUR:'€',GBP:'£',JPY:'¥',HKD:'HK$'}[plan.currency]||((plan.currency||'')+' ');
+  return symbol+value+({monthly:' / 月',quarterly:' / 季',semiannual:' / 半年',yearly:' / 年',once:' / 一次'}[period]||'');
+ }
+ function rowRenewal(a,r){if(!a.plan)return '—';if(r?.type==='overdue')return `逾期 ${Math.abs(r.days||0)} 天`;if(Number.isFinite(r?.days))return `余 ${r.days} 天`;if(r?.type==='invalid')return '日期无效';return !a.plan.renewal_date&&!a.plan.expiry_date?'长期':'未设日期';}
+ function rowLatency(a,slot){
+  const s=a.network_slots?.find(s=>s.slot===slot),state=s?.state||'no_data';
+  return {state,title:s?.target_name||'',text:state==='ok'||state==='stale'?`${Number.isFinite(s.latest_ms)?Number(s.latest_ms.toFixed(1))+' ms':'—'}${state==='stale'?' · 过期':''}`:({no_target:'未设目标',unsupported:'不支持',no_data:'暂无数据'}[state]||'暂无数据')};
+ }
+ function rowProjection(a,{slot=1,server,catalog,now=Date.now(),csrf='',blocked=false,youtubeRegions=[]}={}){
+  const M=root.DashboardModel,C=root.Card;
+  const finite=v=>typeof v==='number'&&Number.isFinite(v);
+  const lifecycle=M.lifecycle(a),old=M.resourcesOld(a,now);
+  const name=a.name||a.state?.hostname||'未命名 VPS',uptime=lifecycle==='paused'?'暂停':lifecycle==='offline'?`离线 ${Math.floor(Math.max(0,now-(a.last_seen||now))/60000)} 分钟`:finite(a.state?.uptime)?`${Math.floor(a.state.uptime/86400)} 天 ${Math.floor(a.state.uptime%86400/3600)} 时`:'等待上报';
+  const os=a.state?.os||'',system=/debian/i.test(os)?'Deb':/alpine/i.test(os)?'Alp':/ubuntu/i.test(os)?'Ubu':os.split(' ')[0]||'—';
+  const metrics=['cpu_percent','ram_percent','disk_percent'].map(k=>{const v=M.resourcePercent(a,k),tone=C.ringTone(v,old);return {tone,fill:tone==='unknown'?0:Math.max(0,Math.min(100,v)),text:tone==='unknown'?'—':Number(v.toFixed(1))+'%'};});
+  const flags=M.flags(a,server,now),diskAlert=M.diskAlertState?M.diskAlertState(a,now):{active:[],last:null,count30d:0,iconTone:M.diskTone(a,now)};
+  const diskTone=diskAlert.iconTone;
+  const capacityAlert=M.diskUsageAlert(a,now);
+  for(const [index,metric] of metrics.entries()){
+   if(index===2){
+    if(diskTone==='crit'||diskTone==='warn') metric.tone=diskTone;
+    else if(capacityAlert) metric.tone=(finite(a.resources?.disk_usage_alert?.percent)&&a.resources.disk_usage_alert.percent>=90)?'crit':'warn';
+    else if(metric.fill>=90) metric.tone='warn';
+   }else if(metric.fill>=90){
+    metric.tone='warn';
+   }
+  }
+  const diskCountText=M.diskCountLabel?M.diskCountLabel(a):(Number.isInteger(a.disk_count)&&a.disk_count>=2?`${a.disk_count} 块`:'');
+  const effectiveDiskCount=M.effectiveDiskCounts?M.effectiveDiskCounts(a).count:(Number.isInteger(a.disk_count)?a.disk_count:0);
+  const CM=root.CardMetrics;
+  const diskTooltip=M.diskTooltipModel?M.diskTooltipModel(a,{old,now,pctText:metrics[2].text,usedText:finite(a.state?.disk_used)&&CM?CM.size(a.state.disk_used,false,true):'',totalText:finite(a.state?.disk_total)&&CM?CM.size(a.state.disk_total,false,true):''}):null;
+  metrics[2].diskTone=diskTone;
+  metrics[2].capacityAlert=capacityAlert;
+  metrics[2].startupDiskFailure=!!a.startup_disk_failure;
+  metrics[2].diskCount=effectiveDiskCount>=2?effectiveDiskCount:0;
+  metrics[2].diskCountText=diskCountText;
+  metrics[2].diskTooltip=diskTooltip;
+  const p=a.plan,t=a.dashboard_traffic||{},trafficOld=t.stale||t.quota_state==='expired'||(p?.traffic_mode&&!t.known),used=p?.usage_bytes,quota=p?.quota_bytes;
+  let traffic={text:'无流量套餐',fill:0,tone:'unknown'};
+  if(p?.traffic_mode&&quota==null){
+   const scale=C.unlimitedQuota(used),pending=t.quota_state==='pending';
+   traffic={...scale,text:`${pending?'周期尚未开始':trafficOld?'数据陈旧':scale.usedText} · 无限`,fill:pending||trafficOld?0:scale.fill,title:pending||trafficOld?'':scale.title};
+  }else if(p?.traffic_mode){const percent=finite(used)&&finite(quota)&&quota>0?used/quota*100:null;
+   traffic={text:trafficOld?'数据陈旧':t.quota_state==='pending'?'周期尚未开始':!finite(used)?'暂无用量':`${C.sig3(used)} / ${C.sig3(quota)} · ${percent==null?'—':Number(percent.toFixed(1))+'%'}`,fill:trafficOld?0:Math.max(0,Math.min(100,percent||0)),tone:flags.traffic?'warn':trafficOld?'unknown':C.ringTone(percent)};
+  }
+  const youtube=root.YouTubeStatus.display(a,youtubeRegions,now);
+  const due=M.renewal(a),soon=due.type==='due_soon'||due.type==='overdue';
+  const renewalLink=soon&&p?.renewal_date&&due.field!=='expiry_date'&&p.renewal_url?root.Management.parseRenewalURL(p.renewal_url).url?.href:'';
+  const statusItems=root.StatusRow?root.StatusRow.items(a,{catalog:catalog||root.dashboardData?.catalog?.(),server,warnings:flags,now,score:root.DeviceScores?.forAgent?.(a)}):{medal:null,tags:[],faults:[]};
+  return {name,uptime,lifecycle,old,flags,due,diskTone,systemBadges:M.systemBadges(a),statusItems,country:a.country_code||'',countrySource:a.country_source||'',countryHidden:a.country_lookup_enabled===false,system,os,metrics,tx:'↑ '+(old?'—':C.sig3(a.state?.tx_rate,true)),rx:'↓ '+(old?'—':C.sig3(a.state?.rx_rate,true)),traffic,latency:rowLatency(a,slot),networkWarning:flags.network,youtube:{text:youtube.code||'—',tone:youtube.regionTone,hidden:a.youtube_check_enabled===false},price:rowPrice(p),renewal:rowRenewal(a,due),renewalLink,dueType:due.type,upgrade:flags.upgrade,outbounds:(a.outbounds?.selectors||[]).map(s=>[s.name,s.current]),disabled:root.Selector.reason(a,csrf)||blocked};
+ }
+ const api={rowPrice,rowRenewal,rowLatency,rowProjection,SCOPE_ALL,SCOPE_GROUPS,drawerScope,KEY,QUICK,STATUS,STARTUP_DISK_FAILURE_LABEL,ALL_GROUPS,UNGROUPED,AD_FREE,SORTS,SORT_META,SORT_DIR_VERSION,RESORT_INTERVAL_MS,INTERACTION_IDLE_MS,defaultSortDir,sortDirectionHint,NETWORK_SUMMARY_FRESH_MS,defaults,preferences,lifecycle,resourcesOld,resourcePercent,renewal,diskReport,rootDiskDevice,isRootDiskEvent,nonRootDiskDevice,diskAlertState,diskTone,isContainerAgent,effectiveDiskCounts,diskCountLabel,diskMinutes,diskClock,diskEventBadgeLabel,diskEventReasonText,diskEventHeadline,diskCapacityAlertLine,diskTooltipModel,diskUsageAlert,diskFaults,diskHints,diskTime,lostContactDays,isRebootTimeoutOffline,systemBadges,flags,aggregate,active,matches,select,createOrder,comparator};if(typeof module==='object'&&module.exports)module.exports=api;else root.DashboardModel=api;
 })(globalThis);

@@ -7,7 +7,10 @@ async function ui(options,run){const f=await open(browser,options);try{await run
 const shot=async(p,name)=>{if(process.env.V200_QUOTA_SCREENS){fs.mkdirSync(process.env.V200_QUOTA_SCREENS,{recursive:true});await p.locator('#plan-dialog').screenshot({path:path.join(process.env.V200_QUOTA_SCREENS,name+'.png')});}};
 // The Server leaves out what was never set.
 const never={traffic_mode:undefined,quota_value:undefined,quota_unit:undefined,quota_bytes:undefined,cycle_kind:undefined,cycle_count:undefined,cycle_anchor:undefined,usage_bytes:null};
-const openQuota=p=>p.locator('.c7-quota:visible,.c7-quota-empty:visible').click();
+async function openQuota(p){
+ await p.locator('.c7-quota:visible,.c7-quota-empty:visible').click();
+ await p.locator('#plan-dialog[open]').waitFor();
+}
 const form=async p=>({kind:await p.locator('#plan-cycle-kind').inputValue(),count:await p.locator('#plan-cycle-count').inputValue(),day:await p.locator('#quota-cycle-day').inputValue(),anchor:await p.locator('#plan-cycle-anchor').inputValue()});
 const offer=p=>p.locator('#quota-renewal-day');
 

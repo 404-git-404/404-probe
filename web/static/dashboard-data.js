@@ -8,12 +8,12 @@
  function summaryChanged(previous,update){
   return !previous||immediateEventKeys.some(key=>Object.hasOwn(update,key)&&update[key]!==previous[key]);
  }
- function normalize(row){
-  const result={...row,dashboard_traffic:row.traffic,traffic:row.accumulated_traffic,dashboard_loaded:true,dashboard_received_at:Date.now()};
+ function normalize(row,receivedAt=Date.now()){
+  const result={...row,dashboard_traffic:row.traffic,traffic:row.accumulated_traffic,dashboard_loaded:true,dashboard_received_at:receivedAt};
   delete result.accumulated_traffic;
   return result;
  }
- function create({state,read,onchange=()=>{},onerror=()=>{},onsuccess=()=>{},frame=root.requestAnimationFrame||((f)=>setTimeout(f,0))}){
+ function create({state,read,onchange=()=>{},onerror=()=>{},onsuccess=()=>{},restore,onsnapshot=()=>{},ondata=()=>{},frame=root.requestAnimationFrame||((f)=>setTimeout(f,0))}){
   let catalog={revision:0,groups:[],tags:[],exchange_rates:[],expenses:null,youtube_ad_free_regions:[]},ready=false,closed=false;
   let serverClock=null;
   let full=null,partial=null,scheduled=false,wantFull=false;
@@ -30,11 +30,23 @@
    const context=state.beginRefresh();
    full=(async()=>{
     try{
-     const data=await read('/api/v1/web/dashboard',context.controller.signal);
+     const request=read('/api/v1/web/dashboard',context.controller.signal);
+     if(!ready&&restore){
+      const saved=restore();
+      const snapshot=await Promise.race([saved,request.then(()=>null,()=>saved)]);
+      if(snapshot&&state.validCycle(context)&&!closed&&!state.agents.size&&
+         state.commitList(context,snapshot.dashboard.items.map(row=>normalize(row,snapshot.savedAt)),{seed:true})){
+       acceptCatalog(snapshot.dashboard);
+       ready=true;
+       onsnapshot(snapshot);
+       onchange(new Set(state.agents.keys()),{full:true});
+      }
+     }
+     const data=await request;
      if(!state.validCycle(context)||closed)return;
      const before=new Map(state.agents);
-     if(!state.commitList(context,data.items.map(normalize)))return;
-     acceptCatalog(data);ready=true;onsuccess();
+     if(!state.commitList(context,data.items.map(row=>normalize(row))))return;
+     acceptCatalog(data);ready=true;ondata(data,true);onsuccess();
      onchange(new Set([...before.keys(),...state.agents.keys()]),{full:true});
     }catch(error){if(!closed&&error.name!=='AbortError')onerror(error);}
     finally{state.endRefresh(context);full=null;if(dirty.size||wantFull)schedule();}
@@ -55,7 +67,7 @@
      if(closed)return;
      const changed=new Set();
      for(const row of data.items){const ticket=tickets.get(row.agent_id);if(ticket&&state.commitRead(ticket,normalize(row)))changed.add(row.agent_id);}
-     acceptCatalog(data);onsuccess();onchange(changed,{full:false});
+     acceptCatalog(data);ondata(data,false);onsuccess();onchange(changed,{full:false});
     }catch(error){
      failed=true;
      if(error.status===404){for(const id of ids)dirty.delete(id);wantFull=true;}

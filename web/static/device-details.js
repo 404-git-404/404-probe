@@ -292,7 +292,7 @@
     return parts.filter(([value]) => value).map(([value, unit]) => value + ' ' + unit).join(' ');
   }
 
-  function createOutageHistory({el, button, read, shortTime}) {
+  function createOutageHistory({el, button, read, cached, shortTime}) {
     const node = el('section', 'details-box details-outages');
     const heading = el('div', 'details-box-head');
     const title = el('h2', '', '离线记录');
@@ -366,6 +366,7 @@
         if (data.offline) nextUpdate = setTimeout(load, 60000);
       } catch {
         if (request !== controller) return;
+        if(value)return;
         value = null;
         status('读取失败', true);
       } finally {
@@ -379,11 +380,12 @@
         const next = agent.revoked ? 'revoked' : agent.disabled_at ? 'paused' : agent.online ? 'online' : 'offline';
         if (id === agent.agent_id && lifecycle === next) return;
         if (id !== agent.agent_id) {
-          value = null;
+          value = cached(agent.agent_id)||null;
           expanded = false;
         }
         id = agent.agent_id;
         lifecycle = next;
+        if(value)render();
         void load();
       },
       clear() {
@@ -397,16 +399,32 @@
   }
 
   function create({document:doc=root.document,state=root.AgentState,agents,coordinator,fetcher=(...args)=>root.fetch(...args),
-    unauthorized=()=>root.location.assign('/login'),Plot=root.uPlot,Resize=root.ResizeObserver,
+    unauthorized=()=>root.location.assign('/login'),Plot,Resize=root.ResizeObserver,
     management=()=>null,overview=()=>null,serverNow=()=>null,upgradeTargets=()=>{},resourceFacts=()=>[],identity=()=>null,hydrate=()=>{},conceal=()=>{},
     acknowledgeSecurityBaseline=null,securityBaselineFeedback=()=>'',readSecurityBaseline=null,
-    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,canEditDisk=null,
-    requestBenchmark=null,openSystemUpdate=null,openReboot=null,onTabChange=()=>{},canWrite=()=>false}={}) {
+    acknowledgeDiskFault=null,diskAckError=()=>'',readDiskEvents=null,readOutages=null,cachedOutages=()=>null,canEditDisk=null,
+    requestBenchmark=null,openSystemUpdate=null,openReboot=null,onTabChange=()=>{},canWrite=()=>false,
+    attentionReasons=()=>[],backLabel=()=>'设备',isTargetCurrent=null,onNavigateNetwork=null,onNavigateOutbounds=null}={}) {
     const dialog=doc.querySelector('#device-details'),owner={},panes={},tabs={},shell=root.DialogShell?.attach(dialog,{decorate:false,read:()=>[from.value,to.value],requestClose:()=>close()});
     let current=null,tab='overview',origin=null,scroll=null,overflow='',serial=0,loading=false,pending=false,dead=false,opened=false;
+    let pushedHistory=false,historySerial=0,activeHistoryToken='';
+    const nextHistoryToken=()=>typeof root.crypto?.randomUUID==='function'?root.crypto.randomUUID():`${Date.now()}-${Math.random().toString(36).slice(2)}-${++historySerial}`;
+    const readMobileDetails=()=>{const md=root.history?.state?.mobileDetails;return md&&typeof md==='object'&&md.id&&md.token?md:null;};
     let query={hours:1},data=null,error='',metric='traffic',plot=null,resize=null,tap=null,plots=[],selected=0,savedCustom=['',''];
     const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
     const button=(text,action,cls='')=>{const n=el('button',cls,text);n.type='button';n.addEventListener('click',action);return n;};
+    const mobileBack=el('button','m-back');mobileBack.type='button';mobileBack.setAttribute('aria-label','返回');
+    const backArrow=el('span','m-back-arrow');backArrow.setAttribute('aria-hidden','true');
+    const mobileBackText=el('span','','设备');
+    mobileBack.append(backArrow,mobileBackText);
+    mobileBack.addEventListener('click',()=>close());
+    const mobileWhy=el('div','m-why');mobileWhy.hidden=true;
+    const mobileGo=el('div','m-go');
+    const goNetBtn=button('网络状态',()=>{const id=current;if(!id)return;if(isTargetCurrent?.('network',id)){close({restoreFocus:false});return;}close({restoreFocus:false,replaceHistory:true});onNavigateNetwork?.(id);},'m-btn');
+    goNetBtn.dataset.mGo='network';
+    const goObBtn=button('切换出站',()=>{const id=current;if(!id)return;if(isTargetCurrent?.('outbounds',id)){close({restoreFocus:false});return;}close({restoreFocus:false,replaceHistory:true});onNavigateOutbounds?.(id);},'m-btn');
+    goObBtn.dataset.mGo='outbounds';
+    mobileGo.append(goNetBtn,goObBtn);
     const header=el('header','details-header'),title=el('h2','','设备详情'),machine=el('div','details-machine');title.id='device-details-title';
     const heading=el('div','details-heading');header.append(heading);heading.append(title,machine);
     const tablist=el('div','details-tabs');tablist.setAttribute('role','tablist');tablist.setAttribute('aria-label','设备详情类别');
@@ -416,7 +434,7 @@
       const pane=el('section','details-pane');pane.id='details-pane-'+key;pane.setAttribute('role','tabpanel');pane.setAttribute('aria-labelledby',b.id);panes[key]=pane;body.append(pane);
       b.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const keys=Object.keys(tabs),i=keys.indexOf(key),next=e.key==='Home'?0:e.key==='End'?keys.length-1:(i+(e.key==='ArrowRight'?1:keys.length-1))%keys.length;activate(keys[next]);tabs[keys[next]].focus();});
     }
-    dialog.replaceChildren(header,tablist,body);
+    dialog.replaceChildren(mobileBack,header,tablist,body);
     const controls=el('div','details-history-controls'),status=el('p','details-history-status'),note=el('p','details-note','按每分钟平均值统计；缺数据处断开，边缘分钟可能不完整。'),chart=el('div','details-resource-plot'),output=el('output','details-point');
     const hoursButtons=new Map();for(const hours of [1,6,24,168]){const b=button(hours===168?'7 天':hours+' 小时',()=>apply({hours}));hoursButtons.set(hours,b);controls.append(b);}
 
@@ -463,7 +481,22 @@
     }
     function renderOverview(){
       const agent=agents.get(current), node=overview(agent), pane=panes.overview;
-      if(node&&node.parentNode!==pane)pane.replaceChildren(node);
+      const reasons=agent?attentionReasons(agent):[];
+      mobileWhy.hidden=!reasons.length;
+      if(reasons.length){
+        const whyKey=JSON.stringify(reasons);
+        if(mobileWhy.dataset.whyKey!==whyKey){
+          mobileWhy.dataset.whyKey=whyKey;
+          mobileWhy.replaceChildren(...reasons.map(text=>el('span','',text)));
+        }
+      }else{
+        mobileWhy.dataset.whyKey='';
+      }
+      if(node&&node.parentNode!==pane){
+        pane.replaceChildren(mobileWhy,mobileGo,node);
+      }else if(node&&mobileWhy.parentNode!==pane){
+        pane.prepend(mobileWhy,mobileGo);
+      }
       if(outageHistory){
         if(outageHistory.node.parentNode!==pane)pane.append(outageHistory.node);
         outageHistory.show(agent);
@@ -474,7 +507,7 @@
     function renderManagement(){const pane=panes.management,focused=pane.contains(doc.activeElement)?doc.activeElement?.dataset?.focusKey:null;
       const node=management(agents.get(current));if(node){node.hidden=false;if(node.parentNode!==pane)pane.replaceChildren(node);if(focused)pane.querySelector(`[data-focus-key="${focused}"]`)?.focus({preventScroll:true});}}
     const shortTime=(v,seconds=false)=>{if(!v)return '未知';const d=new Date(v),p=n=>String(n).padStart(2,'0');return (d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+'-':'')+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+(seconds?':'+p(d.getSeconds()):'');};
-    const outageHistory = readOutages && createOutageHistory({el, button, read: readOutages, shortTime});
+    const outageHistory = readOutages && createOutageHistory({el, button, read: readOutages, cached:cachedOutages, shortTime});
     function renderSystem(){const agent=agents.get(current),feedback=securityBaselineFeedback(current),signature=JSON.stringify([current,agent?.online,agent?.disabled_at,agent?.system_checks,agent?.system_attention,agent?.security_baseline,agent?.system_update,feedback,agent?.debian_stable_major,Math.floor((agent?.state?.uptime||0)/3600)]);
       if(signature===systemIdentity||!root.SystemChecks)return;systemIdentity=signature;
       panes.system.replaceChildren(root.SystemChecks.systemPane(doc,agent,serverNow()??Date.now(),hydrate,{
@@ -502,6 +535,12 @@
     function activate(key,scrollTo=''){if(!Object.hasOwn(panes,key))return;if(tab!==key){leave();body.scrollTop=0;}pendingScrollTo=scrollTo;tab=key;
       for(const [name,pane]of Object.entries(panes)){pane.hidden=name!==tab;tabs[name].setAttribute('aria-selected',String(name===tab));tabs[name].tabIndex=name===tab?0:-1;}
       if(!dialog.open)return;
+      if(pushedHistory&&activeHistoryToken&&root.history?.replaceState){
+        const md=readMobileDetails();
+        if(md&&md.token===activeHistoryToken&&(md.tab!==tab||md.id!==current)){
+          root.history.replaceState({...root.history.state,mobileDetails:{token:activeHistoryToken,id:current,tab}},'',root.location.href);
+        }
+      }
       onTabChange(tab);
       if(tab==='overview'){renderOverview();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='management'){renderManagement();upgradeTargets(current);if(!agents.get(current)?.detail_loaded)hydrate(current);}else if(tab==='security'){renderSecurity();hydrate(current);}else if(tab==='system'){renderSystem();hydrate(current);}else if(tab==='hardware'){renderHardware();hydrate(current);}
       else if(tab==='resources'){pending=false;renderResourceFacts();renderPlot();request();}
@@ -511,14 +550,15 @@
       if(current!==id){conceal();leave();release();inventoryOpenState.clear();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
       const scrollTo=options?.scrollTo||'';
       if(trigger||current!==origin?.id)origin={node:trigger,id,key:trigger?.dataset?.focusKey||'manage'};
-      const opening=!dialog.open;if(opening){opened=true;if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
+      const opening=!dialog.open;if(opening){opened=true;if(mobileBackText)mobileBackText.textContent=backLabel()||'设备';if(root.matchMedia?.('(max-width:44rem)')?.matches&&root.history?.pushState&&!pushedHistory){if(options?.historyToken){activeHistoryToken=options.historyToken;pushedHistory=true;}else{activeHistoryToken=nextHistoryToken();const baseState=root.history.state&&typeof root.history.state==='object'?root.history.state:{};root.history.pushState({...baseState,mobileDetails:{token:activeHistoryToken,id,tab:key}},'',root.location.href);pushedHistory=true;}}if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
       updateTitle();activate(key,scrollTo);
       if(scrollTo){root.requestAnimationFrame?.(()=>{if(dialog.open&&tab===key)panes[key]?.querySelector(scrollTo)?.scrollIntoView({block:'start'});});}
       if(opening)tabs[tab].focus({preventScroll:true});
     }
-    function close({restoreFocus=true}={}){if(!opened)return;opened=false;conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
+    function close({restoreFocus=true,fromPopstate=false,replaceHistory=false}={}){if(!opened)return;opened=false;const hadHistory=pushedHistory;pushedHistory=false;activeHistoryToken='';conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell)doc.body.style.overflow=overflow;
       if(!shell&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}
-      if(!shell&&scroll)root.scrollTo?.(...scroll);}
+      if(!shell&&scroll)root.scrollTo?.(...scroll);
+      if(hadHistory&&!fromPopstate&&!replaceHistory){root.history?.back?.();}}
     function apply(next){release();query=next;data=null;error='';pending=false;renderPlot();request();}
     function statusText(){for(const [hours,b]of hoursButtons)b.setAttribute('aria-pressed',String(query.hours===hours));
       if(!data){status.textContent=error|| (loading?'正在读取…':'暂无历史数据');return;}
@@ -538,7 +578,17 @@
     }
     function select(index){selected=Math.max(0,Math.min((data?.points.length||1)-1,index));const point=data?.points[selected];output.textContent=point?`${shortTime(point.timestamp,true)} · CPU ${point.cpu.toFixed(2)}% · 内存 ${point.ram_percent.toFixed(2)}% · ↓ ${root.TrafficChart?.bytes?.(point.rx_rate)||(point.rx_rate==null?'—':point.rx_rate+' B/s')} · ↑ ${root.TrafficChart?.bytes?.(point.tx_rate)||(point.tx_rate==null?'—':point.tx_rate+' B/s')}`:'';}
     function renderPlot(){destroyPlot();statusText();if(!active('resources')||!data)return;
-      if(!data.points.length||!Plot){chart.append(el('p','',!data.points.length?'暂无历史数据':'本地图表库未加载'));return;}
+      if(!data.points.length){chart.append(el('p','','暂无历史数据'));return;}
+      const Chart = Plot === undefined ? root.uPlot : Plot;
+      if(!Chart || (root.PanelAssets && Plot === undefined && !root.PanelAssets.ready('plot'))){
+        const id=current, result=data;
+        if(root.PanelAssets && Plot === undefined) root.PanelAssets.run('plot',renderPlot,{
+          host:chart,valid:()=>active('resources',id)&&data===result,
+          restore:{type:'details',id,tab:'resources'},
+        });
+        else chart.append(el('p','','本地图表库未加载'));
+        return;
+      }
       const stats=H.statistics(data),peak=v=>{const parts=(root.TrafficChart?.bytes?.(v)||v+' B/s').replace(/\/s$/,'').split(' ');return v==null?'—':Number(parts[0])+' '+parts.slice(1).join(' ');},fmt=v=>v==null?'—':root.TrafficChart?.bytes?.(v)?.replace(/\/s$/,'')||v+' B',percent=v=>v?`平均 ${v.mean.toFixed(v.mean>=10?0:1)}% · 最高 ${v.max.toFixed(v.max>=10?0:1)}%`:'暂无数据';
       for(const key of ['cpu','memory','traffic']){
         const box=el('section','details-box resource-chart'),heading=el('div','details-box-head'),summary=el('span','details-note'),canvas=el('div','resource-canvas');
@@ -546,7 +596,7 @@
         summary.textContent=key==='cpu'?percent(stats.cpu):key==='memory'?percent(stats.memory)+(agents.get(current)?.state?.ram_total?'（'+Number((agents.get(current).state.ram_total/2**30).toFixed(2))+' GiB）':''):`↓ ${fmt(stats.rx_total)}　↑ ${fmt(stats.tx_total)}　峰值 ↓ ${peak(stats.rx?.max)}/s · ↑ ${peak(stats.tx?.max)}/s`;
         if(key==='traffic'){box.classList.add('resource-wide');summary.replaceChildren(el('span','details-down','↓ '+fmt(stats.rx_total)),el('span','details-up','↑ '+fmt(stats.tx_total)),el('span','',`峰值 ↓ ${peak(stats.rx?.max)}/s · ↑ ${peak(stats.tx?.max)}/s`));}
         const adapted=H.columns(data,key);if(key==='memory'){adapted.data=adapted.data.slice(0,2);adapted.spec={...adapted.spec,names:['内存']};}const spec=adapted.spec,width=()=>Math.max(210,Math.floor(canvas.getBoundingClientRect().width));
-        const p=new Plot({width:width(),height:key==='traffic'?150:110,legend:{show:false},cursor:{drag:{x:false,y:false}},padding:[0,0,0,0],scales:{x:{time:true},y:{range:(_u,min,max)=>[0,key==='cpu'?Math.max(20,max*1.1):key==='memory'?Math.max(50,max*1.1):Math.max(1,max*1.05)]}},
+        const p=new Chart({width:width(),height:key==='traffic'?150:110,legend:{show:false},cursor:{drag:{x:false,y:false}},padding:[0,0,0,0],scales:{x:{time:true},y:{range:(_u,min,max)=>[0,key==='cpu'?Math.max(20,max*1.1):key==='memory'?Math.max(50,max*1.1):Math.max(1,max*1.05)]}},
           axes:[{show:false},{show:true,size:0,grid:{stroke:colorToken('chart-grid'),width:.8},ticks:{show:false},splits:(_u,_i,min,max)=>key==='traffic'?[0,max/2,max*.75]:[0,max/2],values:()=>[]}],
           series:[{},...spec.names.map((label,i)=>({label,stroke:key==='memory'?colorToken('chart-memory'):[colorToken('chart-down'),colorToken('chart-up')][i],fill:key==='memory'?colorToken('text-68'):i?colorToken('text-69'):colorToken('text-70'),width:1.5,spanGaps:false,points:{show:false}}))],
           hooks:{setCursor:[u=>{const point=adapted.points[u.cursor.idx];if(point&&active('resources'))select(data.points.indexOf(point));}]}},adapted.data,canvas);
@@ -567,11 +617,19 @@
     const pointerDown=e=>{backdropPress=e.button===0&&e.isPrimary!==false&&outside(e);};
     const pointerCancel=()=>{backdropPress=false;};
     const backdropClick=e=>{if(shell)return;const dismiss=backdropPress&&outside(e);backdropPress=false;if(dismiss)close();};
+    const onPopState=()=>{
+      const md=readMobileDetails();
+      if(pushedHistory&&dialog.open&&(!md||md.token!==activeHistoryToken)){close({fromPopstate:true,restoreFocus:true});}
+      if(md&&root.matchMedia?.('(max-width:44rem)')?.matches&&(!dialog.open||activeHistoryToken!==md.token)&&agents.has(md.id)){
+        open(md.id,md.tab||'overview',null,{historyToken:md.token});
+      }
+    };
+    root.addEventListener?.('popstate',onPopState);
     dialog.addEventListener('pointerdown',pointerDown);dialog.addEventListener('pointercancel',pointerCancel);dialog.addEventListener('click',backdropClick);
     if(!shell)dialog.addEventListener('cancel',cancel);dialog.addEventListener('close',closed);doc.addEventListener('visibilitychange',visibility);
     return {open,close,update,active,
       sync(){if(current&&!agents.has(current)){close({restoreFocus:false});current=null;data=null;}},
-      shutdown(){close({restoreFocus:false});dead=true;release();root.removeEventListener?.('404-probe:themechange',themeChanged);root.removeEventListener?.('404-probe:skinchange',themeChanged);doc.removeEventListener('visibilitychange',visibility);dialog.removeEventListener('cancel',cancel);dialog.removeEventListener('close',closed);dialog.removeEventListener('pointerdown',pointerDown);dialog.removeEventListener('pointercancel',pointerCancel);dialog.removeEventListener('click',backdropClick);current=null;data=null;},
+      shutdown(){close({restoreFocus:false,fromPopstate:true});dead=true;release();root.removeEventListener?.('popstate',onPopState);root.removeEventListener?.('404-probe:themechange',themeChanged);root.removeEventListener?.('404-probe:skinchange',themeChanged);doc.removeEventListener('visibilitychange',visibility);dialog.removeEventListener('cancel',cancel);dialog.removeEventListener('close',closed);dialog.removeEventListener('pointerdown',pointerDown);dialog.removeEventListener('pointercancel',pointerCancel);dialog.removeEventListener('click',backdropClick);current=null;data=null;},
       snapshot:()=>({id:current,tab,open:dialog.open,loading,points:data?.points.length||0,plot:!!plot,query:{...query},draft:{from:from.value,to:to.value}})};
   }
   const api={create};if(typeof module==='object'&&module.exports)module.exports=api;else root.DeviceDetails=api;

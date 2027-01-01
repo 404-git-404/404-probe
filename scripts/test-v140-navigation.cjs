@@ -173,7 +173,7 @@ for(const theme of ['dark','light']){
       await shot(page,theme+'-list-combined');
       await resetDevices();
       await page.setViewportSize({width:390,height:844});
-      await page.locator('#panel-mobile-open').click();
+      await page.locator('#m-tabs').waitFor();
       await shot(page,theme+'-phone-navigation');
     });
   });

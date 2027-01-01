@@ -323,6 +323,7 @@ test('v1.8.5 GM-S1 browser: country override set and clear (200/204), YouTube re
     await ytSelect.selectOption('JP');
     await page.waitForFunction(id => agents.get(id)?.google_status?.manual_region === 'JP', target.agent_id);
     assert.deepEqual(youtubeOps[0], {method: 'PUT', region: 'JP'});
+    await page.locator('#device-details #details-pane-management').getByText('手动设置：日本 JP',{exact:false}).waitFor();
     const manageAfterYT = await page.locator('#device-details #details-pane-management').innerText();
     assert.match(manageAfterYT, /手动设置：日本 JP/);
 

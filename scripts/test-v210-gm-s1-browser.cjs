@@ -61,6 +61,7 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
 
     // Switch to list and back to cards.
     await page.locator('[data-view=list]').click();
+    await page.locator('#agent-list').waitFor({state:'visible'});
     await settle(page);
     assert.equal(await page.locator('#agent-list').isVisible(), true);
     assert.equal(await page.locator('#agent-compact').isHidden(), true);
@@ -89,7 +90,7 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
       }
     }
 
-    // Mobile 390px: compact view works with no overflow; saved list falls back to cards.
+    // Mobile 390px: compact view works with no overflow; saved list falls back to compact.
     await page.locator('#panel-collapse').click();
     await page.locator('[data-view=compact]').click();
     await settle(page);
@@ -99,15 +100,17 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
     assert.equal(await page.locator('#agent-compact .compact-card').count(), 28);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
-    await page.locator('#panel-mobile-open').click();
-    assert.equal(await page.locator('.panel-view-switch [data-view=cards]').isVisible(), true);
-    assert.equal(await page.locator('.panel-view-switch [data-view=compact]').isVisible(), true);
-    assert.equal(await page.locator('.panel-view-switch [data-view=list]').isVisible(), false);
-    await capture(page, 'mobile-view-switch', page.locator('#panel-mobile-dialog'));
-    await page.locator('.panel-view-switch [data-view=cards]').click();
+    await page.locator('.m-top [aria-label="筛选和排序"]').click();
+    const sheet = page.locator('#m-sheet-filter');
+    await sheet.waitFor();
+    assert.equal(await sheet.locator('[data-m-view=cards]').isVisible(), true);
+    assert.equal(await sheet.locator('[data-m-view=compact]').isVisible(), true);
+    assert.equal(await sheet.locator('[data-m-view=list]').count(), 0);
+    await capture(page, 'mobile-view-switch', sheet);
+    await sheet.locator('[data-m-view=cards]').click();
     await settle(page);
     assert.equal(await page.locator('#agents').isVisible(), true);
-    await page.locator('.panel-view-switch [data-view=compact]').click();
+    await sheet.locator('[data-m-view=compact]').click();
     await settle(page);
     assert.equal(await page.locator('#agent-compact').isVisible(), true);
     await page.keyboard.press('Escape');
@@ -118,7 +121,7 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
       render();
     });
     await settle(page);
-    assert.equal(await page.locator('#agents').isVisible(), true);
+    assert.equal(await page.locator('#agent-compact').isVisible(), true);
     assert.equal(await page.locator('#agent-list').isHidden(), true);
   });
 });
@@ -624,7 +627,7 @@ test('a held mouse selection and a touch long press defer a due resort until rel
   }, {n: 12, preferences: {viewMode: 'compact', sort: 'cpu'}});
 });
 
-test('switching the saved list to its mobile card fallback immediately resorts', async () => {
+test('switching the saved list to its phone compact fallback immediately resorts', async () => {
   await ui(async ({page}) => {
     assert.notEqual((await bannerIDs(page))[0], ID(0));
     await page.evaluate(id => {
@@ -635,9 +638,9 @@ test('switching the saved list to its mobile card fallback immediately resorts',
     await settle(page);
     assert.notEqual((await bannerIDs(page))[0], ID(0), 'order remains frozen before the resize');
     await page.setViewportSize({width: 390, height: 844});
-    await page.locator('#agents .agent-card').first().waitFor();
+    await page.locator('#agent-compact .compact-card').first().waitFor();
     await settle(page);
-    assert.equal((await fullCardIDs(page))[0], ID(0));
+    assert.equal(await page.locator('#agent-compact .compact-card').first().getAttribute('data-agent-id'), ID(0));
   }, {n: 12, preferences: {viewMode: 'list', sort: 'cpu'}});
 });
 

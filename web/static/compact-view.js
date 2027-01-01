@@ -1,4 +1,4 @@
-/* Compact card grid view. Reuses BannerView.projection, Card.sig3, StatusRow.items and DashboardModel. */
+/* Compact card grid view. Reuses DashboardModel.rowProjection, Card.sig3, StatusRow.items and DashboardModel. */
 (function(root){
  'use strict';
  const M=root.DashboardModel||(typeof require==='function'?require('./dashboard-model.js'):null);
@@ -11,6 +11,7 @@
  function hideAlertTooltip(){
   if(!activeTip)return;
   activeTip.win.removeEventListener('scroll',hideAlertTooltip,true);
+  activeTip.node.ownerDocument?.removeEventListener('pointerdown',onOutsideTip,true);
   activeTip.node.remove();
   activeTip=null;
  }
@@ -40,6 +41,12 @@
   tip.style.top=Math.max(margin,top)+'px';
   activeTip={node:tip,target,win};
   win.addEventListener('scroll',hideAlertTooltip,{capture:true,passive:true});
+  doc.addEventListener('pointerdown',onOutsideTip,true);
+ }
+ function onOutsideTip(event){
+  if(!activeTip)return;
+  if(activeTip.target.contains(event.target)||activeTip.node.contains(event.target))return;
+  hideAlertTooltip();
  }
 
  function alerts(a,{server,catalog,now=Date.now(),flags=null,statusItems=null,diskTone=null,due=null}={}){
@@ -165,8 +172,17 @@
    btn.append(head,meters,sp);
 
    let currentAlerts=[];
-   alertEl.addEventListener('pointerenter',()=>{if(currentAlerts.length)showAlertTooltip(doc,alertEl,currentAlerts);});
-   alertEl.addEventListener('pointerleave',()=>{if(activeTip?.target===alertEl)hideAlertTooltip();});
+   const isTapMode=()=>Boolean(root.matchMedia?.('(max-width:44rem)')?.matches||root.matchMedia?.('(pointer:coarse)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
+   alertEl.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&currentAlerts.length)showAlertTooltip(doc,alertEl,currentAlerts);});
+   alertEl.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&!isTapMode()&&activeTip?.target===alertEl)hideAlertTooltip();});
+   alertEl.addEventListener('click',e=>{
+    if(!currentAlerts.length||!isTapMode())return;
+    if(currentAlerts.length>1||alertEl.scrollWidth>alertEl.clientWidth){
+     e.stopPropagation();
+     if(activeTip?.target===alertEl)hideAlertTooltip();
+     else showAlertTooltip(doc,alertEl,currentAlerts);
+    }
+   });
 
    function update(v,agent,now){
     const lc=v.lifecycle;
@@ -244,7 +260,6 @@
   }
 
   function render(model,prefs,{dirty=null,server,catalog,youtubeRegions,deadline=Infinity,now=Date.now()}={}){
-   const BV=root.BannerView;
    const deferred=new Set(),visible=new Set(),live=new Set(model.list.map(a=>a.agent_id));
    let updates=0;
    const layout=JSON.stringify([model.segmented,model.sections.map(g=>[g.id,prefs.collapsed.includes(g.id),g.items.map(a=>a.agent_id)])]);
@@ -301,7 +316,7 @@
        deferred.add(id);
        if(!cv)continue;
       }else{
-       const v=BV.projection(a,{slot:prefs.latencySlot||1,server,catalog,now,youtubeRegions});
+       const v=M.rowProjection(a,{slot:prefs.latencySlot||1,server,catalog,now,youtubeRegions});
        const offlineMin=v.lifecycle==='offline'&&a.last_seen?Math.floor(Math.max(0,now-a.last_seen)/60000):null;
        const rebootReq=Boolean(a.system_update?.reboot_required||(a.system_checks?.reboot_status==='ok'&&a.system_checks.reboot_required));
        const key=JSON.stringify([v.name,v.lifecycle,v.country,v.countrySource,v.countryHidden,v.old,v.metrics.map(m=>[m.tone,m.text,Math.round(m.fill)]),v.rx,v.tx,v.flags,v.statusItems.faults.map(x=>[x.kind,x.label,x.tone]),v.diskTone,v.due,offlineMin,rebootReq,a.system_update?.reboot?.state||'',a.plan?.usage_bytes,a.plan?.quota_bytes]);

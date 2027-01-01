@@ -126,8 +126,7 @@ func (p *Program) decodeSession(value string) (session, bool) {
 // usable reports whether a session still counts; the caller holds p.mu.
 func (p *Program) usableLocked(id string, created, seen int64, credential string) bool {
 	now := p.o.Now()
-	_, revoked := p.auth.revoked[id]
-	return !revoked && credential == p.auth.credential.Version && credential != p.auth.retired &&
+	return !panelproto.SessionRevoked(p.auth.revoked, id, time.UnixMilli(created), now) && credential == p.auth.credential.Version && credential != p.auth.retired &&
 		now.Sub(time.UnixMilli(created)) < panelproto.SessionLifetime &&
 		time.UnixMilli(created).Sub(now) <= panelproto.ReadMaxAge &&
 		now.Sub(time.UnixMilli(seen)) < panelproto.SessionIdle
@@ -172,8 +171,15 @@ func (p *Program) authenticate(w http.ResponseWriter, r *http.Request) *session 
 	if now.Sub(time.UnixMilli(s.Seen)) >= reissueAfter {
 		s.Seen = now.UnixMilli()
 		p.cookie(w, name, p.encodeSession(s), time.UnixMilli(s.Created).Add(panelproto.SessionLifetime).Sub(now))
+		p.reportBrowserSession(&s)
 	}
 	return &s
+}
+
+// The browser can still sign in and renew its cookie when upstream is lost.
+func (p *Program) reportBrowserSession(s *session) {
+	identity := p.identity(s)
+	go p.fetch("/api/v1/web/session", identity)
 }
 
 // setCredential takes what the channel says is current.
@@ -270,8 +276,7 @@ func (p *Program) revoke(entries []panelproto.Revocation) bool {
 	p.kick(func(s *browserStream) bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		_, revoked := p.auth.revoked[s.session.ID]
-		return revoked
+		return panelproto.SessionRevoked(p.auth.revoked, s.session.ID, time.UnixMilli(s.session.Created), now)
 	})
 	return true
 }
@@ -388,6 +393,7 @@ func (p *Program) serveLogin(w http.ResponseWriter, r *http.Request) {
 	name, _ := panelproto.CookieNames(p.secure)
 	p.cookie(w, name, p.encodeSession(s), panelproto.SessionLifetime)
 	p.cookie(w, loginCookie, "", 0)
+	p.reportBrowserSession(&s)
 	w.Header().Set("Location", "/")
 	w.WriteHeader(http.StatusSeeOther)
 }
@@ -434,5 +440,6 @@ func (p *Program) serveSession(w http.ResponseWriter, r *http.Request, s *sessio
 		CSRFToken   string `json:"csrf_token"`
 		ExpiresAt   int64  `json:"expires_at"`
 		AgentOrigin string `json:"agent_origin"`
-	}{"admin", p.csrf(s.ID), min(s.Created+panelproto.SessionLifetime.Milliseconds(), p.o.Now().Add(panelproto.SessionIdle).UnixMilli()), p.o.Config.AgentOrigin})
+		Remembered  bool   `json:"remembered"`
+	}{"admin", p.csrf(s.ID), min(s.Created+panelproto.SessionLifetime.Milliseconds(), p.o.Now().Add(panelproto.SessionIdle).UnixMilli()), p.o.Config.AgentOrigin, false})
 }

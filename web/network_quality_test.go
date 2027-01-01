@@ -31,12 +31,21 @@ func TestN3EmbeddedFixedLocalQualityDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := -1
-	for _, script := range []string{"agent-state.js", "management.js", "vendor/uplot/uPlot.iife.min.js", "network-quality-core.js", "network-quality.js", "app.js"} {
+	for _, script := range []string{"agent-state.js", "management.js", "network-quality-core.js", "network-quality.js", "app.js"} {
 		index := strings.Index(string(html), `<script src="/`+script+`" defer>`)
 		if index <= previous {
 			t.Fatalf("script dependency order: %s", script)
 		}
 		previous = index
+	}
+	if !strings.Contains(string(html), panelAssetScript("plot", "vendor/uplot/uPlot.iife.min.js")) ||
+		!strings.Contains(string(html), `<template data-panel-assets="plot"><link rel="stylesheet" href="/vendor/uplot/uPlot.min.css"></template>`) {
+		t.Fatal("uPlot script and stylesheet must be embedded in the deferred plot group")
+	}
+	charts := strings.Index(string(html), panelAssetScript("network", "network-status-charts.js"))
+	network := strings.Index(string(html), panelAssetScript("network", "network-status.js"))
+	if charts < 0 || network <= charts {
+		t.Fatal("network group must load network-status-charts.js before network-status.js")
 	}
 	if strings.Count(string(html), `id="network-quality-history"`) != 1 {
 		t.Fatal("must embed exactly one quality history dialog")

@@ -101,7 +101,7 @@ func TestStaticAssetsIdentityUpgradeAndRollback(t *testing.T) {
 			}
 			for i, ref := range original {
 				want := ref[1]
-				if want != "/style.css" && want != "/skin.css" {
+				if want != "/skin.css" && (want != "/style.css" || name == "index.html") {
 					want = target.fingerprints[want[1:]]
 				}
 				if served[i][1] != want {
@@ -304,6 +304,12 @@ func TestStaticAssetsAuthenticationAndNoStoreBoundaries(t *testing.T) {
 	if style.Code != 200 || style.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatal("login style lost original target-only access")
 	}
+	worker := webRequest(app, "GET", "/sw.js", nil, nil)
+	if worker.Code != 200 || worker.Header().Get("Cache-Control") != "private, no-cache" ||
+		!strings.Contains(worker.Header().Get("Content-Type"), "javascript") ||
+		!strings.Contains(worker.Body.String(), app.staticAssets.fingerprints["dashboard-snapshot-db.js"]) {
+		t.Fatalf("dashboard worker: %d %v", worker.Code, worker.Header())
+	}
 	r := httptest.NewRequest("GET", "/style.css", nil)
 	r.Host = "attacker.test"
 	w := httptest.NewRecorder()
@@ -386,8 +392,9 @@ func TestStaticAssetsStartupOnlyAndPerAppIsolation(t *testing.T) {
 		}
 	}
 	t.Logf("startup directory: legacy=%d immutable=%d page aliases=%d retained bytes=%d", len(b.legacy), len(b.immutable), len(b.pages), retained)
-	// Device scores add three assets, R45 adds the backup settings controller, S2 adds status-row.js, v1.6.0 adds outbound-canvas.js/css, v1.7.0 adds hardware-panel.js/css and batch-operations.js/css, v1.8.2 adds clock-widget.js, v1.9.0 adds ha-settings.js, and v2.1.0 adds compact-view.js/css. The cap is 4 MiB.
-	if len(b.legacy) != 360 || retained > 4<<20 {
+	// Device scores add three assets, R45 adds the backup settings controller, S2 adds status-row.js, v1.6.0 adds outbound-canvas.js/css, v1.7.0 adds hardware-panel.js/css and batch-operations.js/css, v1.8.2 adds clock-widget.js, v1.9.0 adds ha-settings.js, and v2.1.0 adds compact-view.js/css. The cap is 8 MiB.
+	// The dashboard loader adds one registered asset; v2.2.0 phone UI adds mobile.css, mobile-ui.js and mobile-outbounds.js.
+	if len(b.legacy) != 370 || retained > 8<<20 {
 		t.Fatal("unexpected resource footprint")
 	}
 }

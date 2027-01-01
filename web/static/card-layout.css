@@ -11,7 +11,7 @@ body>header,body>main,body>footer{width:calc(100% - 56px);max-width:2100px}body>
 .agent-card .name > span { flex: 0 1 auto; }
 .agent-card .name .public-egress { display: flex; flex: none; gap: 2px; margin-left: 4px; }
 .agent-card .name .public-egress-item { display: block; flex: none; width: 17px; height: 15px; padding: 0; border: 0; border-radius: 3px; background: var(--color-surface-02); font: 600 9px/15px ui-monospace, monospace; text-align: center; color: var(--color-text-02); cursor: help; }
-.agent-card .name .public-egress-tip { display: none; position: absolute; z-index: 60; left: 0; right: 0; top: 41px; padding: 9px; border: 1px solid var(--color-line-02); border-radius: 8px; background: var(--color-surface-03); box-shadow: 0 4px 12px var(--color-shadow-01); color: var(--color-text-03); font: 12px/1.6 system-ui; white-space: normal; overflow-wrap: anywhere; }
+.agent-card .name .public-egress-tip { display: none; position: absolute; z-index: 60; left: 0; right: 0; top: 41px; padding: 9px; border: 1px solid var(--color-line-02); border-radius: 8px; background: var(--color-surface-03); box-shadow: 0 4px 12px var(--color-shadow-01); color: var(--color-text-03); font: 12px/1.6 "Probe Flags", system-ui; white-space: normal; overflow-wrap: anywhere; }
 .agent-card .public-egress-item:not(.tip-dismissed):is(:hover,:focus) + .public-egress-tip,
 .agent-card .name .public-egress-item:not(.tip-dismissed) + .public-egress-tip:hover { display: block; }
 .agent-card .public-egress-item:focus-visible { outline: 1px solid var(--color-line-03); outline-offset: 1px; }

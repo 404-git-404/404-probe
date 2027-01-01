@@ -6,7 +6,7 @@ const SCREENS=process.env.V131_SCREENS;
 const testCases=[
  ['编辑套餐','#plan-dialog',`openPlanDialog(agents.get('${ID(0)}'))`,'#plan-renewal-price'],
  ['流量配额','#plan-dialog',`openPlanDialog(agents.get('${ID(0)}'),null,'quota')`,'#plan-traffic-enabled'],
- ['续费','#renewal-dialog',`planRenewal.open('${ID(0)}')`],
+ ['续费','#renewal-dialog',`openPlanRenewal(agents.get('${ID(0)}'))`],
  ['详情','#device-details',`deviceDetails.open('${ID(0)}')`],
  ['分组和标签','#organization-dialog',`organizationDialogs.openAssignment('${ID(0)}')`,'#organization-tag-input'],
  ['管理分组和标签','#organization-manage-dialog',`organizationDialogs.openManage('groups')`,'#organization-create-name'],
@@ -51,7 +51,7 @@ async function run(theme,browser){
   }
   console.log('PASS '+theme+' '+name+' close, Esc, backdrop'+(field?', value comparison, keep, discard, cancel':''));
  }
- await p.evaluate(id=>planRenewal.open(id),ID(1));await p.locator('#renewal-dates').waitFor();assert.equal(await p.locator('#renewal-go').isVisible(),false);assert.equal(await p.getByText('还没填续费网址',{exact:false}).count(),0);await shot('renewal-no-url');await p.keyboard.press('Escape');
+ await p.evaluate(id=>openPlanRenewal(agents.get(id)),ID(1));await p.locator('#renewal-dates').waitFor();assert.equal(await p.locator('#renewal-go').isVisible(),false);assert.equal(await p.getByText('还没填续费网址',{exact:false}).count(),0);await shot('renewal-no-url');await p.keyboard.press('Escape');
  // Details' custom range is a draft until applied; abandoning it must not survive reopening.
  const details= p.locator('#device-details');
  const openCustom=async()=>{await p.evaluate(id=>deviceDetails.open(id,'resources'),ID(0));if(!await details.locator('.details-custom').isVisible())await details.getByRole('button',{name:'自定义时间…',exact:true}).click();};
@@ -79,9 +79,9 @@ async function run(theme,browser){
  await openPicker();await changed(p,picker.locator('select'));await p.keyboard.press('Escape');await prompt(p);await drop(p,'dialog[aria-label="从其他设备复制"]');
  await openPicker();await changed(p,picker.locator('select'));await picker.getByRole('button',{name:'取消',exact:true}).click();await picker.waitFor({state:'detached'});assert.equal(await p.locator('#action-confirm[open]').count(),0);
  await openPicker();await outside(p,picker);await picker.waitFor({state:'detached'});await p.locator('[data-nq-field=cancel]').click();console.log('PASS '+theme+' copy picker value comparison, keep, revert, discard, cancel and backdrop');
- // Nested copy picker and mobile shell are separate native dialogs.
+ // Nested copy picker and the phone filter sheet each close on their own.
  await p.evaluate(id=>networkQuality.openSettings(id),ID(0));await p.locator('[data-nq-field=copy]').click();const copy=p.getByRole('dialog',{name:'从其他设备复制',exact:true});await copy.waitFor();assert.equal(await copy.locator('button').filter({hasText:/^[×✕]$/}).count(),0);await p.keyboard.press('Escape');await copy.waitFor({state:'detached'});await p.keyboard.press('Escape');
- await p.setViewportSize({width:390,height:844});await p.locator('#panel-mobile-open').click();await p.keyboard.press('Escape');await waitClosed(p,'#panel-mobile-dialog');await p.locator('#panel-mobile-open').click();await outside(p,p.locator('#panel-mobile-dialog'));await waitClosed(p,'#panel-mobile-dialog');console.log('PASS '+theme+' copy picker and mobile panel');
+ await p.setViewportSize({width:390,height:844});const filter=p.locator('.m-top [aria-label="筛选和排序"]'),sheet=p.locator('#m-sheet-filter');await filter.click();await sheet.waitFor();await p.keyboard.press('Escape');await sheet.waitFor({state:'hidden'});await filter.click();await sheet.waitFor();await p.locator('#m-mask').click({position:{x:5,y:5}});await sheet.waitFor({state:'hidden'});console.log('PASS '+theme+' copy picker and phone sheet');
  assert.deepEqual(f.errors,[]);
  }finally{await f.close();}
 }

@@ -35,8 +35,23 @@ func registerStandby(t *testing.T, config Config) {
 	}
 }
 
+// clockFromNow is clockAt anchored at the present, for a test whose lease times
+// are compared with the times of data written on the real clock.
+func clockFromNow(offset *atomic.Int64) func() (moment, error) {
+	start := time.Now()
+	return func() (moment, error) {
+		n := time.Duration(offset.Load())
+		return moment{wall: start.Add(n), boot: n}, nil
+	}
+}
+
 // prepare changes the store before the Authority's background work reads it.
 func fixtureAuthority(t *testing.T, f fixture, auto bool, offset *atomic.Int64, prepare ...func(*LeaseStore)) (*Authority, *LeaseStore) {
+	t.Helper()
+	return fixtureAuthorityClock(t, f, auto, clockAt(offset), prepare...)
+}
+
+func fixtureAuthorityClock(t *testing.T, f fixture, auto bool, clock func() (moment, error), prepare ...func(*LeaseStore)) (*Authority, *LeaseStore) {
 	t.Helper()
 	leases, err := OpenLeaseStore(f.primary)
 	must(t, err)
@@ -47,7 +62,7 @@ func fixtureAuthority(t *testing.T, f fixture, auto bool, offset *atomic.Int64, 
 	for _, change := range prepare {
 		change(leases)
 	}
-	a, err := startAuthority(f.ctx, leases, l, etag, f.db, f.dir, fixtureVersion, l.Schema, clockAt(offset))
+	a, err := startAuthority(f.ctx, leases, l, etag, f.db, f.dir, fixtureVersion, l.Schema, clock)
 	must(t, err)
 	t.Cleanup(a.Close)
 	must(t, a.MarkServing())
@@ -178,8 +193,11 @@ func TestAutomaticAndPlannedInstallAdvanceTheReplica(t *testing.T) {
 			must(t, p.publish(f.ctx))
 			_, err = store.CheckpointWAL(f.ctx)
 			must(t, err)
+			// The automatic claim compares the lease's renewal with the copy's
+			// own time, so both have to come from the same clock.
 			var offset atomic.Int64
-			a, leases := fixtureAuthority(t, f, kind == "auto", &offset)
+			clock := clockFromNow(&offset)
+			a, leases := fixtureAuthorityClock(t, f, kind == "auto", clock)
 			ctx, cancel := context.WithCancel(f.ctx)
 			defer cancel()
 			runtime := filepath.Join(f.dir, "b-run")
@@ -221,7 +239,7 @@ func TestAutomaticAndPlannedInstallAdvanceTheReplica(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d.now = clockAt(&offset)
+			d.now = clock
 			defer d.stopReplica()
 			if err := d.step(ctx); err != nil && kind != "auto" {
 				t.Fatal(err)
@@ -229,6 +247,15 @@ func TestAutomaticAndPlannedInstallAdvanceTheReplica(t *testing.T) {
 			position := p.Status()
 			switch kind {
 			case "auto":
+				// The claim checks how far behind the copy is only once the
+				// replica has recorded its progress; wait so it always does.
+				for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					if local, err := readReplicaProgress(d.replica); err == nil && !local.At.IsZero() {
+						break
+					} else if time.Now().After(deadline) {
+						t.Fatal("the replica recorded no progress")
+					}
+				}
 				offset.Store(int64(staleLease))
 				if a.Valid() {
 					t.Fatal("A retained serving after expiry")

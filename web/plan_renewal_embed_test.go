@@ -33,8 +33,9 @@ func TestPlanRenewalEmbeddedLocalAssetsAndNativeDialog(t *testing.T) {
 			t.Fatalf("missing or duplicate renewal-%s", id)
 		}
 	}
-	if strings.Index(html, `<script src="/plan-renewal.js" defer>`) > strings.Index(html, `<script src="/app.js" defer>`) {
-		t.Fatal("module must precede actual app")
+	if !strings.Contains(html, panelAssetScript("plans", "plan-renewal.js")) ||
+		!strings.Contains(html, `<template data-panel-assets="plans"><link rel="stylesheet" href="/plan-renewal.css"></template>`) {
+		t.Fatal("renewal script and stylesheet must be embedded in the deferred plans group")
 	}
 	css, _ := fs.ReadFile(static, "plan-renewal.css")
 	for _, rule := range []string{"position:fixed", "flex-shrink:0", "max-height:30dvh", "overflow-wrap:anywhere", "height:100dvh", "[hidden]"} {

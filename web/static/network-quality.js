@@ -6,7 +6,7 @@
   const C=root.NetworkQualityCore||(typeof require==='function'?require('./network-quality-core.js'):null);
   const OUTDATED='页面已过期，请刷新',CONFLICT='配置已被其他页面修改',CONFIG_REFRESH_MS=30000,SUMMARY_FRESH_MS=25000;
   function create({document:doc=root.document,fetcher=(...args)=>root.fetch(...args),csrf=()=>'',unauthorized=()=>root.location.assign('/login'),
-    state=root.AgentState,management=root.Management,Plot=root.uPlot,Observer=root.IntersectionObserver,Resize=root.ResizeObserver,
+    state=root.AgentState,management=root.Management,Plot,Observer=root.IntersectionObserver,Resize=root.ResizeObserver,
     interval=root.setInterval,clear=root.clearInterval,now=()=>Date.now(),coordinator=null,historyHost=null,onConfig=null,onFamily=null,onEditLibraryTarget=null}={}) {
     const cards=new Map(),queue=coordinator||C.coordinator({now}),dialogOwner={};
     let closed=false,panel=null,history=null,plot=null,resize=null,timer=null,wasHidden=doc.hidden;
@@ -123,8 +123,10 @@
       faceA.append(tip);
     }
     const hideTips=()=>hideTip();
+    const dismissOutsideTip=event=>{if(activeTip&&!activeTip.cell?.contains?.(event.target)&&!activeTip.card.tip.contains(event.target))hideTip();};
     root.addEventListener?.('scroll',hideTips,{capture:true,passive:true});
     root.addEventListener?.('resize',hideTips,{passive:true});
+    doc.addEventListener?.('pointerdown',dismissOutsideTip,{capture:true,passive:true});
     function showTip(card,cell) {
       const text=cell.tipText;
       if(!text||!cell.isConnected||!cell.getClientRects().length){hideTip(card);return;}
@@ -152,8 +154,10 @@
       head.append(title,sub,tabs,settings);
       const content=el('div','nq7-rows');card.rows=new Map();
       const tip=el('div','nq7-tip');tip.hidden=true;tip.setAttribute('role','tooltip');
-      content.addEventListener('pointerover',event=>{const cell=event.target?.closest?.('.nq7-b[data-i]');if(cell)showTip(card,cell);});
-      content.addEventListener('pointerout',event=>{if(!event.relatedTarget?.closest?.('.nq7-b[data-i]'))hideTip(card);});content.addEventListener('pointerleave',()=>hideTip(card));
+      const isTouchInput=event=>event?.pointerType==='touch'||Boolean(root.matchMedia?.('(pointer:coarse)')?.matches||root.matchMedia?.('(hover:none)')?.matches);
+      content.addEventListener('pointerover',event=>{if(isTouchInput(event))return;const cell=event.target?.closest?.('.nq7-b[data-i]');if(cell)showTip(card,cell);});
+      content.addEventListener('pointerout',event=>{if(isTouchInput(event))return;if(!event.relatedTarget?.closest?.('.nq7-b[data-i]'))hideTip(card);});content.addEventListener('pointerleave',event=>{if(isTouchInput(event))return;hideTip(card);});
+      content.addEventListener('click',event=>{if(!isTouchInput(event))return;const cell=event.target?.closest?.('.nq7-b[data-i]');if(!cell)return;event.stopPropagation();if(activeTip?.card===card&&activeTip.cell===cell){hideTip(card);}else{showTip(card,cell);}});
       faceA.append(head,content,tip);
       Object.assign(card,{faceA,head,sub,tabs,content,tip});
       card.node.append(faceA);
@@ -746,10 +750,18 @@
       const adapted=C.columns(h.data?.blocks,h.target.protocol,h.kind),data=adapted.data;
       const measured=data[0].filter((_x,i)=>data.slice(1).some(col=>C.finite(col[i]))).length;
       if(measured<2){chart.append(el('p','nq-empty',measured===1?'只有一个数据点':'暂无数据'));return;}
-      if(!Plot){chart.append(el('p','nq-empty','本地图表库未加载'));return;}
+      const Chart = Plot === undefined ? root.uPlot : Plot;
+      if(!Chart || (root.PanelAssets && Plot === undefined && !root.PanelAssets.ready('plot'))){
+        if(root.PanelAssets && Plot === undefined) root.PanelAssets.run('plot',renderHistory,{
+          host:chart,valid:()=>history===h&&historyActive(h),
+          restore:{type:'network-plot',id:h.card.id,target:h.target.id,family:h.target.family,kind:h.kind,hours:h.hours},
+        });
+        else chart.append(el('p','nq-empty','本地图表库未加载'));
+        return;
+      }
       const color=root.getComputedStyle?.(dialog)?.color||colorToken('text-77');
       const width=()=>Math.max(240,Math.floor(chart.getBoundingClientRect().width));
-      plot=new Plot({width:width(),height:320,legend:{show:true},cursor:{drag:{x:false,y:false}},
+      plot=new Chart({width:width(),height:320,legend:{show:true},cursor:{drag:{x:false,y:false}},
         scales:{x:{time:true},y:h.kind==='ratio'?{range:()=>[0,100]}:{auto:true}},
         axes:[{stroke:color,grid:{stroke:colorToken('text-78')}},{stroke:color,font:AXIS_FONT,grid:{stroke:colorToken('text-78')},values:(_u,ticks)=>axisLabels(ticks,h.kind),size:(_u,values)=>axisWidth(values)}],
         series:[{},...data.slice(1).map((_col,i)=>({label:h.kind==='latency'?(i===0?'P50':'P95'):r.label,stroke:i===0?colorToken('text-79'):colorToken('text-80'),spanGaps:false,width:2}))],
@@ -788,12 +800,21 @@
       openSettings(id,trigger){const c=cards.get(id);if(c)openPanel(c,trigger);},
       historyTargets(id){const c=cards.get(id);return (c?.config?.targets||[]).filter(t=>t.id).map(t=>({...t,label:`${C.slotLabel(c.config,t.slot)} · ${t.protocol.toUpperCase()} · ${t.family==='ipv4'?'V4':'V6'}${t.status==='active'?'':' · 当前未检测'}`}));},
       ensureHistoryTargets(id){const c=cards.get(id);return c&&!c.config?loadConfig(c,true):Promise.resolve();},
-      close(){root.removeEventListener?.('scroll',hideTips,true);root.removeEventListener?.('resize',hideTips);closed=true;if(timer)clear(timer);observer?.disconnect();closePanel(true);closeHistory();for(const c of [...cards.values()])retire(c);queue.release(dialogOwner);if(!coordinator)queue.close();
+      close(){root.removeEventListener?.('scroll',hideTips,true);root.removeEventListener?.('resize',hideTips);doc.removeEventListener?.('pointerdown',dismissOutsideTip,true);closed=true;if(timer)clear(timer);observer?.disconnect();closePanel(true);closeHistory();for(const c of [...cards.values()])retire(c);queue.release(dialogOwner);if(!coordinator)queue.close();
       doc.removeEventListener('keydown',keydown);root.removeEventListener?.('404-probe:themechange',themeChanged);root.removeEventListener?.('404-probe:network-targets-changed',targetsChanged);doc.removeEventListener('visibilitychange',visibility);
       if(!observer){root.removeEventListener?.('scroll',fallbackVisibility);root.removeEventListener?.('resize',fallbackVisibility);}
       dialog.removeEventListener('cancel',cancelDialog);dialog.removeEventListener('close',dialogClosed);dialog.removeEventListener('click',backdrop);},
       // Production lifecycle hooks exposed for deterministic synthetic verification.
       snapshot:()=>({requests:queue.snapshot(),cards:cards.size,panel:panel?{dirty:dirty(panel),base:panel.base,draft:structuredClone(panel.draft),enabled:panel.draftEnabled,guard:panel.guard,message:panel.message,outdated:panel.outdated}:null,history:history?{target:history.target.id,family:history.target.family,hours:history.hours,kind:history.kind}:null}),
+      async restoreHistory({id,target,family,kind,hours}){
+        const card=cards.get(id);
+        if(!card)return;
+        await loadConfig(card,true);
+        const selected=card.config?.targets?.find(item=>item.id===target&&item.family===family);
+        if(!selected||closed)return;
+        openHistory(card,selected,kind);
+        if(hours!==history?.hours)changeHistory('hours',hours);
+      },
       releaseHistory:closeHistory,
       openHistoryFor(id,targetId,family,kind,trigger){const card=cards.get(id),target=card?.config?.targets?.find(t=>t.id===targetId&&t.family===family);if(!target||!['latency','ratio'].includes(kind))return false;
         // Asked for what is already open (the page restores its history after every configuration change): nothing to do.

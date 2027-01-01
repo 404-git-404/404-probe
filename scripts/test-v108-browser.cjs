@@ -61,6 +61,7 @@ before(async()=>{
 });
 after(async()=>{await browser?.close();if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}});
 async function open(s='normal',width=1000){scenario=s;const page=await browser.newPage({viewport:{width,height:800},deviceScaleFactor:2});const errors=[];
+ if(width<=704)await page.addInitScript(()=>localStorage.setItem('404-probe.dashboard.v1',JSON.stringify({version:1,viewMode:'cards'})));
  page.on('pageerror',e=>errors.push(e.message));await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
  await page.goto(base);await page.waitForSelector('.nq7-row');if(s!=='real')await page.waitForFunction(()=>document.querySelector('.c7-rate')?.textContent.includes('369'));await page.waitForTimeout(200);
  // Two design-width cards fit on the page; screenshot a single 400px production card.
@@ -180,6 +181,7 @@ test('R44 production homepage at desktop/390 keeps the full-width traffic face r
 
 test('updater diagnostics occur once with one version-bound link, including already-latest and legacy fallback',browserOptions,async()=>{
  const {page,errors}=await open();try{
+  await page.evaluate(()=>globalThis.PanelAssets?.run('details',()=>{}));
   const rows=await page.evaluate(()=>{
    return [
     {health:{status:'identity_mismatch'},code:'updater_identity_mismatch',version:'v1.0.7'},

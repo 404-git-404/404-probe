@@ -417,7 +417,147 @@
     }
     return {trigger, compactTrigger, refresh, hide, sync: ids => {const live=new Set(ids);for(const cache of [triggers,compactTriggers])for(const id of cache.keys())if(!live.has(id)){cache.delete(id);if(activeID===id)hide();}}, refreshActive: () => { if (activeID) refresh(activeID); }};
   }
-  const api = {create, view, reason, errors, translateError, statusText};
+  function translateDelayError(code) {
+    switch (code) {
+      case 'unsupported': return '需升级 Agent';
+      case 'delay_running': return '正在测试，请稍候';
+      case 'offline': return '机器离线';
+      case 'clash_unavailable': return 'Clash API 不可用';
+      case 'invalid_names': return '节点已变化，请刷新后重试';
+      default: return '测试失败';
+    }
+  }
+  function createDelayTester({fetcher, csrf, unauthorized = () => {}, pollMs = 1000, maxBatchNames = 64} = {}) {
+    let run = null, pollTimer = null, pollController = null;
+    function stop() {
+      clearTimeout(pollTimer); pollTimer = null;
+      pollController?.abort(); pollController = null;
+      run?.post?.abort();
+      run = null;
+    }
+    function start(agentID, rawNames, {onResult = () => {}, onError = () => {}, onDone = () => {}} = {}) {
+      const names = [...new Set((rawNames || []).filter(n => typeof n === 'string' && n))];
+      if (!names.length) return false;
+      if (run) { onError('delay_running', translateDelayError('delay_running')); return false; }
+      const token = csrf();
+      if (!token) { onError('', '测试失败：等待安全会话'); return false; }
+      const activeRun = {
+        url: `/api/v1/web/agents/${encodeURIComponent(agentID)}/outbound-delay`,
+        names, token, post: null, next: 0, batch: null, onResult, onError, onDone,
+      };
+      run = activeRun;
+      const finish = () => {
+        if (run !== activeRun) return;
+        stop();
+        activeRun.onDone();
+      };
+      const step = () => {
+        if (run !== activeRun) return;
+        if (activeRun.batch) {
+          if (activeRun.batch.requestId && pollTimer === null && !pollController) {
+            pollTimer = setTimeout(() => { pollTimer = null; void pollOnce(activeRun.batch); }, pollMs);
+          }
+        } else if (activeRun.next < activeRun.names.length) {
+          void submitBatch();
+        } else {
+          finish();
+        }
+      };
+      const pollOnce = async batch => {
+        if (run !== activeRun) return;
+        const controller = new AbortController();
+        pollController = controller;
+        const current = () => run === activeRun && pollController === controller;
+        const failBatch = () => {
+          for (const name of batch.names) activeRun.onResult(name, {state: 'failed', text: '测试失败'});
+        };
+        try {
+          const res = await fetcher(`${activeRun.url}/${encodeURIComponent(batch.requestId)}`, {cache: 'no-store', signal: controller.signal});
+          if (!current()) return;
+          if (res.status === 401) { finish(); unauthorized(); return; }
+          const body = await res.json().catch(() => null);
+          if (!current()) return;
+          if (!res.ok || !['pending', 'done', 'failed'].includes(body?.state)) {
+            failBatch(); finish(); return;
+          }
+          if (body.state === 'pending') return;
+          if (body.state === 'done') {
+            const results = new Map();
+            for (const item of Array.isArray(body.results) ? body.results : []) {
+              if (typeof item?.name === 'string') results.set(item.name, item);
+            }
+            for (const name of batch.names) {
+              const item = results.get(name);
+              const passed = !item?.error && Number.isFinite(item?.delay_ms);
+              activeRun.onResult(name, passed && item.delay_ms === 0
+                ? {state: 'error', text: '超时'}
+                : passed ? {state: 'ok', ms: item.delay_ms, text: `${Math.round(item.delay_ms)} ms`}
+                : {state: 'error', text: '不通'});
+            }
+          } else if (body.error_code === 'unsupported') {
+            for (const name of batch.names) activeRun.onResult(name, null);
+            finish();
+            activeRun.onError('unsupported', translateDelayError('unsupported'));
+            return;
+          } else {
+            failBatch();
+            if (body.error_code && body.error_code !== 'timeout') {
+              activeRun.onError(body.error_code, translateDelayError(body.error_code));
+            }
+          }
+          activeRun.batch = null;
+        } catch {
+          if (current()) { failBatch(); finish(); }
+        } finally {
+          if (pollController === controller) { pollController = null; step(); }
+        }
+      };
+      const submitBatch = async () => {
+        const batchNames = activeRun.names.slice(activeRun.next, activeRun.next + maxBatchNames);
+        activeRun.next += batchNames.length;
+        const batch = {names: batchNames, requestId: ''};
+        const controller = new AbortController();
+        activeRun.batch = batch;
+        activeRun.post = controller;
+        for (const name of batchNames) activeRun.onResult(name, {state: 'testing', text: '测试中…'});
+        const rejectBatch = (code, message) => {
+          for (const name of batchNames) activeRun.onResult(name, null);
+          finish();
+          activeRun.onError(code, message);
+        };
+        try {
+          const res = await fetcher(activeRun.url, {
+            method: 'POST', cache: 'no-store', signal: controller.signal,
+            headers: {'Content-Type': 'application/json', 'X-CSRF-Token': activeRun.token},
+            body: JSON.stringify({names: batchNames}),
+          });
+          if (run !== activeRun) return;
+          if (res.status === 401) { finish(); unauthorized(); return; }
+          const body = await res.json().catch(() => null);
+          if (run !== activeRun) return;
+          activeRun.post = null;
+          if (!res.ok) {
+            const code = body?.error?.code || body?.code || '';
+            const panelError = code === 'panel_upstream_lost' || code === 'outcome_unknown';
+            rejectBatch(code, (panelError && body?.error?.message) || translateDelayError(code));
+            return;
+          }
+          if (typeof body?.request_id !== 'string' || !body.request_id) {
+            rejectBatch('', '测试失败');
+            return;
+          }
+          batch.requestId = body.request_id;
+          step();
+        } catch {
+          if (run === activeRun) { activeRun.post = null; rejectBatch('', '测试失败'); }
+        }
+      };
+      step();
+      return true;
+    }
+    return {start, stop, active: () => Boolean(run)};
+  }
+  const api = {create, view, reason, errors, translateError, statusText, translateDelayError, createDelayTester};
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.Selector = api;
 })(typeof globalThis === 'object' ? globalThis : this);

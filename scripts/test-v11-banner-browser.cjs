@@ -26,14 +26,21 @@ test('startup disk failure stays red offline in the list and card until recovery
  };
  assert.ok(await badge.evaluate(danger));
  assert.equal(count(await overview.textContent()),count(before)+1);
+ // A phone shows compact cards, so the label is the card's alert there.
  await p.setViewportSize({width:390,height:844});
+ const compactBadge=p.locator(`.compact-card[data-agent-id="${id}"] .compact-alert`);
+ await compactBadge.waitFor();
+ assert.equal(await compactBadge.textContent(),label);
+ assert.ok(await compactBadge.evaluate(danger));
+ await p.setViewportSize({width:1920,height:1200});
+ await p.locator('[data-view=cards]').click();
  const card=p.locator(`.agent-card[data-agent-id="${id}"]`),cardBadge=card.getByText(label,{exact:true});
  await cardBadge.waitFor();
  assert.ok(await cardBadge.evaluate(danger));
  Object.assign(agent,healthy,{startup_disk_failure:false});
  publish();
  await cardBadge.waitFor({state:'hidden'});
- await p.setViewportSize({width:1920,height:1200});
+ await p.locator('[data-view=list]').click();
  await row(p,0).waitFor();
  assert.equal(await badge.count(),0);
  assert.equal(await overview.textContent(),before);
@@ -66,7 +73,7 @@ test('explicit resource resort uses the same newer runtime value displayed in th
 test('SSE, actual 15-second calibration and EventSource reconnect preserve order and nodes',()=>ui(async({page:p,f})=>{
  await p.locator('[data-sort=cpu]').click();await settle(p);const before=await order(p);await p.evaluate(()=>{window.__rowNodes=[...document.querySelectorAll('.banner-row')];window.__rowMutations=0;window.__watch=new MutationObserver(ms=>{__rowMutations+=ms.filter(m=>m.type==='childList'&&[...m.addedNodes,...m.removedNodes].some(n=>n.classList?.contains('banner-row'))).length;});__watch.observe(document.querySelector('#agent-list'),{childList:true,subtree:true});});
  f.state.items[0].state.cpu_percent=99;f.state.items[0].state.collected_at=Date.now();f.state.items[0].resources.cpu_percent=99;f.publish('agent',{agent_id:ID(0),state:f.state.items[0].state});await p.waitForFunction(()=>document.querySelector('.banner-row[data-agent-id=\"00000000000000000000000000000001\"] [data-column=cpu] small').textContent==='99%');assert.deepEqual(await order(p),before);
- const reads=f.requests.filter(r=>r.path==='/api/v1/web/dashboard'&&!r.query).length;await p.waitForFunction(()=>document.querySelector('#stream').textContent==='实时连接');await p.waitForTimeout(15500);assert(f.requests.filter(r=>r.path==='/api/v1/web/dashboard'&&!r.query).length>reads);assert.deepEqual(await order(p),before);
+ const reads=f.requests.filter(r=>r.path==='/api/v1/web/dashboard'&&!r.query).length;await p.waitForFunction(()=>document.querySelector('#stream.live'));await p.waitForTimeout(15500);assert(f.requests.filter(r=>r.path==='/api/v1/web/dashboard'&&!r.query).length>reads);assert.deepEqual(await order(p),before);
  f.disconnect();await p.waitForTimeout(4000);assert.deepEqual(await order(p),before);assert.equal(await p.evaluate(()=>__rowNodes.every(n=>n===document.querySelector(`.banner-row[data-agent-id="${n.dataset.agentId}"]`))),true);assert.equal(await p.evaluate(()=>__rowMutations),0);
 }));
 test('new devices append to the frozen order; grouping reprojects the sorted baseline',()=>ui(async({page:p,f})=>{
@@ -102,7 +109,7 @@ test('traffic modes and independent price/renewal formatter',()=>ui(async({page:
  const values=await p.evaluate(id=>{const a=agents.get(id),base={...a,plan:null};return [BannerView.projection(base).traffic.text,BannerView.price({currency:'CNY',renewal_price:'88.48',renewal_price_period:'yearly'}),BannerView.price({renewal_price:'0'}),BannerView.renewal({...a,plan:{},renewal:null}),BannerView.projection({...a,plan:{traffic_mode:'sum',usage_bytes:100,quota_bytes:null},dashboard_traffic:{known:true}}).traffic.text,BannerView.projection({...a,dashboard_traffic:{known:true,stale:true}}).traffic.text];},ID(0));assert.deepEqual(values,['无流量套餐','¥88.48 / 年','免费','长期','100 B · 无限','数据陈旧']);assert(await row(p,1).locator('[data-due=due_soon]').count());
 }));
 test('row opens unified details; width fits names then caps; all columns survive narrow sticky scroll',()=>ui(async({page:p,f})=>{
- await row(p,0).locator('.banner-name').click();assert(await p.locator('#device-details').isVisible());await p.keyboard.press('Escape');
+ await row(p,0).locator('.banner-name').click();await p.locator('#device-details[open]').waitFor();await p.keyboard.press('Escape');
  const cell=row(p,0).locator('[data-column=name]');
  const name=row(p,0).locator('.banner-name');
  async function rename(items,value){
@@ -133,11 +140,10 @@ test('navigation shows grouped and flat rows, keeps the rail aligned and uses on
  assert.equal(await p.locator('.banner-group-header:visible').count(),1);
  await p.locator('#dashboard-devices > summary').click();await settle(p);
  assert.equal(await p.locator('.banner-group-header:visible').count(),0);
- await p.locator('#dashboard-network').click();await settle(p);
- assert(await p.locator('#network-placeholder').isVisible());
+ await p.locator('#dashboard-network').click();await p.locator('#network-placeholder').waitFor();
  assert.equal(await p.locator('#dashboard-toolbar').isVisible(),false);
  await p.reload();await p.waitForFunction(()=>dashboardData.ready()&&!renderFrame);
- assert(await p.locator('#network-placeholder').isVisible());
+ await p.locator('#network-placeholder').waitFor();
  await p.locator('#panel-collapse').click();
  assert(await p.locator('#dashboard-network svg').isVisible());
  assert.equal(await p.locator('#dashboard-network span').isVisible(),false);

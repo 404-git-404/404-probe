@@ -36,35 +36,12 @@ test('short windows scroll navigation independently and enforce two-level accord
  assert.equal(await p.locator('#dashboard-statuses').evaluate(n=>n.open),true);
  await p.locator('#dashboard-groups > summary').click();
  await p.locator('#manage-groups').click();
- assert(await p.locator('#organization-manage-dialog').isVisible());
+ await p.locator('#organization-manage-dialog[open]').waitFor();
 }));
-test('390px overlay closes on backdrop, left swipe and Escape, preserving stacked scroll locking',()=>ui(async({page:p})=>{
- const opener=p.locator('#panel-mobile-open'), dialog=p.locator('#panel-mobile-dialog');
+test('a phone has no drawer: bottom tabs replace the menu button and side panel',()=>ui(async({page:p})=>{
+ assert.equal(await p.locator('#panel-mobile-open').isVisible(),false);
  assert.equal(await p.locator('#dashboard-panel').isVisible(),false);
- await opener.click();
- assert(await dialog.isVisible());
- assert.equal(await p.evaluate(()=>document.body.style.overflow),'hidden');
- assert((await dialog.boundingBox()).width<=390*.75);
- assert.equal(await dialog.locator('#panel-mobile-close').count(),0);
- await p.mouse.click(380,250);
- assert.equal(await dialog.isVisible(),false);
- await opener.click();
- await dialog.evaluate(n=>{
-  for(const [type,x] of [['touchstart',215],['touchend',85]]){
-   const touch=new Touch({identifier:1,target:n,clientX:x,clientY:120});
-   n.dispatchEvent(new TouchEvent(type,{touches:type==='touchstart'?[touch]:[],changedTouches:[touch],bubbles:true}));
-  }
- });
- assert.equal(await dialog.isVisible(),false);
- assert.equal(await p.evaluate(()=>document.activeElement.id),'panel-mobile-open');
- await opener.click();
- await p.keyboard.press('Shift+Tab');
- assert(await dialog.evaluate(n=>n.contains(document.activeElement)));
- await p.evaluate(()=>{const d=document.createElement('dialog');document.body.append(d);DialogShell.attach(d).open();});
- await p.keyboard.press('Escape');
- assert.equal(await p.evaluate(()=>document.body.style.overflow),'hidden');
- await p.keyboard.press('Escape');
- assert.equal(await p.evaluate(()=>document.body.style.overflow),'');
+ assert.deepEqual(await p.locator('#m-tabs button').allTextContents(),['设备','网络','出站','设置']);
 },{width:390,height:844}));
 test('group, tag, country and status filters intersect and Devices row clears all filters',()=>ui(async({page:p})=>{
  const online=await p.locator('#overview-online').textContent();

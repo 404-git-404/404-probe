@@ -79,7 +79,8 @@ func TestPageReferencesAreServed(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"/vendor/flag-icons/4x3/us.svg", "/vendor/flag-icons/4x3/fr.svg", "/vendor/card-icons/debian.svg", "/vendor/card-icons/generic.svg", "/score-stamps.svg"} {
+	const flagFont = "/vendor/flag-font/TwemojiCountryFlags.woff2"
+	for _, name := range []string{"/vendor/flag-icons/4x3/us.svg", "/vendor/flag-icons/4x3/fr.svg", "/vendor/card-icons/debian.svg", "/vendor/card-icons/generic.svg", "/score-stamps.svg", flagFont} {
 		if !wanted[name] {
 			t.Fatalf("the search missed %s", name)
 		}
@@ -97,14 +98,23 @@ func TestPageReferencesAreServed(t *testing.T) {
 			t.Errorf("%s before logging in: %d", name, got.status)
 		}
 	}
+	const flag = "/vendor/flag-icons/4x3/us.svg"
+	font := b.get(a, flagFont)
+	if mime := font.header.Get("Content-Type"); mime != "font/woff2" {
+		t.Errorf("%s content type = %q, want font/woff2", flagFont, mime)
+	}
+	if cache, flagCache := font.header.Get("Cache-Control"), b.get(a, flag).header.Get("Cache-Control"); cache != flagCache {
+		t.Errorf("%s cache = %q, flag icon cache = %q", flagFont, cache, flagCache)
+	}
 
-	// Only SVG pictures that exist, and nothing else becomes reachable.
+	// Only embedded images and the one named font are exposed at fixed paths.
 	for _, name := range []string{"/vendor/flag-icons/4x3/zz.svg", "/vendor/flag-icons/4x3/", "/vendor/flag-icons/4x3",
 		"/vendor/flag-icons", "/vendor/flag-icons/LICENSE", "/vendor/flag-icons/4x3/us.svg/",
 		"/vendor/flag-icons//4x3/us.svg", "/vendor/flag-icons/4x3/us%2esvg", "/VENDOR/flag-icons/4x3/us.svg",
 		"/vendor/card-icons/none.svg", "/vendor/card-icons/SOURCES.md", "/vendor/card-icons/DEBIAN-CC-BY-SA-3.0.txt",
 		"/vendor/card-icons/../uplot/uPlot.min.css", "/vendor/uplot/uPlot.min.css", "/app.js",
-		"/score-stamps.svg/x", "/score-stamps.svg/"} {
+		"/score-stamps.svg/x", "/score-stamps.svg/", "/vendor/flag-font/", "/vendor/flag-font/LICENSE.md",
+		"/vendor/flag-font/SOURCES.md", "/vendor/flag-font/other.woff2", flagFont + "/"} {
 		if got := b.get(a, name); got.status != http.StatusNotFound {
 			t.Errorf("%s: %d, want 404", name, got.status)
 		}
@@ -112,7 +122,6 @@ func TestPageReferencesAreServed(t *testing.T) {
 
 	// A panel program of another build asks the machine on duty for them.
 	other := c.panel("hk", noRefresh, func(o *panel.Options) { o.Commit = "another" })
-	const flag = "/vendor/flag-icons/4x3/us.svg"
 	before := c.reached(http.MethodGet, flag)
 	eventually(t, "the forwarded picture", func() bool {
 		got := b.get(other, flag)
@@ -143,8 +152,8 @@ func TestPageReferencesAreServed(t *testing.T) {
 	if got := b.get(other, futureIcon); got.status != http.StatusOK || string(got.body) != "<svg/>" {
 		t.Fatalf("mismatch newer server %s: %d %q", futureIcon, got.status, got.body)
 	}
-	// Non-SVG paths, directories, and traversal still 404 under version mismatch.
-	for _, name := range []string{"/vendor/card-icons/LICENSE", "/vendor/flag-icons/4x3/", "/vendor/uplot/uPlot.min.css", "/vendor/card-icons/../uplot/uPlot.min.css"} {
+	// Unlisted file types and directories still 404 under version mismatch.
+	for _, name := range []string{"/vendor/card-icons/LICENSE", "/vendor/flag-icons/4x3/", "/vendor/uplot/uPlot.min.css", "/vendor/card-icons/../uplot/uPlot.min.css", "/vendor/flag-font/LICENSE.md", "/vendor/flag-font/other.woff2"} {
 		if got := b.get(other, name); got.status != http.StatusNotFound {
 			t.Errorf("mismatch %s: %d, want 404", name, got.status)
 		}

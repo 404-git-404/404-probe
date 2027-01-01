@@ -18,14 +18,19 @@ func TestDeviceDetailsEmbeddedAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := -1
-	for _, name := range []string{"agent-state.js", "network-quality-core.js", "network-quality.js", "resource-history.js", "device-details.js", "app.js"} {
+	for _, name := range []string{"agent-state.js", "network-quality-core.js", "network-quality.js", "resource-history.js", "system-checks.js", "app.js"} {
 		index := strings.Index(string(html), `<script src="/`+name+`" defer>`)
 		if index <= previous {
 			t.Fatalf("missing or unordered embed script %s", name)
 		}
 		previous = index
 	}
-	if !strings.Contains(string(html), `href="/device-details.css"`) || !strings.Contains(string(html), `id="device-details"`) {
+	hardware := strings.Index(string(html), panelAssetScript("details", "hardware-panel.js"))
+	details := strings.Index(string(html), panelAssetScript("details", "device-details.js"))
+	if hardware < 0 || details <= hardware {
+		t.Fatal("details group must load hardware-panel.js before device-details.js")
+	}
+	if !strings.Contains(string(html), `<template data-panel-assets="details"><link rel="stylesheet" href="/device-details.css"></template>`) || !strings.Contains(string(html), `id="device-details"`) {
 		t.Fatal("details dialog or stylesheet not embedded")
 	}
 	for _, name := range []string{"resource-history.js", "device-details.js", "device-details.css"} {

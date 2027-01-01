@@ -112,8 +112,20 @@ func rewindV180Fixture(t *testing.T, db *sql.DB) {
 	}
 }
 
+func rewindSessions59Fixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(`DROP TRIGGER IF EXISTS web_sessions_credential_insert;
+		DROP TRIGGER IF EXISTS web_sessions_credential_update;
+		DROP TRIGGER IF EXISTS web_sessions_policy_update;
+		DROP TABLE IF EXISTS web_sessions;
+		DELETE FROM schema_migrations WHERE version=59`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func rewindOutages58Fixture(t *testing.T, db *sql.DB) {
 	t.Helper()
+	rewindSessions59Fixture(t, db)
 	if _, err := db.Exec(`DROP TABLE IF EXISTS server_runs;
 		DELETE FROM schema_migrations WHERE version=58`); err != nil {
 		t.Fatal(err)

@@ -105,7 +105,8 @@ test('PanelStatus: 404 and enabled:false keep UI unchanged', async () => {
   await ps.load();
   assert.equal(nodes['served-by'].hidden, true);
   assert.equal(nodes['stale-bar'].hidden, true);
-  assert.equal(nodes.stream.textContent, '实时连接');
+  assert.equal(nodes.stream.textContent, '');
+  assert.equal(nodes.stream.hidden, true);
   assert.equal(nodes.stream.classList.contains('live'), true);
   assert.equal(nodes.stream.classList.contains('lost'), false);
 
@@ -127,15 +128,16 @@ test('PanelStatus: enabled ok, upstream lost banner with data_at, and automatic 
   });
   ps.setStreamState('live');
   await ps.load();
-  assert.equal(nodes['served-by'].hidden, false);
+  assert.equal(nodes['served-by'].hidden, true);
   assert.equal(nodes['served-by'].textContent, '· 由 洛杉矶 提供');
   assert.equal(nodes['stale-bar'].hidden, true);
-  assert.equal(nodes.stream.textContent, '实时连接');
+  assert.equal(nodes.stream.textContent, '');
   assert.equal(nodes.stream.classList.contains('live'), true);
 
   // Upstream lost via SSE panel event
   ps.onPanelEvent({enabled: true, node: 'la', label: '洛杉矶', upstream: 'lost', data_at: dataAt, writable: false});
   assert.equal(nodes.stream.textContent, '当班机失联');
+  assert.equal(nodes['served-by'].hidden, false);
   assert.equal(nodes.stream.classList.contains('lost'), true);
   assert.equal(nodes.stream.classList.contains('live'), false);
   assert.equal(nodes['stale-bar'].hidden, false);
@@ -149,9 +151,45 @@ test('PanelStatus: enabled ok, upstream lost banner with data_at, and automatic 
   // Recovery via SSE panel event
   ps.onPanelEvent({enabled: true, node: 'la', label: '洛杉矶', upstream: 'ok', data_at: dataAt + 60000, writable: true});
   assert.equal(nodes['stale-bar'].hidden, true);
-  assert.equal(nodes.stream.textContent, '实时连接');
+  assert.equal(nodes.stream.textContent, '');
   assert.equal(nodes.stream.classList.contains('live'), true);
   assert.equal(nodes.stream.classList.contains('lost'), false);
+});
+
+test('PanelStatus: the connection line waits three seconds and clears at once', () => {
+  const {doc, nodes} = makeFakePanelDOM();
+  const timers = new Map();
+  let next = 0;
+  const ps = PanelStatus.create({
+    doc,
+    schedule: (fn, ms) => { timers.set(++next, {fn, ms}); return next; },
+    cancel: id => timers.delete(id),
+  });
+  const fire = () => { for (const [id, timer] of [...timers]) { timers.delete(id); timer.fn(); } };
+
+  assert.deepEqual([...timers.values()].map(timer => timer.ms), [3000]);
+  fire();
+  assert.equal(nodes.stream.textContent, '正在连接');
+  ps.setStreamState('live');
+  assert.equal(nodes.stream.hidden, true);
+
+  ps.setStreamState('reconnecting');
+  assert.equal(nodes.stream.hidden, true);
+  ps.setStreamState('live');
+  assert.equal(timers.size, 0, 'a quick recovery drops the notice');
+
+  ps.setStreamState('reconnecting');
+  ps.setStreamState('error');
+  assert.equal(nodes.stream.hidden, true, 'reads that fail during a drop wait with it');
+  ps.setStreamState('reconnecting');
+  assert.equal(timers.size, 1, 'repeated errors do not restart the wait');
+  fire();
+  assert.equal(nodes.stream.textContent, '连接断开，正在重连');
+  ps.setStreamState('live');
+  assert.equal(nodes.stream.hidden, true);
+  ps.setStreamState('error');
+  assert.equal(nodes.stream.textContent, '部分资料读取失败');
+  ps.close();
 });
 
 test('PanelStatus keeps a received SSE state when the startup read returns late', async () => {

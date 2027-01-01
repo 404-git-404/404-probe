@@ -142,6 +142,12 @@ func NewApp(store *storage.Store, offlineTimeout time.Duration, logger *slog.Log
 		}
 		a.webAuth.panelOrigin = a.panel.panelOrigin
 	}
+	if a.webAuth != nil {
+		if err := a.webAuth.loadRememberedSessions(context.Background(), a.now()); err != nil {
+			cancel()
+			return nil, fmt.Errorf("initialize remembered Web sessions: %w", err)
+		}
+	}
 	for _, state := range states {
 		a.states[state.AgentID] = state
 	}
@@ -851,7 +857,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return true
 		}
 		if !a.webAuth.sessionOriginAllowed(r.Context(), session) {
-			a.webAuth.revokeSession(session)
+			_ = a.webAuth.revokeSession(r.Context(), session)
 			return false
 		}
 		originChecked = now
@@ -875,7 +881,7 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 			sessionTimer.Reset(delay)
 		case <-sessionPolicyCheck:
 			if !a.webAuth.sessionOriginAllowed(r.Context(), session) {
-				a.webAuth.revokeSession(session)
+				_ = a.webAuth.revokeSession(r.Context(), session)
 				return
 			}
 			originChecked = a.now()

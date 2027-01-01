@@ -333,12 +333,13 @@ func TestMigration58InfersOnlyLargeSynchronizedOutages(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(ctx, path)
+	// Schema 57 is below the direct upgrade floor, so open without it.
+	s, err = openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if version, err := s.SchemaVersion(ctx); err != nil || version != 58 {
+	if version, err := s.SchemaVersion(ctx); err != nil || version != currentSchemaVersion {
 		t.Fatalf("after schema=%d %v", version, err)
 	}
 	out := readOutages(t, s, ids[0], at.Add(time.Hour))
@@ -392,7 +393,7 @@ func TestMigration58SeedsPriorServerRunFromAgentState(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s, err = Open(ctx, path)
+		s, err = openDatabase(ctx, path, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +432,7 @@ func TestMigration58SeedsPriorServerRunFromAgentState(t *testing.T) {
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
-		s, err = Open(ctx, path)
+		s, err = openDatabase(ctx, path, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,7 +499,7 @@ func TestMigration58SlidingWindowCrossesMinuteAndDeduplicatesAgent(t *testing.T)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(ctx, path)
+	s, err = openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +799,7 @@ func TestMigration58RollbackAndLargeEventVolume(t *testing.T) {
 	}
 
 	started := time.Now()
-	s, err = Open(ctx, path)
+	s, err = openDatabase(ctx, path, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

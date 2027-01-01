@@ -95,6 +95,8 @@ async function open(browser,fixture,{theme='dark',phone=false,baseline=false}={}
     }
     return route.continue();
   });
+  // Score stamps sit on the full card, which a phone shows when chosen.
+  if(phone)await context.addInitScript(()=>localStorage.setItem('404-probe.dashboard.v1',JSON.stringify({version:1,viewMode:'cards'})));
   const page=await context.newPage();
   page.setDefaultTimeout(20000);
   const errors = [];

@@ -19,6 +19,7 @@ test('three modes cycle with current labels and persist through navigation/reloa
  }
  await p.goto(new URL('/',p.url()).href);await p.evaluate(()=>ProbeTheme.set('dark'));await p.reload();await waitTheme(p,'dark');assert.equal(await p.evaluate(()=>localStorage.getItem('404-probe.theme.v1')),'dark');
  await p.locator('#dashboard-settings > summary').click();await p.locator('[data-settings=appearance]').click();
+ await p.locator('#appearance').waitFor();
  assert.equal(await p.locator('[data-appearance-mode=dark]').getAttribute('aria-pressed'),'true');
  for(const path of ['/history.html?id='+'1'.padStart(32,'0'),'/jobs.html','/schedules.html']){await p.goto(new URL(path,p.url()).href);assert.equal(await p.locator('[data-theme-toggle]').count(),1);assert.deepEqual(await theme(p),{mode:'dark',resolved:'dark'});assert.equal(await p.locator('[data-theme-toggle]').getAttribute('title'),'当前：深色');assert.equal(await p.evaluate(()=>[...document.styleSheets].filter(s=>s.href?.endsWith('/style.css')).some(s=>[...s.cssRules].some(r=>r.cssText.startsWith('@view-transition')))),false);}
 }));
@@ -42,7 +43,7 @@ test('absent and system preferences follow OS live; explicit preferences survive
  }
 });
 test('same-origin tabs synchronize themes and storage removal falls back to system preference',()=>ui(async({page:p,context,f})=>{
- const other=await context.newPage();try{await other.goto(f.base);await other.waitForFunction(()=>typeof ProbeTheme!=='undefined');await other.locator('#dashboard-settings > summary').click();await other.locator('[data-settings=appearance]').click();await p.evaluate(()=>ProbeTheme.set('dark'));await waitTheme(other,'dark');assert.equal(await other.locator('[data-appearance-mode=dark]').getAttribute('aria-pressed'),'true');await other.evaluate(()=>ProbeTheme.set('light'));await waitTheme(p,'light');await p.evaluate(()=>localStorage.removeItem('404-probe.theme.v1'));await other.waitForFunction(()=>ProbeTheme.preference()==='system'&&ProbeTheme.get()==='light');await waitTheme(p,'light');}finally{await other.close();}
+ const other=await context.newPage();try{await other.goto(f.base);await other.waitForFunction(()=>typeof ProbeTheme!=='undefined');await other.locator('#dashboard-settings > summary').click();await other.locator('[data-settings=appearance]').click();await p.evaluate(()=>ProbeTheme.set('dark'));await waitTheme(other,'dark');await other.locator('[data-appearance-mode=dark][aria-pressed=true]').waitFor();await other.evaluate(()=>ProbeTheme.set('light'));await waitTheme(p,'light');await p.evaluate(()=>localStorage.removeItem('404-probe.theme.v1'));await other.waitForFunction(()=>ProbeTheme.preference()==='system'&&ProbeTheme.get()==='light');await waitTheme(p,'light');}finally{await other.close();}
 }));
 // Detects explicit white/near-white backgrounds, but cannot detect removal of the
 // theme.js inline dark canvas write when the early sample is transparent. True

@@ -464,6 +464,12 @@ class RegisteredReleaseTests(unittest.TestCase):
         self.assertEqual((v200['added_tables'], v200['removed_tables']), ([], []))
         self.assertEqual(v200['generation_chain'],
                          releases.registered('v1.9.0')['generation_chain'] + ['v2.0.0'])
+        v210 = releases.registered('v2.1.0')
+        self.assertEqual((v210['commit'], v210['schema'], v210['previous_version']),
+                         ('789e1bb5d41381070685ad2f3cb684e65f83b3e1', 58, 'v2.0.0'))
+        self.assertEqual((v210['added_tables'], v210['removed_tables']), (['server_runs'], []))
+        self.assertEqual(v210['generation_chain'],
+                         releases.registered('v2.0.0')['generation_chain'] + ['v2.1.0'])
         base = releases.registered('v1.2.0')
         self.assertEqual(base, dict(commit='36aa47afdc0c27c81632ab9b7fff4124d62e2cf3',
             schema=37, previous_version=None, added_tables=[], removed_tables=[], generation_chain=[]))

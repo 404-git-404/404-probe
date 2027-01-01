@@ -718,7 +718,7 @@
 
     button.setAttribute('aria-expanded', 'true');
     const controller = bindPopoverDismiss(doc, popover, button);
-    activePopover = {type: 'overflow', popover, button, controller, side, rowId};
+    activePopover = {type: 'overflow', popover, button, controller, side, rowId, body, listed: JSON.stringify(list)};
   }
 
   function createMedalNode(doc) {
@@ -920,6 +920,23 @@
         rightMore.hidden = true;
         if (activePopover?.type === 'overflow' && activePopover.button === rightMore) closePopover(false);
       }
+      anchorFaultPopover();
+    }
+
+    function anchorTo(next) {
+      const previous = activePopover.button;
+      if (previous === next) return;
+      previous?.setAttribute('aria-expanded', 'false');
+      activePopover.button = next;
+      next.setAttribute('aria-expanded', 'true');
+    }
+
+    // The open fault popover hangs on its badge, or on "+N" while that badge is folded away.
+    function anchorFaultPopover() {
+      if (activePopover?.type !== 'fault' || activePopover.rowId !== rowId) return;
+      const index = data.faults.findIndex(f => (f.attentionKind || f.kind) === activePopover.attentionKind);
+      const badge = rightNodes[index];
+      if (badge) anchorTo(badge.hidden && !rightMore.hidden ? rightMore : badge);
     }
 
     function scheduleFit() {
@@ -959,28 +976,36 @@
         }
         leftNodes = data.tags.map(item => renderTagNode(doc, item));
         rightNodes = data.faults.map(item => renderFaultNode(doc, item, variant, {forPopover: false, actions, rowId}));
+        const open = activePopover && activePopover.rowId === rowId ? activePopover : null;
+        const anchorHadFocus = Boolean(open?.button && doc.activeElement === open.button);
         left.replaceChildren(medalNode, ...leftNodes, leftMore);
         right.replaceChildren(...rightNodes, rightMore);
         node.dataset.empty = String(!data.medal && !leftNodes.length && !rightNodes.length);
         node.dataset.signature = signature;
         if (activeTooltip && !activeTooltip.target.isConnected) hideTooltip();
-        if (activePopover && activePopover.rowId === rowId) {
-          if (activePopover.type === 'overflow') {
+        // A refresh keeps an open popover; it closes only when what it shows is gone.
+        if (open?.type === 'overflow') {
+          const list = open.side === 'tags' ? data.tags : data.faults;
+          if (!list.length) {
             closePopover(false);
-          } else if (activePopover.type === 'fault') {
-            const matchIdx = data.faults.findIndex(f => (f.attentionKind || f.kind) === activePopover.attentionKind);
-            if (matchIdx === -1) {
-              closePopover(false);
-            } else {
-              const matchedFault = data.faults[matchIdx];
-              if (activePopover.titleEl) activePopover.titleEl.textContent = matchedFault.label;
-              if (activePopover.updateContent) activePopover.updateContent(matchedFault);
-              const nextBtn = rightNodes[matchIdx];
-              if (nextBtn) {
-                activePopover.button = nextBtn;
-                nextBtn.setAttribute('aria-expanded', 'true');
-              }
-            }
+          } else if (JSON.stringify(list) !== open.listed) {
+            const focused = [...open.body.children].indexOf(doc.activeElement);
+            open.listed = JSON.stringify(list);
+            open.body.replaceChildren(...list.map(item => open.side === 'tags'
+              ? renderTagNode(doc, item)
+              : renderFaultNode(doc, item, variant, {forPopover: true, actions, rowId, fallbackAnchor: rightMore})));
+            open.body.children[focused]?.focus({preventScroll: true});
+          }
+        } else if (open?.type === 'fault') {
+          const matchIdx = data.faults.findIndex(f => (f.attentionKind || f.kind) === open.attentionKind);
+          if (matchIdx === -1) {
+            closePopover(false);
+          } else {
+            const matchedFault = data.faults[matchIdx];
+            if (open.titleEl) open.titleEl.textContent = matchedFault.label;
+            if (open.updateContent) open.updateContent(matchedFault);
+            anchorTo(rightNodes[matchIdx]);
+            if (anchorHadFocus) rightNodes[matchIdx].focus({preventScroll: true});
           }
         }
       }

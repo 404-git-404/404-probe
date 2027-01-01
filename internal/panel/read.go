@@ -95,7 +95,12 @@ func (p *Program) fromHand(read panelproto.Read, sessionID string) (kept, bool) 
 func (p *Program) serveKept(w http.ResponseWriter, r *http.Request, s *session, read panelproto.Read) {
 	p.cache.asked(read)
 	identity := p.identity(s)
-	if entry, ok := p.fromHand(read, s.ID); ok {
+	freshDashboard := read.Kind == panelproto.Dashboard && r.Header.Get("X-404-Probe-Dashboard-Fresh") == "1"
+	if freshDashboard && p.mode() == modeLost {
+		writeLost(w, false)
+		return
+	}
+	if entry, ok := p.fromHand(read, s.ID); ok && !freshDashboard {
 		if p.o.Now().Sub(entry.fetched) >= softAge && p.mode() != modeLost {
 			p.refresh(read, identity)
 		}
@@ -105,7 +110,7 @@ func (p *Program) serveKept(w http.ResponseWriter, r *http.Request, s *session, 
 	status, body := p.obtain(r.Context(), read, identity)
 	if status == 0 {
 		// Not answered. What is kept may be given only once the channel is down.
-		if entry, ok := p.cache.get(read); ok && p.mode() == modeLost {
+		if entry, ok := p.cache.get(read); ok && p.mode() == modeLost && !freshDashboard {
 			p.writeKept(w, r, read, entry)
 			return
 		}

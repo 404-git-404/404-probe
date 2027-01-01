@@ -274,11 +274,9 @@ test('R39 browser network views, charts and eight-object settings',async t=>{
     for(const theme of ['dark','light']){
     const {page,context}=await open(theme,390);
     try{
-      await page.locator('#panel-mobile-open').click();await page.locator('#dashboard-network').click();await fleet(page);
-      await page.keyboard.press('Escape');
+      await page.locator('#m-tabs [data-m-tab=network]').click();await fleet(page);
       await capture(page,theme+'-mobile-390-fleet');
-      await page.locator('#panel-mobile-open').click();
-      await page.locator('#dashboard-network-machines button').first().click();await charts(page);
+      await page.locator('.net-fleet tbody tr').first().click();await charts(page);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth),'page stays within 390 px');
       assert(await page.locator('.net-chart').first().evaluate(n=>n.clientWidth>320),'chart fills mobile width');
       await capture(page,theme+'-mobile-390-machine');

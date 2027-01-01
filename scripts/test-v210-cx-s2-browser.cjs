@@ -164,9 +164,7 @@ async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficRespo
   }, {theme, lateResponses});
   await page.goto(fixture.base, {waitUntil: 'domcontentloaded'});
   await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && agents.size === 3);
-  if (width <= 700) await page.locator('#panel-mobile-open').click();
-  await page.locator('#dashboard-network').click();
-  if (width <= 700) await page.keyboard.press('Escape');
+  await page.locator(width <= 700 ? '#m-tabs [data-m-tab=network]' : '#dashboard-network').click();
   await page.locator('.net-fleet tbody tr').first().waitFor();
   return {page, fixture};
 }
@@ -177,8 +175,10 @@ async function selectMachine(page, index) {
     await row.click();
   } else {
     const nav = page.locator(`#dashboard-network-machines [data-net-agent="${ID(index)}"]`);
-    if (!(await nav.isVisible())) await page.locator('#panel-mobile-open').click();
-    await nav.click();
+    if (await page.locator('#m-tabs').isVisible()) {
+      await page.locator('#m-tabs [data-m-tab=network]').click();
+      await row.click();
+    } else await nav.click();
   }
 }
 

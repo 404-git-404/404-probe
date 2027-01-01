@@ -44,6 +44,7 @@ test('renewal URL is validated and links follow the actual renewal deadline', as
     await page.waitForFunction(() => !renderFrame);
     const card = page.locator(`.agent-card[data-agent-id="${target}"]`);
     await card.locator('.edit-plan').click();
+    await page.locator('#plan-dialog[open]').waitFor();
     const field = page.locator('#plan-renewal-url');
     assert.equal(await field.inputValue(), payment);
     await field.fill('ftp://example.invalid/plan');

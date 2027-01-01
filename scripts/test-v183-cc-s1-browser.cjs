@@ -249,7 +249,8 @@ test('v1.8.3 CC-S1 hardware: benchmark first, level halves, eight equal cards, n
   await check(2, false);
   await page.setViewportSize({width: 420, height: 900});
   assert.ok((await box(pane.locator('.hw-pane'))).width < 480);
-  await check(1, false);
+  // The phone layout keeps the eight cards in two columns.
+  await check(2, false);
   await captureTab(page, 'hardware-narrow', {width: 420, height: 1600});
   await page.setViewportSize({width: 1280, height: 900});
 
