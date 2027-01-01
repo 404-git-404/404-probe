@@ -521,11 +521,16 @@ if(compareBaseline){
       const views=hasTouch?['compact','network','outbounds','settings']:['cards','compact','list','network','outbounds','settings'];
       if(trafficBaseline)views.push('network-device','network-plots','resources');
       for(const view of views){
+        if(process.env.V230_TRAFFIC_COMPARE_VIEW&&view!==process.env.V230_TRAFFIC_COMPARE_VIEW)continue;
         await t.test(size.join('x')+' '+view,async t=>{
           const op=await open(t,browser,{size,hasTouch,baseAssets:compareBaseline,trafficMatrix:Boolean(trafficBaseline),
             n:3,preferences:{viewMode:view==='resources'?'compact':view,viewModeSet:true}});
           const {page,errors,idle}=op;
-          let moduleHeight;
+          let moduleHeight,resourceVisit=0;
+          const reload=async()=>{
+            if(view==='resources')await page.goto(op.f.base+'?plot-comparison='+(++resourceVisit),{waitUntil:'domcontentloaded'});
+            else await page.reload({waitUntil:'domcontentloaded'});
+          };
           const screenshot=async candidate=>{
             await page.waitForFunction(value=>Boolean(window.TabletUI)===value,Boolean(trafficBaseline)||candidate);
             await page.waitForFunction(()=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===3&&!renderFrame);
@@ -552,14 +557,13 @@ if(compareBaseline){
               },moduleHeight);
               if(view==='network-plots')anchor=module;
             }else if(view==='resources'){
-              if(!await page.locator('#device-details[open]').isVisible()){
-                await page.locator('#agent-compact .compact-card').filter({hasText:'Synthetic-HKG-2'}).click();
-              }
+              await page.locator('#agent-compact .compact-card').filter({hasText:'Synthetic-HKG-2'}).click();
               await page.locator('#details-tab-resources').click();
               const title=page.locator('#device-details .resource-wide h2');
               await visible(title);
               assert.equal(await title.textContent(),candidate?'网速':'流量');
-              mask.push(title);
+              // The browser's native modal paints above Playwright's page mask.
+              await title.evaluate(el=>{el.style.visibility='hidden';});
               anchor=title;
             }else{
               await visible(page.locator(view==='cards'?'.agent-card':view==='compact'?'.compact-card':'#agent-list').first());
@@ -581,10 +585,10 @@ if(compareBaseline){
           // differently on fresh paints. The release gate still requires an
           // exact pixel match. Keep the first capture and any repeated paints.
           for(let attempt=0;attempt<4&&pixels;attempt++){
-            op.setAssets(candidateRoot);await page.reload({waitUntil:'domcontentloaded'});
+            op.setAssets(candidateRoot);await reload();
             candidates.push(await screenshot(true));
             if(attempt){
-              op.setAssets(baselineRoot);await page.reload({waitUntil:'domcontentloaded'});
+              op.setAssets(baselineRoot);await reload();
               baselines.push(await screenshot(false));
             }
             pixels=await page.evaluate(async ({baseline,candidate})=>{
