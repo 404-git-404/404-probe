@@ -222,7 +222,7 @@ test('desktop and iPad match 61c0a6311 outside the two requested iPad changes',{
   const candidate=path.resolve(__dirname,'../web/static');
   const common=[
     ['network','.net-chart-main svg','#network/'+ID(2)],
-    ['outbound-device','#outbound-canvas-page .ob-workspace','#outbounds/'+ID(2)],
+    ['outbound-device','#outbound-canvas-page .ob-nodes','#outbounds/'+ID(2)],
     ...['appearance','backup','ha','clock','sessions','password','targets','regions','update','about'].map(key=>[key,'#'+key,'#'+key]),
   ];
   const views={
