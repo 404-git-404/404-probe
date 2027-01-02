@@ -46,26 +46,18 @@
     svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);
     const b=button('',action,'tablet-icon');b.setAttribute('aria-label',label);b.append(svg);return b;
   }
-  function createCardProbes({read,family,onChange}){
-    const fleet=new Map(), lastRead=new Map();
-    function refresh(visible){
-      for(const value of new Set(visible.map(a=>family(a.agent_id)))){
-        if(Date.now()-(lastRead.get(value)||0)<60000)continue;
-        lastRead.set(value,Date.now());
-        void read('/api/v1/web/network-quality/fleet?family='+value+'&protocol=tcp&window=1h&view=card').then(answer=>{
-          fleet.set(value,new Map((answer.machines||[]).map(m=>[m.agent_id,m])));
-          onChange();
-        }).catch(()=>{});
-      }
-    }
-    return {refresh, machine:id=>fleet.get(family(id))?.get(id)};
+  // The reading and keeping is the shared layer's (fleet-data.js); the touch layouts only say which address families they show.
+  function createCardProbes({fleet,family,onChange}){
+    fleet?.onLatency(onChange);
+    return {refresh:visible=>fleet?.wantLatency(new Set(visible.map(a=>family(a.agent_id)))),machine:id=>fleet?.machine(id)};
   }
   function targetNames(obj,index){
     const labels=[obj.region,obj.isp].filter(Boolean);
     return labels.length?labels:['卡槽 '+(obj.slot_number||index+1)];
   }
   function cardQuality(machine,metric='p50_ms'){
-    if(!machine)return [];
+    // Nothing read yet: three grey rows without names or numbers, so the list does not move when they arrive.
+    if(!machine)return Array.from({length:3},()=>({names:[''],value:'',tone:'',buckets:Array(8).fill('empty')}));
     const threshold=machine.slow_threshold_ms;
     return machine.objects.filter(obj=>obj.show_on_card!==false).slice(0,3).map(obj=>{
       const index=machine.objects.indexOf(obj);
@@ -98,7 +90,7 @@
     return [first||system||'系统未知',severe?'danger':first&&status!=='paused'?'warn':'',Boolean(first)];
   }
   function readings(machine){
-    if(!machine)return [];
+    if(!machine)return Array.from({length:3},()=>['',null,'',true]);
     return machine.objects.filter(obj=>obj.show_on_card!==false).slice(0,3).map(obj=>{
       const line=machine.lines.find(line=>line.slot===obj.slot);
       const label=obj.region||obj.isp?root.NetworkQualityCore.cardLabel({slots:[obj]},obj.slot):line?.target?.host||obj.host||obj.slot;
@@ -107,7 +99,7 @@
   }
   function detailSummary(agent,machine){
     const network=el('div','tablet-detail-network');
-    for(const [label,value,status]of readings(machine)){
+    for(const [label,value,status]of machine?readings(machine):[]){
       const row=el('div','tablet-detail-probe');
       row.dataset.tone=status==='red'?'danger':status==='yellow'?'warn':'';
       row.append(el('span','',label),el('b','',value==null?'—':Math.round(value)+' ms'));network.append(row);
@@ -117,7 +109,7 @@
       const row=el('div','tablet-detail-probe');
       row.append(el('span','',selector.name),el('b','',selector.current||'—'));exits.append(row);
     }
-    if(!network.childElementCount)network.append(el('span','tablet-description','暂无卡片监测目标数据'));
+    if(machine&&!network.childElementCount)network.append(el('span','tablet-description','暂无卡片监测目标数据'));
     if(!exits.childElementCount)exits.append(el('span','tablet-description','没有出站分组'));
     return {network,exits};
   }
@@ -130,7 +122,7 @@
     dialog.style.left=clamp(beside?sideX:rect.left+(rect.width-box.width)/2,innerWidth-box.width-margin)+'px';
     dialog.style.top=clamp(beside?rect.top:below+box.height<=innerHeight-margin?below:rect.top-box.height-gap,innerHeight-box.height-margin)+'px';
   }
-  function create({dashboardUI:ui,countryMark,reasons,now,clock,read,family,onChange,onManage,onAddAgent,onExpense,onDetails,onCloseDetails,currentDetails}){
+  function create({dashboardUI:ui,countryMark,reasons,now,clock,read,fleet,family,onChange,onManage,onAddAgent,onExpense,onDetails,onCloseDetails,currentDetails}){
     const prefs=Object.fromEntries(tabs.slice(0,3).map(([key])=>[key,{...defaults(),...getSaved(key,{})}]));
     const orders=Object.fromEntries(Object.keys(prefs).map(key=>[key,M.createOrder()]));
     let mode=getSaved('mode','compact'), miniMetric=getSaved('mini-metric','latency');
@@ -351,7 +343,7 @@
       input.addEventListener('input',update);update();showPop(where,'搜索设备',[input,list]);input.focus();
     }
 
-    const probes=createCardProbes({read,family,onChange:()=>{if(mounted)onChange();}});
+    const probes=createCardProbes({fleet,family,onChange:()=>{if(mounted)onChange();}});
     const refreshLatency=probes.refresh;
     const latency=agent=>readings(probes.machine(agent.agent_id));
     function detailPane(agent){
@@ -408,9 +400,9 @@
         row.append(traffic);
         if(latest.length){
           const latency=el('span','tablet-card-latency');
-          for(const [label,value,status]of latest){
+          for(const [label,value,status,unread]of latest){
             const cell=el('span');cell.dataset.tone=status==='red'?'danger':status==='yellow'?'warn':'';
-            cell.append(el('small','',label),el('b','',value==null?'—':Math.round(value)+' ms'));latency.append(cell);
+            cell.append(el('small','',label),el('b','',unread?'':value==null?'—':Math.round(value)+' ms'));latency.append(cell);
           }
           row.append(latency);
         }

@@ -433,11 +433,13 @@
     }
     function bindConfig(id,config){const c=cards.get(id);if(!c)return;
       const slots=C.cardSlots(config).slice(0,C.MAX_CARD_OBJECTS),signature=JSON.stringify([slots,config.revision,config.supported,config.enabled,config.targets.map(t=>[t.id,t.slot,t.family,t.protocol,t.slot_revision,t.status,t.lane_status,t.condition])]);
-      c.config=config;if(signature===c.signature){render(c);return;}invalidate(c,true);
+      c.config=config;if(signature===c.signature){render(c);return;}invalidate(c);expire(c,config);
       if(slots.length!==c.slots.length||slots.some((slot,i)=>slot!==c.slots[i]))rebuildLegend(c,slots);
-      c.signature=signature;c.latestServer=null;render(c);request(c);}
+      c.signature=signature;render(c);request(c);}
+    // Curves already read stay on screen until the next answer; only a target that is gone takes its curve with it.
+    function expire(c,config){const live=new Set((config.targets||[]).map(t=>t.id));for(const [id,entry]of c.cache){if(live.has(id))entry.updated=0;else c.cache.delete(id);}}
     // The page's address family changed (the same choice drives face A): the old curves belong to the other family.
-    function familyChanged(id){const c=cards.get(id);if(!c)return;invalidate(c,true);render(c);request(c);}
+    function familyChanged(id){const c=cards.get(id);if(!c)return;invalidate(c);render(c);request(c);}
     function retire(c){invalidate(c,true);c.dead=true;c.slider.destroy();c.resize?.disconnect();observer?.unobserve(c.node);c.node.remove();cards.delete(c.id);}
     function tick(){if(closed||doc.hidden)return;fallback();queue.pump();for(const c of cards.values())request(c);}
     function visibility(){if(doc.hidden){for(const c of cards.values())invalidate(c);if(timer!==null)clear(timer);timer=null;}else{if(timer===null&&!closed)timer=interval(tick,30000);tick();}}

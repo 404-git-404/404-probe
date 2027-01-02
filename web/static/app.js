@@ -65,7 +65,11 @@ const dashboardSnapshot = globalThis.DashboardSnapshot;
 const dashboardTime = () => dashboardSnapshot?.time() ?? Date.now();
 const monitorCoordinator = NetworkQualityCore.coordinator({batch: true});
 const monitorFetcher = NetworkQualityCore.batchFetcher((...args) => fetch(...args));
-const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator, fetcher: monitorFetcher,
+// One copy of every device's network quality for all layouts; the cards only draw it.
+const fleetData = FleetData.create({fetcher: monitorFetcher, family: id => networkQuality.familyOf(id), snapshot: dashboardSnapshot});
+dashboardSnapshot?.setFleet(() => fleetData.record());
+void dashboardSnapshot?.restoreFleet().then(record => {if (record) fleetData.restore(record);});
+const networkQuality = NetworkQuality.create({csrf: () => mutationCSRFToken, coordinator: monitorCoordinator, fetcher: monitorFetcher, data: fleetData,
   onConfig: (id,config) => {latencyCharts.bindConfig(id,config);},
   onFamily: id => latencyCharts.familyChanged(id),
   onEditLibraryTarget: id => {
@@ -114,7 +118,7 @@ mobileUI = globalThis.MobileUI?.create({
   onExpense:trigger=>expenseDialog.open(trigger),
   onUpgradeAll:()=>document.querySelector('#overview-upgrade-all')?.click(),
   countryMark,reasons:detailAttentionReasons,now:dashboardTime,clock:panelClock,
-  read:readJSON,family:id=>networkQuality.familyOf(id),onChange:()=>render(),
+  read:readJSON,fleet:fleetData,family:id=>networkQuality.familyOf(id),onChange:()=>render(),
   onDetails:(id,tab,trigger,options)=>deviceDetails.open(id,tab,trigger,options),
   onCloseDetails:()=>deviceDetails.close({restoreFocus:false}),
   currentDetails:()=>deviceDetails.snapshot(),
@@ -158,7 +162,7 @@ function detailAttentionReasons(agent) {
 }
 function createTabletUI(){return globalThis.TabletUI?.create({
   dashboardUI, countryMark, reasons:detailAttentionReasons, now:dashboardTime, clock:panelClock,
-  read:readJSON, family: id => networkQuality.familyOf(id),
+  read:readJSON, fleet:fleetData, family: id => networkQuality.familyOf(id),
   onChange:()=>render(),
   onManage:(kind,trigger)=>organizationDialogs.openManage(kind,trigger),
   onAddAgent:()=>openEnrollment(),
@@ -2514,7 +2518,7 @@ function renderDashboard(dirty=null) {
   if(cards)for(const group of model.sections)if(!prefs.collapsed.includes(group.id))for(const a of group.items)mounted.add(a.agent_id);
   for(const [id,view]of agentCards)if(!mounted.has(id)){view.card.remove();agentCards.delete(id);dormantCards.set(id,view);}
   for(const [id,view] of dormantCards)if(!agents.has(id)){view.destroy?.();globalThis.DeviceScores?.unobserve(view.card);dormantCards.delete(id);renderedCardKeys.delete(id);}
-  networkQuality.sync(allIds,mounted,agents);latencyCharts.sync(allIds);trafficCharts.sync(allIds);
+  fleetData.sync(agents);networkQuality.sync(allIds,mounted,agents);latencyCharts.sync(allIds);trafficCharts.sync(allIds);
   for(const id of allIds)if(!mounted.has(id)){latencyCharts.setVisible(id,false);trafficCharts.setVisible(id,false);}
   cardObservations.sync(allIds);selectorView.sync(allIds);cardFaces.sync(allIds);
   for(const [id,view]of detailViews)if(!agents.has(id)){view.management.remove();view.overview.remove();detailViews.delete(id);}
@@ -2932,6 +2936,9 @@ function createAgentCard(initialAgent) {
     // ---- network ----
     const qualityNode = networkQuality.mount(agent);
     const latencyNode = latencyCharts.mount(agent);
+    // The card may already hold its configuration (read or restored before this chart existed).
+    const heldConfig = networkQuality.configOf(agent.agent_id);
+    if (heldConfig) latencyCharts.bindConfig(agent.agent_id, heldConfig);
     const networkModule = Card.createModule({document, key: 'network', label: '网络', host: qualityNode, a: networkQuality.faceNode(agent.agent_id), b: latencyNode,
       onFace: face => { networkQuality.setFace(agent.agent_id, face); latencyCharts.setActive(agent.agent_id, face === 'B'); }});
     function updateWarnings(){
@@ -3369,7 +3376,8 @@ onsnapshot:snapshot=>{
   if(!dashboardSnapshot)return;
   const thaw=full&&dashboardSnapshot.stale();
   dashboardSnapshot.receive(data,full);
-  if(thaw){panelClock?.updateTimes();render();}
+  // The stored dashboard has been replaced by the Server's: read the devices now instead of waiting out a failure.
+  if(thaw){panelClock?.updateTimes();fleetData.resume();render();}
 },onchange:ids=>{
   const firstSnapshot=dashboardSnapshot?.stale()&&!overviewReady;
   overviewReady=true;
@@ -3517,7 +3525,7 @@ function refreshScores(){
 refreshScores();
 setInterval(() => { if (suspended||document.hidden) return; reconciliation.retry(); dashboardUI.refreshVersion(); refreshScores(); if (!agentState.refreshing()) refresh(); }, 15000);
 document.addEventListener('visibilitychange',()=>{if(!suspended&&!document.hidden){dashboardData.reload();refreshScores();}});
-addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); mobileUI?.close(); tabletUI?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
+addEventListener('pagehide', () => { suspended = true; clearTimeout(detailCheckTimer); panelStatus?.close(); panelClock?.close(); mobileUI?.close(); tabletUI?.close(); lifecycleToasts?.close(); reattachController?.close(); upgradeAll?.close(); compactView?.close(); planRenewal?.shutdown(); planEditor?.shutdown(); deviceDetails.shutdown(); organizationDialogs?.close(); expenseDialog?.close(); dashboardUI.close(); networkQuality.close(); latencyCharts.close(); trafficCharts.close(); fleetData.close(); monitorCoordinator.close(); for (const controller of [...planWriteControllers.values(), ...nameWriteControllers.values(), ...countryWriteControllers.values(), ...trafficResetControllers.values()]) controller.abort(); trafficResetControllers.clear();trafficResetRequests.clear();trafficResetFeedback.clear(); selectorController.closeAll(); events?.close(); reconciliation.close(); pendingTelemetry.clear(); agentState.beginRefresh().controller.abort(); });
 // A bfcache restore must not retain closed reconciliation or a dead SSE stream.
 addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 

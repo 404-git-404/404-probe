@@ -398,6 +398,7 @@ func (s *Store) NetworkHeatmap(ctx context.Context, id string, line NetworkLine,
 	return out, tx.Commit()
 }
 
-func networkSparkStep(first, end, resolution int64) int64 {
-	return max(1, ceilDiv64(end-first, resolution*networkSparkPointLimit)) * resolution
+// networkSparkStep is the width of one point of a line with at most limit points.
+func networkSparkStep(first, end, resolution, limit int64) int64 {
+	return max(1, ceilDiv64(end-first, resolution*limit)) * resolution
 }

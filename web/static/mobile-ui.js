@@ -96,7 +96,7 @@
   },
   };
   }
-  function create({dashboardUI:ui,countryMark,reasons,now,clock,read,family,onChange,onAddAgent,onExpense,onDetails,onCloseDetails,currentDetails}){
+  function create({dashboardUI:ui,countryMark,reasons,now,clock,read,fleet,family,onChange,onAddAgent,onExpense,onDetails,onCloseDetails,currentDetails}){
     const doc=root.document, get=id=>doc.getElementById(id);
     const T=root.TouchDashboard;
     const {el,button,pressed,current,name,tabs,tabIcons,icon,modes,quick,resourceFields}=T;
@@ -154,7 +154,7 @@
     sheet.append(sheetBody,sheetFoot);
     doc.body.append(sheet);
     const guard=createPressGuard(frame,{document:doc});
-    const probes=T.createCardProbes({read,family,onChange:()=>{if(mounted)onChange();}});
+    const probes=T.createCardProbes({fleet,family,onChange:()=>{if(mounted)onChange();}});
     const connection=get('stream'), logout=get('logout');
     const alerts=['panel-backup-failure','panel-ha-alert','panel-update'].map(get);
     const clockSettingsLink=button('切换首页时钟城市',showClock,'phone-menu-row');

@@ -30,7 +30,7 @@
   }
 
   let blocked=false,interacted=false,expiresAt=0,sessionReadAt=0,sessionAttemptAt=0,lastWrite=0,disabled=false;
-  let dashboard,scores,clock=[],version='',snapshotTime=0,noticeTimer,noticeReset,saveTimer,registration;
+  let dashboard,scores,clock=[],version='',snapshotTime=0,noticeTimer,noticeReset,saveTimer,registration,fleet;
   let resolveFresh;
   const fresh=new Promise(resolve=>{resolveFresh=resolve;});
   let freshDashboard=false;
@@ -54,9 +54,19 @@
     const node=get('snapshot-stream');
     if(node){node.textContent=text;node.hidden=!text;}
   }
+  // Numbers under two minutes old are shown without a word; older ones say their age, which keeps counting.
   function notice(){
-    const time=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}).format(snapshotTime);
-    status(time+' 的数据');
+    clearTimeout(noticeTimer);
+    if(!snapshotTime)return;
+    const old=Date.now()-snapshotTime;
+    status(old>120000?'数据是 '+Math.floor(old/60000)+' 分钟前的':'');
+    noticeTimer=setTimeout(notice,old>120000?60000-old%60000:120001-Math.max(0,old));
+  }
+  // The network numbers of all devices travel in the same record, with the same expiry and the same clearing.
+  async function restoreFleet(){
+    const basis=await storageTime;
+    if(blocked||database.pendingSessionClear()||!basis?.expiresAt||basis.expiresAt<=Date.now())return null;
+    return basis.data?.fleet||null;
   }
   function onFresh(){
     revealShell();
@@ -105,9 +115,12 @@
     }
     scheduleSave();
   }
+  // Until the network numbers have been stored once, do not sit out the half-minute between writes.
+  let storedNumbers=false;
   function scheduleSave(){
     if(!dashboard||blocked||disabled||saveTimer||!sessionReadAt)return;
-    saveTimer=setTimeout(()=>{saveTimer=undefined;void save();},Math.max(0,lastWrite+30000-Date.now()));
+    const wait=lastWrite+30000-Date.now();
+    saveTimer=setTimeout(()=>{saveTimer=undefined;void save();},Math.max(0,storedNumbers||!fleet?wait:Math.min(wait,2000)));
   }
   async function save(leaving=false){
     if(!dashboard||blocked||disabled)return;
@@ -122,7 +135,9 @@
         onSession(await response.json());
       }
       if(blocked||expiresAt<=Date.now())return;
-      await database.write(basis.epoch,expiresAt,privateCopy({dashboard,scores,clock,version,savedAt:Date.now()}));
+      const numbers=fleet?.()||undefined;
+      await database.write(basis.epoch,expiresAt,privateCopy({dashboard,scores,clock,version,fleet:numbers,savedAt:Date.now()}));
+      if(Object.values(numbers?.cards||{}).some(card=>Object.keys(card.families).length))storedNumbers=true;
     }catch{disabled=true;}
   }
   function clear(){
@@ -262,7 +277,13 @@
     return true;
   }
   addEventListener('pagehide',()=>{clearTimeout(saveTimer);void save(true);});
-  root.DashboardSnapshot={restore,show,receive,onSession,clear,guard,preparePictures,recoverShell,revealShell,swapped:()=>swapped,
+  // A phone puts the page away without a pagehide and may end it there.
+  doc.addEventListener('visibilitychange',()=>{
+    if(doc.visibilityState!=='hidden')return;
+    clearTimeout(saveTimer);saveTimer=undefined;
+    void save(true);
+  });
+  root.DashboardSnapshot={restore,restoreFleet,setFleet:value=>{fleet=value;},changed:scheduleSave,show,receive,onSession,clear,guard,preparePictures,recoverShell,revealShell,swapped:()=>swapped,
     time:()=>snapshotTime||Date.now(),stale:()=>Boolean(snapshotTime),wantsFresh:()=>Boolean(worker.controller)&&!freshDashboard,
     setScores:value=>{scores=value;},setClock:value=>{clock=value;},setVersion:value=>{version=value;}};
 })(globalThis);

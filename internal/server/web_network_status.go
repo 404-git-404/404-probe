@@ -14,6 +14,7 @@ import (
 
 const (
 	networkFleetPath = "/api/v1/web/network-quality/fleet"
+	trafficFleetPath = "/api/v1/web/traffic/fleet"
 	networkAgentPath = "/api/v1/web/agents/{agent_id}/"
 )
 
@@ -27,6 +28,7 @@ func (a *App) networkStatusRoutes(mux *http.ServeMux) {
 		mux.Handle("GET "+path, a.requireWebSession(bounded, true))
 	}
 	register(networkFleetPath, a.handleNetworkFleet)
+	register(trafficFleetPath, a.handleTrafficFleet)
 	register(networkAgentPath+"network-quality/range", a.handleNetworkRange)
 	register(networkAgentPath+"traffic/range", a.handleTrafficRange)
 	register(networkAgentPath+"network-quality/heatmap", a.handleNetworkHeatmap)
@@ -92,11 +94,29 @@ func (a *App) handleNetworkFleet(w http.ResponseWriter, r *http.Request) {
 	start, end, rangeOK := networkRange(q, now)
 	id := q.Get("agent_id")
 	view := q.Get("view")
-	if r.URL.EscapedPath() != networkFleetPath || !valid || !rangeOK || (view != "" && view != "card") || (id != "" && !validWebAgentID(id)) {
+	if r.URL.EscapedPath() != networkFleetPath || !valid || !rangeOK || (view != "" && view != "card" && view != "curves") || (id != "" && !validWebAgentID(id)) {
 		writeJobError(w, 400, "invalid_query", "choose start and end or window")
 		return
 	}
-	result, err := a.store.NetworkFleet(r.Context(), id, q.Get("family"), q.Get("protocol"), start, end, now, a.offlineTimeout, view == "card")
+	var result storage.NetworkFleet
+	var err error
+	if view == "curves" {
+		result, err = a.store.NetworkFleetCurves(r.Context(), id, q.Get("family"), q.Get("protocol"), start, end, now, a.offlineTimeout)
+	} else {
+		result, err = a.store.NetworkFleet(r.Context(), id, q.Get("family"), q.Get("protocol"), start, end, now, a.offlineTimeout, view == "card")
+	}
+	networkStatusResponse(w, result, err)
+}
+
+func (a *App) handleTrafficFleet(w http.ResponseWriter, r *http.Request) {
+	q, valid := networkQuery(r, "", "start end window")
+	now := a.now()
+	start, end, rangeOK := networkRange(q, now)
+	if r.URL.EscapedPath() != trafficFleetPath || !valid || !rangeOK {
+		writeJobError(w, 400, "invalid_query", "choose start and end or window")
+		return
+	}
+	result, err := a.store.TrafficFleet(r.Context(), start, end, now)
 	networkStatusResponse(w, result, err)
 }
 

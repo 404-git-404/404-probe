@@ -292,7 +292,8 @@ func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bo
 			db.Close()
 			return nil, err
 		}
-		trafficReader.SetMaxOpenConns(1)
+		// The fleet read takes one connection per device it is reading at the moment.
+		trafficReader.SetMaxOpenConns(trafficFleetReaders)
 		s.trafficRangeDB = trafficReader
 	}
 	return s, nil
