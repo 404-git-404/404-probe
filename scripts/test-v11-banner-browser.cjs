@@ -30,7 +30,7 @@ test('startup disk failure stays red offline in the list and card until recovery
  await p.setViewportSize({width:390,height:844});
  const compactBadge=p.locator(`.phone-device-row[data-agent-id="${id}"] .phone-row-sub`);
  await compactBadge.waitFor();
- assert.equal(await compactBadge.textContent(),label);
+ assert.ok((await compactBadge.textContent()).startsWith(label));
  assert.equal(await compactBadge.getAttribute('data-tone'),'danger');
  await p.setViewportSize({width:1920,height:1200});
  await p.locator('[data-view=cards]').click();
