@@ -90,7 +90,7 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
       }
     }
 
-    // Mobile 390px: compact view works with no overflow; saved list falls back to compact.
+    // The iPhone keeps its own card mode when crossing the desktop breakpoint.
     await page.locator('#panel-collapse').click();
     await page.locator('[data-view=compact]').click();
     await settle(page);
@@ -902,6 +902,10 @@ if (screensDir) {
 
     await ui(async ctx => {
       await setupScene(ctx);
+      await ctx.page.locator('.phone-filter').click();
+      await ctx.page.locator('#m-sheet-filter [data-m-view=compact]').click();
+      await ctx.page.locator('#m-sheet-filter .phone-primary').click();
+      await ctx.page.locator('.phone-frame[data-card-mode=compact]').waitFor();
       await capture(ctx.page, 'compact-390-dark');
     }, {width: 390, height: 844, theme: 'dark', n: 14, preferences: {viewMode: 'compact', groups: ['__all_groups']}});
   });

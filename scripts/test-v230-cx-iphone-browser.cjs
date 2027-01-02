@@ -229,7 +229,7 @@ test('desktop and iPad match 61c0a6311 outside the two requested iPad changes',{
   const candidate=path.resolve(__dirname,'../web/static');
   const common=[
     ['network','.net-chart-main svg','#network/'+ID(2)],
-    ['outbound-device','#outbound-canvas-page .ob-nodes','#outbounds/'+ID(2)],
+    ['outbound-device','#outbound-canvas-page .ob-stage','#outbounds/'+ID(2)],
     ...['appearance','backup','ha','clock','sessions','password','targets','regions','update','about'].map(key=>[key,'#'+key,'#'+key]),
   ];
   const views={
@@ -240,6 +240,7 @@ test('desktop and iPad match 61c0a6311 outside the two requested iPad changes',{
       ['details','#device-details[open] .details-overview','#device/'+ID(2)],...common],
   };
   for(const platform of ['desktop','ipad'])for(const [view,selector,route]of views[platform]){
+    if(process.env.V230_IPHONE_PIXELS_VIEW&&process.env.V230_IPHONE_PIXELS_VIEW!==view)continue;
     await t.test(platform+' '+view,async t=>{
       const hasTouch=platform==='ipad', size=hasTouch?[1194,715]:[1440,900];
       const preferences={viewMode:['compact','list'].includes(view)?view:'cards',viewModeSet:true};
