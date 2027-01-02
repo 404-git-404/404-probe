@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"404-probe/internal/protocol"
@@ -232,13 +234,70 @@ func (s *Store) networkFleet(ctx context.Context, agentID, family, proto string,
 	}
 	defer rollup.Close()
 	buckets := networkFleetBucketReader{raw: raw, rollup: rollup, staleBefore: networkFleetStaleBefore()}
+	fill := func(ctx context.Context, tx *sql.Tx, buckets networkFleetBucketReader, machine *NetworkMachine) error {
+		return fillNetworkMachine(ctx, tx, machine, NetworkLine{Family: family, Protocol: proto},
+			sparkStart, end, step, spans, out.Now, buckets, cardOnly, curves)
+	}
+	if curves && s.networkCurveDB != nil && len(out.Machines) > 1 {
+		if err := s.fillNetworkCurves(ctx, out.Machines, buckets.staleBefore, fill); err != nil {
+			return out, err
+		}
+		return out, tx.Commit()
+	}
 	for i := range out.Machines {
-		if err := fillNetworkMachine(ctx, tx, &out.Machines[i], NetworkLine{Family: family, Protocol: proto},
-			sparkStart, end, step, spans, out.Now, buckets, cardOnly, curves); err != nil {
+		if err := fill(ctx, tx, buckets, &out.Machines[i]); err != nil {
 			return out, err
 		}
 	}
 	return out, tx.Commit()
+}
+
+const networkCurveReaders = 4
+
+// fillNetworkCurves shares the devices out between a few readers, each in its own
+// read transaction. The first failure stops the others.
+func (s *Store) fillNetworkCurves(ctx context.Context, machines []NetworkMachine, staleBefore int64,
+	fill func(context.Context, *sql.Tx, networkFleetBucketReader, *NetworkMachine) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	read := func() error {
+		tx, err := s.networkCurveDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		raw, err := tx.PrepareContext(ctx, networkBucketSelect)
+		if err != nil {
+			return err
+		}
+		defer raw.Close()
+		rollup, err := tx.PrepareContext(ctx, networkFleetRollupSelect)
+		if err != nil {
+			return err
+		}
+		defer rollup.Close()
+		buckets := networkFleetBucketReader{raw: raw, rollup: rollup, staleBefore: staleBefore}
+		for {
+			i := int(next.Add(1)) - 1
+			if i >= len(machines) {
+				return tx.Commit()
+			}
+			if err := fill(ctx, tx, buckets, &machines[i]); err != nil {
+				return err
+			}
+		}
+	}
+	for range min(networkCurveReaders, len(machines)) {
+		readers.Go(func() {
+			if err := read(); err != nil {
+				cancel(err)
+			}
+		})
+	}
+	readers.Wait()
+	return context.Cause(ctx)
 }
 
 func fillNetworkMachine(ctx context.Context, tx *sql.Tx, machine *NetworkMachine, filter NetworkLine, first, end, step int64,

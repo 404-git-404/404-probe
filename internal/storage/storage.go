@@ -51,6 +51,7 @@ type Store struct {
 	db                  *sql.DB
 	networkStatusDB     *sql.DB
 	trafficRangeDB      *sql.DB
+	networkCurveDB      *sql.DB
 	databasePath        string
 	releaseWriter       func() error
 	checkpointHook      atomic.Pointer[func(context.Context) (WALHealth, error)]
@@ -295,6 +296,16 @@ func openDatabaseMode(ctx context.Context, path string, minimumSchema int, ha bo
 		// The fleet read takes one connection per device it is reading at the moment.
 		trafficReader.SetMaxOpenConns(trafficFleetReaders)
 		s.trafficRangeDB = trafficReader
+		// A month of curves for every device is read a few devices at a time.
+		curveReader, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			trafficReader.Close()
+			reader.Close()
+			db.Close()
+			return nil, err
+		}
+		curveReader.SetMaxOpenConns(networkCurveReaders)
+		s.networkCurveDB = curveReader
 	}
 	return s, nil
 }
@@ -330,6 +341,9 @@ func (s *Store) Close() error {
 	}
 	if s.trafficRangeDB != nil {
 		readerErr = errors.Join(readerErr, s.trafficRangeDB.Close())
+	}
+	if s.networkCurveDB != nil {
+		readerErr = errors.Join(readerErr, s.networkCurveDB.Close())
 	}
 	dbErr := s.db.Close()
 	if s.releaseWriter != nil {
