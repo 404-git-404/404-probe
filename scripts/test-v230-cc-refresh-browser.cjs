@@ -131,12 +131,14 @@ async function session(t,f,[width,height]){
     localStorage.setItem('404-probe.theme.v1','dark');
   });
   const errors=[];
+  // The clock belongs to the context: installed once, every later page gets it.
+  let clocked=false;
   async function open(){
     for(const page of context.pages())await page.close();
     const page=await context.newPage();
     page.setDefaultTimeout(15000);
     page.on('pageerror',error=>errors.push(error.message));
-    await page.clock.install();
+    if(!clocked){await page.clock.install();clocked=true;}
     await page.goto(f.base+'/',{waitUntil:'commit'});
     return page;
   }
