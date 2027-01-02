@@ -245,7 +245,12 @@
   color:var(--tablet-ink);font:inherit;white-space:nowrap;cursor:pointer;
  }
  .phone-net-tools{display:flex;gap:6px;flex:1;min-width:0}
- .phone-net-tools button{flex:1}
+ .phone-net-tools > button{flex:none}
+ .phone-net-tools .net-segment{display:flex;flex:1;min-width:0;gap:1px;padding:0;background:var(--tablet-fill);border:0;border-radius:22px}
+ .phone-net-tools .net-segment button{flex:1;min-width:0;min-height:44px;padding:0 3px;border:0;border-radius:22px;background:none;color:inherit;font-size:13px}
+ .phone-net-tools .net-segment [aria-pressed=true]{background:var(--tablet-selected);font-weight:650}
+ .phone-chip-count{margin-left:5px;font-size:.93em}
+ .phone-issue-dot{display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:currentColor;vertical-align:2px}
  .phone-detail-tools .details-tabs{display:flex;touch-action:pan-x;overflow:auto;scrollbar-width:none;padding:0;gap:0}
  .phone-detail-tools .details-tabs button{min-width:44px;min-height:44px;flex:1 0 auto;padding:0 5px;border:0;border-radius:22px;background:none;color:var(--tablet-secondary);font-size:14px}
  .phone-detail-tools .details-tabs button[aria-selected=true]{background:var(--tablet-selected);color:var(--tablet-ink)}
@@ -287,7 +292,7 @@
  .phone-frame .dashboard-card-grid{grid-template-columns:minmax(0,1fr)}
  .phone-empty{padding:20px;text-align:center;color:var(--tablet-secondary)}
 
- .phone-sheet[open]{display:flex;flex-direction:column;position:fixed;inset:auto 0 0;margin:0;width:100%;max-width:none;max-height:86dvh;padding:20px 16px calc(12px + var(--phone-safe-bottom));border:1px solid var(--tablet-line);border-radius:26px 26px 0 0;box-sizing:border-box;background:var(--tablet-pop);color:var(--tablet-ink);overflow:hidden}
+ .phone-sheet[open]{display:flex;flex-direction:column;position:fixed;inset:auto 0 var(--phone-keyboard-gap,0px);margin:0;width:100%;max-width:none;max-height:min(86dvh,calc(var(--phone-visual-height,100dvh) - 10px));padding:20px 16px calc(12px + var(--phone-safe-bottom));border:1px solid var(--tablet-line);border-radius:26px 26px 0 0;box-sizing:border-box;background:var(--tablet-pop);color:var(--tablet-ink);overflow:hidden}
  .phone-sheet::backdrop{background:rgb(8 8 30 / 44%)}
  .phone-sheet::before{content:"";position:absolute;top:8px;left:calc(50% - 19px);width:38px;height:5px;border-radius:4px;background:var(--tablet-hover)}
  .phone-sheet-body{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:none}
@@ -326,20 +331,23 @@
  .phone-net-target{display:grid;gap:2px;margin-top:6px;min-width:0}
  .phone-net-target small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tablet-secondary);font-size:13px}
  .phone-net-target b{color:var(--tablet-success)}
- html.phone-layout .tablet-net-charts{min-height:318px;height:calc(100dvh - 54px - var(--phone-dock-height) - var(--phone-safe-top) - var(--phone-safe-bottom) - 10px)}
- html.phone-layout .tablet-net-charts.phone-net-many{height:auto;min-height:0}
- html.phone-layout .tablet-net-legend{grid-template-columns:repeat(3,minmax(0,1fr))}
- html.phone-layout .tablet-net-legend-item{display:flex;flex-direction:column;align-items:flex-start;gap:0;min-height:44px;padding:3px 7px;text-align:left}
- html.phone-layout .tablet-net-legend-item b{width:100%}
- html.phone-layout .tablet-net-legend-item span{font-size:16px;font-weight:650}
- html.phone-layout .tablet-net-legend-item small{font-size:13px}
- html.phone-layout .tablet-net-plots{grid-template-rows:minmax(66px,2fr) minmax(45px,1fr) minmax(80px,1.35fr)}
- html.phone-layout .phone-net-many .tablet-net-plots{min-height:340px}
- html.phone-layout .tablet-net-plots .net-toolbar-right{display:flex}
- html.phone-layout .tablet-net-plots .net-traffic-head{margin:0 0 1px}
- html.phone-layout .tablet-net-plots :is(.net-plot-wrap,.net-charts-col){display:block}
- html.phone-layout .tablet-net-focus{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- html.phone-layout .tablet-net-flag{width:22px;height:16px;object-fit:cover;border-radius:3px}
+ html.phone-layout .phone-frame .tablet-net-charts{min-height:292px;height:calc(100dvh - 54px - var(--phone-dock-height) - var(--phone-safe-top) - var(--phone-safe-bottom) - 10px)}
+ html.phone-layout .phone-frame .tablet-net-charts.phone-net-many{height:auto;min-height:0}
+ html.phone-layout .phone-frame .tablet-net-legend{grid-template-columns:repeat(3,minmax(0,1fr))}
+ html.phone-layout .phone-frame .tablet-net-legend-item{display:flex;flex-direction:column;align-items:flex-start;gap:0;min-height:44px;padding:3px 7px;text-align:left}
+ html.phone-layout .phone-frame .tablet-net-legend-item b{width:100%}
+ html.phone-layout .phone-frame .tablet-net-legend-item span{font-size:16px;font-weight:650}
+ html.phone-layout .phone-frame .tablet-net-legend-item small{font-size:13px}
+ html.phone-layout .phone-frame .tablet-net-plots{grid-template-rows:minmax(66px,2fr) minmax(45px,1fr) minmax(80px,1.35fr)}
+ html.phone-layout .phone-frame .phone-net-many .tablet-net-plots{min-height:340px}
+ html.phone-layout .phone-frame .tablet-net-plots .net-toolbar-right{display:flex;width:auto;flex:none;font-size:13px}
+ html.phone-layout .phone-frame .net-traffic-head .net-traffic-title{position:static;clip-path:none;width:auto;height:auto}
+ html.phone-layout .phone-frame .net-traffic-head{flex-wrap:nowrap}
+ html.phone-layout .phone-frame .net-traffic-over{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ html.phone-layout .phone-frame .tablet-net-plots .net-traffic-head{margin:0 0 1px}
+ html.phone-layout .phone-frame .tablet-net-plots :is(.net-plot-wrap,.net-charts-col){display:block}
+ html.phone-layout .phone-frame .tablet-net-focus{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ html.phone-layout .phone-frame .tablet-net-flag{width:22px;height:16px;object-fit:cover;border-radius:3px}
  .phone-frame .m-box{border-radius:17px}
  .phone-frame .m-box-h:is(button){width:100%;min-height:44px;background:none;color:inherit;border:0;text-align:start}
  .phone-frame .m-box-h strong{font-size:16px}

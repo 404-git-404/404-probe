@@ -233,22 +233,18 @@
     function paintPhoneTools(){
       if(!phone()||state.agent==null)return;
       const dock=host.ownerDocument.getElementById('phone-net-tools');
-      const interval=state.custom?'自定义时间':phoneWindows.find(([key])=>key===state.window)?.[1]||state.window;
+      const interval=state.custom?'custom':state.window;
       const label=state.family==='ipv6'?'IPv6':'IPv4';
       const protocol=state.protocol.toUpperCase();
       const key=JSON.stringify([interval,label,protocol,state.agent]);
       if(dock.dataset.key===key)return;
       dock.dataset.key=key;
-      dock.innerHTML='<button type="button" class="phone-button" data-phone-net-menu="window" aria-label="时间段">'+escape(interval)+'</button>'+
-        '<button type="button" class="phone-button" data-phone-net-menu="settings">'+label+' · '+protocol+'</button>';
+      dock.innerHTML=segment('window','时间段',phoneWindows,interval)+'<button type="button" class="phone-button" data-phone-net-menu="settings">'+label+' · '+protocol+'</button>';
     }
-    function showPhoneOptions(kind){
+    function showPhoneOptions(){
       const doc=host.ownerDocument;
       phoneOptions=doc.createElement('div');
       phoneOptions.className='phone-network-options';
-      if(kind==='window'){
-        phoneOptions.innerHTML='<h2>时间段</h2>'+segment('window','时间范围',phoneWindows,state.window);
-      }else{
         phoneOptions.innerHTML='<h2>网络显示</h2>'+(state.agent?trafficControls():'')+
           segment('chart','延迟图',[['latency','延迟'],['jitter','抖动']],state.chart)+
           segment('family','地址族',[['ipv4','IPv4'],['ipv6','IPv6']],state.family)+
@@ -256,8 +252,7 @@
           segment('metric','延迟统计',[['p50_ms','p50'],['p95_ms','p95'],['mean_ms','平均']],state.metric)+
           (state.agent?'<label class="net-smooth"><input type="checkbox" data-net-smooth'+(state.smooth?' checked':'')+'> 平滑</label>':'')+
           '<button type="button" data-net-control="window" data-net-value="custom">自定义时间…</button>';
-      }
-      phoneEvent('open-network-options',{label:kind==='window'?'时间段':'网络显示',content:[phoneOptions]});
+      phoneEvent('open-network-options',{label:'网络显示',content:[phoneOptions]});
       trafficControlsState(trafficRead?.data);
     }
     function renderPhoneFleet(result){
@@ -1043,8 +1038,8 @@
     host.ownerDocument.addEventListener('click',e=>{
       if(!phone()||state.agent==null)return;
       const menu=e.target.closest?.('#phone-net-tools [data-phone-net-menu]');
-      if(menu)showPhoneOptions(menu.dataset.phoneNetMenu);
-      else if(phoneOptions?.contains(e.target))handleClick(e);
+      if(menu)showPhoneOptions();
+      else if(phoneOptions?.contains(e.target)||e.target.closest?.('#phone-net-tools [data-net-control]'))handleClick(e);
     },{signal:events.signal});
     host.ownerDocument.addEventListener('change',e=>{
       if(phoneOptions?.contains(e.target)&&e.target.matches('[data-net-smooth]')){

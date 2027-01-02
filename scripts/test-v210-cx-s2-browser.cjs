@@ -710,7 +710,7 @@ test('the choices stay at the top of a device page while it scrolls, and nothing
   await control(page, 'window', 'custom').click();
   assert.equal(await page.locator('.net-custom').evaluate(el => getComputedStyle(el).position), 'static');
   await page.setViewportSize({width: 390, height: 640});
-  await page.locator('#phone-net-tools').getByRole('button',{name:'时间段'}).waitFor();
+  await page.locator('#phone-net-tools').getByRole('group',{name:'时间段'}).waitFor();
 });
 
 test('every device shares one scale, kept across reloads; a bad stored value gives the default', async t => {

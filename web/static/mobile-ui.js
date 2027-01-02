@@ -374,7 +374,7 @@
       showPanel('筛选和排序',children,[
         button('清除',()=>{Object.assign(p,defaults());change(key);showFilters(key);},'phone-button'),
         button('搜索',()=>showSearch(key),'phone-button'),
-        button('显示 '+count+' 台',()=>closeSheets(),'phone-primary'),
+        Object.assign(button('显示 '+count+' 台',()=>closeSheets(),'phone-primary'),{id:'phone-filter-count'}),
       ],{bottom:true});
     }
 
@@ -382,11 +382,11 @@
     function repaintHeader(){
       const key=section(), a=agents.get(id());
       title.hidden=Boolean(a);identity.hidden=!a;
-      title.textContent=tabs.find(([lens])=>lens===key)?.[1]||'404-probe';
+      title.textContent=SETTINGS_TITLES[ui.page()]||tabs.find(([lens])=>lens===key)?.[1]||'404-probe';
       const reconnect=connection.textContent==='连接断开，正在重连';
-      counts.hidden=Boolean(a)||key==='settings';
+      counts.hidden=Boolean(a)||key!=='devices';
       counts.textContent=reconnect?connection.textContent:summary.online+' / '+summary.registered+' 在线';
-      clockButton.hidden=Boolean(a);
+      clockButton.hidden=Boolean(a)||key==='settings';
       if(a){
         const [status,tone,issue]=describe(a);
         const signature=JSON.stringify([name(a),a.country_code,a.country_source,a.country_lookup_enabled,status,tone,issue]);
@@ -447,16 +447,25 @@
       filterButton.classList.toggle('has-filter',Boolean(p.search||p.tags.length||p.countries.length||p.youtubeRegions.length||
         p.groups[0]===M.ALL_GROUPS||p.sort!=='attention'||p.sortDir!==defaults().sortDir));
       if(chips.hidden)return;
-      const availableGroups=groups(), options=[['all','全部']];
-      if(key==='devices')options.push(['health','需要关注']);
-      if(availableGroups.length)options.push(...availableGroups.map(g=>[g.id,g.name]),[M.UNGROUPED,'未分组']);
-      if(key==='devices')options.push(...quick.slice(2).filter(([id])=>summary[id]).map(([id,label])=>[id,id==='renewal'?'续费':label]));
+      const availableGroups=groups(), members=new Map();
+      let included=0;
+      for(const a of agents.values()){
+        if(a.revoked||key==='outbounds'&&!a.outbounds?.selectors?.length)continue;
+        const group=a.group_id||M.UNGROUPED;
+        members.set(group,(members.get(group)||0)+1);included++;
+      }
+      const options=[['all','全部',included]];
+      if(key==='devices')options.push(['health','需要关注',summary.health]);
+      if(availableGroups.length)options.push(...availableGroups.map(g=>[g.id,g.name,members.get(g.id)||0]),[M.UNGROUPED,'未分组',members.get(M.UNGROUPED)||0]);
+      if(key==='devices')options.push(...quick.slice(2).filter(([id])=>summary[id]).map(([id,label])=>[id,id==='renewal'?'续费':label,summary[id]]));
       const signature=JSON.stringify([key,options,value]);
       if(chips.dataset.signature===signature)return;
       chips.dataset.signature=signature;
       const oldScroll=chips.scrollLeft;
-      chips.replaceChildren(...options.map(([id,label])=>{
+      chips.replaceChildren(...options.map(([id,label,count])=>{
         const b=chip(label,id===value,()=>setQuick(key,id));
+        b.setAttribute('aria-label',label);
+        b.append(el('b','phone-chip-count',String(count)));
         b.dataset.quick=id;return b;
       }));
       chips.scrollLeft=oldScroll;
@@ -475,7 +484,7 @@
         else{
           const value=root.TrafficChart.bytes(speed), split=value.match(/^(.+?)\s+([^\s]+)$/);
           pair.append(split?split[1]:value);
-          if(split)pair.append(el('small','',' '+split[2]+'/s'));
+          if(split)pair.append(el('small','',' '+split[2]));
         }
         block.append(pair);
       }
@@ -512,7 +521,7 @@
       const open=row.firstChild, head=el('span','phone-row-title'), sub=el('span','phone-row-sub');
       head.append(countryMark(a.country_code,a.country_source,a.country_lookup_enabled),el('b','phone-name',name(a)));
       sub.dataset.tone=tone;
-      if(issue)sub.textContent=reason;
+      if(issue)sub.append(el('i','phone-issue-dot'),reason);
       else sub.append(rates(a));
       open.replaceChildren(head,sub);
       const extras=row.lastChild!==open?row.lastChild:null;
@@ -672,6 +681,11 @@
       agents=nextAgents;catalog=nextCatalog;server=nextServer;
       summary=M.aggregate(agents,server,now());
       models=Object.fromEntries(lenses.map(key=>[key,selectModel(key)]));
+      const count=get('phone-filter-count');
+      if(count&&models[section()]){const label='显示 '+models[section()].list.length+' 台';if(count.textContent!==label)count.textContent=label;}
+      const sections=deviceSections(models.devices);
+      models.devices.items=sections.flatMap(group=>group.items);
+      models.network.items.sort((a,b)=>Number(Boolean(b.network?.active))-Number(Boolean(a.network?.active)));
       const key=section(), agent=id(), next=ui.page(), changed=next!==page;
       if(changed){
         if(page&&!page.includes('/')&&section(page)!=='settings')offsets.set(section(page),body.scrollTop);
@@ -687,7 +701,7 @@
       paintDock(key,agent);
       settingsHome.hidden=next!=='settings';
       rows.hidden=next!=='devices'||mode==='cards';
-      if(!rows.hidden&&!guard.defer(onChange))paintRows(deviceSections(models.devices));
+      if(!rows.hidden&&!guard.defer(onChange))paintRows(sections);
       if(changed&&!agent&&key!=='settings'&&offsets.has(key)){
         root.requestAnimationFrame(()=>{if(page===next)body.scrollTop=offsets.get(key);});
       }
@@ -735,6 +749,10 @@
     const vv = root.visualViewport;
     const viewportShrunk = Boolean(vv && root.innerHeight > 0 && vv.height < root.innerHeight * 0.78);
     const focusedInput = isTextInput(doc.activeElement);
+    if(vv){
+      sheet.style.setProperty('--phone-keyboard-gap',Math.max(0,root.innerHeight-vv.offsetTop-vv.height)+'px');
+      sheet.style.setProperty('--phone-visual-height',vv.height+'px');
+    }
     doc.documentElement.classList.toggle('m-kb-open', viewportShrunk || focusedInput);
     }
     const onFocusIn = () => { clearTimeout(kbBlurTimer); syncKeyboard(); };
