@@ -134,12 +134,13 @@ async function session(t,f,[width,height]){
   // The clock belongs to the context: installed once, every later page gets it.
   let clocked=false;
   async function open(){
-    for(const page of context.pages())await page.close();
-    const page=await context.newPage();
+    // The old page goes last: WebKit stops the worker with its last page and restarts it too slowly for an offline visit.
+    const old=context.pages(),page=await context.newPage();
     page.setDefaultTimeout(15000);
     page.on('pageerror',error=>errors.push(error.message));
     if(!clocked){await page.clock.install();clocked=true;}
     await page.goto(f.base+'/',{waitUntil:'commit'});
+    for(const other of old)await other.close();
     return page;
   }
   return {context,open,errors};
@@ -254,7 +255,8 @@ for(const size of sizes){
     await scrollThrough(page,mobile,'offline, minutes later');
     f.state.down=false;
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
-    assert.deepEqual(s.errors,[]);
+    // WebKit reports every file it could not fetch while offline.
+    assert.deepEqual(s.errors.filter(error=>engine!=='webkit'||!/Load failed|^\/127\.0\.0\.1:/.test(error)),[]);
   });
 
   test(label+' changed and removed targets, errors, the background and logging out',{timeout:180000},async t=>{
