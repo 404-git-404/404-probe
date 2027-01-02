@@ -176,6 +176,9 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       await page.locator('.phone-net-many').waitFor();
       assert.equal(await page.locator('.tablet-net-legend button').count(),8);
       await noOverflow(page);
+      await swipe(page,12,100,120,4);
+      await hash(page,'#device/'+ID(0));
+      await page.waitForTimeout(550);
       await select(page,'出站');
       await page.locator('.phone-exits').waitFor();
       assert.match(await page.locator('.phone-exits').textContent(),/全部出口/);

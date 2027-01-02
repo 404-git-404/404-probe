@@ -225,10 +225,10 @@
         else if(other.dispatchEvent(new Event('cancel',{cancelable:true})))other.close();
         return;
       }
+      if(root.history.state?.panelPrev)return root.history.back();
       if(id())return goAll();
       if(section()==='settings'&&ui.page()!=='settings')return ui.navigateBack('settings');
-      if(section()!=='devices')return ui.openDevices();
-      if(root.history.state?.panelPrev)root.history.back();
+      if(section()!=='devices')ui.openDevices({replace:true});
     }
 
     function beginSheet(label){
@@ -412,7 +412,7 @@
       const b=icon(label,path,action);b.append(el('span','',label));return b;
     }
     const allButton=navButton('全部','m15 5-7 7 7 7',goAll);
-    const previousButton=navButton('返回','m15 5-7 7 7 7',back);
+    const previousButton=navButton('返回','m15 5-7 7 7 7',()=>ui.navigateBack('settings'));
     const pickButton=navButton('换一台','M3 6h18M3 12h18M3 18h18',showPicker);
     const detailButton=navButton('详情',tabIcons[0],()=>openTab('devices'));
     function candidates(){
