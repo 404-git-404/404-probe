@@ -171,8 +171,12 @@ func seedNetworkStatusTemplate(ctx context.Context, s *storage.Store, now time.T
 	return id, token, err
 }
 
-func seedNetworkStatusFleet(t *testing.T, path, firstAgent string, now time.Time) {
+func seedNetworkStatusFleet(t *testing.T, path, firstAgent string, now time.Time, count ...int) {
 	t.Helper()
+	devices := 200
+	if len(count) != 0 {
+		devices = count[0]
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +192,7 @@ func seedNetworkStatusFleet(t *testing.T, path, firstAgent string, now time.Time
 		WHERE s.agent_id=? AND b.resolution=3600000 LIMIT 1`, firstAgent).Scan(&wire); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i < 200; i++ {
+	for i := 1; i < devices; i++ {
 		id := fmt.Sprintf("%032x", i)
 		if _, err := tx.Exec(`INSERT INTO agents(id,name,token_hash,created_at,updated_at) VALUES(?,?,?,?,?)`,
 			id, fmt.Sprintf("Network timing %03d", i), id, now.Add(-31*24*time.Hour).UnixMilli(), now.UnixMilli()); err != nil {

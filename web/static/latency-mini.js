@@ -331,7 +331,7 @@
     }
     // The range follows the slider; time moving on is the slider's business (setBounds keeps a following range on "now").
     function syncRange(c){const r=c.slider.getRange();c.range={start:r.start,end:r.end};c.follow=r.follow;}
-    function setVisible(c,value){if(c.visible===value)return;c.visible=value;if(!value)invalidate(c);else request(c);render(c);}
+    function setVisible(c,value){if(c.visible===value)return;c.visible=value;if(!value)invalidate(c);else{paintLegend(c);request(c);}render(c);}
     const observer=Observer?new Observer(entries=>{for(const e of entries){const c=cards.get(e.target.dataset.latencyAgent);if(c)setVisible(c,e.isIntersecting);}},{rootMargin:'0px'}):null;
     function fallback(){if(!observer)for(const c of cards.values()){const r=c.node.getBoundingClientRect();setVisible(c,c.node.isConnected&&r.width>0&&r.bottom>0&&r.top<(root.innerHeight||0)&&r.right>0&&r.left<(root.innerWidth||0));}}
     function segment(items,current,onPick,dataKey){
@@ -423,25 +423,33 @@
       for(const slot of slots){
         const b=btn('',()=>{invalidate(c);if(c.isps.has(slot))c.isps.delete(slot);else c.isps.add(slot);render(c);request(c);});
         const dot=el('span','lm-dot'),num=el('span','lm-num'),loss=el('span','lm-loss'),nameNode=el('span','lm-name');
-        const color=colorFor(c,slot);dot.setAttribute('aria-hidden','true');dot.style.background=color;loss.hidden=true;
+        dot.setAttribute('aria-hidden','true');loss.hidden=true;
         b.dataset.focusKey='lm-'+slot;b.dataset.slot=slot;b.dataset.series=String(seriesNum(c,slot));
-        b.style.setProperty('--lm-color',color);b.append(dot,nameNode,num,loss);
+        b.append(dot,nameNode,num,loss);
         b.addEventListener('pointerenter',()=>{if(!c.isps.has(slot))return;if(c.legendFocusSlot!==slot){c.legendFocusSlot=slot;applyFocus(c);}});
         b.addEventListener('pointerleave',()=>{if(c.legendFocusSlot===slot){c.legendFocusSlot=null;applyFocus(c);}});
         c.nums.set(slot,num);c.legendNodes.set(slot,{b,dot,nameNode,loss});c.legend.append(b);
       }
+      if(c.visible||!observer)paintLegend(c);
     }
+    // Reading a colour makes the browser restyle the page, so only cards on screen are painted.
+    function paintLegend(c){for(const [slot,{b,dot}] of c.legendNodes){const color=colorFor(c,slot);b.style.setProperty('--lm-color',color);dot.style.background=color;}}
     function bindConfig(id,config){const c=cards.get(id);if(!c)return;
       const slots=C.cardSlots(config).slice(0,C.MAX_CARD_OBJECTS),signature=JSON.stringify([slots,config.revision,config.supported,config.enabled,config.targets.map(t=>[t.id,t.slot,t.family,t.protocol,t.slot_revision,t.status,t.lane_status,t.condition])]);
-      c.config=config;if(signature===c.signature){render(c);return;}invalidate(c,true);
+      c.config=config;
+      // Configurations arrive for every card at once; one off screen is drawn when it comes into view.
+      const draw=()=>{if(c.visible||!observer)render(c);};
+      if(signature===c.signature){draw();return;}invalidate(c);expire(c,config);
       if(slots.length!==c.slots.length||slots.some((slot,i)=>slot!==c.slots[i]))rebuildLegend(c,slots);
-      c.signature=signature;c.latestServer=null;render(c);request(c);}
+      c.signature=signature;draw();request(c);}
+    // Curves already read stay on screen until the next answer; only a target that is gone takes its curve with it.
+    function expire(c,config){const live=new Set((config.targets||[]).map(t=>t.id));for(const [id,entry]of c.cache){if(live.has(id))entry.updated=0;else c.cache.delete(id);}}
     // The page's address family changed (the same choice drives face A): the old curves belong to the other family.
-    function familyChanged(id){const c=cards.get(id);if(!c)return;invalidate(c,true);render(c);request(c);}
+    function familyChanged(id){const c=cards.get(id);if(!c)return;invalidate(c);render(c);request(c);}
     function retire(c){invalidate(c,true);c.dead=true;c.slider.destroy();c.resize?.disconnect();observer?.unobserve(c.node);c.node.remove();cards.delete(c.id);}
     function tick(){if(closed||doc.hidden)return;fallback();queue.pump();for(const c of cards.values())request(c);}
     function visibility(){if(doc.hidden){for(const c of cards.values())invalidate(c);if(timer!==null)clear(timer);timer=null;}else{if(timer===null&&!closed)timer=interval(tick,30000);tick();}}
-    function themeChanged(){for(const c of cards.values()){for(const [slot,{b,dot}] of c.legendNodes){const color=colorFor(c,slot);b.style.setProperty('--lm-color',color);dot.style.background=color;}render(c);}}
+    function themeChanged(){for(const c of cards.values()){paintLegend(c);render(c);}}
     root.addEventListener?.('404-probe:themechange',themeChanged);
     root.addEventListener?.('404-probe:skinchange',themeChanged);
     root.addEventListener?.('scroll',hideActiveTip,{capture:true,passive:true});

@@ -396,7 +396,8 @@ func TestStaticAssetsStartupOnlyAndPerAppIsolation(t *testing.T) {
 	// The dashboard loader adds one registered asset; v2.2.0 phone UI adds mobile.css, mobile-ui.js and mobile-outbounds.js.
 	// The tablet layout adds two code assets and two fixed WebP skies.
 	// Home screen installation adds one manifest and three PNG icons.
-	if len(b.legacy) != 378 || retained > 8<<20 {
+	// The shared network numbers add fleet-data.js.
+	if len(b.legacy) != 379 || retained > 8<<20 {
 		t.Fatal("unexpected resource footprint")
 	}
 	for _, path := range []string{"/sky/day.webp", "/sky/night.webp"} {

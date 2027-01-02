@@ -3,14 +3,27 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"404-probe/internal/protocol"
 )
 
+// NetworkSparkDetail is what the curves view adds to a point, computed as the
+// single-device chart computes it. The other views leave it out altogether.
+type NetworkSparkDetail struct {
+	Jitter            *float64 `json:"jitter_ms"`
+	PacketLossPercent *float64 `json:"packet_loss_percent"`
+}
+
+// The curves view draws more points than a card's spark line.
+const networkCurvePointLimit = 96
+
 type NetworkSparkPoint struct {
 	Start int64    `json:"start"`
 	P50   *float64 `json:"p50_ms"`
+	*NetworkSparkDetail
 }
 
 type NetworkFleetLine struct {
@@ -110,6 +123,28 @@ func networkFleetSpans(start, end, res, sparkStart, step, liveFrom int64) []netw
 }
 
 func (s *Store) NetworkFleet(ctx context.Context, agentID, family, proto string, start, end int64, now time.Time, offlineTimeout time.Duration, cardOnly ...bool) (NetworkFleet, error) {
+	return s.networkFleet(ctx, agentID, family, proto, start, end, now, offlineTimeout, len(cardOnly) != 0 && cardOnly[0], false)
+}
+
+// NetworkFleetCurves is the card view with up to 96 points a line, each with
+// its jitter and packet loss.
+func (s *Store) NetworkFleetCurves(ctx context.Context, agentID, family, proto string, start, end int64, now time.Time, offlineTimeout time.Duration) (NetworkFleet, error) {
+	return s.networkFleet(ctx, agentID, family, proto, start, end, now, offlineTimeout, true, true)
+}
+
+// networkCurveResolution is the largest stored bucket size that still leaves
+// about 96 points in the window.
+func networkCurveResolution(span, resolution int64) int64 {
+	want := span / networkCurvePointLimit
+	for _, size := range [...]int64{networkFleetDayMS, networkFleetShortMS, qualityHourMS, 5 * qualityMinuteMS} {
+		if size > resolution && size <= want {
+			return size
+		}
+	}
+	return resolution
+}
+
+func (s *Store) networkFleet(ctx context.Context, agentID, family, proto string, start, end int64, now time.Time, offlineTimeout time.Duration, cardOnly, curves bool) (NetworkFleet, error) {
 	out := NetworkFleet{Start: start, End: end, Now: now.UnixMilli(), Machines: []NetworkMachine{}}
 	res, err := networkStatusResolution(start, end, now)
 	if err != nil || (family != "" && family != "ipv4" && family != "ipv6") || (proto != "" && proto != "tcp" && proto != "icmp") {
@@ -177,8 +212,12 @@ func (s *Store) NetworkFleet(ctx context.Context, agentID, family, proto string,
 	case end-first >= 24*qualityHourMS:
 		sparkResolution = networkFleetShortMS
 	}
+	pointLimit := int64(networkSparkPointLimit)
+	if curves {
+		sparkResolution, pointLimit = networkCurveResolution(end-first, res), networkCurvePointLimit
+	}
 	sparkStart := first / sparkResolution * sparkResolution
-	step := networkSparkStep(sparkStart, end, sparkResolution)
+	step := networkSparkStep(sparkStart, end, sparkResolution, pointLimit)
 	var liveFrom int64
 	if res == qualityMinuteMS {
 		liveFrom = out.Now - 10*qualityMinuteMS
@@ -195,17 +234,74 @@ func (s *Store) NetworkFleet(ctx context.Context, agentID, family, proto string,
 	}
 	defer rollup.Close()
 	buckets := networkFleetBucketReader{raw: raw, rollup: rollup, staleBefore: networkFleetStaleBefore()}
+	fill := func(ctx context.Context, tx *sql.Tx, buckets networkFleetBucketReader, machine *NetworkMachine) error {
+		return fillNetworkMachine(ctx, tx, machine, NetworkLine{Family: family, Protocol: proto},
+			sparkStart, end, step, spans, out.Now, buckets, cardOnly, curves)
+	}
+	if curves && s.networkCurveDB != nil && len(out.Machines) > 1 {
+		if err := s.fillNetworkCurves(ctx, out.Machines, buckets.staleBefore, fill); err != nil {
+			return out, err
+		}
+		return out, tx.Commit()
+	}
 	for i := range out.Machines {
-		if err := fillNetworkMachine(ctx, tx, &out.Machines[i], NetworkLine{Family: family, Protocol: proto},
-			sparkStart, end, step, spans, out.Now, buckets, len(cardOnly) != 0 && cardOnly[0]); err != nil {
+		if err := fill(ctx, tx, buckets, &out.Machines[i]); err != nil {
 			return out, err
 		}
 	}
 	return out, tx.Commit()
 }
 
+const networkCurveReaders = 4
+
+// fillNetworkCurves shares the devices out between a few readers, each in its own
+// read transaction. The first failure stops the others.
+func (s *Store) fillNetworkCurves(ctx context.Context, machines []NetworkMachine, staleBefore int64,
+	fill func(context.Context, *sql.Tx, networkFleetBucketReader, *NetworkMachine) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	read := func() error {
+		tx, err := s.networkCurveDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		raw, err := tx.PrepareContext(ctx, networkBucketSelect)
+		if err != nil {
+			return err
+		}
+		defer raw.Close()
+		rollup, err := tx.PrepareContext(ctx, networkFleetRollupSelect)
+		if err != nil {
+			return err
+		}
+		defer rollup.Close()
+		buckets := networkFleetBucketReader{raw: raw, rollup: rollup, staleBefore: staleBefore}
+		for {
+			i := int(next.Add(1)) - 1
+			if i >= len(machines) {
+				return tx.Commit()
+			}
+			if err := fill(ctx, tx, buckets, &machines[i]); err != nil {
+				return err
+			}
+		}
+	}
+	for range min(networkCurveReaders, len(machines)) {
+		readers.Go(func() {
+			if err := read(); err != nil {
+				cancel(err)
+			}
+		})
+	}
+	readers.Wait()
+	return context.Cause(ctx)
+}
+
 func fillNetworkMachine(ctx context.Context, tx *sql.Tx, machine *NetworkMachine, filter NetworkLine, first, end, step int64,
-	spans []networkBucketSpan, now int64, buckets networkFleetBucketReader, cardOnly bool) error {
+	spans []networkBucketSpan, now int64, buckets networkFleetBucketReader, cardOnly, curves bool) error {
 	var configured bool
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT objects_configured FROM quality_config WHERE agent_id=?),0)`, machine.ID).Scan(&configured); err != nil {
 		return err
@@ -310,6 +406,14 @@ func fillNetworkMachine(ctx context.Context, tx *sql.Tx, machine *NetworkMachine
 		out.Stats.State, out.Stats.Reason = qualityCellColor(out.Stats, machine.ThresholdMS)
 		for i, b := range a.spark {
 			out.Spark[i] = NetworkSparkPoint{Start: first + int64(i)*step, P50: networkP50(b.bucket)}
+			if curves {
+				detail := &NetworkSparkDetail{}
+				if b.bucket.Histogram != nil {
+					stats := networkStats(b.bucket, line.Protocol)
+					detail.Jitter, detail.PacketLossPercent = stats.Jitter, stats.PacketLossPercent
+				}
+				out.Spark[i].NetworkSparkDetail = detail
+			}
 		}
 		if a.latestAt > 0 {
 			var err error

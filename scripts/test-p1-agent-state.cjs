@@ -143,6 +143,7 @@ function dashboard(file = 'app.js', readTimeout = 1000) {
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/static/selector.js'),'utf8'),sandbox,{filename:'selector.js'});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/static/network-quality-core.js'),'utf8'),sandbox,{filename:'network-quality-core.js'});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/static/fleet-data.js'),'utf8'),sandbox,{filename:'fleet-data.js'});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/static/network-quality.js'),'utf8'),sandbox,{filename:'network-quality.js'});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/static/traffic-chart.js'),'utf8'),sandbox,{filename:'traffic-chart.js'});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/static/card-metrics.js'),'utf8'),sandbox,{filename:'card-metrics.js'});

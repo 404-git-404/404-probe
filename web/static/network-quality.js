@@ -7,7 +7,7 @@
   const OUTDATED='页面已过期，请刷新',CONFLICT='配置已被其他页面修改',CONFIG_REFRESH_MS=30000,SUMMARY_FRESH_MS=25000;
   function create({document:doc=root.document,fetcher=(...args)=>root.fetch(...args),csrf=()=>'',unauthorized=()=>root.location.assign('/login'),
     state=root.AgentState,management=root.Management,Plot,Observer=root.IntersectionObserver,Resize=root.ResizeObserver,
-    interval=root.setInterval,clear=root.clearInterval,now=()=>Date.now(),coordinator=null,historyHost=null,onConfig=null,onFamily=null,onEditLibraryTarget=null}={}) {
+    interval=root.setInterval,clear=root.clearInterval,now=()=>Date.now(),coordinator=null,historyHost=null,onConfig=null,onFamily=null,onEditLibraryTarget=null,data=null}={}) {
     const cards=new Map(),queue=coordinator||C.coordinator({now}),dialogOwner={};
     let closed=false,panel=null,history=null,plot=null,resize=null,timer=null,wasHidden=doc.hidden;
     const dialog=doc.querySelector('#network-quality-history');
@@ -25,6 +25,8 @@
     function setVisible(card,value) {
       const changed=card.visible!==value;
       card.visible=value;
+      // With the shared layer the card only draws; visibility decides how often the layer reads the device.
+      if(data){if(changed){if(!value)hideTip(card);data.setVisible(card.id,value);}return;}
       if(!value&&changed){hideTip(card);card.generation++;queue.release(card.historyOwner);card.summaryLoading=false;queue.release(card.configOwner);
         if(panel?.card!==card&&!historyHost?.active(card.id)){card.configSerial++;card.reading=false;card.refreshing=null;}}
       else if(value&&changed)refreshCard(card);
@@ -35,17 +37,17 @@
     // targets with their state. Labels, kind, interval text and the settings revision are not part of it.
     const measurement=config=>JSON.stringify([config.revision,config.targets.map(t=>[t.id,t.slot,t.family,t.protocol,t.slot_revision,t.status,t.lane_status,t.condition])]);
     function bindConfig(card,config) {
-      const sameSeries=card.config&&measurement(card.config)===measurement(config);
+      const sameSeries=card.config&&measurement(card.config)===measurement(config),before=card.config;
       card.config=config;card.error='';
       if(sameSeries) {
         // Only labels, kind or settings changed. The blocks are judged against the threshold, so a new settings revision reads them again.
         renderCard(card);
-        if(card.summary&&card.summary.settings_revision!==config.settings_revision)readSummary(card,true);
+        if(!data&&card.summary&&card.summary.settings_revision!==config.settings_revision)readSummary(card,true);
         if(history?.card===card)renderHistory();
         onConfig?.(card.id,config);
         return;
       }
-      card.generation++;card.summary=null;card.summaryAt=0;card.summaryLoading=false;queue.release(card.historyOwner);
+      card.generation++;if(!data)card.summary=C.keptSummary(card.summary,before,config,card.family);card.summaryAt=0;card.summaryLoading=false;queue.release(card.historyOwner);
       // An open history is left alone when the target it shows is still there (the Server reports another lane differently,
       // a state changes): closing it would throw away its place in the page. It closes when its target is gone or replaced.
       if(history?.card===card){const kept=config.targets.find(t=>t.id===history.target.id&&t.slot===history.target.slot&&t.family===history.target.family&&t.protocol===history.target.protocol&&t.slot_revision===history.target.slot_revision);if(kept)history.target=kept;else closeHistory();}
@@ -53,12 +55,30 @@
       renderCard(card);refreshCard(card);
       onConfig?.(card.id,config);
     }
+    // Takes over what the shared layer holds for this device.
+    function apply(card) {
+      const held=data.get(card.id);
+      if(!held)return;
+      const summary=held.cards[card.family];
+      card.summary=summary?.value||null;card.summaryAt=summary?.at||0;card.summaryError=summary?.error||'';
+      if(held.raw&&held.raw!==card.raw){
+        const same=!card.restored&&JSON.stringify(card.raw)===JSON.stringify(held.raw);
+        card.raw=held.raw;card.restored=held.restored;
+        if(!same){
+          bindConfig(card,held.config);
+          if(panel?.card===card&&!held.restored&&!panel.saving&&!panel.toggling)panelAdopt(panel,held.config);
+        }
+      }
+      card.error=held.error;
+      renderCard(card);
+    }
+    const unsubscribe=data?.subscribe(id=>{const card=cards.get(id);if(card&&!card.dead)apply(card);});
     const readError=error=>error?.status===410?OUTDATED:error?.message?.startsWith('v4 配置契约')?'配置读取失败：响应不符合契约，保留上次可信状态':'配置读取失败，保留上次可信状态';
     // The v4 state (negotiation, abnormal targets, capacity) changes on the Server without any action of this page, so a visible
     // card reads it again every 30 seconds, the same pace as its bucket reads; failures back off to at most four minutes.
     const configDue=card=>!card.reading&&!card.refreshing&&!(panel?.card===card&&(panel.saving||panel.toggling))&&now()-(card.configAt||0)>=CONFIG_REFRESH_MS*2**Math.min(card.configFails||0,3);
     async function loadConfig(card,force=false,refresh=false) {
-      if(closed||card.dead||(!force&&!refresh&&card.config))return;
+      if(closed||card.dead||(data&&!force)||(!force&&!refresh&&card.config))return;
       // The periodic refresh has its own job and the card's own owner: it dies with the card's visibility, whatever a dialog or an
       // earlier read of the same card still holds. Reads the user asked for keep the dialog's owner.
       const periodic=refresh&&!force,key=JSON.stringify([periodic?'config-refresh':'config',card.id]),owner=force?card.panelReadOwner:periodic?card.configOwner:panel?.card===card?card.panelReadOwner:card.configOwner;
@@ -74,8 +94,10 @@
       try {
         const raw=await read(key,owner,path(card.id)+'v4/config',gate),value=C.adapt(raw);
         if(closed||card.dead||serial!==card.configSerial)return;
+        card.restored=false;
         if(JSON.stringify(card.raw)!==JSON.stringify(raw)){card.raw=raw;bindConfig(card,value);}else card.error='';
         card.configAt=now();card.configFails=0;
+        data?.adopt(card.id,card.raw);
         if(panel?.card===card)panelAdopt(panel,value);
       }catch(error){if(!card.dead&&serial===card.configSerial&&error.name!=='AbortError'){card.configAt=now();card.configFails=(card.configFails||0)+1;card.error=readError(error);if(panel?.card===card){panel.message=card.error;panel.outdated=error.status===410;renderPanel();}renderCard(card);}}
       finally{if(periodic){if(card.refreshing===token)card.refreshing=null;}else if(serial===card.configSerial)card.reading=false;card.refreshing=null;}
@@ -87,7 +109,7 @@
       }));
     }
     async function refreshCard(card) {
-      if(!effective(card)||closed||card.dead)return;
+      if(data||!effective(card)||closed||card.dead)return;
       if(!card.config){loadConfig(card);return;}
       if(configDue(card))loadConfig(card,false,true); // Shared configuration remains live while face B is shown.
       if(card.face==='A')readSummary(card);
@@ -112,7 +134,7 @@
       if(value===card.family)return;
       try{root.localStorage?.setItem('404-probe:nq-family:'+card.id,value);}catch{}
       card.family=value;card.generation++;card.summary=null;card.summaryError='';card.summaryLoading=false;queue.release(card.historyOwner);
-      if(history?.card===card)closeHistory();renderCard(card);refreshCard(card);onFamily?.(card.id,value);
+      if(history?.card===card)closeHistory();if(data){apply(card);data.refresh(card.id);}renderCard(card);refreshCard(card);onFamily?.(card.id,value);
     }
     let activeTip=null;
     function hideTip(card) {
@@ -181,26 +203,39 @@
       const device=!!(card.agent.revoked||card.agent.disabled_at||card.agent.removal),summary=device?null:card.summary;
       for(const b of card.tabs.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.focusKey===`nq-${card.family}`));
       const threshold=summary?.threshold_ms??card.config?.slow_threshold_ms??C.THRESHOLD_DEFAULT,interval=summary?.interval_ms??card.config?.effective_interval_ms??30000;
-      const subText=`门槛 ${threshold}黄 / ${2*threshold}红 ms`;
+      // Nothing is claimed about a device whose configuration has never been read: no names, no states, grey blocks.
+      const known=!!card.config,blank=!known&&!summary&&!device;
+      const subText=blank?'':`门槛 ${threshold}黄 / ${2*threshold}红 ms`;
       if(card.sub.textContent!==subText)card.sub.textContent=subText;
-      card.sub.title=`门槛 ${threshold} / ${2*threshold} ms · 最近 1 小时`;
+      card.sub.title=blank?'':`门槛 ${threshold} / ${2*threshold} ms · 最近 1 小时`;
       const live=new Set();let position=card.content.firstElementChild;
       const selected=targets(card);
-      for(const key of C.cardSlots(card.config)) {
+      for(const key of !known&&summary?summary.lanes.map(l=>l.slot):C.cardSlots(card.config)) {
         live.add(key);let view=card.rows.get(key);
         if(!view){view=buildRow(card,key);card.rows.set(key,view);}
         view.tcp=selected.find(t=>t.slot===key&&t.protocol==='tcp');view.icmp=selected.find(t=>t.slot===key&&t.protocol==='icmp');
         if(view.node!==position)card.content.insertBefore(view.node,position);position=view.node.nextElementSibling;
-        const label=C.cardLabel(card.config,key),lane=summary?.lanes.find(l=>l.slot===key)||configLane(card,key);
+        const label=known?C.cardLabel(card.config,key):'',answered=summary?.lanes.find(l=>l.slot===key),lane=answered||configLane(card,key);
         let shown=C.laneView(lane);
-        if(shown.kind==='blocks'&&!shown.blocks)shown={kind:'text',key:'loading',text:'读取中…',title:'正在读取最近 1 小时的判断'};
-        if(lane.tcp.status==='active'&&!summary&&!device)shown={kind:'text',key:'loading',text:card.summaryError||'读取中…',title:card.summaryError||'正在读取最近 1 小时的判断'};
-        const right=C.tcpRightView(lane);
+        // Grey blocks stand in for numbers that have not arrived; only a page that can no longer read says so in words.
+        if(blank||shown.kind==='blocks'&&!shown.blocks||lane.tcp.status==='active'&&!answered&&!device)
+          shown=card.summaryError===OUTDATED?{kind:'text',key:'outdated',text:OUTDATED,title:OUTDATED}:{kind:'pending',key:'blocks'};
+        const pending=shown.kind==='pending';
+        const right=pending?{text:blank?'':'—',title:card.summaryError||'',tone:'muted'}:C.tcpRightView(lane);
         const set=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
         set(view.label,label);view.label.title=label;
-        view.blocks.hidden=shown.kind!=='blocks';view.text.hidden=shown.kind==='blocks';
+        view.blocks.hidden=shown.kind==='text';view.text.hidden=shown.kind!=='text';
         view.node.dataset.lane=shown.kind==='blocks'?(shown.red?'red':'blocks'):shown.key;
-        if(shown.kind==='blocks') {
+        if(pending) {
+          for(const mark of view.blocks.querySelectorAll('.nq7-sem-change'))mark.remove();
+          for(const cell of view.cells){
+            if(cell.className!=='nq7-b nq7-b-gray')cell.className='nq7-b nq7-b-gray';
+            cell.tipText='';cell.removeAttribute?.('aria-label');
+            if(cell.alertMark){cell.alertMark.remove();cell.alertMark=null;}
+          }
+          view.text.title='';
+          if(label)view.node.setAttribute('aria-label',label);else view.node.removeAttribute?.('aria-label');
+        } else if(shown.kind==='blocks') {
           const counts={green:0,yellow:0,red:0,gray:0};
           const alertRuns=lane.tcp.status==='active'?(lane.tcp.alert_runs||[]):[];
           shown.blocks.forEach((block,i)=>{
@@ -228,11 +263,12 @@
         }
         set(view.right,right.text);view.right.title=right.title;view.right.dataset.tone=right.tone;
 
-        view.node.dataset.stale=String(!!card.summaryError&&!!summary);
+        // Numbers read less than two minutes ago are not marked old just because the last read failed.
+        view.node.dataset.stale=String(!!card.summaryError&&!!summary&&(!data||now()-card.summaryAt>120000));
       }
       for(const [key,view]of card.rows)if(!live.has(key)){view.node.remove();card.rows.delete(key);}
       // One line for the whole card: a failed read or status notice says so.
-      let reason=card.summaryError||card.error||C.cardNotice(card.config);
+      let reason=card.summaryError||card.error||(known?C.cardNotice(card.config):'');
       if(device)reason=card.agent.removal?'设备正在移除，当前数据不可用':'设备已撤销/暂停，当前数据不可用';
       if(reason)card.head.title=reason;else{card.head.title='';card.head.removeAttribute?.('title');}
       card.node.dataset.alertActive=String(!!summary?.alert_active);
@@ -251,6 +287,7 @@
           summary:null,summaryAt:0,summaryError:'',summaryLoading:false,
           historyOwner:{},configOwner:{},panelReadOwner:{},writeOwner:{},reading:false,dead:false,error:''};
         cards.set(card.id,card);renderCard(card);observer?.observe(node);
+        if(data)apply(card);
       }
       card.agent=agent;
       // A device that is gone or going: what was read before no longer describes it, and an answer still on its way is not adopted.
@@ -288,7 +325,8 @@
     function replaceDraft(p,draft,enabled){p.draft=C.clone(draft);p.baseDraft=C.clone(draft);p.baseEnabled=p.draftEnabled=enabled;}
     function openPanel(card,trigger) {
       if(panel&&!closePanel(false))return;
-      const config=card.config,draft=config?C.draftOf(config):{objects:true,interval_ms:30000,slow_threshold_ms:String(C.THRESHOLD_DEFAULT),slots:[]};
+      // A configuration restored from the browser's store has no addresses: the dialog waits for the Server's.
+      const config=card.restored?null:card.config,draft=config?C.draftOf(config):{objects:true,interval_ms:30000,slow_threshold_ms:String(C.THRESHOLD_DEFAULT),slots:[]};
       const p=panel={card,trigger,config,base:config?.settings_revision,loaded:!!config,saving:false,toggling:false,guard:null,message:'',outdated:false,errors:{},node:el('dialog','nq-overlay')};replaceDraft(p,draft,!!config?.enabled);
       p.node.id='network-quality-settings';p.node.dataset.nqPanel='open';p.node.setAttribute('aria-labelledby','nq-dialog-title');doc.body.append(p.node);renderPanel();
       p.shell=root.DialogShell?.attach(p.node,{decorate:false,title:'网络质量设置',dirty:()=>dirty(p),busy:()=>p.saving||p.toggling,requestClose:()=>closePanel(true)});p.overflow=doc.body.style.overflow;
@@ -681,11 +719,11 @@
     }
     async function savePanel({confirmedEnable=false}={}){const p=panel;if(!p||p.saving||p.toggling||p.outdated||!p.base||!csrf())return;const found=C.hints(p.draft);if(Object.values(found).some(error=>Object.keys(error).length)||C.thresholdHint(p.draft)){p.errors={};p.message='请检查标出的输入';p.guard=null;renderPanel();return;}
       if(p.draftEnabled&&!p.baseEnabled&&!confirmedEnable){p.guard='enable';renderPanel();return;}
-      let data;try{data=C.savePayload(p.draft,p.base);if(new TextEncoder().encode(JSON.stringify(data)).length>16384)throw Error('配置内容过长');}catch(error){p.message=error.message;renderPanel();return;}
+      let payload;try{payload=C.savePayload(p.draft,p.base);if(new TextEncoder().encode(JSON.stringify(payload)).length>16384)throw Error('配置内容过长');}catch(error){p.message=error.message;renderPanel();return;}
       const wanted=p.draftEnabled;p.saving=true;p.guard=null;p.message='';p.errors={};let configurationSaved=false;renderPanel();
-      try{let {raw,config}=await submit(p,'v4/config',data);if(p.card.dead||panel!==p)return;configurationSaved=true;p.card.raw=raw;p.config=config;p.base=config.settings_revision;p.baseDraft=C.draftOf(config);p.baseEnabled=config.enabled;bindConfig(p.card,config);
+      try{let {raw,config}=await submit(p,'v4/config',payload);if(p.card.dead||panel!==p)return;configurationSaved=true;p.card.raw=raw;p.config=config;p.base=config.settings_revision;p.baseDraft=C.draftOf(config);p.baseEnabled=config.enabled;bindConfig(p.card,config);data?.adopt(p.card.id,raw);
         if(config.enabled!==wanted){const enabledResult=await submit(p,'v4/enabled',C.enabledPayload(config.settings_revision,wanted));if(p.card.dead||panel!==p)return;raw=enabledResult.raw;config=enabledResult.config;}
-        p.saving=false;p.card.raw=raw;p.config=config;p.base=config.settings_revision;replaceDraft(p,C.draftOf(config),config.enabled);p.message=config.enabled?'已保存，已按新配置执行':'已保存（未开启检测）';bindConfig(p.card,config);renderPanel();
+        p.saving=false;p.card.raw=raw;p.config=config;p.base=config.settings_revision;replaceDraft(p,C.draftOf(config),config.enabled);p.message=config.enabled?'已保存，已按新配置执行':'已保存（未开启检测）';bindConfig(p.card,config);data?.adopt(p.card.id,raw);renderPanel();
       }catch(error){if(configurationSaved&&panel===p){p.saving=false;p.partial='已保存，检测开关状态未确认，请核对';p.message=p.partial;if(error.status===409&&error.code==='revision_conflict')p.guard='conflict';renderPanel();loadConfig(p.card,true);}else failed(p,error);}
     }
     function destroyPlot(){resize?.disconnect();resize=null;plot?.destroy();plot=null;}
@@ -783,7 +821,7 @@
     function visibility(){if(wasHidden===doc.hidden)return;wasHidden=doc.hidden;if(doc.hidden){hideTips();for(const card of cards.values()){card.generation++;card.summaryLoading=false;queue.release(card.historyOwner);queue.release(card.configOwner);queue.release(card.panelReadOwner);card.configSerial++;card.reading=false;card.refreshing=null;}if(history){history.generation++;history.loading=false;queue.release(dialogOwner);destroyPlot();}if(timer){clear(timer);timer=null;}}
       else{if(!timer)timer=interval(tick,30000);tick();}}
     const themeChanged=()=>{if(history&&historyActive(history))renderHistory();};
-    const targetsChanged=()=>{if(closed)return;for(const card of cards.values()){card.configAt=0;if(effective(card))loadConfig(card,false,true);}if(panel)loadConfig(panel.card,true);};
+    const targetsChanged=()=>{if(closed)return;for(const card of cards.values()){card.configAt=0;if(!data&&effective(card))loadConfig(card,false,true);}if(panel)loadConfig(panel.card,true);};
     root.addEventListener?.('404-probe:themechange',themeChanged);
     root.addEventListener?.('404-probe:network-targets-changed',targetsChanged);
     const cancelDialog=event=>{event.preventDefault();closeHistory();};
@@ -804,7 +842,7 @@
       openSettings(id,trigger){const c=cards.get(id);if(c)openPanel(c,trigger);},
       historyTargets(id){const c=cards.get(id);return (c?.config?.targets||[]).filter(t=>t.id).map(t=>({...t,label:`${C.slotLabel(c.config,t.slot)} · ${t.protocol.toUpperCase()} · ${t.family==='ipv4'?'V4':'V6'}${t.status==='active'?'':' · 当前未检测'}`}));},
       ensureHistoryTargets(id){const c=cards.get(id);return c&&!c.config?loadConfig(c,true):Promise.resolve();},
-      close(){root.removeEventListener?.('scroll',hideTips,true);root.removeEventListener?.('resize',hideTips);doc.removeEventListener?.('pointerdown',dismissOutsideTip,true);closed=true;if(timer)clear(timer);observer?.disconnect();closePanel(true);closeHistory();for(const c of [...cards.values()])retire(c);queue.release(dialogOwner);if(!coordinator)queue.close();
+      close(){unsubscribe?.();root.removeEventListener?.('scroll',hideTips,true);root.removeEventListener?.('resize',hideTips);doc.removeEventListener?.('pointerdown',dismissOutsideTip,true);closed=true;if(timer)clear(timer);observer?.disconnect();closePanel(true);closeHistory();for(const c of [...cards.values()])retire(c);queue.release(dialogOwner);if(!coordinator)queue.close();
       doc.removeEventListener('keydown',keydown);root.removeEventListener?.('404-probe:themechange',themeChanged);root.removeEventListener?.('404-probe:network-targets-changed',targetsChanged);doc.removeEventListener('visibilitychange',visibility);
       if(!observer){root.removeEventListener?.('scroll',fallbackVisibility);root.removeEventListener?.('resize',fallbackVisibility);}
       dialog.removeEventListener('cancel',cancelDialog);dialog.removeEventListener('close',dialogClosed);dialog.removeEventListener('click',backdrop);},

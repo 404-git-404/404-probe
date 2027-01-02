@@ -447,13 +447,43 @@
     return {now:v.now,eval_end:v.eval_end,family,settings_revision:String(v.settings_revision??''),config_revision:String(v.config_revision??''),
       threshold_ms:v.threshold_ms,interval_ms:v.interval_ms,block_ms:v.block_ms,window_start:v.window_start,lanes,alert_active:v.alert_active};
   }
+  // A configuration changed: the numbers of a target that is still there stay until the next read; a removed or replaced
+  // target loses them. While the Agent reconnects its lanes report 'negotiating', which says nothing about the target.
+  const negotiating=(status,condition)=>status==='agent_unavailable'&&condition==='negotiating';
+  function keptSummary(summary,before,after,family) {
+    if(!summary||!before||!after)return summary;
+    const shown=new Set(cardSlots(after));
+    const lanes=summary.lanes.filter(lane=>shown.has(lane.slot)&&['tcp','icmp'].every(protocol=>{
+      const key=`${lane.slot}/${family}/${protocol}`,a=before.lanes?.get(key),b=after.lanes?.get(key);
+      return a&&b&&a.target_id===b.target_id&&(a.status===b.status||negotiating(a.status,a.condition)||negotiating(b.status,b.condition));
+    }));
+    return lanes.length===summary.lanes.length?summary:{...summary,lanes};
+  }
+  function mergeCard(before,after) {
+    if(!before)return after;
+    let kept=false;
+    const lanes=after.lanes.map(lane=>{
+      if(!negotiating(lane.tcp.status,lane.tcp.condition))return lane;
+      const old=before.lanes.find(l=>l.slot===lane.slot);
+      if(!old?.tcp.blocks&&!old?.icmp.blocks)return lane;
+      kept=true;return old;
+    });
+    return kept?{...before,lanes}:after;
+  }
   // "上海电信" for a built-in slot (region + carrier), what the user typed for a custom one.
   function cardLabel(config,slot) {
     const s=config?.slots?.find(x=>x.slot===slot),region=s?.region||'',carrier=ispText(s)||'';
     const text=s?.kind==='builtin'?region+carrier:[region,carrier].filter(Boolean).join(' ');
     return text||`卡槽 ${slotNumber(slot,config)}（未标注）`;
   }
-  const clock=v=>new Date(v).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false});
+  // One formatter: toLocaleTimeString builds one per call, and every block of every card asks twice.
+  let clockFormat=null;
+  const clock=v=>{
+    const date=new Date(v);
+    if(Number.isNaN(date.getTime()))return 'Invalid Date';
+    clockFormat=clockFormat||new Intl.DateTimeFormat([],{hour:'2-digit',minute:'2-digit',hour12:false});
+    return clockFormat.format(date);
+  };
   const peak=v=>v>=1000?String(Math.round(v)):v>=100?v.toFixed(0):v.toFixed(1);
   const cellReasons={normal:'',no_data:'无数据',
     latency_red:'延迟高',loss_red:'丢包 ≥ 20%',error_red:'错误 ≥ 20%',
@@ -559,6 +589,6 @@
     const fitsBelow=below+height<=viewport.clientHeight-margin;
     tip.style.top=Math.max(margin,Math.min(fitsBelow?below:above,viewport.clientHeight-height-margin))+'px';
   }
-  const api={positionCardTip,slots,names,cardSlots,MAX_OBJECTS,MAX_CARD_OBJECTS,finite,ms,time,percent,coordinator,batchFetcher,transportLease,plotAxes,provinces,isps,intervals,subItems,adapt,slotLabel,slotShort,laneNotice,cardNotice,draftOf,slotDraft,targetSlotDefaults,clone,isDirty,sameContent,switchKind,hints,disabledSubs,errorText,literalFamily,savePayload,enabledPayload,historyKey,ratio,current,blockText,columns,cardGroup,statusNotice,THRESHOLD_MIN,THRESHOLD_MAX,THRESHOLD_DEFAULT,thresholdHint,cardLabel,normalizeCard,alertOverlapMS,blockMetricsSummary,blockView,cellDetails,cellReasons,rightView,tcpRightView,laneView,STATE_TEXT};
+  const api={positionCardTip,slots,names,cardSlots,MAX_OBJECTS,MAX_CARD_OBJECTS,finite,ms,time,percent,coordinator,batchFetcher,transportLease,plotAxes,provinces,isps,intervals,subItems,adapt,slotLabel,slotShort,laneNotice,cardNotice,draftOf,slotDraft,targetSlotDefaults,clone,isDirty,sameContent,switchKind,hints,disabledSubs,errorText,literalFamily,savePayload,enabledPayload,historyKey,ratio,current,blockText,columns,cardGroup,statusNotice,THRESHOLD_MIN,THRESHOLD_MAX,THRESHOLD_DEFAULT,thresholdHint,cardLabel,normalizeCard,keptSummary,mergeCard,alertOverlapMS,blockMetricsSummary,blockView,cellDetails,cellReasons,rightView,tcpRightView,laneView,STATE_TEXT};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.NetworkQualityCore=api;
 })(globalThis);
