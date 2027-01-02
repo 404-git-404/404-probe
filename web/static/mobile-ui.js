@@ -220,7 +220,11 @@
     function back(){
       if(sheet.open)return closeSheets();
       const other=[...doc.querySelectorAll('dialog[open]')].filter(dialog=>!dialog.classList.contains('tablet-embedded')).at(-1);
-      if(other)return other.requestClose?.();
+      if(other){
+        if(other.requestClose)other.requestClose();
+        else if(other.dispatchEvent(new Event('cancel',{cancelable:true})))other.close();
+        return;
+      }
       if(id())return goAll();
       if(section()==='settings'&&ui.page()!=='settings')return ui.navigateBack('settings');
       if(section()!=='devices')return ui.openDevices();

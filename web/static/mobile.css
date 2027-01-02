@@ -294,6 +294,14 @@
 
  .phone-sheet[open]{display:flex;flex-direction:column;position:fixed;inset:auto 0 var(--phone-keyboard-gap,0px);margin:0;width:100%;max-width:none;max-height:min(86dvh,calc(var(--phone-visual-height,100dvh) - 10px));padding:20px 16px calc(12px + var(--phone-safe-bottom));border:1px solid var(--tablet-line);border-radius:26px 26px 0 0;box-sizing:border-box;background:var(--tablet-pop);color:var(--tablet-ink);overflow:hidden}
  .phone-sheet::backdrop{background:rgb(8 8 30 / 44%)}
+ html.phone-layout body :is(dialog.dialog-shell,dialog.dashboard-dialog,dialog#plan-dialog,dialog#renewal-dialog,dialog#network-quality-settings)[open]:not(.tablet-embedded){
+  position:fixed;inset:auto 0 0;width:100%;max-width:none;max-height:calc(100dvh - var(--phone-safe-top) - 8px);
+  margin:0;border-radius:22px 22px 0 0;background:var(--tablet-pop);
+ }
+ @media(prefers-reduced-motion:no-preference){
+  .phone-sheet[open]{animation:phone-sheet-rise .2s ease-out}
+  @keyframes phone-sheet-rise{from{transform:translateY(32px);opacity:0}}
+ }
  .phone-sheet::before{content:"";position:absolute;top:8px;left:calc(50% - 19px);width:38px;height:5px;border-radius:4px;background:var(--tablet-hover)}
  .phone-sheet-body{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:none}
  .phone-sheet-foot{display:flex;flex:none;gap:8px;padding-top:9px}

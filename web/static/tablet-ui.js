@@ -62,7 +62,7 @@
   }
   function targetNames(obj,index){
     const labels=[obj.region,obj.isp].filter(Boolean);
-    return labels.length?labels:['卡槽 '+(index+1)];
+    return labels.length?labels:['卡槽 '+(obj.slot_number||index+1)];
   }
   function cardQuality(machine,metric='p50_ms'){
     if(!machine)return [];
@@ -76,7 +76,7 @@
       const buckets=Array.from({length:8},(_,i)=>{
         const start=Math.floor(i*spark.length/8),end=Math.floor((i+1)*spark.length/8);
         const points=spark.slice(start,end);
-        if(points.some(point=>point.p50_ms>=threshold*2||point.packet_loss_percent>=3))return 'alert';
+        if(points.some(point=>point.p50_ms>=threshold*2))return 'alert';
         if(points.some(point=>point.p50_ms>=threshold))return 'slow';
         return points.some(point=>point.p50_ms!=null)?'normal':'empty';
       });

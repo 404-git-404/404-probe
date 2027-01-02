@@ -31,7 +31,7 @@ function transport({slots=4,events=[],trafficMatrix=false,phoneFixture=false}={}
   }
   const objects=targetNames.slice(0,slots).map((host,i)=>({slot:'slot'+i,host,slot_enabled:true,show_on_card:i<3,ipv4_tcp:true,ipv4_icmp:true,ipv6_tcp:true,ipv6_icmp:true}));
   const targets=a=>phoneFixture
-    ?a.agent_id===ID(1)?[]:objects.map((obj,i)=>({...obj,region:i===0?a.country_code+' 地区':'',isp:i===0?'运行商 '+a.agent_id.slice(-2):i===2?'网络':'',show_on_card:i!==1}))
+    ?a.agent_id===ID(1)?[]:objects.map((obj,i)=>({...obj,slot_number:i+1,region:i===0?a.country_code+' 地区':'',isp:i===0?'运行商 '+a.agent_id.slice(-2):i===2?'网络':'',show_on_card:i!==1}))
     :trafficMatrix&&a.agent_id===ID(1)?[]:objects;
   const fleetItem=a=>({
     agent_id:a.agent_id,name:a.name,country_code:a.country_code,status:a.disabled_at?'paused':a.online?'online':'offline',

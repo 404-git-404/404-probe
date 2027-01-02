@@ -316,6 +316,7 @@
         const curState=root.history.state&&typeof root.history.state==='object'?root.history.state:null;
         const panelPrev=replace&&!curState?.mobileDetails?(curState?.panelPrev??null):prevPage;
         const nextState={panelPage:next,panelPrev};
+        if(phone.matches&&curState?.phoneScroll)nextState.phoneScroll=curState.phoneScroll;
         if(replace) root.history.replaceState(nextState,'',url);
         else root.history.pushState(nextState,'',url);
       }
