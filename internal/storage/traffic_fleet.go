@@ -63,6 +63,23 @@ func trafficFleetPlan(start, end int64, now time.Time) (trafficFleetGrid, error)
 const trafficFleetMeasurements = `SELECT bucket, rx_rate_sum, tx_rate_sum, COALESCE(rate_samples,samples), rx_total, tx_total
 	FROM minute_metrics WHERE agent_id=? AND bucket>=? AND bucket<? ORDER BY bucket`
 
+// The columns are declared INTEGER and REAL, so SQLite returns exactly these two types.
+func columnInt(v any) int64 {
+	if n, ok := v.(int64); ok {
+		return n
+	}
+	f, _ := v.(float64)
+	return int64(f)
+}
+
+func columnFloat(v any) float64 {
+	if f, ok := v.(float64); ok {
+		return f
+	}
+	n, _ := v.(int64)
+	return float64(n)
+}
+
 // readTrafficSeries follows the counter rules of trafficRangeMeasurements.
 func readTrafficSeries(ctx context.Context, query *sql.Stmt, id string, g trafficFleetGrid) (TrafficSeries, error) {
 	out := TrafficSeries{AgentID: id, First: g.first, ResolutionMS: g.res, Points: make([]*TrafficPoint, g.count),
@@ -84,13 +101,17 @@ func readTrafficSeries(ctx context.Context, query *sql.Stmt, id string, g traffi
 	rates, volumes := make([]rate, g.count), make([]volume, g.volumeCount)
 	var bucket, n, rxTotal, txTotal int64
 	var rx, tx float64
-	// Scanned through one slice of pointers: this runs a million times for a month.
-	fields := []any{&bucket, &rx, &tx, &n, &rxTotal, &txTotal}
+	// This runs a million times for a month. Scanned into a plain value, a number is
+	// handed over as it is; database/sql converts it through text for an int64.
+	var raw [6]any
+	fields := []any{&raw[0], &raw[1], &raw[2], &raw[3], &raw[4], &raw[5]}
 	previous, previousRX, previousTX := int64(math.MinInt64), int64(0), int64(0)
 	for rows.Next() {
 		if err := rows.Scan(fields...); err != nil {
 			return out, err
 		}
+		bucket, n, rxTotal, txTotal = columnInt(raw[0]), columnInt(raw[3]), columnInt(raw[4]), columnInt(raw[5])
+		rx, tx = columnFloat(raw[1]), columnFloat(raw[2])
 		if n > 0 {
 			r := &rates[(bucket-g.first)/g.res]
 			r.rx, r.tx, r.samples = r.rx+rx, r.tx+tx, r.samples+float64(n)
