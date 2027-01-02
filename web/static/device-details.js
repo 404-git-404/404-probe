@@ -512,7 +512,7 @@
         pane.prepend(mobileWhy,mobileGo);
       }
       if(embedded&&node&&tabletOverview){
-        const {network,exits}=tabletOverview(agent);
+        const {network,exits}=tabletOverview(agent)||{};
         for(const [index,{section,content}]of tabletSections.entries()){
           if(section.parentNode!==node)node.append(section);
           const fresh=index?exits:network;
@@ -578,10 +578,12 @@
       if(current!==id){if(embedded)body.scrollTop=0;conceal();leave();release();inventoryOpenState.clear();data=null;error='';query={hours:1};metric='traffic';metricSelect.value=metric;from.value=to.value='';savedCustom=['',''];rangeError.textContent='';current=id;}
       const scrollTo=options?.scrollTo||'';
       if(trigger||current!==origin?.id)origin={node:trigger,id,key:trigger?.dataset?.focusKey||'manage'};
-      const opening=!dialog.open;if(opening){opened=true;embedded=Boolean(options?.embedded);dialog.classList.toggle('tablet-embedded',embedded);if(mobileBackText)mobileBackText.textContent=backLabel()||'设备';if(root.matchMedia?.('(max-width:44rem)')?.matches&&root.history?.pushState&&!pushedHistory){if(options?.historyToken){activeHistoryToken=options.historyToken;pushedHistory=true;}else{activeHistoryToken=nextHistoryToken();const baseState=root.history.state&&typeof root.history.state==='object'?root.history.state:{};root.history.pushState({...baseState,mobileDetails:{token:activeHistoryToken,id,tab:key}},'',root.location.href);pushedHistory=true;}}if(embedded)dialog.show();else if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
-      updateTitle();activate(key,scrollTo);
+      const opening=!dialog.open;if(opening){opened=true;embedded=Boolean(options?.embedded);dialog.classList.toggle('tablet-embedded',embedded);if(mobileBackText)mobileBackText.textContent=backLabel()||'设备';if(!embedded&&root.matchMedia?.('(max-width:44rem)')?.matches&&root.history?.pushState&&!pushedHistory){if(options?.historyToken){activeHistoryToken=options.historyToken;pushedHistory=true;}else{activeHistoryToken=nextHistoryToken();const baseState=root.history.state&&typeof root.history.state==='object'?root.history.state:{};root.history.pushState({...baseState,mobileDetails:{token:activeHistoryToken,id,tab:key}},'',root.location.href);pushedHistory=true;}}if(embedded)dialog.show();else if(shell)shell.open(trigger);else{scroll=[root.scrollX||0,root.scrollY||0];overflow=doc.body.style.overflow;doc.body.style.overflow='hidden';dialog.showModal();}}
+      updateTitle();
+      if(embedded)tabletSections[1].section.querySelector('button').textContent=root.matchMedia?.('(max-width:44rem)')?.matches?'查看出站':'打开画布';
+      activate(key,scrollTo);
       if(scrollTo){root.requestAnimationFrame?.(()=>{if(dialog.open&&tab===key)panes[key]?.querySelector(scrollTo)?.scrollIntoView({block:'start'});});}
-      if(opening)tabs[tab].focus({preventScroll:true});
+      if(opening&&!embedded||opening&&!root.matchMedia?.('(max-width:44rem)')?.matches)tabs[tab].focus({preventScroll:true});
     }
     function close({restoreFocus=true,fromPopstate=false,replaceHistory=false}={}){if(!opened)return;opened=false;const hadHistory=pushedHistory;pushedHistory=false;activeHistoryToken='';conceal();leave();release();hardwarePanel?.destroy();root.SystemChecks?.clearSystemTimers?.();systemIdentity=null;inventoryOpenState.clear();pendingScrollTo='';pending=false;data=null;error='';[from.value,to.value]=savedCustom;if(dialog.open)dialog.close();if(!shell&&!embedded)doc.body.style.overflow=overflow;
       if(!shell&&!embedded&&restoreFocus&&origin&&agents.has(origin.id)){const trigger=origin.node?.isConnected?origin.node:doc.querySelector(`.agent-card[data-agent-id="${origin.id}"] [data-focus-key="${origin.key}"]`);trigger?.focus({preventScroll:true});}

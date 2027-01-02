@@ -4,6 +4,12 @@
   <meta charset="utf-8"><meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="dashboard-shell" content="">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="404-probe">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#1b1c3c">
   <title>404-probe</title>
   <script src="/theme.js"></script>
   <script src="/dashboard-snapshot-db.js" defer></script>
@@ -151,7 +157,6 @@
     </div>
     <div id="filter-bar" class="filter-bar" role="status" hidden><span>正在看</span><span id="filter-chips" class="filter-chips"></span><strong id="filter-count"></strong><button id="filter-clear" class="filter-clear" type="button">清除全部</button></div>
     </div>
-    <div id="m-chrome-top" hidden></div>
     <div id="stale-bar" class="stale-bar" role="status" hidden><b id="stale-bar-title">当班机失联</b><span id="stale-bar-text"></span></div>
     <section id="network-placeholder" aria-label="网络状态" hidden></section>
     <section id="outbound-canvas-page" aria-label="出站画布" hidden></section>
@@ -560,9 +565,6 @@
   <dialog id="network-quality-history" class="nq-history" aria-labelledby="nq-history-title"></dialog>
   <dialog id="device-details" class="device-details" aria-labelledby="device-details-title"></dialog>
   <div id="lifecycle-toasts" class="lifecycle-toasts" aria-live="polite"></div>
-  <nav id="m-tabs" class="m-tabs" aria-label="主导航" hidden></nav>
-  <div id="m-mask" class="m-mask" hidden></div>
-  <div id="m-sheet-filter" class="m-sheet" role="dialog" aria-modal="true" aria-label="筛选和排序" hidden></div>
   <div id="m-sheet-ob" class="m-sheet" role="dialog" aria-modal="true" aria-label="切换出口" hidden></div>
   <script src="/agent-state.js" defer></script>
   <script src="/dashboard-data.js" defer></script>
