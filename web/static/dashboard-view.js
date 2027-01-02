@@ -124,7 +124,7 @@
     const settingsHomeHost=get('m-settings-home');
     const createNetwork=()=>root.NetworkStatus?.create({
       host:get('network-placeholder'), nav:networkMachines, read,
-      select:id=>{setMainDrawer('network',true);navigate('network/'+encodeURIComponent(id),{closeMobile:true,replace:tablet()&&page.startsWith('network/')});onchange();},
+      select:id=>{setMainDrawer('network',true);navigate('network/'+encodeURIComponent(id),{closeMobile:true,replace:(tablet()||phone.matches)&&page.startsWith('network/')});onchange();},
     });
     const networkPage=()=>page==='network'||page.startsWith('network/');
     function setNetworkExpanded(expanded){
@@ -316,6 +316,7 @@
         const curState=root.history.state&&typeof root.history.state==='object'?root.history.state:null;
         const panelPrev=replace&&!curState?.mobileDetails?(curState?.panelPrev??null):prevPage;
         const nextState={panelPage:next,panelPrev};
+        if(phone.matches&&curState?.phoneScroll)nextState.phoneScroll=curState.phoneScroll;
         if(replace) root.history.replaceState(nextState,'',url);
         else root.history.pushState(nextState,'',url);
       }
@@ -339,8 +340,8 @@
       const hash = root.location.hash.slice(1);
       const validSettingsHome = hash==='settings'&&phone.matches;
       const deviceHash = /^device\/[a-zA-Z0-9_-]+$/.test(hash);
-      if(deviceHash&&!tablet())root.history.replaceState({panelPage:'devices'},'',root.location.pathname+root.location.search);
-      const next = (deviceHash&&tablet())||validSettingsHome||settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
+      if(deviceHash&&!tablet()&&!phone.matches)root.history.replaceState({panelPage:'devices'},'',root.location.pathname+root.location.search);
+      const next = (deviceHash&&(tablet()||phone.matches))||validSettingsHome||settings.includes(hash)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(hash)?hash:'devices';
       const curState = root.history?.state && typeof root.history.state === 'object' ? root.history.state : null;
       if(root.history?.replaceState && !curState?.panelPage){
         const detailsOpen = Boolean(doc.getElementById('device-details')?.open);
@@ -357,7 +358,7 @@
     root.addEventListener('popstate',fromHash);
     root.addEventListener('hashchange',fromHash);
     const layoutChange=()=>{
-      if(page.startsWith('device/')&&!tablet()) fromHash();
+      if(page.startsWith('device/')&&!tablet()&&!phone.matches) fromHash();
       else {paintPage();onchange();}
     };
     root.addEventListener('404-probe:layoutchange',layoutChange);
@@ -568,8 +569,9 @@
       if(effectiveView()!=='list')pendingList=false;
       loadList();
       if(!phone.matches&&page==='settings') navigate('devices',{history:false});
+      else if(!phone.matches&&!tablet()&&page.startsWith('device/'))fromHash();
       else if(phone.matches&&page==='devices'&&root.location.hash==='#settings') navigate('settings',{history:false});
-      else if(outboundsPage()||page==='settings') paintPage();
+      else if(outboundsPage()||networkPage()||page==='settings') paintPage();
       onchange();
     }
     phone.addEventListener('change',breakpoint);
@@ -635,9 +637,9 @@
     if(toolbarActions) tagResize.observe(toolbarActions);
     const initialPage=root.location.hash.slice(1);
     const initialDevice=/^device\/[a-zA-Z0-9_-]+$/.test(initialPage);
-    if(initialDevice&&!tablet())root.history.replaceState({panelPage:'devices'},'',root.location.pathname+root.location.search);
+    if(initialDevice&&!tablet()&&!phone.matches)root.history.replaceState({panelPage:'devices'},'',root.location.pathname+root.location.search);
     setSubDrawer(p.panelOpenSub,Boolean(p.panelOpenSub),{save:false,scroll:false});
-    if((initialDevice&&tablet())||(initialPage==='settings'&&phone.matches)||settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
+    if((initialDevice&&(tablet()||phone.matches))||(initialPage==='settings'&&phone.matches)||settings.includes(initialPage)||/^network(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)||/^outbounds(?:\/[a-zA-Z0-9_-]+)?$/.test(initialPage)){
       page=initialPage;
       if(initialPage==='network'||initialPage.startsWith('network/')) setMainDrawer('network',true,{save:false,scroll:false});
       else if(initialPage==='outbounds'||initialPage.startsWith('outbounds/')) setMainDrawer('outbounds',true,{save:false,scroll:false});
@@ -876,7 +878,7 @@
         tabletOrder.apply(model,catalog,prefs,{lastInteractionAt,busy:()=>pressedPointers.size||Boolean(doc.querySelector('dialog[open]:not(.tablet-embedded), .tablet-popover[open]'))});
       },
       openDevices(opts){navigate('devices',{closeMobile:true,replace:Boolean(opts?.replace)});onchange();},
-      openTabletDevice(id,opts){if(!tablet())return; navigate('device/'+encodeURIComponent(id),{replace:Boolean(opts?.replace)});onchange();},
+      openTabletDevice(id,opts){if(!tablet()&&!phone.matches)return; navigate('device/'+encodeURIComponent(id),{replace:Boolean(opts?.replace)});onchange();},
       openSettingsHome(){navigate('settings',{closeMobile:true});onchange();},
       navigateBack,
       setSearch(value){p.search=search.value=value;change();},

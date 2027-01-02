@@ -46,6 +46,81 @@
     svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);
     const b=button('',action,'tablet-icon');b.setAttribute('aria-label',label);b.append(svg);return b;
   }
+  function createCardProbes({read,family,onChange}){
+    const fleet=new Map(), lastRead=new Map();
+    function refresh(visible){
+      for(const value of new Set(visible.map(a=>family(a.agent_id)))){
+        if(Date.now()-(lastRead.get(value)||0)<60000)continue;
+        lastRead.set(value,Date.now());
+        void read('/api/v1/web/network-quality/fleet?family='+value+'&protocol=tcp&window=1h&view=card').then(answer=>{
+          fleet.set(value,new Map((answer.machines||[]).map(m=>[m.agent_id,m])));
+          onChange();
+        }).catch(()=>{});
+      }
+    }
+    return {refresh, machine:id=>fleet.get(family(id))?.get(id)};
+  }
+  function targetNames(obj,index){
+    const labels=[obj.region,obj.isp].filter(Boolean);
+    return labels.length?labels:['卡槽 '+(obj.slot_number||index+1)];
+  }
+  function cardQuality(machine,metric='p50_ms'){
+    if(!machine)return [];
+    const threshold=machine.slow_threshold_ms;
+    return machine.objects.filter(obj=>obj.show_on_card!==false).slice(0,3).map(obj=>{
+      const index=machine.objects.indexOf(obj);
+      const line=machine.lines.find(item=>item.slot===obj.slot);
+      const loss=line?.stats?.packet_loss_percent;
+      const value=metric==='p50_ms'?line?.latest_p50_ms??line?.stats?.p50_ms:line?.stats?.[metric];
+      const spark=line?.spark||[];
+      const buckets=Array.from({length:8},(_,i)=>{
+        const start=Math.floor(i*spark.length/8),end=Math.floor((i+1)*spark.length/8);
+        const points=spark.slice(start,end);
+        if(points.some(point=>point.p50_ms>=threshold*2))return 'alert';
+        if(points.some(point=>point.p50_ms>=threshold))return 'slow';
+        return points.some(point=>point.p50_ms!=null)?'normal':'empty';
+      });
+      return {names:targetNames(obj,index),value:loss>=3?Math.round(loss)+'%':value==null?'—':String(Math.round(value)),
+        tone:loss>=3||line?.stats?.state==='red'?'danger':line?.stats?.state==='yellow'?'warn':'',buckets};
+    });
+  }
+  function qualityCells(quality){
+    const cells=el('span','touch-quality-cells');
+    cells.setAttribute('aria-hidden','true');
+    for(const bucket of quality.buckets){const cell=el('i');cell.dataset.bucket=bucket;cells.append(cell);}
+    return cells;
+  }
+  function description(a,{server,now,reasons}){
+    const f=M.flags(a,server,now()), status=M.lifecycle(a), first=reasons(a)[0]||(status==='paused'?'已暂停':'');
+    const severe=status==='offline'||f.disk&&/磁盘|硬盘/.test(first)||first==='网络质量告警';
+    const uptime=a.state?.uptime;
+    const system=[a.state?.os,uptime==null?'':'运行 '+Math.floor(uptime/86400)+' 天'].filter(Boolean).join(' · ');
+    return [first||system||'系统未知',severe?'danger':first&&status!=='paused'?'warn':'',Boolean(first)];
+  }
+  function readings(machine){
+    if(!machine)return [];
+    return machine.objects.filter(obj=>obj.show_on_card!==false).slice(0,3).map(obj=>{
+      const line=machine.lines.find(line=>line.slot===obj.slot);
+      const label=obj.region||obj.isp?root.NetworkQualityCore.cardLabel({slots:[obj]},obj.slot):line?.target?.host||obj.host||obj.slot;
+      return [label,line?.latest_p50_ms,line?.stats?.state];
+    });
+  }
+  function detailSummary(agent,machine){
+    const network=el('div','tablet-detail-network');
+    for(const [label,value,status]of readings(machine)){
+      const row=el('div','tablet-detail-probe');
+      row.dataset.tone=status==='red'?'danger':status==='yellow'?'warn':'';
+      row.append(el('span','',label),el('b','',value==null?'—':Math.round(value)+' ms'));network.append(row);
+    }
+    const exits=el('div','tablet-detail-outbound');
+    for(const selector of agent.outbounds?.selectors||[]){
+      const row=el('div','tablet-detail-probe');
+      row.append(el('span','',selector.name),el('b','',selector.current||'—'));exits.append(row);
+    }
+    if(!network.childElementCount)network.append(el('span','tablet-description','暂无卡片监测目标数据'));
+    if(!exits.childElementCount)exits.append(el('span','tablet-description','没有出站分组'));
+    return {network,exits};
+  }
   function anchorDialog(dialog,anchor,side=false){
     const rect=anchor.getBoundingClientRect(), box=dialog.getBoundingClientRect(), gap=8, margin=12;
     const clamp=(v,max)=>Math.min(Math.max(v,margin),Math.max(max,margin));
@@ -58,7 +133,7 @@
   function create({dashboardUI:ui,countryMark,reasons,now,clock,read,family,onChange,onManage,onAddAgent,onExpense,onDetails,onCloseDetails,currentDetails}){
     const prefs=Object.fromEntries(tabs.slice(0,3).map(([key])=>[key,{...defaults(),...getSaved(key,{})}]));
     const orders=Object.fromEntries(Object.keys(prefs).map(key=>[key,M.createOrder()]));
-    let mode=getSaved('mode','compact');
+    let mode=getSaved('mode','compact'), miniMetric=getSaved('mini-metric','latency');
     if(!modes.some(([key])=>key===mode))mode='compact';
     let agents=new Map(), catalog={groups:[],tags:[]}, server={}, summary={}, models={};
     let currentPage='', requestedDetail='', nextTab='overview', nextOptions, mounted=false, solo=false;
@@ -222,6 +297,8 @@
           p.youtubeRegions=p.youtubeRegions.length?[]:[M.AD_FREE];change(key);filters(where,key);
         })
       );
+      if(key==='devices'&&mode==='mini')add('一览右边显示',[['latency','延迟'],['load','负载']].map(([value,label])=>
+        chip(label,miniMetric===value,()=>{miniMetric=value;save('mini-metric',value);onChange();filters(where,key);})));
       const actions=el('div','tablet-pop-actions');
       actions.append(button('清除',()=>{Object.assign(p,defaults());change(key);filters(where,key);}),button('完成',closePop,'tablet-button tablet-primary'));
       showPop(where,'筛选和排序',[...children,actions]);
@@ -274,51 +351,14 @@
       input.addEventListener('input',update);update();showPop(where,'搜索设备',[input,list]);input.focus();
     }
 
-    const fleet=new Map(), fleetAt=new Map();
-    function refreshLatency(visible){
-      const families=new Set(visible.map(a=>family(a.agent_id)));
-      for(const value of families){
-        if(Date.now()-(fleetAt.get(value)||0)<60000)continue;
-        fleetAt.set(value,Date.now());
-        void read('/api/v1/web/network-quality/fleet?family='+value+'&protocol=tcp&window=1h&view=card').then(answer=>{
-          fleet.set(value,new Map((answer.machines||[]).map(m=>[m.agent_id,m])));
-          if(mounted)onChange();
-        }).catch(()=>{});
-      }
-    }
-    function latency(agent){
-      const machine=fleet.get(family(agent.agent_id))?.get(agent.agent_id);
-      if(!machine)return [];
-      return machine.objects.filter(obj=>obj.show_on_card!==false).slice(0,3).map(obj=>{
-        const line=machine.lines.find(line=>line.slot===obj.slot);
-        const label=obj.region||obj.isp?root.NetworkQualityCore.cardLabel({slots:[obj]},obj.slot):line?.target?.host||obj.host||obj.slot;
-        return [label,line?.latest_p50_ms,line?.stats?.state];
-      });
-    }
+    const probes=createCardProbes({read,family,onChange:()=>{if(mounted)onChange();}});
+    const refreshLatency=probes.refresh;
+    const latency=agent=>readings(probes.machine(agent.agent_id));
     function detailPane(agent){
       refreshLatency([agent]);
-      const network=el('div','tablet-detail-network');
-      for(const [label,value,status]of latency(agent)){
-        const row=el('div','tablet-detail-probe');
-        row.dataset.tone=status==='red'?'danger':status==='yellow'?'warn':'';
-        row.append(el('span','',label),el('b','',value==null?'—':Math.round(value)+' ms'));network.append(row);
-      }
-      const exits=el('div','tablet-detail-outbound');
-      for(const selector of agent.outbounds?.selectors||[]){
-        const row=el('div','tablet-detail-probe');
-        row.append(el('span','',selector.name),el('b','',selector.current||'—'));exits.append(row);
-      }
-      if(!network.childElementCount)network.append(el('span','tablet-description','暂无卡片监测目标数据'));
-      if(!exits.childElementCount)exits.append(el('span','tablet-description','没有出站分组'));
-      return {network,exits};
+      return detailSummary(agent,probes.machine(agent.agent_id));
     }
-    function description(a){
-      const f=M.flags(a,server,now()), status=M.lifecycle(a), first=reasons(a)[0]||(status==='paused'?'已暂停':'');
-      const severe=status==='offline'||f.disk&&/磁盘|硬盘/.test(first)||first==='网络质量告警';
-      const uptime=a.state?.uptime;
-      const system=[a.state?.os,uptime==null?'':'运行 '+Math.floor(uptime/86400)+' 天'].filter(Boolean).join(' · ');
-      return [first||system||'系统未知',severe?'danger':first&&status!=='paused'?'warn':'',Boolean(first)];
-    }
+    const describe=a=>description(a,{server,now,reasons});
     function heading(a,grade){
       const title=el('span','tablet-card-heading');
       const mark=countryMark(a.country_code,a.country_source,a.country_lookup_enabled);
@@ -339,25 +379,36 @@
       return group;
     }
     function paintItem(row,a,isCard){
-      const [label,tone,issue]=description(a), mini=mode==='mini';
+      const [label,tone,issue]=describe(a), mini=mode==='mini';
       const values=isCard?resourceFields.map(([field,key])=>[field,M.resourcePercent(a,key)]):[];
       const speeds=isCard&&!mini?[a.state?.rx_rate,a.state?.tx_rate]:[];
-      const probes=isCard&&!mini?latency(a):[];
+      const latest=isCard&&!mini?latency(a):[];
+      const quality=isCard&&mini&&!issue&&miniMetric==='latency'?cardQuality(probes.machine(a.agent_id)):[];
       const grade=isCard?root.DeviceScores?.forAgent?.(a)?.overall?.grade||'–':null;
-      const key=JSON.stringify([name(a),a.country_code,a.country_lookup_enabled,a.country_source,label,tone,mode,values,speeds,probes,grade]);
+      const key=JSON.stringify([name(a),a.country_code,a.country_lookup_enabled,a.country_source,label,tone,mode,miniMetric,values,speeds,latest,quality,grade]);
       if(row.dataset.signature===key)return;
       row.dataset.signature=key;
       const sub=el('span','tablet-description',label);sub.dataset.tone=tone;
       row.replaceChildren(heading(a,grade));
       if(!isCard||!mini||issue)row.append(sub);
-      if(isCard&&(!mini||!issue))row.append(meterGroup(values,mini));
+      if(isCard&&(!mini||!issue)){
+        if(mini&&miniMetric==='latency'){
+          const group=el('span','tablet-mini-quality');
+          for(const item of quality){
+            const slot=el('span');slot.dataset.tone=item.tone;
+            slot.append(el('small','',item.names.join(' ')),el('b','',item.value),qualityCells(item));
+            group.append(slot);
+          }
+          row.append(group);
+        }else row.append(meterGroup(values,mini));
+      }
       if(isCard&&!mini){
         const traffic=el('span','tablet-speeds');
         traffic.append(...speeds.map((value,i)=>el('span','',(i?'↑ ':'↓ ')+(value==null?'—':root.TrafficChart.bytes(value)))));
         row.append(traffic);
-        if(probes.length){
+        if(latest.length){
           const latency=el('span','tablet-card-latency');
-          for(const [label,value,status]of probes){
+          for(const [label,value,status]of latest){
             const cell=el('span');cell.dataset.tone=status==='red'?'danger':status==='yellow'?'warn':'';
             cell.append(el('small','',label),el('b','',value==null?'—':Math.round(value)+' ms'));latency.append(cell);
           }
@@ -440,7 +491,7 @@
       watch.observe(node,{attributes:true,childList:true,subtree:true,characterData:true});
     }
     const timer=root.setInterval(paintClock,10000);
-    root.addEventListener('404-probe:layoutchange',()=>{mount();onChange();},options);
+    root.addEventListener('404-probe:layoutchange',onChange,options);
     doc.addEventListener('404-probe:clock-updated',paintClock,options);
     doc.addEventListener('tablet:network-filter',e=>filters(e.detail,'network'),options);
     doc.addEventListener('tablet:network-quick',e=>setQuick('network',e.detail),options);
@@ -475,7 +526,7 @@
       detailHead.hidden=!detail;detailTitle.hidden=detailReason.hidden=key!=='outbounds';
       sideToggle.setAttribute('aria-expanded',String(!solo));
       if(detail&&agents.has(agentId)){
-        const a=agents.get(agentId), [label,tone,issue]=description(a);
+        const a=agents.get(agentId), [label,tone,issue]=describe(a);
         text(detailTitle,name(a));text(detailReason,issue?label:M.STATUS[M.lifecycle(a)]||label);
         detailReason.dataset.tone=tone;
         if(key==='devices'&&requestedDetail!==agentId){
@@ -497,7 +548,7 @@
         if(detail&&key!=='settings')paintList(rows,models[key].sections,false);
         if(!cards.hidden)paintList(cards,models.devices.sections,true);
       }
-      if(!cards.hidden&&mode==='compact')refreshLatency(models.devices.items);
+      if(!cards.hidden&&(mode==='compact'||mode==='mini'&&miniMetric==='latency'))refreshLatency(models.devices.items);
       paintStatus();paintClock();
       return {...models,prefs:{...prefs.devices,viewMode:mode}};
     }
@@ -506,4 +557,6 @@
     }};
   }
   root.TabletUI={create};
+  root.TouchDashboard={el,button,pressed,current,name,tabs,tabIcons,icon,modes,quick,resourceFields,
+    createCardProbes,cardQuality,qualityCells,description,detailSummary};
 })(window);

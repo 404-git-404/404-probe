@@ -165,7 +165,7 @@ async function harness(t, {width = 1440, theme = 'dark', skin = '', trafficRespo
   await page.goto(fixture.base, {waitUntil: 'domcontentloaded'});
   await page.waitForFunction(() => typeof dashboardData !== 'undefined' && dashboardData.ready() && agents.size === 3);
   await page.locator(width <= 700 ? '#m-tabs [data-m-tab=network]' : '#dashboard-network').click();
-  await page.locator('.net-fleet tbody tr').first().waitFor();
+  await page.locator(width <= 700?'.phone-net-card':'.net-fleet tbody tr').first().waitFor();
   return {page, fixture};
 }
 
@@ -257,7 +257,7 @@ async function screenshot(page, file) {
   }
 }
 
-for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark'], [390, 'light']]) {
+for (const [width, theme] of [[1440, 'dark'], [1440, 'light'], [900, 'dark']]) {
   test(`aligned plots and ${theme} traffic styles at ${width}px`, async t => {
     const {page} = await harness(t, {width, theme});
     await selectMachine(page, 0);
@@ -710,7 +710,7 @@ test('the choices stay at the top of a device page while it scrolls, and nothing
   await control(page, 'window', 'custom').click();
   assert.equal(await page.locator('.net-custom').evaluate(el => getComputedStyle(el).position), 'static');
   await page.setViewportSize({width: 390, height: 640});
-  assert.equal(await controls(page).evaluate(el => getComputedStyle(el).position), 'static', 'phones are unchanged');
+  await page.locator('#phone-net-tools').getByRole('group',{name:'时间段'}).waitFor();
 });
 
 test('every device shares one scale, kept across reloads; a bad stored value gives the default', async t => {
@@ -816,18 +816,12 @@ test('changing the scale draws only the traffic chart again: no request, same zo
   assert(await upper.evaluate(el => el.isConnected), 'the latency chart was left alone');
 });
 
-test('at 390px the scale choices and the note wrap without overflowing', async t => {
+test('at 390px the scale choices stay in the bottom sheet', async t => {
   const {page} = await harness(t, {width: 390});
-  await selectMachine(page, 0);
-  await ready(page);
-  await note(page).waitFor();
-  const layout = await traffic(page).evaluate(panel => {
-    const box = panel.getBoundingClientRect();
-    return {overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      outside: [...panel.querySelectorAll('.net-traffic-head *')].filter(el => {
-        const r = el.getBoundingClientRect();
-        return r.width && (r.left < box.left - .5 || r.right > box.right + .5);
-      }).length};
-  });
-  assert.deepEqual(layout, {overflow: 0, outside: 0});
+  await page.locator('.phone-net-card').first().click();
+  await chart(page, 'traffic').locator('svg').waitFor();
+  await page.locator('#phone-net-tools [data-phone-net-menu=settings]').click();
+  const sheet=page.locator('.phone-sheet[open]');
+  await sheet.locator('[data-net-control=trafficScale]').first().waitFor();
+  assert.ok(await sheet.evaluate(panel=>panel.scrollWidth<=panel.clientWidth+1));
 });

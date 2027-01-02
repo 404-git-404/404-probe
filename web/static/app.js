@@ -100,7 +100,8 @@ const dashboardUI=DashboardView.create({read:readJSON,onchange:()=>render(),onMa
       closeSheets:()=>(tabletUI?.active()?tabletUI:mobileUI)?.closeSheets(),
     },read:readJSON,fetcher:(...args)=>fetch(...args),
     csrf:()=>mutationCSRFToken,unauthorized:()=>location.assign('/login'),snapshot:dashboardSnapshot,
-    onSwitched:id=>dashboardData.notify(id),countryMark,tablet:()=>tabletUI?.active(),onOpenCanvas:id=>dashboardUI.openOutbounds(id),
+    onSwitched:id=>dashboardData.notify(id),countryMark,tablet:()=>tabletUI?.active(),phone:()=>mobileUI?.active(),
+    onOpenCanvas:id=>dashboardUI.openOutbounds(id),
   }),
 });
 const overview = Overview.create({preferences:dashboardUI.preferences,onfilter:key=>dashboardUI.apply(key),onexpense:trigger=>expenseDialog.open(trigger)});
@@ -112,9 +113,11 @@ mobileUI = globalThis.MobileUI?.create({
   onAddAgent:()=>openEnrollment(),
   onExpense:trigger=>expenseDialog.open(trigger),
   onUpgradeAll:()=>document.querySelector('#overview-upgrade-all')?.click(),
-  onOpenDetails:(id,trigger)=>deviceDetails.open(id,'overview',trigger),
-  clock:panelClock,
-  displayNow:dashboardTime,
+  countryMark,reasons:detailAttentionReasons,now:dashboardTime,clock:panelClock,
+  read:readJSON,family:id=>networkQuality.familyOf(id),onChange:()=>render(),
+  onDetails:(id,tab,trigger,options)=>deviceDetails.open(id,tab,trigger,options),
+  onCloseDetails:()=>deviceDetails.close({restoreFocus:false}),
+  currentDetails:()=>deviceDetails.snapshot(),
 }) || null;
 function detailAttentionReasons(agent) {
   if (!agent) return [];
@@ -171,6 +174,7 @@ function detailBackLabel() {
   if (cur === 'settings' || Object.hasOwn(globalThis.MobileUI?.SETTINGS_TITLES || {}, cur)) return '设置';
   return '设备';
 }
+const touchUI=()=>mobileUI?.active()?mobileUI:tabletUI?.active()?tabletUI:null;
 let deviceDetailsController;
 const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monitorCoordinator,fetcher:monitorFetcher,
   identity: agent => countryMark(agent?.country_code,agent?.country_source,agent?.country_lookup_enabled),
@@ -178,11 +182,11 @@ const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monit
   overview: agent => detailsFor(agent.agent_id)?.overview,
   upgradeTargets: id => loadDetailUpgradeTargets(id),
   attentionReasons: detailAttentionReasons,
-  tabletOverview: agent=>tabletUI.detailPane(agent),
+  tabletOverview: agent=>touchUI()?.detailPane(agent),
   backLabel: detailBackLabel,
   isTargetCurrent: (kind, id) => dashboardUI.page() === `${kind}/${encodeURIComponent(id)}`,
-  onNavigateNetwork: id => dashboardUI.openNetwork(id, {replace: !tabletUI?.active()}),
-  onNavigateOutbounds: id => dashboardUI.openOutbounds(id, {replace: !tabletUI?.active()}),
+  onNavigateNetwork: id => dashboardUI.openNetwork(id, {replace: !touchUI()}),
+  onNavigateOutbounds: id => dashboardUI.openOutbounds(id, {replace: !touchUI()}),
   // Revealed IP addresses never outlive the dialog or a switch to another Agent.
   conceal: () => { resetDetailPoll(); securityBaselineFeedbackMap.clear(); for (const view of detailViews.values()) view.egressPanel?.conceal(); },
   onTabChange: resetDetailPoll,
@@ -203,12 +207,13 @@ const createDeviceDetails = () => DeviceDetails.create({agents,coordinator:monit
   canWrite: agent => Boolean(mutationCSRFToken && agent && !agent.revoked && !agentState.blocked(agent.agent_id))});
 const deviceDetails = {
   open(id,tab='overview',trigger,options) {
-    if(tabletUI?.active()&&!options?.embedded){
-      tabletUI.openDevice(id,tab,trigger,options);
+    const shell=touchUI();
+    if(shell&&!options?.embedded){
+      shell.openDevice(id,tab,trigger,options);
       return;
     }
     return withPanelAssets('details',()=>{
-      if(!agents.has(id)||(options?.embedded&&(!tabletUI?.active()||dashboardUI.page()!=='device/'+encodeURIComponent(id))))return;
+      if(!agents.has(id)||(options?.embedded&&(!touchUI()||dashboardUI.page()!=='device/'+encodeURIComponent(id))))return;
       if(options?.historyToken&&history.state?.mobileDetails?.token!==options.historyToken)return;
       deviceDetailsController ||= createDeviceDetails();
       deviceDetailsController.open(id,tab,trigger,options);
@@ -2479,12 +2484,14 @@ function renderDashboard(dirty=null) {
   const now=dashboardTime();
   if(document.documentElement.dataset.layout==='tablet')tabletUI ||= createTabletUI();
   const catalog=dashboardData.catalog(), tablet=tabletUI?.active();
-  const tabletView=tablet?tabletUI.update(agents,catalog,serverBuild):null;
-  const legacyModel=dashboardUI.update(agents,catalog,serverBuild,overviewReady,tabletView);
-  const model=tabletView?.devices||legacyModel;
-  const prefs=tabletView?.prefs||{...dashboardUI.preferences.value,viewMode:dashboardUI.effectiveView()};
+  if(!tablet)tabletUI?.update(agents,catalog,serverBuild);
+  const phoneView=mobileUI?.update(agents,catalog,serverBuild);
+  const touchView=tablet?tabletUI.update(agents,catalog,serverBuild):phoneView;
+  const legacyModel=dashboardUI.update(agents,catalog,serverBuild,overviewReady,touchView);
+  const model=touchView?.devices||legacyModel;
+  const prefs=touchView?.prefs||{...dashboardUI.preferences.value,viewMode:dashboardUI.effectiveView()};
   const devices=dashboardUI.page()==='devices';
-  const cards=devices&&prefs.viewMode==='cards',compact=!tablet&&devices&&prefs.viewMode==='compact',list=!tablet&&devices&&prefs.viewMode==='list'&&Boolean(globalThis.PanelAssets ? PanelAssets.ready('list') : globalThis.BannerView);
+  const cards=devices&&prefs.viewMode==='cards',compact=!touchView&&devices&&prefs.viewMode==='compact',list=!touchView&&devices&&prefs.viewMode==='list'&&Boolean(globalThis.PanelAssets ? PanelAssets.ready('list') : globalThis.BannerView);
   container.hidden=!cards;
   // A restored page can paint the visible rows in one frame, then use the
   // usual render budget for cards below the viewport.
@@ -2503,7 +2510,6 @@ function renderDashboard(dirty=null) {
   overview.update(agents,overviewReady,{summary:model.summary,catalog,server:serverBuild});
   upgradeAll?.syncOverview(model.summary.upgrade);
   updateSystemUpdateNavVisibility();
-  mobileUI?.update({page:dashboardUI.page(),agents,catalog,model,prefs,server:serverBuild,outboundCount:dashboardUI.mobileOutboundsCount()});
   const allIds=[...agents.keys()],mounted=new Set();
   if(cards)for(const group of model.sections)if(!prefs.collapsed.includes(group.id))for(const a of group.items)mounted.add(a.agent_id);
   for(const [id,view]of agentCards)if(!mounted.has(id)){view.card.remove();agentCards.delete(id);dormantCards.set(id,view);}
@@ -2514,7 +2520,7 @@ function renderDashboard(dirty=null) {
   for(const [id,view]of detailViews)if(!agents.has(id)){view.management.remove();view.overview.remove();detailViews.delete(id);}
   selectorView.refreshActive();
   empty.classList.toggle('hidden',model.list.length>0);empty.textContent=agents.size?'没有符合筛选的设备':'还没有设备';
-  if(!devices||tablet&&prefs.viewMode!=='cards')empty.classList.add('hidden');
+  if(!devices||touchView&&prefs.viewMode!=='cards')empty.classList.add('hidden');
   if(list)for(const id of bannerView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline,now}))deferred.add(id);
   if(compact)for(const id of compactView.render(model,prefs,{dirty,server:serverBuild,catalog,youtubeRegions:youtubeRegions(),deadline,now}))deferred.add(id);
   const liveGroups=new Set(model.sections.map(g=>g.id)),layout=JSON.stringify([dashboardUI.page(),prefs.viewMode,model.segmented,model.sections.map(g=>[g.id,prefs.collapsed.includes(g.id),g.items.map(a=>a.agent_id)])]);

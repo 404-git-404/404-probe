@@ -69,6 +69,11 @@
 
   function create({host,nav,read,select}){
     const tablet=()=>host.ownerDocument.documentElement.dataset.layout==='tablet';
+    const phoneMedia=root.matchMedia?.('(max-width:44rem)');
+    const phone=()=>Boolean(phoneMedia?.matches&&host.ownerDocument.getElementById('phone-net-tools'));
+    const touch=()=>tablet()||phone();
+    const phoneEvent=(name,detail)=>host.ownerDocument.dispatchEvent(new CustomEvent('phone:'+name,{detail}));
+    let phoneOptions=null;
     const dispatch=(name,detail)=>host.ownerDocument.dispatchEvent(new CustomEvent('tablet:'+name,{detail}));
     let tabletFocus=null, tabletTime=null, tabletOptions=false, tabletAlerts=false;
     const state={agent:null,window:'24h',family:'ipv4',protocol:'tcp',metric:'p50_ms',chart:'latency',smooth:false,
@@ -80,7 +85,8 @@
     const fleetGuard=root.MobileUI?.createPressGuard?.(host,{document:host?.ownerDocument||root.document})||{defer:()=>false,close(){}};
     const viewed=new Map();
     let pageRead,heatRead,chartView,lastResult,heatResult,heatError='',loadError='',customError='';
-    let trafficRead=null,paintedAgent=null,heldHeight=0,lastFleetHTML='';
+    let trafficRead=null,paintedAgent=null,heldHeight=0,lastFleetHTML='',paintedLayout='';
+    const layout=()=>phone()?'phone':tablet()?'tablet':'desktop';
     let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
     const now=()=>Date.now()+clockOffset;
     const heatDays=()=>state.window==='30d'&&!state.custom?30:7;
@@ -143,13 +149,16 @@
     }
 
     function show(id){
-      if(id===state.agent)return;
+      if(id===state.agent){
+        if(id!=null&&paintedLayout!==layout())repaint();
+        return;
+      }
       state.agent=id;
       tabletFocus=null;tabletTime=null;tabletOptions=false;tabletAlerts=false;
       state.zoom=null;state.custom=null;state.customOpen=false;state.hidden.clear();
       state.heatSlot=null;state.alertTarget='all';state.alertLimit=20;lastResult=null;
       renderNav();
-      if(id==null){pageRead?.abort();heatRead?.abort();cancelTraffic();chartView?.dispose();chartView=null;return;}
+      if(id==null){pageRead?.abort();heatRead?.abort();cancelTraffic();chartView?.dispose();chartView=null;phoneOptions=null;return;}
       void load(true);
     }
 
@@ -171,7 +180,8 @@
       const options=tops.map((top,i)=>[String(i),charts.formatTraffic(top)]).concat([['auto','自动']]);
       const key=volume?'volumeScale':'trafficScale';
       const buttonMode=hasVolume?state.trafficMode:'rate';
-      for(const controls of host.querySelectorAll('[data-net-traffic-controls]')){
+      const panels=[...host.querySelectorAll('[data-net-traffic-controls]'),...(phoneOptions?.querySelectorAll('[data-net-traffic-controls]')||[])];
+      for(const controls of panels){
         const signature=key+':'+resolution;
         if(controls.dataset.signature!==signature){
           controls.querySelector('.net-traffic-scale').innerHTML=segment(
@@ -212,6 +222,7 @@
         '<small class="net-muted">北京时间，最多 30 天前</small><span role="alert" class="net-custom-error">'+escape(customError)+'</span></form>';
     }
     function controls(){
+      if(phone())return '';
       if(tablet())return tabletToolbar(lastResult?.machines?.[0]);
       const win=segment('window','时间范围',[['1h','1 小时'],['24h','24 小时'],['7d','7 天'],['30d','30 天'],['custom','自定义…']],state.customOpen?'custom':state.window);
       const family=segment('family','地址族',[['ipv4','IPv4'],['ipv6','IPv6']],state.family);
@@ -221,6 +232,54 @@
       const custom=state.customOpen?customRange():'';
       // Only a device page pins this row while scrolling (network-status.css).
       return '<div class="net-controls'+(state.agent?' is-device':'')+'">'+win+family+proto+detail+'</div>'+custom;
+    }
+    const phoneWindows=[['1h','1 小时'],['24h','24 小时'],['7d','7 天'],['30d','30 天']];
+    function paintPhoneTools(){
+      if(!phone()||state.agent==null)return;
+      const dock=host.ownerDocument.getElementById('phone-net-tools');
+      const interval=state.custom?'custom':state.window;
+      const label=state.family==='ipv6'?'IPv6':'IPv4';
+      const protocol=state.protocol.toUpperCase();
+      const key=JSON.stringify([interval,label,protocol,state.agent]);
+      if(dock.dataset.key===key)return;
+      dock.dataset.key=key;
+      dock.innerHTML=segment('window','时间段',phoneWindows,interval)+'<button type="button" class="phone-button" data-phone-net-menu="settings">'+label+' · '+protocol+'</button>';
+      dock.onclick=e=>{
+        if(e.target.closest?.('[data-phone-net-menu]'))showPhoneOptions();
+        else handleClick(e);
+      };
+    }
+    function showPhoneOptions(){
+      const doc=host.ownerDocument;
+      phoneOptions=doc.createElement('div');
+      phoneOptions.className='phone-network-options';
+      phoneOptions.innerHTML='<h2>网络显示</h2>'+(state.agent?trafficControls():'')+
+          segment('chart','延迟图',[['latency','延迟'],['jitter','抖动']],state.chart)+
+          segment('family','地址族',[['ipv4','IPv4'],['ipv6','IPv6']],state.family)+
+          segment('protocol','协议',[['tcp','TCP'],['icmp','ICMP']],state.protocol)+
+          segment('metric','延迟统计',[['p50_ms','p50'],['p95_ms','p95'],['mean_ms','平均']],state.metric)+
+          (state.agent?'<label class="net-smooth"><input type="checkbox" data-net-smooth'+(state.smooth?' checked':'')+'> 平滑</label>':'')+
+          '<button type="button" data-net-control="window" data-net-value="custom">自定义时间…</button>';
+      phoneEvent('open-network-options',{label:'网络显示',content:[phoneOptions]});
+      trafficControlsState(trafficRead?.data);
+    }
+    function renderPhoneFleet(result){
+      const machines=new Map((result.machines||[]).map(m=>[m.agent_id,m]));
+      const ordered=filterView?.sections.flatMap(s=>s.items).map(a=>machines.get(a.agent_id)).filter(Boolean)||[...machines.values()];
+      ordered.sort((a,b)=>Number(Boolean(b.current_alerts))-Number(Boolean(a.current_alerts)));
+      const cards=ordered.map(m=>{
+        const metric=state.chart==='jitter'?'jitter_ms':state.metric;
+        const targets=root.TouchDashboard.cardQuality(m,metric).map(item=>{
+          const cells=root.TouchDashboard.qualityCells(item).outerHTML;
+          return '<span class="phone-net-target"><small>'+escape(item.names.join(' '))+'</small><b data-tone="'+item.tone+'">'+
+            escape(item.value)+'</b>'+cells+'</span>';
+        }).join('');
+        const status=m.current_alerts?'告警中':m.status==='offline'?'离线':m.status==='paused'?'已暂停':'';
+        return '<button type="button" class="phone-net-card" data-net-agent="'+escape(m.agent_id)+'"><span class="phone-row-title">'+
+          tabletFlag(m.country_code)+'<strong class="phone-name">'+escape(m.name)+'</strong><small>'+status+'</small></span>'+
+          '<span class="phone-net-targets">'+targets+'</span></button>';
+      });
+      return '<div class="phone-net-fleet">'+(cards.join('')||'<p class="net-empty">没有符合筛选的设备</p>')+'</div>';
     }
 
     function renderFleetTable(result,machines){
@@ -295,6 +354,7 @@
       return controls()+'<div class="tablet-net-fleet">'+(content||'<p class="net-empty">没有符合筛选的设备</p>')+'</div>';
     }
     function renderFleet(result){
+      if(phone())return renderPhoneFleet(result);
       if(tablet())return renderTabletFleet(result);
       const allMachines=result.machines||[];
       if(!filterView){
@@ -612,7 +672,7 @@
     }
     function renderTabletMachine(result,machine,lines,loss){
       const focus=tabletFocusLine(lines);
-      const charts=lines.length?'<section class="tablet-net-charts"><div class="tablet-net-legend" role="group" aria-label="监测目标图例">'+
+      const charts=lines.length?'<section class="tablet-net-charts'+(phone()&&lines.length>3?' phone-net-many':'')+'"><div class="tablet-net-legend" role="group" aria-label="监测目标图例">'+
         tabletLegend(lines,tabletTime)+'</div>'+focus+'<div class="tablet-net-plots"><output class="tablet-net-timestamp" hidden></output>'+
         '<div class="net-chart net-chart-main" tabindex="0" aria-label="延迟或抖动图"></div>'+
         '<div class="net-chart net-chart-loss" tabindex="0" aria-label="'+loss+'图"></div>'+trafficSection(false)+'</div></section>':
@@ -625,7 +685,7 @@
     }
     function renderMachine(result){
       const machine=result.machines[0], loss=lossName(state.protocol), lines=objectLines(result);
-      if(tablet())return renderTabletMachine(result,machine,lines,loss);
+      if(touch())return renderTabletMachine(result,machine,lines,loss);
       return renderMachineHeader(machine)+controls()+
         (lines.length?chartSection(result,lines,loss)+trafficSection(false)+heatSection(lines):
           '<p class="net-empty">还没有监测目标</p>'+trafficSection(true))+
@@ -635,7 +695,7 @@
     function trafficSection(showReset){
       return '<section class="net-panel net-traffic-panel" aria-label="流量">'+
         '<header class="net-panel-head net-traffic-head"><h3><span class="net-traffic-title">流量</span><span class="net-traffic-unit"></span></h3>'+
-          (tablet()?'':trafficControls())+
+          (touch()?'':trafficControls())+
           '<span class="net-traffic-over" role="status" hidden>有超出刻度的时段</span>'+
           '<div class="net-toolbar-right">'+
             (showReset&&state.zoom?'<button type="button" class="net-reset-btn" data-net-reset>重置</button>':'')+
@@ -791,10 +851,10 @@
         start:range.start,end:range.end,lines,
         metric:state.chart==='jitter'?'jitter_ms':state.metric,lossKey:lossKey(state.protocol),smooth:state.smooth,
         threshold:result?.machines[0].slow_threshold_ms,
-        tablet:tablet(),
+        tablet:touch(),
         pinnedFocus:tabletFocus,
         initialCursor:tabletTime,
-        onCursor:tablet()?at=>paintTabletCursor(at,lines):null,
+        onCursor:touch()?at=>paintTabletCursor(at,lines):null,
         onZoom:([start,end])=>{const lo=Math.max(start,Math.floor(now()-30*DAY+3000));if(lo>=end)return;state.zoom=[lo,end];void load(true);},
         tooltip,
         rail:host.querySelector('.net-legend-rail'),
@@ -811,11 +871,13 @@
 
     function repaint(){
       if(state.agent==null){chartView?.dispose();chartView=null;lastFleetHTML='';return;}
+      paintedLayout=layout();
+      paintPhoneTools();
       if(tablet()){
         tabletOptions=Boolean(host.querySelector('.tablet-net-options')?.open);
         tabletAlerts=Boolean(host.querySelector('.tablet-net-alerts')?.open);
       }
-      const scroller=tablet()?host.closest('.tablet-body'):null, savedScroll=scroller?.scrollTop;
+      const scroller=touch()?host.closest('.tablet-body,.phone-body'):null, savedScroll=scroller?.scrollTop;
       if(state.agent===''){
         const nextHTML=!lastResult
           ?(title('网络状态','')+controls()+
@@ -912,7 +974,7 @@
 
     function handleClick(e){
       const destination=e.target.closest('[data-net-agent]');
-      if(destination){if(tablet())dispatch('select-device');select(destination.dataset.netAgent);return;}
+      if(destination){if(tablet())dispatch('select-device');if(phone())phoneEvent('select-device');select(destination.dataset.netAgent);return;}
       const filter=e.target.closest('[data-tablet-net-filter]');
       if(filter){dispatch('network-filter',filter);return;}
       const quick=e.target.closest('[data-tablet-net-quick]');
@@ -920,6 +982,12 @@
       const control=e.target.closest('[data-net-control]');
       if(control){
         const key=control.dataset.netControl,value=control.dataset.netValue;
+        const inPhoneOptions=Boolean(phoneOptions?.contains(control));
+        if(inPhoneOptions){
+          for(const peer of control.parentNode.querySelectorAll('[data-net-control]')){
+            if(peer.dataset.netControl===key)peer.setAttribute('aria-pressed',String(peer===control));
+          }
+        }
         const preferenceKey={trafficScale:SCALE_KEY,volumeScale:VOLUME_KEY,trafficMode:MODE_KEY}[key];
         if(preferenceKey){
           state[key]=value;
@@ -928,8 +996,17 @@
         }
         if(key==='window'){
           customError='';
-          if(value==='custom'){state.customOpen=true;repaint();host.querySelector('.net-custom input')?.focus();return;}
+          if(value==='custom'){
+            state.customOpen=true;
+            if(inPhoneOptions){
+              phoneOptions.querySelector('.net-custom')?.remove();
+              phoneOptions.insertAdjacentHTML('beforeend',customRange());
+              phoneOptions.querySelector('.net-custom input')?.focus();
+            }else{repaint();host.querySelector('.net-custom input')?.focus();}
+            return;
+          }
           state.customOpen=false;state.custom=null;state.zoom=null;
+          if(inPhoneOptions)phoneEvent('close-network-options');
         }
         if(key==='family'){state.alertLimit=20;}
         state[key]=value;
@@ -940,7 +1017,7 @@
       const legend=e.target.closest('[data-net-legend]');
       if(legend){
         const slot=legend.dataset.netLegend;
-        if(tablet()){
+        if(touch()){
           tabletFocus=tabletFocus===slot?null:slot;
           repaint();return;
         }
@@ -967,6 +1044,15 @@
     }
 
     host.addEventListener('click',handleClick,{signal:events.signal});
+    host.ownerDocument.addEventListener('click',e=>{
+      if(!phone()||state.agent==null)return;
+      if(phoneOptions?.contains(e.target))handleClick(e);
+    },{signal:events.signal});
+    host.ownerDocument.addEventListener('change',e=>{
+      if(phoneOptions?.contains(e.target)&&e.target.matches('[data-net-smooth]')){
+        state.smooth=e.target.checked;repaint();
+      }
+    },{signal:events.signal});
     host.ownerDocument.addEventListener('device-scores-changed',updateScore,{signal:events.signal});
     const paletteChanged=()=>{if(state.agent!=null&&lastResult&&!loading&&!loadError)repaint();};
     root.addEventListener?.('404-probe:themechange',paletteChanged,{signal:events.signal});
@@ -990,8 +1076,9 @@
         paintAlerts();
       }
     },{signal:events.signal});
-    host.addEventListener('submit',e=>{
-      if(!e.target.matches('.net-custom'))return;
+    host.ownerDocument.addEventListener('submit',e=>{
+      const inPhoneOptions=phoneOptions?.contains(e.target);
+      if(!e.target.matches('.net-custom')||!host.contains(e.target)&&!inPhoneOptions)return;
       e.preventDefault();
       const at=now(),start=parseInput(e.target.elements.start.value),end=parseInput(e.target.elements.end.value);
       if(!Number.isFinite(start)||!Number.isFinite(end)||start>=end||end>at||start<at-30*DAY-60000){
@@ -999,7 +1086,9 @@
         e.target.querySelector('.net-custom-error').textContent=customError;
         return;
       }
-      customError='';state.custom=[Math.max(start,at-30*DAY+3000),end];state.zoom=null;void load(true);
+      customError='';state.custom=[Math.max(start,at-30*DAY+3000),end];state.zoom=null;
+      if(inPhoneOptions)phoneEvent('close-network-options');
+      void load(true);
     },{signal:events.signal});
     return {show,updateAgents,close(){show(null);fleetGuard.close();events.abort();}};
   }

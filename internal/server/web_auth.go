@@ -38,6 +38,13 @@ const (
 
 var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1">
+
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="404-probe">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#1b1c3c">
 <title>404-probe · 登录</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/skin.css"></head>
 <body><main class="login"><article class="login-card"><h1>404-probe</h1><p>管理员登录</p>
 {{if .Failed}}<div class="login-error" role="alert">密码不正确。</div>{{end}}
@@ -285,7 +292,15 @@ func (a *App) webRoutes(mux *http.ServeMux, static *staticAssets) {
 	mux.Handle("GET /style.css", a.requireWebTarget(static))
 	mux.Handle("GET /theme.js", a.requireWebTarget(static))
 	mux.Handle("GET /sw.js", a.requireWebTarget(static))
-	mux.Handle("/", a.requireWebSession(static, false))
+	publicStatic := a.requireWebTarget(static)
+	privateStatic := a.requireWebSession(static, false)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if panelproto.HomeScreenAsset(r.URL.Path) {
+			publicStatic.ServeHTTP(w, r)
+			return
+		}
+		privateStatic.ServeHTTP(w, r)
+	})
 }
 
 func (a *App) requireWebTarget(next http.Handler) http.Handler {

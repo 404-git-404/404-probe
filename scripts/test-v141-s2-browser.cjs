@@ -516,6 +516,9 @@ for (const theme of ['dark', 'light']) {
       await page.locator('[data-view=cards]').click();
       await settle(page);
       await page.setViewportSize({width: 390, height: 844});
+      await page.locator('.phone-filter').click();
+      await page.locator('#m-sheet-filter [data-m-view=cards]').click();
+      await page.locator('#m-sheet-filter .phone-primary').click();
       await settle(page);
       await page.locator('.agent-card .value-medal:not([hidden])').first().waitFor();
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));

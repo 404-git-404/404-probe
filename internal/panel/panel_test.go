@@ -133,6 +133,19 @@ func TestEntranceAndLogin(t *testing.T) {
 			t.Fatalf("%s: %d", path, got.status)
 		}
 	}
+	for path, mime := range map[string]string{
+		"/manifest.webmanifest": "application/manifest+json",
+		"/icons/icon-180.png":   "image/png",
+		"/icons/icon-192.png":   "image/png",
+		"/icons/icon-512.png":   "image/png",
+	} {
+		for _, n := range []*node{a, other} {
+			got := b.get(n, path)
+			if got.status != http.StatusOK || got.header.Get("Content-Type") != mime || len(got.body) == 0 {
+				t.Errorf("anonymous %s: status %d, mime %q", path, got.status, got.header.Get("Content-Type"))
+			}
+		}
+	}
 	eventually(t, "the channel", func() bool { return b.login(a, a, "wrong password!!").status == http.StatusUnauthorized })
 	if got := b.login(a, a, "wrong password!!"); !strings.Contains(string(got.body), "密码不正确。") || strings.Contains(string(got.body), "登录失败") {
 		t.Fatalf("wrong password: %s", got.body)

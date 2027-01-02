@@ -22,12 +22,15 @@ snapshot = null,
 onSwitched = () => {},
 countryMark = null,
 tablet = () => false,
+phone = () => false,
 onOpenCanvas = () => {},
 } = {}) {
 if (!host || !sheet || !selectorController || !Selector) {
 return {show() {}, update() {}, refresh() {}, count: () => 0, close() {}};
 }
 const delayTester = Selector.createDelayTester({fetcher, csrf, unauthorized});
+const detailTester = Selector.createDelayTester({fetcher, csrf, unauthorized});
+let detailID = '', detailRead, detailGraph, detailError = '', detailResults = new Map(), detailRunning = false;
 const listGuard = root.MobileUI?.createPressGuard?.(host, {document: doc}) || {defer: () => false, close() {}};
 const sheetGuard = root.MobileUI?.createPressGuard?.(sheet, {document: doc}) || {defer: () => false, close() {}};
 let visible = false;
@@ -415,8 +418,71 @@ setText(sheetView.swBtn, swLabel);
 sheetView.swBtn.disabled = !canSwitch;
 syncRecoveryRetry();
 }
+function syncDetail(id) {
+detailRead?.abort();
+detailTester.stop();
+detailID = id;
+detailGraph = null;
+detailError = '';
+detailResults = new Map();
+detailRunning = false;
+if (!id || !read || isStaleSnapshot()) return;
+const controller = new AbortController();
+detailRead = controller;
+void read('/api/v1/web/agents/'+encodeURIComponent(id)+'/outbound-graph', controller.signal).then(data => {
+if (controller.signal.aborted) return;
+detailGraph = data;
+paintList(true);
+}).catch(() => {
+if (controller.signal.aborted) return;
+detailError = '读取出口失败';
+paintList(true);
+});
+}
+function renderDetail(agent, cls, box) {
+const nodes = Array.isArray(detailGraph?.graph?.nodes) ? detailGraph.graph.nodes : [];
+const groups = nodes.filter(node => node.type === 'selector' || node.type === 'urltest');
+const targets = nodes.filter(node => !groups.includes(node) && !['direct','block','dns'].includes(node.type));
+const section = el('section', 'm-box phone-exits');
+const heading = el('div', 'm-box-h');
+heading.append(el('strong', 'm-box-title', '全部出口'));
+const test = el('button', 'phone-button', detailRunning ? '测试中…' : '测试全部');
+test.type = 'button';
+test.disabled = detailRunning || !targets.length || cls?.kind !== 'active';
+test.addEventListener('click', () => {
+detailRunning = true;
+detailError = '';
+detailTester.start(agent.agent_id, targets.map(node => node.name), {
+onResult(name, result) {if (result) detailResults.set(name, result);paintList(true);},
+onError(code, message) {detailError = message;},
+onDone() {detailRunning = false;paintList(true);},
+});
+paintList(true);
+});
+heading.append(test);
+section.append(heading);
+if (detailError) {
+const message = el('p', 'm-ob-msg', detailError);
+message.setAttribute('role', 'status');
+section.append(message);
+}
+for (const node of nodes.filter(node => !groups.includes(node))) {
+const row = el('div', 'm-row'), label = el('span', '', node.name);
+const used = groups.filter(group => (agent.outbounds?.selectors?.find(s => s.name === group.name)?.current || group.current) === node.name);
+if (used.length) label.append(el('small', '', used.map(group => group.name).join(' · ')));
+const value = detailResults.get(node.name)?.text || (node.delay_ms == null ? '—' : node.delay_ms+' ms');
+row.append(label, el('b', '', value));
+section.append(row);
+}
+if (!nodes.length && !detailError) section.append(el('p', 'm-fold',
+detailGraph ? '暂无出口' : (isStaleSnapshot() ? '数据已过期' : '正在读取出口…')));
+if (box) return [box, section];
+return [el('p', 'm-fold', '没有出站分组'), section];
+}
 function paintList(force = false) {
-const items = orderedAgents();
+const detail = phone() && detailID;
+const detailAgent = detail ? lastAgents.get(detail) : null;
+const items = detail ? (detailAgent ? [detailAgent] : []) : orderedAgents();
 const cards = [];
 let noGroupCount = 0;
 for (const agent of items) {
@@ -439,6 +505,7 @@ M.lifecycle(agent), cls.kind, cls.reason || '', cls.tone || '',
 noGroupCount,
 focusAgentID,
 tablet(),
+Boolean(detail), detailRunning, detailError, detailResults.size,
 lastSections?.map(g => [g.id, g.name, g.items.map(a => a.agent_id)]),
 ]);
 if (!force && key === lastListKey) return activeCardCount;
@@ -449,11 +516,11 @@ const boxes = new Map();
 for (const {agent, cls} of cards) {
 const box = el('section', 'm-box');
 box.dataset.agentId = agent.agent_id;
-const head = el(tablet() ? 'button' : 'div', 'm-box-h');
-if (tablet()) {
+const head = el(tablet() || phone() && !detail ? 'button' : 'div', 'm-box-h');
+if (head.tagName === 'BUTTON') {
 head.type = 'button';
 head.addEventListener('click', () => {
-doc.dispatchEvent(new Event('tablet:select-device'));
+doc.dispatchEvent(new Event(tablet()?'tablet:select-device':'phone:select-device'));
 onOpenCanvas(agent.agent_id);
 });
 }
@@ -466,6 +533,7 @@ head.append(countryMark(agent.country_code, agent.country_source, true));
 }
 head.append(el('span', 'm-box-title', agent.name || agent.state?.hostname || '未命名设备'));
 if (tablet()) head.append(el('small', 'tablet-outbound-link', '画布 ›'));
+if (detail) head.replaceChildren(el('span', 'm-box-title', '出站分组'));
 box.append(head);
 if (cls.kind === 'active') {
 for (const sel of cls.selectors) {
@@ -495,7 +563,9 @@ box.append(row);
 }
 boxes.set(agent.agent_id, box);
 }
-if (tablet() && lastSections) {
+if (detail && detailAgent) {
+list.append(...renderDetail(detailAgent, classifyAgent(detailAgent), boxes.get(detail)));
+} else if (tablet() && lastSections) {
 for (const group of lastSections) {
 const items = group.items.map(a => boxes.get(a.agent_id)).filter(Boolean);
 if (!items.length) continue;
@@ -509,10 +579,10 @@ grid.append(...items);section.append(groupHead, grid);list.append(section);
 if (!cards.length && !noGroupCount) {
 list.append(el('div', 'empty', lastAgents.size ? '没有符合筛选的设备' : '还没有设备'));
 }
-if (noGroupCount > 0) {
+if (noGroupCount > 0 && !detail) {
 list.append(el('div', 'm-fold', `${noGroupCount} 台没有出站分组`));
 }
-const scroll = host.closest('.tablet-body');
+const scroll = host.closest('.tablet-body,.phone-body');
 const offset = scroll?.scrollTop;
 host.replaceChildren(list);
 if (scroll) scroll.scrollTop = offset;
@@ -539,11 +609,15 @@ const nextVisible = agentID !== null && agentID !== undefined;
 if (!nextVisible) {
 visible = false;
 focusAgentID = '';
+if (detailID) syncDetail('');
 if (activePick) mobileUI?.closeSheets();
 return;
 }
 visible = true;
-focusAgentID = agentID || '';
+if (phone()) {
+if (agentID !== detailID) syncDetail(agentID);
+} else if (detailID) syncDetail('');
+focusAgentID = phone() ? '' : agentID || '';
 paintList(true);
 }
 function update(agents, modelList = null, sections = null) {
@@ -565,6 +639,7 @@ refresh,
 count: () => activeCardCount,
 close() {
 visible = false;
+syncDetail('');
 doc.removeEventListener('visibilitychange', onVisibilityChange);
 listGuard.close();
 sheetGuard.close();

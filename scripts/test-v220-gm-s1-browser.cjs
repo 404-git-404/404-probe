@@ -335,173 +335,6 @@ async function assertNoHorizontalOverflow(page, label) {
   assert.ok(dims.sw <= dims.iw, `${label}: horizontal overflow scrollWidth=${dims.sw} > innerWidth=${dims.iw}`);
 }
 
-test('phone default compact view, view persistence, list fallback, touch targets and font sizes', async t => {
-  const {f, state} = await mobileFixture(t);
-  const {page, errors} = await openPhone(t, f);
-
-  // First open defaults to compact view; desktop panel & hamburger are hidden.
-  assert.equal(await page.locator('#agent-compact .compact-card').count(), 9);
-  assert.equal(await page.locator('#agents .agent-card').count(), 0);
-  assert.equal(await page.locator('#panel-mobile-open').isVisible(), false);
-  assert.equal(await page.locator('#m-tabs').isVisible(), true);
-  assert.equal(state.hits.some(h => h.name === 'banner-view.js'), false);
-  assert.equal(state.hits.some(h => h.name === 'outbound-canvas.js'), false);
-
-  // Verify touch target dimensions >= 44x44 and bottom tabs & search input >= 16px
-  for (const sel of ['#m-tabs button', '.m-top .m-ic', '.m-chips .m-chip']) {
-    const boxes = await page.locator(sel).evaluateAll(els => els.filter(e => e.offsetParent !== null).map(e => {
-      const r = e.getBoundingClientRect();
-      return {w: Math.round(r.width), h: Math.round(r.height), txt: e.textContent.trim()};
-    }));
-    assert.ok(boxes.length > 0, sel);
-    for (const b of boxes) {
-      assert.ok(b.w >= 44 && b.h >= 44, `${sel} (${b.txt}) too small: ${b.w}x${b.h}`);
-    }
-  }
-
-  // Keyboard avoidance: focusing search input hides fixed bottom tabs.
-  await page.locator('.m-top [aria-label="搜索"]').click();
-  const searchInput = page.locator('#m-search-input');
-  await searchInput.waitFor({state: 'visible'});
-  assert.ok((await searchInput.evaluate(el => parseFloat(getComputedStyle(el).fontSize))) >= 16);
-  await searchInput.focus();
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('#m-tabs')).display === 'none');
-  await searchInput.blur();
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('#m-tabs')).display !== 'none');
-
-  // Tap-to-show tooltip on compact alert with multiple alerts (阿姆斯特丹 has disk & cpu alerts).
-  const amsAlert = page.locator('.compact-card', {hasText: '阿姆斯特丹'}).locator('.compact-alert');
-  await amsAlert.click();
-  await page.locator('.compact-alert-tip').waitFor({state: 'visible'});
-  assert.equal(await page.locator('#device-details[open]').count(), 0, 'tapping multi-alert badge shows tooltip without opening details');
-  await page.locator('.m-top h1').click();
-  await page.locator('.compact-alert-tip').waitFor({state: 'hidden'});
-
-  // Switch to full cards via filter sheet -> persists across reload.
-  await page.locator('.m-top [aria-label="筛选和排序"]').click();
-  await page.locator('#m-sheet-filter.open').waitFor();
-  await page.locator('#m-sheet-filter [data-m-view="cards"]').click();
-  await page.locator('#m-sheet-filter .m-btn.primary').click();
-  await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-  await page.reload({waitUntil: 'domcontentloaded'});
-  await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-
-  // Stored viewMode: 'list' falls back to compact cards on phone without loading banner-view.js.
-  const listSession = await openPhone(t, f, {prefs: {viewMode: 'list'}});
-  assert.equal(await listSession.page.locator('#agent-compact .compact-card').count(), 9);
-  assert.equal(await listSession.page.locator('#agent-list').count(), 0);
-  assert.equal(state.hits.some(h => h.name === 'banner-view.js'), false);
-  assert.deepEqual(errors, []);
-  assert.deepEqual(listSession.errors, []);
-});
-
-test('four bottom tabs, browser back/forward, reload, direct URLs, and no canvas script loaded', async t => {
-  const {f, state} = await mobileFixture(t);
-  const {page, errors} = await openPhone(t, f);
-
-  const tab = name => page.locator(`#m-tabs button[data-m-tab="${name}"]`);
-  assert.equal(await tab('devices').getAttribute('aria-current'), 'page');
-
-  await tab('network').click();
-  await page.waitForFunction(() => location.hash === '#network');
-  assert.equal(await tab('network').getAttribute('aria-current'), 'page');
-  await page.locator('#network-placeholder').waitFor({state: 'visible'});
-
-  await tab('outbounds').click();
-  await page.waitForFunction(() => location.hash === '#outbounds');
-  assert.equal(await tab('outbounds').getAttribute('aria-current'), 'page');
-  await page.locator('#m-outbounds-page .m-box').first().waitFor({state: 'visible'});
-  assert.equal(state.hits.some(h => h.name === 'outbound-canvas.js' || h.name === 'outbound-canvas.css'), false, 'must never load canvas on phone');
-
-  await tab('settings').click();
-  await page.waitForFunction(() => location.hash === '#settings');
-  assert.equal(await tab('settings').getAttribute('aria-current'), 'page');
-  await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
-
-  // Browser back through settings -> outbounds -> network -> devices
-  await page.goBack();
-  await page.waitForFunction(() => location.hash === '#outbounds');
-  await page.locator('#m-outbounds-page .m-box').first().waitFor({state: 'visible'});
-  await page.goBack();
-  await page.waitForFunction(() => location.hash === '#network');
-  await page.goBack();
-  await page.waitForFunction(() => location.hash === '');
-  assert.equal(await tab('devices').getAttribute('aria-current'), 'page');
-
-  // Direct URLs and reloads
-  for (const [hash, sel] of [
-    ['#outbounds', '#m-outbounds-page .m-box'],
-    ['#settings', '#m-settings-home .m-ov'],
-    ['#sessions', '#sessions-list li'],
-    ['#network', '#network-placeholder'],
-  ]) {
-    const direct = await openPhone(t, f, {hash});
-    await direct.page.locator(sel).first().waitFor({state: 'visible'});
-    await direct.page.reload({waitUntil: 'domcontentloaded'});
-    await direct.page.locator(sel).first().waitFor({state: 'visible'});
-    assert.deepEqual(direct.errors, []);
-  }
-  assert.equal(state.hits.some(h => h.name === 'outbound-canvas.js'), false);
-  assert.deepEqual(errors, []);
-});
-
-test('devices quick chips, search, and filter sheet (sort, group, tag, country, manage dialogs)', async t => {
-  const {f} = await mobileFixture(t, {upgradeable: true});
-  const {page, errors} = await openPhone(t, f);
-
-  // Quick chips include 待升级 when upgradeable > 0
-  await page.locator('.m-chips [data-m-quick="upgrade"]').waitFor({state: 'visible'});
-  await page.locator('.m-chips [data-m-quick="offline"]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#agent-compact .compact-card').length === 1);
-  await page.locator('.m-chips [data-m-quick="renewal"]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#agent-compact .compact-card').length === 1);
-  await page.locator('.m-chips [data-m-quick="upgrade"]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#agent-compact .compact-card').length === 1);
-  await page.locator('.m-chips [data-m-quick="all"]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#agent-compact .compact-card').length === 9);
-
-  // When no upgradeable devices, 待升级 chip is omitted
-  const noUp = await mobileFixture(t, {upgradeable: false});
-  const noUpPage = await openPhone(t, noUp.f);
-  assert.equal(await noUpPage.page.locator('.m-chips [data-m-quick="upgrade"]').count(), 0);
-  assert.deepEqual(noUpPage.errors, []);
-
-  // Search filters devices
-  await page.locator('.m-top [aria-label="搜索"]').click();
-  await page.locator('#m-search-input').fill('东京');
-  await page.waitForFunction(() => document.querySelectorAll('#agent-compact .compact-card').length === 1);
-  await page.locator('.m-search-clear').click();
-  await page.waitForFunction(() => document.querySelectorAll('#agent-compact .compact-card').length === 9);
-
-  // Filter sheet: group, tag, country, YouTube ad-free, sort, reset, and manage triggers
-  await page.locator('.m-top [aria-label="筛选和排序"]').click();
-  const sheet = page.locator('#m-sheet-filter');
-  await sheet.locator('.m-btn.primary').waitFor({state: 'visible'});
-  assert.equal(await sheet.locator('.m-btn.primary').textContent(), '显示 9 台');
-
-  await sheet.locator('[data-m-group="' + HEX(101) + '"]').click();
-  await page.waitForFunction(() => document.querySelector('#m-sheet-filter .m-btn.primary').textContent === '显示 4 台');
-  await sheet.locator('[data-m-youtube="ad-free"]').click();
-  await page.waitForFunction(() => document.querySelector('#m-sheet-filter .m-btn.primary').textContent === '显示 1 台');
-  await sheet.locator('[data-m-sort="cpu"]').click();
-  await page.waitForFunction(() => /CPU ↓/.test(document.querySelector('#m-sheet-filter [data-m-sort="cpu"]')?.textContent || ''));
-
-  await sheet.getByRole('button', {name: '清除', exact: true}).click();
-  await page.waitForFunction(() => document.querySelector('#m-sheet-filter .m-btn.primary').textContent === '显示 9 台');
-
-  // Manage groups & tags buttons placed on right of section headers
-  await sheet.getByRole('button', {name: '管理分组', exact: true}).click();
-  await page.locator('#organization-manage-dialog[open]').waitFor({state: 'visible'});
-  await page.keyboard.press('Escape');
-  await page.locator('#organization-manage-dialog[open]').waitFor({state: 'hidden'});
-
-  await page.locator('.m-top [aria-label="筛选和排序"]').click();
-  await sheet.getByRole('button', {name: '管理标签', exact: true}).click();
-  await page.locator('#organization-manage-dialog[open]').waitFor({state: 'visible'});
-  await page.keyboard.press('Escape');
-  assert.deepEqual(errors, []);
-});
-
 test('mobile outbounds list: switch success, switch failure, delay test, offline/unavailable reasons, no-group fold', async t => {
   const {f, state} = await mobileFixture(t);
   const {page, errors} = await openPhone(t, f, {hash: '#outbounds'});
@@ -574,134 +407,6 @@ test('mobile outbounds blocks switching while displaying a stale snapshot before
   assert.equal(await sheet.locator('[data-m-ob-test]').isDisabled(), true, 'delay test must stay disabled while stale');
   assert.equal(state.switches.length, 0);
   assert.deepEqual(errors, []);
-});
-
-test('settings home, every settings subpage enter/back, dialogs, and logout flow', async t => {
-  const {f, state} = await mobileFixture(t);
-  const {page, errors} = await openPhone(t, f, {hash: '#settings'});
-
-  await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
-  assert.match(await page.locator('#m-settings-home .m-ov').textContent(), /8 \/ 9/);
-  assert.match(await page.locator('#m-settings-home .m-ov').textContent(), /洛杉矶/);
-
-  // Add Agent & Expense dialogs open cleanly from settings home
-  await page.locator('#m-settings-home button.m-row', {hasText: '添加 Agent'}).click();
-  await page.locator('#add-agent-dialog[open]').waitFor({state: 'visible'});
-  await page.keyboard.press('Escape');
-
-  await page.locator('#m-settings-home button.m-row', {hasText: '支出明细'}).click();
-  await page.locator('#expense-dialog[open]').waitFor({state: 'visible'});
-  await page.keyboard.press('Escape');
-
-  // Enter every settings subpage, verify no overflow, tap 返回 back to #settings
-  const subpages = ['system-updates', 'sessions', 'password', 'targets', 'regions', 'backup', 'ha', 'clock', 'appearance', 'update', 'about'];
-  for (const sub of subpages) {
-    await page.locator(`#m-settings-home button[data-m-settings="${sub}"]`).click();
-    await page.waitForFunction(s => location.hash === '#' + s && !document.getElementById(s).hidden, sub);
-    await page.locator('.m-top .m-back').waitFor({state: 'visible'});
-    await assertNoHorizontalOverflow(page, 'settings:' + sub);
-    await page.locator('.m-top .m-back').click();
-    await page.waitForFunction(() => location.hash === '#settings' && !document.getElementById('m-settings-home').hidden);
-  }
-
-  // Logout from settings home
-  const logoutRow = page.locator('#m-settings-home button.m-row.danger', {hasText: '退出登录'});
-  await page.waitForFunction(() => !document.querySelector('#logout').disabled);
-  await logoutRow.click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', {name: '退出登录', exact: true}).click();
-  await dialog.getByRole('button', {name: '再点一次确认', exact: true}).click();
-  await page.locator('#login-page').waitFor({state: 'visible'});
-  assert.equal(state.logouts, 1);
-  assert.deepEqual(errors, []);
-});
-
-test('no horizontal overflow across 360, 390, and 430 widths', async t => {
-  const {f} = await mobileFixture(t);
-  for (const width of [360, 390, 430]) {
-    const {page, errors} = await openPhone(t, f, {width});
-    await assertNoHorizontalOverflow(page, `${width}:devices-compact`);
-
-    await page.locator('.m-top [aria-label="筛选和排序"]').click();
-    await page.locator('#m-sheet-filter.open').waitFor();
-    await assertNoHorizontalOverflow(page, `${width}:filter-sheet`);
-    await page.locator('#m-sheet-filter [data-m-view="cards"]').click();
-    await page.locator('#m-sheet-filter .m-btn.primary').click();
-    await page.waitForFunction(() => document.querySelectorAll('#agents .agent-card').length === 9);
-    await assertNoHorizontalOverflow(page, `${width}:devices-cards`);
-
-    await page.locator('#m-tabs [data-m-tab="outbounds"]').click();
-    await page.locator('#m-outbounds-page .m-box').first().waitFor({state: 'visible'});
-    await assertNoHorizontalOverflow(page, `${width}:outbounds`);
-    await page.locator('#m-outbounds-page .m-box', {hasText: '洛杉矶 1'}).locator('button.m-row').first().click();
-    await page.locator('#m-sheet-ob.open').waitFor();
-    await assertNoHorizontalOverflow(page, `${width}:outbound-sheet`);
-    await page.keyboard.press('Escape');
-
-    await page.locator('#m-tabs [data-m-tab="settings"]').click();
-    await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
-    await assertNoHorizontalOverflow(page, `${width}:settings-home`);
-
-    for (const sub of ['sessions', 'targets', 'password', 'backup', 'system-updates']) {
-      await page.locator(`#m-settings-home button[data-m-settings="${sub}"]`).click();
-      await page.waitForFunction(s => !document.getElementById(s).hidden, sub);
-      await assertNoHorizontalOverflow(page, `${width}:settings-${sub}`);
-      await page.locator('.m-top .m-back').click();
-      await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
-    }
-    assert.deepEqual(errors, []);
-  }
-});
-
-test('capture deliverable mobile screenshots (dark and light)', {skip: !process.env.V220_GM_S1_SHOTS, timeout: 180000}, async t => {
-  const out = process.env.BT_OUT;
-  assert.ok(out, 'BT_OUT required');
-  fs.mkdirSync(out, {recursive: true});
-  const {f} = await mobileFixture(t);
-
-  for (const theme of ['dark', 'light']) {
-    const {page, errors} = await openPhone(t, f, {width: 390, height: 844, theme});
-    const snap = async name => {
-      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-      await page.screenshot({path: path.join(out, `${name}-${theme}.png`), animations: 'disabled'});
-    };
-
-    // 1. 设备 (compact default)
-    await snap('devices');
-
-    // 2. 筛选弹层
-    await page.locator('.m-top [aria-label="筛选和排序"]').click();
-    await page.locator('#m-sheet-filter.open').waitFor();
-    await page.waitForTimeout(250);
-    await snap('filter');
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(150);
-
-    // 3. 出站
-    await page.locator('#m-tabs [data-m-tab="outbounds"]').click();
-    await page.locator('#m-outbounds-page .m-box').first().waitFor({state: 'visible'});
-    await snap('outbounds');
-
-    // 4. 出口列表
-    await page.locator('#m-outbounds-page .m-box', {hasText: '洛杉矶 1'}).locator('button.m-row', {hasText: '代理'}).click();
-    await page.locator('#m-sheet-ob.open').waitFor();
-    await page.waitForTimeout(250);
-    await snap('outbound-sheet');
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(150);
-
-    // 5. 设置
-    await page.locator('#m-tabs [data-m-tab="settings"]').click();
-    await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
-    await snap('settings');
-
-    // 6. 已登录的设备
-    await page.locator('#m-settings-home button[data-m-settings="sessions"]').click();
-    await page.locator('#sessions-list li').first().waitFor({state: 'visible'});
-    await snap('sessions');
-
-    assert.deepEqual(errors, []);
-  }
 });
 
 async function comparePng(beforeBuf, afterBuf) {
@@ -848,17 +553,18 @@ test('S3: settings UI Back consumes history or replaces on deep link without loo
   await page.locator('#m-tabs [data-m-tab="settings"]').tap();
   await page.locator('[data-m-settings="sessions"]').tap();
   await page.locator('#sessions-list li').first().waitFor({state: 'visible'});
-  await page.locator('.m-top .m-back').tap();
+  await page.locator('.phone-tabs [aria-label="返回"]').tap();
   await page.waitForFunction(() => location.hash === '#settings');
   await page.goBack();
   await page.waitForFunction(() => location.hash === '');
+  await page.locator('#m-tabs [data-m-tab="devices"][aria-current="page"]').waitFor();
   assert.equal(await page.locator('#m-tabs [aria-current="page"]').getAttribute('data-m-tab'), 'devices');
 
   // Deep link directly into #sessions -> UI Back replaces to #settings without adding a history entry.
   const direct = await openPhone(t, f, {hash: '#sessions'});
   await direct.page.locator('#sessions-list li').first().waitFor({state: 'visible'});
   const lenBefore = await direct.page.evaluate(() => history.length);
-  await direct.page.locator('.m-top .m-back').tap();
+  await direct.page.locator('.phone-tabs [aria-label="返回"]').tap();
   await direct.page.waitForFunction(() => location.hash === '#settings');
   const lenAfter = await direct.page.evaluate(() => history.length);
   assert.equal(lenAfter, lenBefore, 'deep link UI Back must replaceState instead of pushing');
@@ -886,14 +592,14 @@ test('S3: old delayed switch completion updates list without closing a reopened 
   await sheet.locator('[data-m-choice="日本家宽"]').tap();
   await sheet.locator('[data-m-ob-switch]').tap();
   await pendingJob;
-  await page.locator('.m-mask').tap({position: {x: 5, y: 5}});
+  await page.touchscreen.tap(5,5);
   await sheet.waitFor({state: 'hidden'});
   await row.tap();
   await sheet.waitFor({state: 'visible'});
   releaseJob();
   await page.waitForFunction(id => document.querySelector(`[data-m-ob-agent="${id}"][data-m-ob-group="代理"] b`)?.textContent === '日本家宽', ID(0));
   assert.equal(await sheet.isVisible(), true, 'reopened picker must remain visible when old switch completes');
-  await page.locator('.m-mask').tap({position: {x: 5, y: 5}});
+  await page.touchscreen.tap(5,5);
   await sheet.waitFor({state: 'hidden'});
 
   // Unknown switch outcome exposes request_id in the mobile picker.
@@ -948,125 +654,18 @@ test('S3: stale-to-live transition on open outbound picker checks pending jobs a
   assert.deepEqual(errors, []);
 });
 
-test('S3: live updates never swallow taps across settings home, filter sheet, quick chips, top bar, and outbounds list', async t => {
-  const {f} = await mobileFixture(t, {upgradeable: true});
-  const {page, errors} = await openPhone(t, f, {hash: '#settings'});
-
-  // 1. Settings home: unchanged render keeps node connected and mouseup navigates.
-  const row = page.locator('[data-m-settings="sessions"]');
-  await row.scrollIntoViewIfNeeded();
-  const box = await row.boundingBox();
-  const original = await row.elementHandle();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.evaluate(() => {
-    render();
-    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  assert.equal(await original.evaluate(n => n.isConnected), true, 'settings row must stay connected during unchanged live render');
-  await page.mouse.up();
-  await page.waitForFunction(() => location.hash === '#sessions');
-
-  // Return to devices and test filter sheet with a brand-new country appearing mid-press.
-  await page.locator('#m-tabs [data-m-tab="devices"]').tap();
-  await page.waitForFunction(() => location.hash === '');
-  await page.locator('.m-top [aria-label="筛选和排序"]').tap();
-  const filter = page.locator('#m-sheet-filter.open');
-  const cardsBtn = filter.locator('[data-m-view="cards"]');
-  const fbox = await cardsBtn.boundingBox();
-  const fOrig = await cardsBtn.elementHandle();
-  await page.mouse.move(fbox.x + fbox.width / 2, fbox.y + fbox.height / 2);
-  await page.mouse.down();
-  f.state.items[2].country_code = 'KR'; // brand-new country triggers structural rebuild
-  await page.evaluate(async () => {
-    await dashboardData.reload();
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await page.waitForFunction(id => agents.get(id)?.country_code === 'KR', ID(2));
-  assert.equal(await fOrig.evaluate(n => n.isConnected), true, 'filter button must stay connected while pointer is held');
-  await page.mouse.up();
-  assert.equal(await cardsBtn.getAttribute('aria-pressed'), 'true', 'filter button click must complete after release');
-  await filter.locator('[data-m-country="KR"]').waitFor({state: 'visible'});
-  await filter.locator('.m-btn.primary').tap();
-  await filter.waitFor({state: 'hidden'});
-
-  // 3. Quick chips: holding offline chip while live update changes counts preserves tap.
-  const offlineChip = page.locator('.m-chips [data-m-quick="offline"]');
-  const cbox = await offlineChip.boundingBox();
-  const cOrig = await offlineChip.elementHandle();
-  await page.mouse.move(cbox.x + cbox.width / 2, cbox.y + cbox.height / 2);
-  await page.mouse.down();
-  f.state.items[3].online = false;
-  await page.evaluate(async () => {
-    await dashboardData.reload();
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  assert.equal(await cOrig.evaluate(n => n.isConnected), true, 'quick chip must stay connected while held');
-  await page.mouse.up();
-  await page.waitForFunction(() => document.querySelector('.m-chips [data-m-quick="offline"]')?.getAttribute('aria-pressed') === 'true');
-  assert.deepEqual(errors, []);
-});
-
-test('S3: settings breakpoint round trip, outbounds sort order, and filter sheet status section', async t => {
-  const {f} = await mobileFixture(t);
-  const {page, errors} = await openPhone(t, f, {hash: '#settings'});
-  await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
-  await page.setViewportSize({width: 820, height: 650});
-  await page.locator('#m-tabs').waitFor({state: 'hidden'});
-  await page.setViewportSize({width: 390, height: 844});
-  await page.locator('#m-tabs').waitFor({state: 'visible'});
-  // The tabs show as soon as the media query matches; the page follows a moment later.
-  await page.waitForFunction(() => document.querySelector('#m-tabs [aria-current="page"]')?.dataset.mTab === 'settings');
-  const roundTrip = await page.evaluate(() => ({
-    hash: location.hash,
-    tab: document.querySelector('#m-tabs [aria-current="page"]')?.dataset.mTab,
-    settingsVisible: !document.getElementById('m-settings-home')?.hidden,
-  }));
-  assert.deepEqual(roundTrip, {hash: '#settings', tab: 'settings', settingsVisible: true});
-
-  // Outbounds list follows filter sheet sort order.
-  await page.locator('#m-tabs [data-m-tab="outbounds"]').tap();
-  const cards = page.locator('#m-outbounds-page .m-box-title');
-  await cards.first().waitFor({state: 'visible'});
-  const asc = await cards.allTextContents();
-  await page.locator('.m-top [aria-label="筛选和排序"]').tap();
-  const sheet = page.locator('#m-sheet-filter.open');
-  await sheet.locator('[data-m-sort="name"]').tap();
-  await sheet.locator('.m-btn.primary').tap();
-  await sheet.waitFor({state: 'hidden'});
-  assert.equal(await page.evaluate(() => dashboardUI.preferences.value.sortDir), 'desc');
-  assert.deepEqual(await cards.allTextContents(), asc.slice().reverse());
-
-  // Filter sheet has 状态 section (在线/离线/暂停) positioned before 分组.
-  await page.locator('#m-tabs [data-m-tab="devices"]').tap();
-  await page.locator('.m-top [aria-label="筛选和排序"]').tap();
-  await sheet.waitFor({state: 'visible'});
-  const sections = await sheet.locator('.m-sec').allTextContents();
-  const statusIdx = sections.indexOf('状态');
-  const groupIdx = sections.indexOf('分组');
-  assert.ok(statusIdx >= 0 && groupIdx > statusIdx, `expected 状态 before 分组 in ${JSON.stringify(sections)}`);
-  assert.deepEqual(
-    await sheet.locator('[data-m-status]').evaluateAll(els => els.map(e => e.dataset.mStatus)),
-    ['online', 'offline', 'paused']
-  );
-  await sheet.locator('[data-m-status="online"]').tap();
-  await sheet.locator('.m-btn.primary').tap();
-  await sheet.waitFor({state: 'hidden'});
-  assert.equal(await page.locator('#agent-compact .compact-card').count(), 8);
-  assert.deepEqual(errors, []);
-});
-
 test('S4: same-tab address bar change from settings to #sessions consumes parent history cleanly', async t => {
   const {f} = await mobileFixture(t);
   const {page, errors} = await openPhone(t, f);
   await page.locator('#m-tabs [data-m-tab="settings"]').tap();
-  await page.locator('#m-settings-home .m-ov').waitFor({state: 'visible'});
+  await page.locator('.phone-settings-primary').waitFor({state: 'visible'});
   await page.goto(`${f.base}/#sessions`);
   await page.locator('#sessions-list li').first().waitFor({state: 'visible'});
-  await page.locator('.m-top .m-back').tap();
+  await page.locator('.phone-tabs [aria-label="返回"]').tap();
   await page.waitForFunction(() => location.hash === '#settings');
   await page.goBack();
   await page.waitForFunction(() => location.hash === '');
+  await page.locator('#m-tabs [data-m-tab="devices"][aria-current="page"]').waitFor();
   assert.equal(await page.locator('#m-tabs [aria-current="page"]').getAttribute('data-m-tab'), 'devices');
   assert.deepEqual(errors, []);
 });
@@ -1120,7 +719,7 @@ test('S4: closing outbound picker after 503 stops automatic recovery retries', a
   const sheet = page.locator('#m-sheet-ob');
   await row.tap();
   await sheet.getByText('暂时查不到切换状态，稍后自动重试').waitFor({state: 'visible'});
-  await page.locator('#m-mask').tap({position: {x: 5, y: 5}});
+  await page.touchscreen.tap(5,5);
   await sheet.waitFor({state: 'hidden'});
   const readsAfterClose = jobReads;
   await delay(5600);

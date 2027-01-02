@@ -975,7 +975,9 @@ test('browser: phone breakpoint hides the side panel & modal link; example skin 
   try {
     assert.equal(await sMobile.page.locator('#panel-mobile-open').isVisible(), false);
     assert.equal(await sMobile.page.locator('#dashboard-outbounds-drawer').isVisible(), false);
-    await sMobile.page.evaluate(() => dashboardUI.setView('cards'));
+    await sMobile.page.locator('.phone-filter').click();
+    await sMobile.page.locator('#m-sheet-filter [data-m-view=cards]').click();
+    await sMobile.page.locator('#m-sheet-filter .phone-primary').click();
     await sMobile.page.locator(`.agent-card[data-agent-id="${ID(0)}"] .selector-trigger`).click();
     await sMobile.page.locator('#selector-popover').waitFor({state: 'visible'});
     assert.equal(await sMobile.page.locator('#selector-popover [data-selector-kind="canvas"]').isVisible(), false);

@@ -1,0 +1,26 @@
+{
+  "name": "404-probe",
+  "short_name": "404-probe",
+  "display": "standalone",
+  "start_url": "/",
+  "scope": "/",
+  "background_color": "#1b1c3c",
+  "theme_color": "#1b1c3c",
+  "icons": [
+    {
+      "src": "/icons/icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

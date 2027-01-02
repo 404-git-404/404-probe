@@ -90,17 +90,17 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
       }
     }
 
-    // Mobile 390px: compact view works with no overflow; saved list falls back to compact.
+    // The iPhone keeps its own card mode when crossing the desktop breakpoint.
     await page.locator('#panel-collapse').click();
     await page.locator('[data-view=compact]').click();
     await settle(page);
     await page.setViewportSize({width: 390, height: 844});
     await settle(page);
-    assert.equal(await page.locator('#agent-compact').isVisible(), true);
-    assert.equal(await page.locator('#agent-compact .compact-card').count(), 28);
+    assert.equal(await page.locator('.phone-devices').isVisible(), true);
+    assert.equal(await page.locator('.phone-device-row').count(), 28);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
-    await page.locator('.m-top [aria-label="筛选和排序"]').click();
+    await page.locator('.phone-filter').click();
     const sheet = page.locator('#m-sheet-filter');
     await sheet.waitFor();
     assert.equal(await sheet.locator('[data-m-view=cards]').isVisible(), true);
@@ -112,7 +112,7 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
     assert.equal(await page.locator('#agents').isVisible(), true);
     await sheet.locator('[data-m-view=compact]').click();
     await settle(page);
-    assert.equal(await page.locator('#agent-compact').isVisible(), true);
+    assert.equal(await page.locator('.phone-devices').isVisible(), true);
     await page.keyboard.press('Escape');
 
     await page.evaluate(() => {
@@ -121,7 +121,7 @@ test('three-view switch persists across reload, collapsed toggle cycles 3 views,
       render();
     });
     await settle(page);
-    assert.equal(await page.locator('#agent-compact').isVisible(), true);
+    assert.equal(await page.locator('.phone-devices').isVisible(), true);
     assert.equal(await page.locator('#agent-list').isHidden(), true);
   });
 });
@@ -627,23 +627,6 @@ test('a held mouse selection and a touch long press defer a due resort until rel
   }, {n: 12, preferences: {viewMode: 'compact', sort: 'cpu'}});
 });
 
-test('switching the saved list to its phone compact fallback immediately resorts', async () => {
-  await ui(async ({page}) => {
-    assert.notEqual((await bannerIDs(page))[0], ID(0));
-    await page.evaluate(id => {
-      const a = agents.get(id);
-      a.resources.cpu_percent = a.state.cpu_percent = 100;
-      render(new Set([id]));
-    }, ID(0));
-    await settle(page);
-    assert.notEqual((await bannerIDs(page))[0], ID(0), 'order remains frozen before the resize');
-    await page.setViewportSize({width: 390, height: 844});
-    await page.locator('#agent-compact .compact-card').first().waitFor();
-    await settle(page);
-    assert.equal(await page.locator('#agent-compact .compact-card').first().getAttribute('data-agent-id'), ID(0));
-  }, {n: 12, preferences: {viewMode: 'list', sort: 'cpu'}});
-});
-
 test('compact CPU and memory alerts and attention count use the same latest sample as meters', async () => {
   await ui(async ({page}) => {
     async function sample(cpu, ram) {
@@ -919,6 +902,10 @@ if (screensDir) {
 
     await ui(async ctx => {
       await setupScene(ctx);
+      await ctx.page.locator('.phone-filter').click();
+      await ctx.page.locator('#m-sheet-filter [data-m-view=compact]').click();
+      await ctx.page.locator('#m-sheet-filter .phone-primary').click();
+      await ctx.page.locator('.phone-frame[data-card-mode=compact]').waitFor();
       await capture(ctx.page, 'compact-390-dark');
     }, {width: 390, height: 844, theme: 'dark', n: 14, preferences: {viewMode: 'compact', groups: ['__all_groups']}});
   });

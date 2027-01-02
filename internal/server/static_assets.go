@@ -204,7 +204,10 @@ func (a *staticAssets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Del("Pragma")
 	}
 	w.Header().Set("ETag", asset.etag)
-	// Standard library owns MIME, HEAD, conditional requests and byte ranges.
+	if path == "/manifest.webmanifest" {
+		w.Header().Set("Content-Type", "application/manifest+json")
+	}
+	// ServeContent handles other MIME types, HEAD, conditional requests and byte ranges.
 	http.ServeContent(staticErrorCacheWriter{w}, r, asset.name, time.Time{}, bytes.NewReader(asset.data))
 }
 

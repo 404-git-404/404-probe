@@ -12,6 +12,8 @@
     const theme=resolve(preference);
     root.document.documentElement.dataset.theme=theme;
     const meta=root.document.querySelector('meta[name="color-scheme"]');if(meta)meta.content=theme;
+    const chrome=root.document.querySelector('meta[name="theme-color"]');
+    if(chrome)chrome.content=theme==='dark'?'#1b1c3c':'#b7c9eb';
     root.document.documentElement.style.colorScheme=theme;
     root.dispatchEvent(new CustomEvent('404-probe:themechange',{detail:{theme,preference}}));
   }

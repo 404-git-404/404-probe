@@ -25,21 +25,26 @@ type NetworkFleetLine struct {
 	Alert          *NetworkAlert           `json:"alert"`
 }
 
+type NetworkFleetObject struct {
+	protocol.QualityV4Slot
+	SlotNumber int `json:"slot_number"`
+}
+
 type NetworkMachine struct {
-	ID                   string                   `json:"agent_id"`
-	Name                 string                   `json:"name"`
-	CountryCode          string                   `json:"country_code"`
-	ServerLocal          bool                     `json:"server_local"`
-	Status               string                   `json:"status"`
-	LastSeen             *int64                   `json:"last_seen"`
-	OfflineSince         *int64                   `json:"offline_since"`
-	ThresholdMS          int                      `json:"slow_threshold_ms"`
-	Alerts30Days         int                      `json:"alerts_30d"`
-	CurrentAlerts        int                      `json:"current_alerts"`
-	QualityClockOffsetMS *int64                   `json:"quality_clock_offset_ms"`
-	QualityClockSkewed   bool                     `json:"quality_clock_skewed"`
-	Objects              []protocol.QualityV4Slot `json:"objects"`
-	Lines                []NetworkFleetLine       `json:"lines"`
+	ID                   string               `json:"agent_id"`
+	Name                 string               `json:"name"`
+	CountryCode          string               `json:"country_code"`
+	ServerLocal          bool                 `json:"server_local"`
+	Status               string               `json:"status"`
+	LastSeen             *int64               `json:"last_seen"`
+	OfflineSince         *int64               `json:"offline_since"`
+	ThresholdMS          int                  `json:"slow_threshold_ms"`
+	Alerts30Days         int                  `json:"alerts_30d"`
+	CurrentAlerts        int                  `json:"current_alerts"`
+	QualityClockOffsetMS *int64               `json:"quality_clock_offset_ms"`
+	QualityClockSkewed   bool                 `json:"quality_clock_skewed"`
+	Objects              []NetworkFleetObject `json:"objects"`
+	Lines                []NetworkFleetLine   `json:"lines"`
 }
 
 type NetworkFleet struct {
@@ -209,11 +214,14 @@ func fillNetworkMachine(ctx context.Context, tx *sql.Tx, machine *NetworkMachine
 	if err != nil {
 		return err
 	}
-	machine.Objects = []protocol.QualityV4Slot{}
+	machine.Objects = []NetworkFleetObject{}
 	var slotIDs []string
-	for _, object := range objects {
+	for index, object := range objects {
 		if !cardOnly || object.ShowOnCard {
-			machine.Objects = append(machine.Objects, object.displaySlot())
+			machine.Objects = append(machine.Objects, NetworkFleetObject{
+				QualityV4Slot: object.displaySlot(),
+				SlotNumber:    index + 1,
+			})
 			slotIDs = append(slotIDs, object.Slot)
 		}
 	}

@@ -38,7 +38,17 @@ func Page(p string) bool { return pages[p] }
 
 // Open is a static file served without a session.
 func Open(p string) bool {
-	return p == "/style.css" || p == "/skin.css" || p == "/theme.js" || p == "/sw.js" || p == "/favicon.ico"
+	return p == "/style.css" || p == "/skin.css" || p == "/theme.js" || p == "/sw.js" || p == "/favicon.ico" || HomeScreenAsset(p)
+}
+
+// HomeScreenAsset is the exact set of public install metadata and icons.
+func HomeScreenAsset(p string) bool {
+	switch p {
+	case "/manifest.webmanifest", "/icons/icon-180.png", "/icons/icon-192.png", "/icons/icon-512.png":
+		return true
+	default:
+		return false
+	}
 }
 
 // StaticPath identifies fixed asset paths outside /assets/: flags, system
