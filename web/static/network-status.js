@@ -85,7 +85,8 @@
     const fleetGuard=root.MobileUI?.createPressGuard?.(host,{document:host?.ownerDocument||root.document})||{defer:()=>false,close(){}};
     const viewed=new Map();
     let pageRead,heatRead,chartView,lastResult,heatResult,heatError='',loadError='',customError='';
-    let trafficRead=null,paintedAgent=null,heldHeight=0,lastFleetHTML='';
+    let trafficRead=null,paintedAgent=null,heldHeight=0,lastFleetHTML='',paintedLayout='';
+    const layout=()=>phone()?'phone':tablet()?'tablet':'desktop';
     let summaries=[],agents=[],filterView=null,navKey='',fleetViewKey='',clockOffset=0,loading=false;
     const now=()=>Date.now()+clockOffset;
     const heatDays=()=>state.window==='30d'&&!state.custom?30:7;
@@ -148,7 +149,10 @@
     }
 
     function show(id){
-      if(id===state.agent)return;
+      if(id===state.agent){
+        if(id!=null&&paintedLayout!==layout())repaint();
+        return;
+      }
       state.agent=id;
       tabletFocus=null;tabletTime=null;tabletOptions=false;tabletAlerts=false;
       state.zoom=null;state.custom=null;state.customOpen=false;state.hidden.clear();
@@ -867,6 +871,7 @@
 
     function repaint(){
       if(state.agent==null){chartView?.dispose();chartView=null;lastFleetHTML='';return;}
+      paintedLayout=layout();
       paintPhoneTools();
       if(tablet()){
         tabletOptions=Boolean(host.querySelector('.tablet-net-options')?.open);

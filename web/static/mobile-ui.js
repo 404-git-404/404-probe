@@ -163,20 +163,27 @@
 
     function mount(){
       if(mounted===phone.matches)return;
+      const selected=currentDetails();
       mounted=phone.matches;
       doc.documentElement.classList.toggle('phone-layout',mounted);
       frame.hidden=clockSettingsLink.hidden=!mounted;
       if(mounted){
         get('clock').append(clockSettingsLink);
-        if(currentDetails().open)onCloseDetails();
+        if(selected.open)onCloseDetails();
         for(const {node,host,marker}of placements){node.before(marker);host.append(node);}
+        if(selected.open){
+          nextTab=selected.tab;
+          ui.openTabletDevice(selected.id,{replace:true});
+        }
       }else{
         clockSettingsLink.remove();
         closeSheets();
         if(detailsHome.parentNode&&detailTools.firstChild)detailsHome.replaceWith(detailTools.firstChild);
-        if(currentDetails().open&&get('device-details').classList.contains('tablet-embedded'))onCloseDetails();
+        const restore=selected.open&&get('device-details').classList.contains('tablet-embedded');
+        if(restore)onCloseDetails();
         for(const {node,marker}of placements)marker.replaceWith(node);
         page='';detailID='';
+        if(restore&&doc.documentElement.dataset.layout!=='tablet'&&ui.page()==='devices')onDetails(selected.id,selected.tab);
       }
     }
     function moveDetailTools(){

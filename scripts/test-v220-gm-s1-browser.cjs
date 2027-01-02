@@ -557,6 +557,7 @@ test('S3: settings UI Back consumes history or replaces on deep link without loo
   await page.waitForFunction(() => location.hash === '#settings');
   await page.goBack();
   await page.waitForFunction(() => location.hash === '');
+  await page.locator('#m-tabs [data-m-tab="devices"][aria-current="page"]').waitFor();
   assert.equal(await page.locator('#m-tabs [aria-current="page"]').getAttribute('data-m-tab'), 'devices');
 
   // Deep link directly into #sessions -> UI Back replaces to #settings without adding a history entry.
@@ -664,6 +665,7 @@ test('S4: same-tab address bar change from settings to #sessions consumes parent
   await page.waitForFunction(() => location.hash === '#settings');
   await page.goBack();
   await page.waitForFunction(() => location.hash === '');
+  await page.locator('#m-tabs [data-m-tab="devices"][aria-current="page"]').waitFor();
   assert.equal(await page.locator('#m-tabs [aria-current="page"]').getAttribute('data-m-tab'), 'devices');
   assert.deepEqual(errors, []);
 });
