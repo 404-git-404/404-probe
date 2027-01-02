@@ -140,11 +140,12 @@ async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,s
   page.on('pageerror',error=>errors.push(error.message.replaceAll(f.base,'[回环夹具]')));
   page.setDefaultTimeout(7000);
   await page.clock.setFixedTime(new Date(NOW));
-  await page.addInitScript(({theme,preferences})=>{
+  await page.addInitScript(({theme,preferences,phoneFixture})=>{
+    if(phoneFixture)Object.defineProperty(navigator,'connection',{value:{saveData:true}});
     localStorage.setItem('404-probe.theme.v1',theme);
     localStorage.setItem('probe.outboundCanvas.tourDone.v2','1');
     if(preferences)localStorage.setItem('404-probe.dashboard.v1',JSON.stringify({version:1,...preferences}));
-  },{theme,preferences});
+  },{theme,preferences,phoneFixture});
   await context.route(url=>url.origin!==f.base,route=>route.abort());
   await page.goto(f.base);
   await page.waitForFunction(n=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&agents.size===n&&!renderFrame,n);

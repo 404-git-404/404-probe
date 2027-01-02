@@ -240,12 +240,16 @@
       if(dock.dataset.key===key)return;
       dock.dataset.key=key;
       dock.innerHTML=segment('window','时间段',phoneWindows,interval)+'<button type="button" class="phone-button" data-phone-net-menu="settings">'+label+' · '+protocol+'</button>';
+      dock.onclick=e=>{
+        if(e.target.closest?.('[data-phone-net-menu]'))showPhoneOptions();
+        else handleClick(e);
+      };
     }
     function showPhoneOptions(){
       const doc=host.ownerDocument;
       phoneOptions=doc.createElement('div');
       phoneOptions.className='phone-network-options';
-        phoneOptions.innerHTML='<h2>网络显示</h2>'+(state.agent?trafficControls():'')+
+      phoneOptions.innerHTML='<h2>网络显示</h2>'+(state.agent?trafficControls():'')+
           segment('chart','延迟图',[['latency','延迟'],['jitter','抖动']],state.chart)+
           segment('family','地址族',[['ipv4','IPv4'],['ipv6','IPv6']],state.family)+
           segment('protocol','协议',[['tcp','TCP'],['icmp','ICMP']],state.protocol)+
@@ -1037,9 +1041,7 @@
     host.addEventListener('click',handleClick,{signal:events.signal});
     host.ownerDocument.addEventListener('click',e=>{
       if(!phone()||state.agent==null)return;
-      const menu=e.target.closest?.('#phone-net-tools [data-phone-net-menu]');
-      if(menu)showPhoneOptions();
-      else if(phoneOptions?.contains(e.target)||e.target.closest?.('#phone-net-tools [data-net-control]'))handleClick(e);
+      if(phoneOptions?.contains(e.target))handleClick(e);
     },{signal:events.signal});
     host.ownerDocument.addEventListener('change',e=>{
       if(phoneOptions?.contains(e.target)&&e.target.matches('[data-net-smooth]')){

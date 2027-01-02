@@ -119,7 +119,12 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await touchSwipe(context,page,plot);
         await page.locator('.tablet-net-timestamp').waitFor();
         assert.equal(new URL(page.url()).hash,'#network/'+ID(0));
+        await page.waitForTimeout(150);
         await page.locator('#phone-net-tools').getByRole('button',{name:'IPv4 · TCP'}).tap();
+        assert.equal(await sheet(page).count(),1,JSON.stringify({
+          errors, url:new URL(page.url()).hash,
+          viewport:await page.evaluate(()=>({width:innerWidth,height:innerHeight,scroll:document.querySelector('.phone-body').scrollTop})),
+        }));
         await sheet(page).getByRole('button',{name:'网速',exact:true}).tap();
         await close(page);
         await page.waitForFunction(()=>document.querySelector('.net-traffic-title')?.textContent.includes('网速'));
@@ -164,7 +169,9 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       await page.locator('.phone-identity .phone-name').filter({hasText:'Synthetic'}).waitFor();
       await swipe(page,130,87,150,5);
       await hash(page,'#device/'+ID(0));
+      await page.waitForTimeout(150);
       await select(page,'网络');
+      await hash(page,'#network/'+ID(0));
       await page.locator('.phone-net-many').waitFor();
       assert.equal(await page.locator('.tablet-net-legend button').count(),8);
       await noOverflow(page);
