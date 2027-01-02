@@ -119,7 +119,8 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await touchSwipe(context,page,plot);
         await page.locator('.tablet-net-timestamp').waitFor();
         assert.equal(new URL(page.url()).hash,'#network/'+ID(0));
-        await page.waitForTimeout(150);
+        // Chromium's emulated touchscreen settles the preceding scrub before a separate tap.
+        await page.waitForTimeout(550);
         await page.locator('#phone-net-tools').getByRole('button',{name:'IPv4 · TCP'}).tap();
         assert.equal(await sheet(page).count(),1,JSON.stringify({
           errors, url:new URL(page.url()).hash,
@@ -169,7 +170,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       await page.locator('.phone-identity .phone-name').filter({hasText:'Synthetic'}).waitFor();
       await swipe(page,130,87,150,5);
       await hash(page,'#device/'+ID(0));
-      await page.waitForTimeout(150);
+      await page.waitForTimeout(550);
       await select(page,'网络');
       await hash(page,'#network/'+ID(0));
       await page.locator('.phone-net-many').waitFor();

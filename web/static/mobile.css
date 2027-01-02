@@ -231,6 +231,7 @@
  .phone-tools{display:flex;align-items:center;gap:6px;margin-bottom:6px;min-height:44px}
  .phone-tabs{display:flex;min-height:54px}
  .phone-frame :is(.phone-filter,.phone-chip,.phone-button,.phone-tabs button),.phone-sheet :is(button,input){font:inherit}
+ .phone-frame button,.phone-sheet button{touch-action:manipulation}
  .phone-tabs button,.phone-filter{border:0;background:transparent;color:var(--tablet-secondary);cursor:pointer;position:relative}
  .phone-tabs button{flex:1;min-width:44px;padding:0;display:grid;place-items:center;align-content:center;gap:2px;border-radius:25px;font-size:13px!important;line-height:1.2}
  .phone-tabs button[aria-current],.phone-chip[aria-pressed=true]{background:var(--tablet-selected);color:var(--tablet-ink);font-weight:650}
