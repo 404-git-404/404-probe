@@ -200,6 +200,8 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         }
       }
       await select(page,'设置');
+      const systemUpdates=page.locator('.phone-settings-card').filter({hasText:'系统更新'});
+      await systemUpdates.getByText('1 台可更新',{exact:true}).waitFor();
       await page.locator('[data-m-settings=backup]').tap();
       await hash(page,'#backup');
       await select(page,'返回');

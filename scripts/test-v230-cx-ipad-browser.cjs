@@ -113,6 +113,7 @@ async function open(t,browser,{size=[1194,715],theme='dark',hasTouch=true,n=28,s
     a.created_at=NOW-200*HOUR;a.last_seen=NOW-1000;a.state.collected_at=NOW-1000;
     a.resources.collected_at=NOW-1000;a.resources.max_age_ms=24*HOUR;a.network.expires_at=NOW+HOUR;
     a.disabled_at=i===5?NOW-1000:null;a.version=i<2?'v2.1.0':'v2.2.0';
+    if(phoneFixture&&i===0)a.system_update={upgradable_count:6};
     a.outbounds.selectors=[{name:group,current:firstExit,choices:[firstExit,secondExit]}];
   }
   if(fixture.items.length){

@@ -603,12 +603,16 @@
     function paintSettings(){
       if(ui.page()!=='settings')return;
       const total=catalog.expenses?.included_count?'$'+catalog.expenses.monthly_usd:'—';
-      const signature=JSON.stringify([summary.upgrade,total,logout.disabled,alerts.map(node=>node.hidden?'':node.textContent)]);
+      let updates=0;
+      for(const agent of agents.values()){
+        if(!agent.revoked&&!agent.disabled_at&&Number(agent.system_update?.upgradable_count)>0)updates++;
+      }
+      const signature=JSON.stringify([updates,total,logout.disabled,alerts.map(node=>node.hidden?'':node.textContent)]);
       if(settingsHome.dataset.signature===signature)return;
       settingsHome.dataset.signature=signature;
       const primary=el('div','phone-settings-primary');
       for(const [label,value,action]of [
-        ['添加 Agent','+',onAddAgent],['系统更新',summary.upgrade+' 台可更新',()=>ui.openSettings('system-updates')],
+        ['添加 Agent','+',onAddAgent],['系统更新',updates+' 台可更新',()=>ui.openSettings('system-updates')],
         ['每月支出',total,e=>onExpense(e.currentTarget)],
       ]){
         const node=button('',action,'phone-settings-card');
