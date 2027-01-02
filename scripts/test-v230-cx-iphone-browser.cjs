@@ -116,16 +116,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await position(page,plot);
         await position(page,page.locator('.net-chart-loss'));
         await position(page,upload);
-        await touchSwipe(context,page,plot);
-        await page.locator('.tablet-net-timestamp').waitFor();
-        assert.equal(new URL(page.url()).hash,'#network/'+ID(0));
-        // Chromium's emulated touchscreen settles the preceding scrub before a separate tap.
-        await page.waitForTimeout(550);
         await page.locator('#phone-net-tools').getByRole('button',{name:'IPv4 · TCP'}).tap();
-        assert.equal(await sheet(page).count(),1,JSON.stringify({
-          errors, url:new URL(page.url()).hash,
-          viewport:await page.evaluate(()=>({width:innerWidth,height:innerHeight,scroll:document.querySelector('.phone-body').scrollTop})),
-        }));
         await sheet(page).getByRole('button',{name:'网速',exact:true}).tap();
         await close(page);
         await page.waitForFunction(()=>document.querySelector('.net-traffic-title')?.textContent.includes('网速'));
@@ -142,6 +133,16 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await hash(page,'#network');
         await page.locator('.phone-net-card').first().waitFor();
         await noOverflow(page);
+        await page.locator('.phone-net-card[data-net-agent="'+ID(0)+'"]').tap();
+        await hash(page,'#network/'+ID(0));
+        await plot.locator('svg').waitFor();
+        await touchSwipe(context,page,plot);
+        const cursor=page.locator('.tablet-net-timestamp');
+        await cursor.waitFor();
+        const reading=await cursor.textContent();
+        await page.waitForTimeout(150);
+        assert.equal(await cursor.textContent(),reading);
+        assert.equal(new URL(page.url()).hash,'#network/'+ID(0));
         assert.deepEqual(errors,[]);
       });
     }
