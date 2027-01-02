@@ -476,7 +476,14 @@
     const text=s?.kind==='builtin'?region+carrier:[region,carrier].filter(Boolean).join(' ');
     return text||`卡槽 ${slotNumber(slot,config)}（未标注）`;
   }
-  const clock=v=>new Date(v).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false});
+  // One formatter: toLocaleTimeString builds one per call, and every block of every card asks twice.
+  let clockFormat=null;
+  const clock=v=>{
+    const date=new Date(v);
+    if(Number.isNaN(date.getTime()))return 'Invalid Date';
+    clockFormat=clockFormat||new Intl.DateTimeFormat([],{hour:'2-digit',minute:'2-digit',hour12:false});
+    return clockFormat.format(date);
+  };
   const peak=v=>v>=1000?String(Math.round(v)):v>=100?v.toFixed(0):v.toFixed(1);
   const cellReasons={normal:'',no_data:'无数据',
     latency_red:'延迟高',loss_red:'丢包 ≥ 20%',error_red:'错误 ≥ 20%',
