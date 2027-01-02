@@ -144,8 +144,10 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       const {page,f,errors,fixture}=await open(t,browser,{size:[390,664],slots:8,phoneFixture:true,trafficMatrix:true,groups:8});
       await latency(page,0).waitFor();
       await latency(page,0).tap();
-      f.publish('dashboard',{kind:'metadata',agent_id:ID(0)});
-      f.publish('dashboard',{kind:'metadata',agent_id:ID(2)});
+      for(const i of [0,2,0,2,0,2]){
+        const agent=fixture.items[i];
+        f.publish('agent',{agent_id:agent.agent_id,resources:{...agent.resources,cpu_percent:10+i}});
+      }
       await page.waitForFunction(()=>document.querySelector('.phone-latency[aria-pressed=true]'));
       await latency(page,2).tap();
       assert.equal(await latency(page,0).getAttribute('aria-pressed'),'false');
@@ -157,9 +159,10 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
       await hash(page,'#device/'+ID(0));
       await swipe(page,190,370,12,-100);
       assert.equal(new URL(page.url()).hash,'#device/'+ID(0));
-      await swipe(page,260,340,-150,5);
+      await swipe(page,260,87,-150,5);
       await page.waitForURL(url=>url.hash.startsWith('#device/')&&url.hash!=='#device/'+ID(0));
-      await swipe(page,130,340,150,5);
+      await page.locator('.phone-identity .phone-name').filter({hasText:'Synthetic'}).waitFor();
+      await swipe(page,130,87,150,5);
       await hash(page,'#device/'+ID(0));
       await select(page,'网络');
       await page.locator('.phone-net-many').waitFor();

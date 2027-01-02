@@ -478,14 +478,12 @@
     }
     function rates(agent){
       const block=el('span','phone-rates');
-      for(const [field,arrow]of [['rx_rate','↓'],['tx_rate','↑']]){
-        const speed=agent.state?.[field], pair=el('span','',arrow+' ');
-        if(speed==null)pair.append('—');
-        else{
-          const value=root.TrafficChart.bytes(speed), split=value.match(/^(.+?)\s+([^\s]+)$/);
-          pair.append(split?split[1]:value);
-          if(split)pair.append(el('small','',' '+split[2]));
-        }
+      const values=['rx_rate','tx_rate'].map(field=>root.TrafficChart.bytes(agent.state?.[field]));
+      const units=values.map(value=>value.split(' ')[1]);
+      for(const [index,arrow]of ['↓','↑'].entries()){
+        const pair=el('span','',arrow+' ');
+        pair.append(values[index].split(' ')[0]);
+        if(units[index]&&(index===1||units[0]!==units[1]))pair.append(el('small','',' '+units[index]));
         block.append(pair);
       }
       return block;
@@ -671,9 +669,9 @@
         else normal.push(a);
       }
       return [
-        {id:'attention',name:'需要关注',items:attention},
-        {id:'normal',name:'正常',items:normal},
-        {id:'paused',name:'暂停',items:paused},
+        {id:'attention',name:'有事的 '+attention.length,items:attention},
+        {id:'normal',name:'正常 '+normal.length,items:normal},
+        {id:'paused',name:'暂停 '+paused.length,items:paused},
       ].filter(group=>group.items.length);
     }
     function update(nextAgents,nextCatalog,nextServer){
