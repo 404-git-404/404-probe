@@ -126,6 +126,8 @@
     const id=()=>decodeURIComponent(ui.page().split('/')[1]||'');
     const frame=el('div','phone-frame'), top=el('header','phone-top'), title=el('h1'), identity=el('div','phone-identity');
     const counts=el('span','phone-online'), clockButton=button('',showClock,'phone-clock');
+    const clockCity=el('span'), clockValue=el('b');
+    clockButton.append(clockCity,clockValue);
     clockButton.setAttribute('aria-label','切换时钟城市');
     const banners=el('div','phone-banners'), body=el('div','phone-body'), rows=el('div','phone-devices');
     const dock=el('div','phone-dock'), tools=el('div','phone-tools'), chips=el('div','phone-chips');
@@ -157,7 +159,6 @@
     const alerts=['panel-backup-failure','panel-ha-alert','panel-update'].map(get);
     const clockSettingsLink=button('切换首页时钟城市',showClock,'phone-menu-row');
     clockSettingsLink.hidden=true;
-    get('clock').append(clockSettingsLink);
     const detailsHome=doc.createComment('detail tabs position');
 
     function mount(){
@@ -166,9 +167,11 @@
       doc.documentElement.classList.toggle('phone-layout',mounted);
       frame.hidden=clockSettingsLink.hidden=!mounted;
       if(mounted){
+        get('clock').append(clockSettingsLink);
         if(currentDetails().open)onCloseDetails();
         for(const {node,host,marker}of placements){node.before(marker);host.append(node);}
       }else{
+        clockSettingsLink.remove();
         closeSheets();
         if(detailsHome.parentNode&&detailTools.firstChild)detailsHome.replaceWith(detailTools.firstChild);
         if(currentDetails().open&&get('device-details').classList.contains('tablet-embedded'))onCloseDetails();
@@ -277,8 +280,11 @@
     function paintClock(){
       if(!mounted)return;
       const cities=clock?.cities()||[], selected=cities.find(c=>cityKey(c)===city)||cities[0];
-      clockButton.replaceChildren(...(selected?[el('span','',cityName(selected)),el('b','',clockTime(selected))]:
-        [el('b','',new Date(now()).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}))]));
+      const label=selected?cityName(selected):'';
+      const value=selected?clockTime(selected):new Date(now()).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+      clockCity.hidden=!label;
+      if(clockCity.textContent!==label)clockCity.textContent=label;
+      if(clockValue.textContent!==value)clockValue.textContent=value;
     }
     function showClock(){
       const choices=(clock?.cities()||[]).map(c=>button(cityName(c)+'　'+clockTime(c),()=>{
@@ -690,7 +696,8 @@
         if(detailID!==agent){
           detailID=agent;
           const savedDetail=root.history.state?.tabletDetail;
-          onDetails(agent,nextTab||(savedDetail?.id===agent?savedDetail.tab:'overview'),null,{...nextOptions,embedded:true});
+          const opening=onDetails(agent,nextTab||(savedDetail?.id===agent?savedDetail.tab:'overview'),null,{...nextOptions,embedded:true});
+          opening?.then?.(()=>{if(mounted&&section()==='devices'&&id()===agent)moveDetailTools();});
           nextTab='';nextOptions=undefined;
         }
         moveDetailTools();
@@ -735,6 +742,7 @@
     doc.addEventListener('focusin', onFocusIn, {...listen,capture:true});
     doc.addEventListener('focusout', onFocusOut, {...listen,capture:true});
     root.visualViewport?.addEventListener('resize', syncKeyboard, listen);
+    let activeTip=null;
     const TAP_TIP_SELECTOR = '.net-heat-cell[title], .targets-used[title], .su-held-back-text[title], .su-held-back-sub[title], .value-medal[title], .c7-cyc-mark[title], .c7-quota[title], .public-egress [title], #ab-commit[title], .sb-fp[title], .sb-sha[title]';
     function hideTapTip() {
     if (!activeTip) return;

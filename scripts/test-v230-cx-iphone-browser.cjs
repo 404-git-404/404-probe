@@ -7,6 +7,7 @@ const {open,ID,touchSwipe,NOW}=require('./test-v230-cx-ipad-browser.cjs');
 const {chromium,webkit}=require(process.env.M02_PLAYWRIGHT||'playwright-core');
 
 const sizes=[[390,844],[390,664],[430,780],[375,553],[360,640]];
+const baseline=process.env.V230_IPHONE_BASELINE;
 const row=(page,i)=>page.locator('.phone-device-row[data-agent-id="'+ID(i)+'"]');
 const latency=(page,i)=>row(page,i).locator('.phone-latency');
 const select=(page,name)=>page.locator('.phone-tabs').getByRole('button',{name,exact:true}).tap();
@@ -40,9 +41,13 @@ async function swipe(page,x,y,dx,dy){
   }else{
     await page.evaluate(({x,y,dx,dy})=>{
       const target=document.elementFromPoint(x,y);
-      const point=(clientX,clientY)=>new Touch({identifier:4,target,clientX,clientY});
-      target.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,touches:[point(x,y)]}));
-      target.dispatchEvent(new TouchEvent('touchend',{bubbles:true,touches:[],changedTouches:[point(x+dx,y+dy)]}));
+      const dispatch=(type,properties)=>{
+        const event=new Event(type,{bubbles:true});
+        Object.assign(event,properties);
+        target.dispatchEvent(event);
+      };
+      dispatch('touchstart',{touches:[{clientX:x,clientY:y}]});
+      dispatch('touchend',{changedTouches:[{clientX:x+dx,clientY:y+dy}]});
     },{x,y,dx,dy});
   }
 }
@@ -82,7 +87,7 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
         await close(page);
         await row(page,0).locator('.phone-ring').first().waitFor();
         await filter(page);
-        await sheet(page).getByRole('button',{name:'延迟',exact:true}).tap();
+        await sheet(page).locator('.phone-filter-group').filter({hasText:'一览右边显示'}).getByRole('button',{name:'延迟',exact:true}).tap();
         await close(page);
         await latency(page,0).waitFor();
         assert.match(await latency(page,0).locator('.phone-slot-value').first().textContent(),/22%/);
@@ -206,3 +211,69 @@ for(const [engine,type]of [['chromium',chromium],['webkit',webkit]]){
     });
   });
 }
+
+test('desktop and iPad match 61c0a6311 outside the two requested iPad changes',{skip:!baseline},async t=>{
+  const browser=await chromium.launch({executablePath:process.env.M02_CHROMIUM,
+    args:['--disable-lcd-text','--disable-gpu','--force-color-profile=srgb','--disable-partial-raster','--disable-font-subpixel-positioning','--disable-skia-runtime-opts']});
+  t.after(()=>browser.close());
+  const candidate=path.resolve(__dirname,'../web/static');
+  const common=[
+    ['network','.net-chart-main svg','#network/'+ID(2)],
+    ['outbound-device','#outbound-canvas-page .ob-workspace','#outbounds/'+ID(2)],
+    ...['appearance','backup','ha','clock','sessions','password','targets','regions','update','about'].map(key=>[key,'#'+key,'#'+key]),
+  ];
+  const views={
+    desktop:[['cards','.agent-card',''],['compact','.compact-card',''],['list','#agent-list',''],
+      ['network-list','.net-fleet','#network'],['outbound-list','.ob-overview','#outbounds'],...common],
+    ipad:[['compact','.tablet-cards .tablet-card',''],['full','.agent-card',''],
+      ['network-list','.tablet-net-fleet','#network'],['outbound-list','#m-outbounds-page .m-box','#outbounds'],
+      ['details','#device-details[open] .details-overview','#device/'+ID(2)],...common],
+  };
+  for(const platform of ['desktop','ipad'])for(const [view,selector,route]of views[platform]){
+    await t.test(platform+' '+view,async t=>{
+      const hasTouch=platform==='ipad', size=hasTouch?[1194,715]:[1440,900];
+      const preferences={viewMode:['compact','list'].includes(view)?view:'cards',viewModeSet:true};
+      const op=await open(t,browser,{size,hasTouch,baseAssets:baseline,trafficMatrix:true,n:4,preferences});
+      const {page,errors,idle}=op;
+      async function capture(root,index){
+        op.setAssets(root);
+        await page.goto(op.f.base+'?capture='+index+route,{waitUntil:'domcontentloaded'});
+        await page.waitForFunction(()=>typeof dashboardData!=='undefined'&&dashboardData.ready()&&!renderFrame);
+        if(hasTouch&&view==='full')await page.locator('.tablet-controls [data-card-mode=cards]').tap();
+        if(hasTouch&&view==='compact')await page.locator('.tablet-controls [data-card-mode=compact]').tap();
+        await page.locator(selector).first().waitFor({state:'visible'});
+        await idle();
+        await page.mouse.move(0,0);
+        await page.evaluate(async()=>{
+          document.activeElement?.blur();await document.fonts.ready;
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        });
+        return (await page.screenshot({animations:'disabled',scale:'css'})).toString('base64');
+      }
+      const before=[],after=[];
+      let delta=Infinity;
+      for(let attempt=0;attempt<3&&delta;attempt++){
+        before.push(await capture(baseline,'base'+attempt));
+        after.push(await capture(candidate,'current'+attempt));
+        delta=await page.evaluate(async ({before,after})=>{
+          const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d',{willReadFrequently:true});
+          async function decode(value){
+            const bitmap=await createImageBitmap(await (await fetch('data:image/png;base64,'+value)).blob());
+            canvas.width=bitmap.width;canvas.height=bitmap.height;ctx.drawImage(bitmap,0,0);
+            return new Uint32Array(ctx.getImageData(0,0,bitmap.width,bitmap.height).data.buffer);
+          }
+          const old=await Promise.all(before.map(decode)), current=await Promise.all(after.map(decode));
+          let best=Infinity;
+          for(const a of old)for(const b of current){
+            let count=0;
+            for(let i=0;i<a.length;i++)if(a[i]!==b[i])count++;
+            best=Math.min(best,count);
+          }
+          return best;
+        },{before,after});
+      }
+      assert.deepEqual(errors,[]);
+      assert.equal(delta,0);
+    });
+  }
+});

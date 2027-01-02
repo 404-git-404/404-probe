@@ -230,7 +230,7 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       await page.setViewportSize({width:390,height:844});
       await settle(page);
       assert.equal(await page.locator('#panel-mobile-open').isVisible(),false);
-      await page.locator('.m-top [aria-label="筛选和排序"]').click();
+      await page.locator('.phone-filter').click();
       const sheet=page.locator('#m-sheet-filter');
       await sheet.waitFor();
       assert.equal(await sheet.locator('[data-m-view=cards]').isVisible(),true);
@@ -239,7 +239,7 @@ test('toolbar keeps only tags and sort; view switch and add-agent live in left p
       await page.keyboard.press('Escape');
       await sheet.waitFor({state:'hidden'});
       await page.locator('#m-tabs [data-m-tab=settings]').click();
-      await page.locator('#m-settings-home button.m-row',{hasText:'添加 Agent'}).click();
+      await page.locator('#m-settings-home .phone-settings-card',{hasText:'添加 Agent'}).click();
       assert.equal(await page.locator('#add-agent-dialog').isVisible(),true);
       await page.keyboard.press('Escape');
     },{theme});

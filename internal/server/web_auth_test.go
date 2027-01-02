@@ -143,6 +143,42 @@ func TestWebLoginThemeBootstrapIsPublicOnlyForAllowedTarget(t *testing.T) {
 	}
 }
 
+func TestHomeScreenAssetsArePublicAtTheConfiguredOrigin(t *testing.T) {
+	app, store, _ := newWebAuthenticationTestApp(t)
+	defer store.Close()
+	_, _, page := webLoginPage(t, app)
+	for _, tag := range []string{`rel="manifest" href="/manifest.webmanifest"`, `rel="apple-touch-icon"`, `name="apple-mobile-web-app-capable" content="yes"`} {
+		if !strings.Contains(page.Body.String(), tag) {
+			t.Errorf("login page missing %s", tag)
+		}
+	}
+	for path, mime := range map[string]string{
+		"/manifest.webmanifest": "application/manifest+json",
+		"/icons/icon-180.png":   "image/png",
+		"/icons/icon-192.png":   "image/png",
+		"/icons/icon-512.png":   "image/png",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			got := webRequest(app, method, path, nil, nil)
+			if got.Code != http.StatusOK || got.Header().Get("Content-Type") != mime {
+				t.Errorf("%s %s: status %d, mime %q", method, path, got.Code, got.Header().Get("Content-Type"))
+			}
+		}
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Host = "untrusted.invalid"
+		rejected := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rejected, request)
+		if rejected.Code != http.StatusForbidden {
+			t.Errorf("untrusted request for %s: status %d", path, rejected.Code)
+		}
+	}
+	for _, path := range []string{"/icons/", "/icons/extra.png", "/other.webmanifest"} {
+		if got := webRequest(app, http.MethodGet, path, nil, nil); got.Code != http.StatusSeeOther {
+			t.Errorf("%s: status %d", path, got.Code)
+		}
+	}
+}
+
 func TestWebRootRedirectContractAndStaleSessionRecovery(t *testing.T) {
 	app, store, _ := newWebAuthenticationTestApp(t)
 	defer store.Close()
