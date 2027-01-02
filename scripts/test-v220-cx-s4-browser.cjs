@@ -217,7 +217,7 @@ const loginDB=page=>page.evaluate(()=>new Promise((resolve,reject)=>{
   };
 }));
 
-browserCase('reopen draws cached cards, holds the notice for two seconds, and updates the mounted cards',async t=>{
+browserCase('reopen draws cached cards, says nothing about numbers under two minutes old, and updates the mounted cards',async t=>{
   const f=await fixture(t,{nearby:true});
   const s=await session(t,f);
   f.mock.state.items[0].state.public_egress={ipv4:{ip:'203.0.113.237'},ipv6:{ip:'2001:db8:85a3::77'}};
@@ -236,14 +236,15 @@ browserCase('reopen draws cached cards, holds the notice for two seconds, and up
   });
   assert.equal(await s.page.locator('#snapshot-stream').isVisible(),false);
   assert(await s.page.locator(firstCard).getAttribute('aria-label').then(text=>text.includes('Synthetic-LAX-1')));
-  await visible(s.page,'#snapshot-stream');
-  assert.match(await s.page.locator('#snapshot-stream').textContent(),/^\d\d:\d\d 的数据$/);
+  // The stored screen is seconds old: past the old two-second notice there is still nothing to say.
+  await delay(2400);
+  assert.equal(await s.page.locator('#snapshot-stream').isVisible(),false);
   const y=await s.page.evaluate(()=>scrollY);
   await s.page.waitForFunction(()=>window.previousCard.getAttribute('aria-label').includes('changed in place'));
   assert(await s.page.evaluate(()=>window.previousCard.isConnected));
   assert.equal(await s.page.locator('#dashboard-search').inputValue(),'Synthetic');
   assert.equal(await s.page.evaluate(()=>scrollY),y);
-  await s.page.locator('#snapshot-stream').waitFor({state:'hidden'});
+  assert.equal(await s.page.locator('#snapshot-stream').isVisible(),false);
   assert(f.state.hits.some(hit=>hit.path==='/api/v1/web/dashboard'&&hit.headers['x-404-probe-dashboard-fresh']==='1'));
   await s.go('#network/'+device);
   await s.page.reload({waitUntil:'commit'});

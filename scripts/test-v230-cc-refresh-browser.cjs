@@ -195,6 +195,12 @@ const stored=page=>page.evaluate(()=>new Promise((resolve,reject)=>{
     get.onsuccess=()=>resolve(get.result||null);tx.oncomplete=()=>db.close();
   };
 }));
+// Offline needs the service worker to hold the page and every file it loads.
+const primed=page=>page.waitForFunction(async()=>{
+  if(!navigator.serviceWorker.controller)return false;
+  const files=[...document.querySelectorAll('script[src],link[rel="stylesheet"]')].map(node=>node.src||node.href).filter(url=>url.includes('/assets/'));
+  return Boolean(await (await caches.open('404-probe-shell-v1')).match('/'))&&(await Promise.all(files.map(url=>caches.match(url)))).every(Boolean);
+},undefined,{timeout:30000});
 // Waits in real time; the page's own clock is moved so that its timers run.
 async function until(page,check,what){
   for(let i=0;i<100;i++){
@@ -232,6 +238,7 @@ for(const size of sizes){
     let page=await s.open();
     await ready(page,mobile);
     await saved(page);
+    await primed(page);
     const record=JSON.stringify(await stored(page));
     for(const host of hosts)assert(!record.includes(host),'stored target address '+host);
     assert(!/"port":443/.test(record),'stored target port');

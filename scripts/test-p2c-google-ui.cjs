@@ -32,6 +32,7 @@ function page(file) {
   sandbox.DialogShell={attach:()=>({heading(){}}),confirm:async()=>sandbox.confirm?sandbox.confirm():true};
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/static/selector.js'),'utf8'),sandbox);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/static/network-quality-core.js'),'utf8'),sandbox);
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/static/fleet-data.js'),'utf8'),sandbox);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/static/network-quality.js'),'utf8'),sandbox);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/static/traffic-chart.js'),'utf8'),sandbox);
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/static/card-metrics.js'),'utf8'),sandbox);

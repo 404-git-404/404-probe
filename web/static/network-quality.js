@@ -719,9 +719,9 @@
     }
     async function savePanel({confirmedEnable=false}={}){const p=panel;if(!p||p.saving||p.toggling||p.outdated||!p.base||!csrf())return;const found=C.hints(p.draft);if(Object.values(found).some(error=>Object.keys(error).length)||C.thresholdHint(p.draft)){p.errors={};p.message='请检查标出的输入';p.guard=null;renderPanel();return;}
       if(p.draftEnabled&&!p.baseEnabled&&!confirmedEnable){p.guard='enable';renderPanel();return;}
-      let data;try{data=C.savePayload(p.draft,p.base);if(new TextEncoder().encode(JSON.stringify(data)).length>16384)throw Error('配置内容过长');}catch(error){p.message=error.message;renderPanel();return;}
+      let payload;try{payload=C.savePayload(p.draft,p.base);if(new TextEncoder().encode(JSON.stringify(payload)).length>16384)throw Error('配置内容过长');}catch(error){p.message=error.message;renderPanel();return;}
       const wanted=p.draftEnabled;p.saving=true;p.guard=null;p.message='';p.errors={};let configurationSaved=false;renderPanel();
-      try{let {raw,config}=await submit(p,'v4/config',data);if(p.card.dead||panel!==p)return;configurationSaved=true;p.card.raw=raw;p.config=config;p.base=config.settings_revision;p.baseDraft=C.draftOf(config);p.baseEnabled=config.enabled;bindConfig(p.card,config);data?.adopt(p.card.id,raw);
+      try{let {raw,config}=await submit(p,'v4/config',payload);if(p.card.dead||panel!==p)return;configurationSaved=true;p.card.raw=raw;p.config=config;p.base=config.settings_revision;p.baseDraft=C.draftOf(config);p.baseEnabled=config.enabled;bindConfig(p.card,config);data?.adopt(p.card.id,raw);
         if(config.enabled!==wanted){const enabledResult=await submit(p,'v4/enabled',C.enabledPayload(config.settings_revision,wanted));if(p.card.dead||panel!==p)return;raw=enabledResult.raw;config=enabledResult.config;}
         p.saving=false;p.card.raw=raw;p.config=config;p.base=config.settings_revision;replaceDraft(p,C.draftOf(config),config.enabled);p.message=config.enabled?'已保存，已按新配置执行':'已保存（未开启检测）';bindConfig(p.card,config);data?.adopt(p.card.id,raw);renderPanel();
       }catch(error){if(configurationSaved&&panel===p){p.saving=false;p.partial='已保存，检测开关状态未确认，请核对';p.message=p.partial;if(error.status===409&&error.code==='revision_conflict')p.guard='conflict';renderPanel();loadConfig(p.card,true);}else failed(p,error);}
